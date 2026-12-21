@@ -69,7 +69,13 @@ pub fn take(method: &str) -> Vec<Envelope> {
 
 /// A new client with `user` signed in ("": a visitor), with nothing asked yet.
 pub fn start(user: &str) {
+    start_at(user, 1_000);
+}
+
+/// The same, at a time of the test's choosing (milliseconds since 1970).
+pub fn start_at(user: &str, now: u64) {
     broker::reset();
+    broker::set_now(now);
     ethereum_client_plugin::live::reset();
     OUT.with(|o| o.borrow_mut().clear());
     ITEMS.with(|i| i.borrow_mut().clear());

@@ -18,13 +18,21 @@
 //! (`ethrelay+255`). The plugin is handed the proof; it has no source of
 //! one.
 //!
-//! It holds no Ethereum key and sends nothing to Ethereum: see
+//! FOR THE BRIDGE it sends nothing to Ethereum: see
 //! `ethereum_client_api::EthCall`.
+//!
+//! THE ACCOUNT'S OWN ETHEREUM WALLET is `wallet.rs` (what is held and the
+//! intents) and `evm.rs` (Ethereum's encodings). It holds no key either:
+//! the keys are in the user's vault, which is asked for a public key and
+//! for a signature inside a call the app's page began, and an Ethereum
+//! node is reached only through the host's `outside` call.
 
 pub use ethereum_client_api as api;
+pub mod evm;
 pub mod live;
 pub mod logic;
 pub mod queries;
+pub mod wallet;
 
 use api::{ApiHandler, EthCall};
 // (The service's word: `queries.rs` names it as its parent does, so that
@@ -49,7 +57,7 @@ fn own_view_only() -> Result<()> {
     }
 }
 
-fn signed_in() -> Result<String> {
+pub(crate) fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
@@ -123,7 +131,7 @@ pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
 
 /// The bridge's terms and totals: as they are kept for the open queries,
 /// or (nothing kept) by one read. None: the bridge is not set up.
-async fn bridge_now() -> Result<Option<queries::Bridge>> {
+pub(crate) async fn bridge_now() -> Result<Option<queries::Bridge>> {
     if live::public_kept() {
         return Ok(live::bridge_kept());
     }
@@ -424,13 +432,92 @@ impl ApiHandler for Bridge {
         own_view_only()?;
         logic::claim_call(&bridge_held()?, &recipient)
     }
+
+    // THE ACCOUNT'S OWN ETHEREUM WALLET (`wallet.rs`). Each is for this
+    // app's own view: another app that calls is refused before anything
+    // is looked at, so none learns an address or has anything signed.
+
+    async fn wallet_open(&self, seed: String, more: u32) -> Result<()> {
+        own_view_only()?;
+        wallet::open(seed, more).await
+    }
+
+    async fn wallet_read(&self) -> Result<()> {
+        own_view_only()?;
+        wallet::read().await
+    }
+
+    async fn wallet_quote(
+        &self,
+        from: String,
+        coin: String,
+        to: String,
+        amount: Vec<u8>,
+    ) -> Result<api::Quote> {
+        own_view_only()?;
+        wallet::quote(from, coin, to, amount).await
+    }
+
+    async fn wallet_send(
+        &self,
+        from: String,
+        coin: String,
+        to: String,
+        amount: Vec<u8>,
+    ) -> Result<String> {
+        own_view_only()?;
+        wallet::send(from, coin, to, amount).await
+    }
+
+    async fn wallet_token(&self, contract: String) -> Result<api::TokenSaid> {
+        own_view_only()?;
+        wallet::token(contract).await
+    }
+
+    async fn wallet_add_token(&self, contract: String) -> Result<()> {
+        own_view_only()?;
+        wallet::add_token(contract).await
+    }
+
+    async fn wallet_remove_token(&self, contract: String) -> Result<()> {
+        own_view_only()?;
+        wallet::remove_token(contract).await
+    }
+
+    async fn wallet_ticket(&self, kind: u8) -> Result<String> {
+        own_view_only()?;
+        wallet::ticket(kind).await
+    }
+
+    async fn servers_pick(&self, address: String) -> Result<()> {
+        own_view_only()?;
+        wallet::pick(address).await
+    }
+
+    async fn servers_own(&self, address: String) -> Result<()> {
+        own_view_only()?;
+        wallet::own(address).await
+    }
+
+    async fn servers_next(&self, on: bool) -> Result<()> {
+        own_view_only()?;
+        wallet::next(on).await
+    }
 }
 
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
     contract: 2,
     interfaces: [api::api::Tag],
-    tables: [],
+    // (The wallet's own, kept on the device: public addresses, the
+    // person's choices, the coins they added, what was sent. No key.)
+    tables: [
+        wallet::KeptAddress,
+        wallet::KeptShown,
+        wallet::KeptServers,
+        wallet::KeptCoin,
+        wallet::KeptSend,
+    ],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await
     },

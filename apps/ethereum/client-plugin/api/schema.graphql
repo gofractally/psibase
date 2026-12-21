@@ -82,6 +82,36 @@ type Query {
   app's live answer; no read).
   """
   relay: Relay
+  """
+  The signed-in account's own Ethereum wallet on this device, on the
+  network the bridge is bound to: the vault's state, the wallets in
+  it and the one shown, its addresses, the coins on the person's
+  list, what each address holds of each as an Ethereum node last
+  said, and what the wallet sent. Null for nobody signed in and where
+  the bridge is not set up. FOR THIS APP'S OWN VIEW: asked by anybody
+  else, this field fails. WHAT AN ADDRESS HOLDS IS AS OF `asOf`: it is
+  read only when a view calls `wallet_read`, never because time
+  passed, and it is the node's word, which nothing here proves.
+  Answered again when an intent of the wallet's changed what is held:
+  the vault was asked (`wallet_open`), a read began or ended, a coin
+  was added or taken off, something was sent.
+  """
+  wallet: Wallet
+  """
+  The Ethereum nodes the wallet asks on the network the bridge is
+  bound to, and the signed-in account's choices about them on this
+  device: the nodes the app names (none for a network it names none
+  for) and the person's own if they gave one, which of them is asked
+  first, whether the next is asked when one does not answer, and
+  each node's state when it was last asked (allowed or not by the
+  person, answering or not and why, when it last answered). Null for nobody signed in and where
+  the bridge is not set up. FOR THIS APP'S OWN VIEW: asked by anybody
+  else, this field fails. A node's state is as of when the wallet
+  last asked it: nothing asks one to see whether it answers.
+  Answered again when a choice is changed and when a read, a quote
+  or a send asked a node.
+  """
+  servers: Servers
 }
 
 "The bridge: its terms and its totals."
@@ -298,4 +328,211 @@ type Header {
   number: UInt64!
   "The block's hash (64 hex digits)."
   hash: String!
+}
+
+"The account's own Ethereum wallet on this device."
+type Wallet {
+  "The Ethereum network it is on: the one the bridge is bound to."
+  chainId: UInt64!
+  """
+  The vault that holds its keys: 0 the account has none on this
+  device; 1 locked; 2 ready; 3 it could not be asked; 4 no view has
+  asked yet (`wallet_open` asks); 5 this client has no vault at all,
+  as a terminal ([`vault`]). As the vault said WHEN A VIEW LAST ASKED:
+  nothing tells the plugin that a vault was locked since.
+  """
+  vault: Int!
+  """
+  That state in words for a person, where there is something to say;
+  empty for 2 and 4.
+  """
+  vaultSaid: String!
+  """
+  The wallets in the vault, as it listed them when it was last ready:
+  `ethereum` (the app's own phrase) and each phrase the person
+  brought in on the vault's page (`imported/...`).
+  """
+  wallets: [String!]!
+  "The wallet that is shown: one of `wallets`."
+  shown: String!
+  """
+  Its addresses, from the first (m/44'/60'/0'/0/0): kept on the
+  device once the vault gave them, so they show while it is locked.
+  Empty until then.
+  """
+  addresses: [WalletAddress!]!
+  """
+  The coins shown: ETH first, then each ERC20 the person added on
+  this network, in the order added.
+  """
+  coins: [WalletCoin!]!
+  "What the wallet sent on this network, the newest first: at most 50."
+  sends: [WalletSend!]!
+  "An Ethereum node is being asked now (`wallet_read`)."
+  reading: Boolean!
+  """
+  When what the addresses hold was last read (milliseconds since
+  1970, by this device); 0: not since the plugin started. NOTHING IS
+  READ BECAUSE TIME PASSED: it is as of then until a view asks again.
+  """
+  asOf: UInt64!
+  """
+  The Ethereum node that answered that read: its address as
+  `servers` lists it.
+  """
+  server: String!
+  """
+  What the last read has to say, in words for a person: why nothing
+  was read, or which node did not answer and which was used instead.
+  Empty: nothing.
+  """
+  said: String!
+}
+
+"One address of the wallet."
+type WalletAddress {
+  "Its place in the wallet: the n of the path m/44'/60'/0'/0/n."
+  index: Int!
+  "The address (40 hex digits, no `0x`)."
+  address: String!
+  """
+  How many transactions it has sent, as the last read said; null: not
+  read since the plugin started.
+  """
+  nonce: UInt64
+  """
+  What it holds of each coin, as the last read said: ETH, and each
+  coin on the list whose contract answered. A coin that is not here
+  was not read, or its contract did not answer.
+  """
+  held: [WalletHeld!]!
+}
+
+"What one of the wallet's addresses holds of one coin."
+type WalletHeld {
+  "The coin: its contract (40 hex digits, no `0x`); empty for ETH."
+  contract: String!
+  "How much, in the coin's smallest part: 32 bytes, the big end first."
+  amount: [Int!]!
+}
+
+"""
+A coin the wallet shows: ETH, or an ERC20 the person added by its
+contract.
+"""
+type WalletCoin {
+  """
+  Its contract on Ethereum (40 hex digits, no `0x`): what it IS.
+  Empty for ETH.
+  """
+  contract: String!
+  """
+  WHAT THE CONTRACT SAYS its symbol is (`symbol()`), read once when
+  the coin was added. A STRANGER'S WORD, to be shown in quotes beside
+  the contract's address: any contract may say "USDT". Empty: it said
+  none. For ETH: `ETH`, which is this app's word.
+  """
+  symbol: String!
+  """
+  What the contract says its name is (`name()`): a stranger's word,
+  as `symbol`. For ETH: `Ether`.
+  """
+  name: String!
+  """
+  How many decimal places the contract says an amount has
+  (`decimals()`); null: it answered none, and an amount of it is
+  shown as the whole number it is. For ETH: 18.
+  """
+  decimals: Int
+}
+
+"Something the wallet sent."
+type WalletSend {
+  "The transaction's hash (64 hex digits)."
+  hash: String!
+  "The address it was sent from (40 hex digits, no `0x`)."
+  from: String!
+  "The coin sent: its contract; empty for ETH."
+  coin: String!
+  "Who it was sent to (40 hex digits, no `0x`)."
+  to: String!
+  "How much, in the coin's smallest part: 32 bytes, the big end first."
+  amount: [Int!]!
+  "The sending address's number of the transaction."
+  nonce: UInt64!
+  "The most gas it may use."
+  gas: UInt64!
+  "The most it pays a gas, in wei."
+  maxFee: UInt64!
+  "Of that, the most that is the block maker's tip, in wei a gas."
+  tip: UInt64!
+  "When it was sent (milliseconds since 1970, by this device)."
+  sent: UInt64!
+  """
+  0 sent, and not seen in a block yet; 1 in a block; 2 failed in its
+  block ([`send_state`]). It changes only when a read asks an
+  Ethereum node for its receipt.
+  """
+  state: Int!
+  "The block it is in; 0 while `state` is 0."
+  block: UInt64!
+}
+
+"Where the wallet reads Ethereum, and the person's choices about it."
+type Servers {
+  "The Ethereum network: the one the bridge is bound to."
+  chainId: UInt64!
+  """
+  The nodes for it: the ones the app names (none for a network it
+  names none for), then the person's own if they gave one.
+  """
+  servers: [Server!]!
+  "The person's own node, as `servers` lists it; empty: none."
+  own: String!
+  """
+  When the node asked first does not answer, the next one is asked
+  in the same read.
+  """
+  next: Boolean!
+}
+
+"An Ethereum node the wallet may ask."
+type Server {
+  """
+  Where it is: its host (with a port, if any) and its path where that
+  is more than `/`. Always `https`. What `servers_pick` takes.
+  """
+  address: String!
+  """
+  Its host alone (with a port, if any): the name the client's list of
+  hosts this app may reach has it under, and so what the person is
+  asked to allow.
+  """
+  host: String!
+  "It is the person's own (`servers_own`), not one the app names."
+  own: Boolean!
+  "It is the one asked first."
+  picked: Boolean!
+  """
+  Whether the person has allowed this app to reach it, AS THE CLIENT
+  LAST SAID when it was asked: false is the client's refusal (it is
+  not on the person's list), which is not the node failing. Null: not
+  asked since the plugin started.
+  """
+  allowed: Boolean
+  """
+  Whether it answered when it was last asked; null: not asked since
+  the plugin started, or not allowed.
+  """
+  answering: Boolean
+  """
+  Why it is not allowed or not answering, in words for a person;
+  empty otherwise.
+  """
+  said: String!
+  """
+  When it last answered (milliseconds since 1970, by this device); 0:
+  not since the plugin started.
+  """
+  answered: UInt64!
 }

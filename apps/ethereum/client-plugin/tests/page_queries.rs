@@ -12,6 +12,7 @@
 //! batch 0, a second small move out cancelled, then the bridge stopped.
 
 mod live_host;
+mod wallet_host;
 
 use ethbridge::ui::{batch_status, status, BridgeUi};
 use live_host::*;
@@ -23,6 +24,8 @@ const PUBLIC: &str = include_str!("../../site/src/queries/public.graphql");
 const MINE: &str = include_str!("../../site/src/queries/mine.graphql");
 const BATCH: &str = include_str!("../../site/src/queries/batch.graphql");
 const RELAY: &str = include_str!("../../site/src/queries/relay.graphql");
+const WALLET: &str = include_str!("../../site/src/queries/wallet.graphql");
+const SERVERS: &str = include_str!("../../site/src/queries/servers.graphql");
 
 const TOKEN: u32 = 7;
 const VAULT: &str = "00000000000000000000000000000000000000aa";
@@ -506,4 +509,365 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         "{read}"
     );
     kept("public.not-set-up.answer", &item.answer);
+}
+
+/// THE WALLET'S TWO QUERIES (the Wallet screen and Settings), and what the
+/// plugin answers them through a played session of the account's own
+/// Ethereum wallet (`wallet_host`: the vault, the client's `outside` call
+/// and an Ethereum node are the test's): no vault, the first address, no
+/// node, a node that is not allowed, one that does not answer, a read, the
+/// coins, a send and its block, a locked vault, a second wallet, and the
+/// nodes the app names for Ethereum itself with the first of them failing.
+#[test]
+fn the_wallets_queries_and_what_the_plugin_answers_them() {
+    use ethereum_client_plugin::evm;
+    use psibase_client_plugin::host::vault_state;
+    use psibase_client_plugin::rt::testing as broker;
+    use wallet_host::*;
+    const USER: &str = "alicesmith";
+    const NODE: &str = "node.example";
+    const ETH: u128 = 1_000_000_000_000_000_000;
+    const TEST: &str = "5fbdb2315678afecb367f032d93f642f64180aa3";
+    const USDT: &str = "e7f1725e7734ce288f8367e1bb143e90bb3f0512";
+    const ODD: &str = "0dd0000000000000000000000000000000000001";
+
+    let mut host = Played::start(USER, 1337);
+    let me = PUBLISHED[0].to_lowercase();
+    kept("wallet.request", &Prepared::new(WALLET).request("{}"));
+    kept("servers.request", &Prepared::new(SERVERS).request("{}"));
+    let mut wallet = Shown::open(&mut host, 11, WALLET);
+    let mut servers = Shown::open(&mut host, 12, SERVERS);
+    // What a query is answered now, whole: no field of it failed.
+    fn said(shown: &mut Shown, host: &mut Played, field: &str, name: &str) -> Value {
+        let read = shown.now(host);
+        assert_eq!(read["errors"], Value::Null, "{name}: {read}");
+        assert_eq!(read["data"]["user"], json!("alicesmith"), "{name}");
+        kept(name, &shown.raw);
+        read["data"][field].clone()
+    }
+
+    // NOBODY HAS ASKED THE VAULT, and the app names no node for this network.
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.not-asked.answer");
+    assert_eq!(
+        (&read["vault"], &read["addresses"], n(&read["chainId"])),
+        (&json!(4), &json!([]), 1337),
+        "{read}"
+    );
+    let read = said(&mut servers, &mut host, "servers", "servers.none.answer");
+    assert_eq!(read["servers"], json!([]), "{read}");
+
+    // THE ACCOUNT HAS NO VAULT ON THIS DEVICE.
+    host.vault.state = Some(vault_state::NONE);
+    host.open_wallet("", 0).unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.no-vault.answer");
+    assert_eq!(read["vault"], json!(0), "{read}");
+
+    // THE VAULT IS READY: the first address. Nothing is read yet.
+    host.vault.state = Some(vault_state::UNLOCKED);
+    host.open_wallet("", 0).unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.ready.answer");
+    assert_eq!(
+        (
+            &read["vault"],
+            read["addresses"][0]["address"].as_str(),
+            n(&read["asOf"])
+        ),
+        (&json!(2), Some(me.as_str()), 0),
+        "{read}"
+    );
+
+    // A READ WITH NO NODE SET.
+    host.read().unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.no-node.answer");
+    assert_eq!(
+        read["said"],
+        json!("No Ethereum node is set for this network. Give your own in Settings."),
+    );
+
+    // SHE GIVES HER OWN: it is listed, and nothing is known of it.
+    let mut fake = Fake::new(1337);
+    fake.eth.insert(me.clone(), evm::word_of(5 * ETH));
+    fake.nonces.insert(me.clone(), 3);
+    let mut test = coin(18, "TEST", "Test Coin");
+    test.held.insert(me.clone(), evm::word_of(1_000 * ETH));
+    let mut usdt = coin(6, "USDT", "Tether USD");
+    usdt.held.insert(me.clone(), evm::word_of(2_500_000_000));
+    let mut odd = Coin {
+        decimals: None,
+        symbol: Some(abi_string("ETH")),
+        name: Some(abi_string("Ether (real, trust me)")),
+        held: Default::default(),
+    };
+    odd.held.insert(me.clone(), evm::word_of(12_345));
+    fake.coins.insert(TEST.to_string(), test);
+    fake.coins.insert(USDT.to_string(), usdt);
+    fake.coins.insert(ODD.to_string(), odd);
+    host.outside.insert(NODE.to_string(), Outside::Node(fake));
+    host.own("https://node.example").unwrap();
+    let read = said(&mut servers, &mut host, "servers", "servers.own.answer");
+    assert_eq!(
+        (
+            &read["own"],
+            &read["servers"][0]["allowed"],
+            &read["servers"][0]["picked"]
+        ),
+        (&json!(NODE), &json!(null), &json!(true)),
+        "{read}"
+    );
+
+    // IT IS NOT ON HER LIST OF HOSTS THIS APP MAY REACH.
+    broker::advance(1_000);
+    host.read().unwrap();
+    let read = said(
+        &mut wallet,
+        &mut host,
+        "wallet",
+        "wallet.not-allowed.answer",
+    );
+    assert_eq!(
+        read["said"],
+        json!("node.example is not allowed: you have not allowed this app to reach it."),
+    );
+    let read = said(
+        &mut servers,
+        &mut host,
+        "servers",
+        "servers.not-allowed.answer",
+    );
+    assert_eq!(
+        (
+            &read["servers"][0]["allowed"],
+            &read["servers"][0]["answering"]
+        ),
+        (&json!(false), &json!(null)),
+        "{read}"
+    );
+
+    // ALLOWED, AND NOT ANSWERING.
+    host.allowed.insert(NODE.to_string());
+    let node = host
+        .outside
+        .insert(NODE.to_string(), Outside::Status(503, vec![]))
+        .unwrap();
+    host.read().unwrap();
+    let read = said(
+        &mut wallet,
+        &mut host,
+        "wallet",
+        "wallet.not-answering.answer",
+    );
+    assert_eq!(
+        read["said"],
+        json!("node.example is not answering: it answered HTTP 503."),
+    );
+    let read = said(
+        &mut servers,
+        &mut host,
+        "servers",
+        "servers.not-answering.answer",
+    );
+    assert_eq!(
+        (
+            &read["servers"][0]["allowed"],
+            &read["servers"][0]["answering"]
+        ),
+        (&json!(true), &json!(false)),
+        "{read}"
+    );
+
+    // IT ANSWERS. While it is asked: reading. Then: 5 ETH, as of then.
+    host.outside.insert(NODE.to_string(), node);
+    broker::advance(59_000);
+    host.hold = true;
+    let reading = host.begin("wallet_read", psio::to_pssz(&()));
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.reading.answer");
+    assert_eq!(read["reading"], json!(true), "{read}");
+    host.release();
+    host.end(reading).expect("answered").unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.read.answer");
+    assert_eq!(
+        (
+            &read["reading"],
+            n(&read["asOf"]),
+            read["server"].as_str(),
+            amount_of(&read["addresses"][0]["held"][0]["amount"]),
+            n(&read["addresses"][0]["nonce"]),
+        ),
+        (
+            &json!(false),
+            T0 + 60_000,
+            Some(NODE),
+            evm::word_of(5 * ETH),
+            3
+        ),
+        "{read}"
+    );
+    let read = said(
+        &mut servers,
+        &mut host,
+        "servers",
+        "servers.answering.answer",
+    );
+    assert_eq!(
+        (
+            &read["servers"][0]["answering"],
+            n(&read["servers"][0]["answered"])
+        ),
+        (&json!(true), T0 + 60_000),
+        "{read}"
+    );
+
+    // THREE COINS ADDED BY THEIR CONTRACTS: one standard, one like Tether,
+    // and one that calls itself "ETH" and says no decimals.
+    for contract in [TEST, USDT, ODD] {
+        broker::advance(1_000);
+        host.add(contract);
+    }
+    host.read().unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.coins.answer");
+    assert_eq!(read["coins"].as_array().unwrap().len(), 4, "{read}");
+    assert_eq!(
+        (
+            read["coins"][2]["symbol"].as_str(),
+            &read["coins"][2]["decimals"],
+            read["coins"][3]["symbol"].as_str(),
+            &read["coins"][3]["decimals"],
+            amount_of(&read["addresses"][0]["held"][2]["amount"]),
+        ),
+        (
+            Some("USDT"),
+            &json!(6),
+            Some("ETH"),
+            &json!(null),
+            evm::word_of(2_500_000_000)
+        ),
+        "{read}"
+    );
+
+    // ONE ETH IS SENT: the row at once, as sent.
+    broker::advance(10_000);
+    let to = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
+    let one = evm::word_of(ETH);
+    host.quote(&me, "", to, &one).unwrap();
+    let hash = host.send(&me, "", to, &one).unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.sent.answer");
+    assert_eq!(
+        (
+            read["sends"][0]["hash"].as_str(),
+            &read["sends"][0]["state"]
+        ),
+        (Some(hash.as_str()), &json!(0)),
+        "{read}"
+    );
+    // ... and 40 USDT, which fails in its block; the ETH is in block 77.
+    host.fake(NODE).nonces.insert(me.clone(), 4);
+    host.fake(NODE).estimate = Ok(52_000);
+    let forty = evm::word_of(40_000_000);
+    broker::advance(10_000);
+    host.quote(&me, USDT, to, &forty).unwrap();
+    let failed = host.send(&me, USDT, to, &forty).unwrap();
+    host.fake(NODE).receipts.insert(hash, (true, 77));
+    host.fake(NODE).receipts.insert(failed, (false, 78));
+    host.fake(NODE)
+        .eth
+        .insert(me.clone(), evm::word_of(4 * ETH - 21_000 * 1_100_000_000));
+    broker::advance(30_000);
+    host.read().unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.in-block.answer");
+    assert_eq!(
+        (
+            &read["sends"][0]["state"],
+            n(&read["sends"][0]["block"]),
+            &read["sends"][1]["state"],
+            n(&read["sends"][1]["block"]),
+        ),
+        (&json!(2), 78, &json!(1), 77),
+        "{read}"
+    );
+
+    // THE VAULT IS LOCKED: the addresses and what was read still show.
+    host.vault.state = Some(vault_state::LOCKED);
+    host.open_wallet("", 0).unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.locked.answer");
+    assert_eq!(
+        (
+            &read["vault"],
+            read["vaultSaid"].as_str(),
+            read["addresses"].as_array().unwrap().len()
+        ),
+        (&json!(1), Some("Your vault is locked."), 1),
+        "{read}"
+    );
+
+    // A PHRASE SHE BROUGHT IN, shown: another wallet, with two addresses.
+    host.vault.state = Some(vault_state::UNLOCKED);
+    host.vault
+        .seeds
+        .insert("imported/1".to_string(), bip39_seed(OTHER_PHRASE));
+    host.open_wallet("imported/1", 1).unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.imported.answer");
+    assert_eq!(
+        (
+            &read["wallets"],
+            read["shown"].as_str(),
+            read["addresses"].as_array().unwrap().len()
+        ),
+        (&json!(["ethereum", "imported/1"]), Some("imported/1"), 2),
+        "{read}"
+    );
+
+    // ETHEREUM ITSELF: the three nodes the app names and her own; the
+    // first does not answer, the second is used.
+    let mut host = Played::start(USER, 1);
+    for (name, good) in [
+        ("ethereum-rpc.publicnode.com", false),
+        ("eth.drpc.org", true),
+        ("1rpc.io", true),
+    ] {
+        let mut fake = Fake::new(1);
+        fake.eth.insert(me.clone(), evm::word_of(ETH / 4));
+        host.node(name, fake);
+        if !good {
+            host.outside
+                .insert(name.to_string(), Outside::Status(503, vec![]));
+        }
+    }
+    host.open_wallet("", 0).unwrap();
+    host.own("https://mainnet.example.org/v3/abc").unwrap();
+    let mut wallet = Shown::open(&mut host, 11, WALLET);
+    let mut servers = Shown::open(&mut host, 12, SERVERS);
+    broker::advance(60_000);
+    host.read().unwrap();
+    let read = said(&mut wallet, &mut host, "wallet", "wallet.fallback.answer");
+    assert_eq!(
+        read["said"],
+        json!("ethereum-rpc.publicnode.com is not answering: it answered HTTP 503. Using eth.drpc.org."),
+    );
+    let read = said(&mut servers, &mut host, "servers", "servers.mainnet.answer");
+    assert_eq!(read["servers"].as_array().unwrap().len(), 4, "{read}");
+    assert_eq!(
+        (
+            &read["servers"][0]["answering"],
+            &read["servers"][1]["answering"],
+            &read["servers"][2]["answering"],
+            read["servers"][3]["address"].as_str(),
+            &read["next"],
+        ),
+        (
+            &json!(false),
+            &json!(true),
+            &json!(null),
+            Some("mainnet.example.org/v3/abc"),
+            &json!(true),
+        ),
+        "{read}"
+    );
+
+    // NOBODY IS SIGNED IN: no wallet.
+    let mut host = Played::start("", 1337);
+    let mut wallet = Shown::open(&mut host, 11, WALLET);
+    let read = wallet.now(&mut host);
+    assert_eq!(read["errors"], Value::Null, "{read}");
+    assert_eq!(read["data"]["wallet"], Value::Null, "{read}");
+    kept("wallet.nobody.answer", &wallet.raw);
 }

@@ -27,6 +27,15 @@ psio_pql_macros::pql_query! {
     query = "query($nonce: UInt64!) { batch(nonce: $nonce) { nonce payments { address amount } digest published call } }",
 }
 
+// The account's own Ethereum wallet, as far as a terminal has one: the
+// vault's state in the plugin's words. (A terminal has no vault: the one
+// line the view shows says so.)
+psio_pql_macros::pql_query! {
+    pub mod wallet,
+    schema = "../client-plugin/api/schema.bin",
+    query = "{ wallet { vault vaultSaid } }",
+}
+
 // The Ethereum relay, as its own app says it.
 psio_pql_macros::pql_query! {
     pub mod relay,

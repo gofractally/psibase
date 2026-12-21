@@ -7,7 +7,7 @@
 //! draws the last answer of each query. It decides nothing about when to
 //! ask again: an answer comes when what its query selects changed.
 
-use crate::queries::{batch, mine, public, relay};
+use crate::queries::{batch, mine, public, relay, wallet};
 use ethereum_client_api::{batch_status, eth, status, units, EthCall};
 use psibase_client_plugin::kind;
 use psibase_client_plugin::live::Live;
@@ -179,6 +179,10 @@ pub struct Model {
     pub relay: Option<relay::DataRelay>,
     pub relay_failed: String,
 
+    /// What the plugin says of the vault that holds the keys of the
+    /// account's own Ethereum wallet, in its words; empty: nothing.
+    pub wallet_said: String,
+
     /// Which of the user's lists the Activity shows: 0 withdrawals, 1 deposits.
     pub activity: usize,
     pub selected: usize,
@@ -342,6 +346,21 @@ impl Model {
             }
             Err(why) => self.relay_failed = why,
         }
+    }
+
+    /// An answer of the account's own Ethereum wallet: the vault's state,
+    /// in the plugin's words. (Where the wallet cannot be answered there
+    /// is nothing to say of it here: the bridge's own failures have their
+    /// own lines.)
+    pub fn wallet(&mut self, item: Result<Live, String>) {
+        self.wallet_said = match read!(wallet, item) {
+            Ok((_, data, _)) => data
+                .and_then(|data| data.wallet)
+                .flatten()
+                .map(|wallet| wallet.vault_said)
+                .unwrap_or_default(),
+            Err(_) => String::new(),
+        };
     }
 
     /// An answer of the batch `nonce`'s detail. (One that is no longer in
@@ -1020,6 +1039,12 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                             ));
                         }
                     }
+                }
+                // The account's own Ethereum wallet: ONE LINE, the
+                // plugin's words for the vault that holds its keys.
+                if !m.wallet_said.is_empty() {
+                    out.push(plain(""));
+                    out.push(row(Kind::Dim, format!("  {}", m.wallet_said)));
                 }
             }
             DEPOSIT => {

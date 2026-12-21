@@ -1,7 +1,8 @@
 # Ethereum bridge
 
 `eth`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
-deposit and payment proven through the Ethereum relay.
+deposit and payment proven through the Ethereum relay; and the account's
+own Ethereum wallet, whose keys are in the user's vault on the device.
 
 Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
@@ -24,7 +25,11 @@ apps/ethereum/
     api/                its interface, and the schema a view's queries are prepared against
                         (schema.bin; schema.graphql is the same with every field described)
     src/queries.rs      what it asks the query service, and how it applies the service's events
+    src/wallet.rs       the account's own Ethereum wallet (addresses, what they hold, sending, coins, nodes)
+    src/evm.rs          Ethereum's forms for it: 256-bit numbers, RLP, a type 2 transaction, an address, JSON-RPC
     tests/              the plugin behind a played host (live.rs, prove.rs), and its schema;
+                        wallet.rs: the wallet behind a played vault, a played `outside` call and a played node,
+                        and against the development node; wallet_host/: what plays them;
                         page_queries.rs: what it answers the page's queries, kept as the page's fixtures
   cli/                the terminal view: a second view of the plugin  -> cli/cli.wasm.br
     tests/screen.rs     the view's queries opened on the plugin itself, its screen read as text
@@ -147,7 +152,9 @@ never sent from here: `deposit_call(amount)`, `batch_call(nonce)`,
 `claim_call(recipient)` answer an `EthCall` (chain id, the vault, the
 value in wei, the data as bytes, and what it does in words), from what
 the plugin holds; with nothing held they are refused. The plugin holds
-no Ethereum key and reaches nothing outside its host.
+no Ethereum key. The bridge's part of it reaches nothing outside its
+host; the wallet's part (below) asks an Ethereum node, through the
+client's `outside` call and only inside a call a page made.
 
 `prove(steps)` takes what a proof source answers (one step, a list, or
 `{"steps": [...]}`; a step is `{"fact", "witness", "block"?, "batch"?,
@@ -159,9 +166,13 @@ terminal view reads the steps from a file the user names.
 ### The views
 
 - **The terminal view** (`cli/`, `clpsi open eth`): six screens (Bridge,
-  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from four live
+  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from five live
   queries of the plugin (`cli/src/queries.rs`). It has no fetch, cache or
-  event handler, and no key that reads again.
+  event handler, and no key that reads again. Of the account's own
+  Ethereum wallet it shows ONE LINE, on its first screen, in the plugin's
+  words: a terminal has no vault, so the addresses and coins are in the
+  browser. (It calls `wallet_open` once as it opens, which is how the
+  plugin learns that this client has no vault.)
 - **The page** (`site/`, at `eth.<network>`, drawn in Home's frame; opened
   as a tab of its own it hands the tab to Home at the same place): three
   screens, all drawn from four live queries of the plugin
@@ -211,6 +222,107 @@ terminal view reads the steps from a file the user names.
 | `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` | |
 | `requestKeys`, `init` | the service account's own, once: not a user's | | |
 
+## The account's own Ethereum wallet
+
+The plugin also holds a wallet on Ethereum itself (`client-plugin/src/wallet.rs`,
+`src/evm.rs`): addresses whose keys are in the user's vault on the device,
+what they hold as an Ethereum node says it, sending, the coins a person
+added, and the nodes that are asked. It is on the Ethereum network the
+bridge is bound to (`bridge.chainId`) and no other. **What an address
+holds is the node's word: this part of the wallet proves none of it.**
+
+**No key is here.** A public key comes from the vault (`vault_xpub`, seed
+`ethereum`, path m/44'/60'/0'/0/n) and an address is made of it at once
+(the last 20 bytes of Keccak-256 of the uncompressed key); a digest goes
+to the vault (`vault_sign`, ECDSA) and 64 bytes come back, to which the
+plugin finds `v` by recovering the signer both ways and taking the one
+that is the address. Neither a private key nor a phrase is ever in the
+plugin, and the 78 bytes the vault answers are not kept.
+
+**Who is asked, and when.** The vault and an Ethereum node are asked ONLY
+inside six intents, each while the call a page made is open. Nothing
+else reaches either: no timer, no event, no live query's own answer. A
+test opens the queries, delivers events and hours of time, starts the
+plugin again, makes every other call, and holds every request the played
+client saw to this table (`tests/wallet.rs`, `REACH`).
+
+| Intent | Asks | Does |
+|---|---|---|
+| `wallet_open(seed, more)` | the vault: `vault_status`, `vault_names`, `vault_xpub` | says the vault's state; with it ready, lists its wallets, shows the one named (empty: the one shown before) and takes its first address, or `more` more (20 at most), which are KEPT on the device |
+| `wallet_read()` | a node | one read: the chain id, each address's ETH and count, `balanceOf` for each coin on the list, the receipt of each send not yet in a block; JSON-RPC batches of at most 100 calls, each under the client's 1 MiB bound |
+| `wallet_token(contract)` | a node | what a contract says of itself: `symbol()`, `name()`, `decimals()`, once |
+| `wallet_quote(from, coin, to, amount)` | a node | what a send would cost now: the count, the gas (`eth_estimateGas` and a fifth more), the base fee and the tip; the most a gas pays is twice the base fee and the tip. Nothing is signed |
+| `wallet_send(from, coin, to, amount)` | the vault (`vault_sign`), then a node | signs exactly the transaction last quoted (a type 2 transaction; a coin is `transfer(to, amount)` on its contract) and sends it to the node that quoted (`eth_sendRawTransaction`); answers its hash |
+| `wallet_ticket(kind)` | the vault: `vault_names`, `vault_ticket` | a ticket for the vault's own page: 1 to show the phrase of the wallet shown, 2 to bring a phrase in under the next free `imported/<n>` |
+
+Five more touch only what is kept on the device: `wallet_add_token(contract)`
+(adds the contract `wallet_token` last answered about, with what it said;
+it reads nothing), `wallet_remove_token(contract)`, `servers_pick(address)`,
+`servers_own(address)`, `servers_next(on)`. Every one of the eleven is for
+this app's own view: called by another app's page it is refused, as
+`mine` is.
+
+**What is kept, and where.** On the device, for the account, in five
+persistent tables of the plugin: the addresses (public; an address and
+its place, never a key), which wallet is shown, the choices about the
+nodes of each network, the coins added on each network with what each
+contract said of itself, and the newest 50 sends of each network (one
+that is in no block yet never makes way for a newer one). In memory
+only, gone when the plugin starts again: what the addresses hold and
+when that was read, the vault's state as it last said it, each node's
+state, the last quote.
+
+**The schema** adds two fields, for this app's own view only (asked by
+anybody else they fail; null for nobody signed in and where the bridge
+is not set up):
+
+- `wallet`: the network; the vault's state (0 none on this device, 1
+  locked, 2 ready, 3 it could not be asked, 4 no view has asked yet, 5
+  this client has no vault at all, as a terminal) and that state in the
+  plugin's words; the wallets (`ethereum`, and each `imported/...`) and
+  the one shown; its addresses, each with its count and what it holds of
+  each coin; the coins (ETH, then each added); the sends, each `sent`,
+  `in a block` (which) or `failed`; whether a node is being asked now;
+  when it was last read (`asOf`), which node answered, and what the last
+  read has to say in words.
+- `servers`: the nodes for the network (the ones the app names, then the
+  person's own), which is asked first, whether the next is asked when
+  one does not answer, and for each: whether the person allowed this app
+  to reach it as the client last said (`not-allowed` is its own state,
+  never "not answering"), whether it answered and why not in words, and
+  when it last answered.
+
+**Amounts are 256 bits, exact**: 32 bytes with the big end first, in the
+schema and in the intents (the pql tools carry bytes: the page's
+generated reader gives a `Uint8Array`). A page formats them; the plugin
+never writes a decimal.
+
+**The nodes.** For Ethereum itself (chain 1) the app names
+`ethereum-rpc.publicnode.com`, `eth.drpc.org` and `1rpc.io/eth`; for
+Sepolia (11155111) `ethereum-sepolia-rpc.publicnode.com`; for any other
+network none. "Your own" is one `https` address for a network: a name of
+at least two labels, a port if any, a path. Every one of them, the app's
+own too, is reached only if the person has allowed this app to reach
+that host: the app's content policy names no outside host, and the page
+makes no request at all. A node that answers for another network is
+refused in words and counts as not answering; with "use the next one"
+on (the default), the next node allowed is asked in the same read.
+
+**A node is a stranger.** What it answers is checked for its form, its
+words are cut before they are shown, and what a contract says of itself
+(its symbol, its name) is DATA, to be shown in quotes beside the
+contract's address: any contract may say "USDT". A contract that answers
+no decimals has none, and an amount of it is the whole number it is.
+
+**What is NOT in this part.** Coins that came in are seen only as what
+an address holds: there is no list of them. Moving in to the bridge from
+this wallet (the bridge's Move in still shows a call for a wallet of the
+person's own). Any proof of what a node says, and the beacon servers. A
+single raw private key; a Ledger's other path; a BIP39 passphrase.
+Speeding up or cancelling a send, and any contract call but an ERC20
+`transfer`. A send whose outcome the node did not say (it stopped
+answering after it was sent to) is kept as sent, and the intent says so.
+
 ## What it depends on
 
 - **`apps/eth-relay`** (`ethrelay`, and its validator `ethrelay+255`): which
@@ -231,6 +343,10 @@ terminal view reads the steps from a file the user names.
 - **An Ethereum node** and the vault contract deployed there
   (`offchain/contracts/EthVault.sol`). **Who deploys it: whoever sets the
   bridge up, once**, with the three providers' derived keys.
+- **The user's vault** (the client's `vault_*` calls), for the wallet's
+  keys, and **the client's `outside` call** with the person's list of
+  hosts this app may reach, for the wallet's Ethereum node. A terminal
+  has no vault: there the wallet says so.
 
 ## ETH custody and accounting
 
