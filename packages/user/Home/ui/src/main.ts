@@ -249,9 +249,11 @@ const frames = new Map<string, HTMLIFrameElement>();
  * THE APP IN FRONT ACROSS A CHANGE OF ROLE (role-front.ts, the one rule; gofractally/psibase#2930): what is in front
  * is noted when the role changes (`roleChanged`, `confirmNow`, `leftRole`), and once the role is taken the note says
  * what comes in front. IT STANDS ONLY WHILE THE PERSON OPENED NOTHING SINCE, and the keeper is told what they open
- * (`fronts.opened()`): an app (`show`, with a new entry of the tab's history), Settings (`openSettingsPage`), the
- * home screen (`goHome`; `homeAsked`, for the page in front), a step Back or Forward (`popstate`). What the dock does
- * by itself (it draws, takes the frames down, puts up the notice of a role that was left) tells it nothing.
+ * (`fronts.opened()`), in three places: an app (`show`, with a new entry of the tab's history); the dock's own page,
+ * which is Settings and the home screen (`showDesktop`, the one way there: "Settings", "Home", the close of the app
+ * in front, the page in front asking for Home); a step Back or Forward, wherever it leads (`popstate`). What the dock
+ * does by itself at a change of role (it draws, takes the frames down, puts up the notice of a role that was left)
+ * tells it nothing.
  */
 const fronts = roleFront({ active: () => active, at: (app) => desk.routes[app], frames });
 /**
@@ -1005,6 +1007,9 @@ const keyboardTo = (app: string) => {
 };
 
 const showDesktop = (push: boolean) => {
+    // (THE DOCK'S OWN PAGE IS ASKED FOR, the home screen or Settings: the app noted at a change of role does not come
+    // back over it. Told HERE, the one way to that page, so that no caller can forget it: `fronts`.)
+    fronts.opened();
     active = undefined;
     carried = undefined;
     pending = undefined;
@@ -1147,8 +1152,6 @@ const openSettingsPage = () => {
     roleCopied = false;
     forgot = false;
     if (!settingsAt(location.pathname, location.hash)) history.pushState(null, "", settingsAddress());
-    // (The person opened Settings: the app noted at a change of role does not come back over it. `fronts`.)
-    fronts.opened();
     showDesktop(false);
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
@@ -1449,8 +1452,6 @@ const dropGone = () => {
  * they were in is over, and the store's list, where it was up, is put away.
  */
 const goHome = () => {
-    // (The person opened the home screen: the app noted at a change of role does not come back over it. `fronts`.)
-    fronts.opened();
     endWelcome();
     if (active) dropWelcomePage(active);
     save();
@@ -1864,9 +1865,6 @@ const stepWelcome = () => {
 
 /** The app in front asked for Home: the next step if the itinerary stands at that app, else the landing page. */
 const homeAsked = (app: string) => {
-    // (Counted as the person's own step: a press in the page in front reaches the dock this way, and the dock cannot
-    // tell it from the page's own doing. Either way the home screen was asked for after any note: `fronts`.)
-    fronts.opened();
     if (desk.welcome && welcomeStep()?.app === app) {
         desk.welcome.at++;
         active = undefined;

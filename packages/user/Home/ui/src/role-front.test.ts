@@ -109,13 +109,13 @@ const dock = () => {
         person: {
             /** A row or a tile of the dock's that opens an app. */
             opens: (app: string, path?: string) => (notice ? void (fronts.opened(), (notice = { front: fronts.note({ app, at: path }) })) : show(app, path, true)),
-            /** "Settings", in the account's menu (main.ts `openSettingsPage`). */
+            /** "Settings", in the account's menu (main.ts `openSettingsPage`, whose `showDesktop` tells the keeper). */
             settings: () => {
                 fronts.opened();
                 if (!settingsAt(asked().pathname, asked().hash)) push(settingsAddress());
                 active = undefined;
             },
-            /** "Home", in the network's menu (main.ts `goHome`). */
+            /** "Home", in the network's menu (main.ts `goHome`, whose `showDesktop` tells the keeper). */
             home: () => {
                 fronts.opened();
                 active = undefined;
