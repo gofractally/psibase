@@ -21,6 +21,26 @@ front end reads again.
   not look at). `kind` is `ui` (delivered, not stored) or `history` (also
   given to the indexer, off the socket path). Merkle events are not this
   path. `audience` is up to 64 accounts, or the key of all zeros (public).
+* **The type** is one 64-bit value. The low 56 bits say which of the
+  service's events it is (exactly one bit, written by the service). The
+  top byte is the node's: bits 56 and 57 are the kind (`ui`, `history`),
+  written from the `kind` given to `emitEvent`, whatever the service wrote
+  there. A filter's kind is tested on those two bits only.
+* **The notify mark** (#2853) is the one thing of the top byte a service
+  may write: bit 58, "worth telling the readers of when no page of theirs
+  is open", and bits 60 to 63, how soon (16 steps: now, 5 s, 15 s, 30 s,
+  1, 2, 5, 10, 15, 30 min, 1, 2, 6, 12 h, 1 day, and "never by itself").
+  Bit 59 is spare and always dropped; the how-soon bits are kept only with
+  bit 58. THE PRIVACY RULE: the node keeps the mark ONLY on a `ui` event
+  whose audience is named accounts; on a public event, an event for a key
+  or a `history` event it is dropped. A subscriber is sent the type with
+  the mark in it. No filter selects by a mark bit. The mark changes
+  nothing else: not `emitEvent`'s argument, its check or a block's count
+  of events, and not who is sent the event on a socket. By itself it tells
+  nobody anything new; it makes the event eligible for the node's
+  notifier (#2854), which is not on this path. Both nodes do the same
+  (`ui_events.rs` `event_kept_mark`, `UiEvent.hpp` `eventKeptMark`), and their
+  tests expect the same types of the same events.
 * A page has ONE socket per browser, to the node-local service `x-events`
   (`GET /subscribe`). The client sends packed `EventSocketRequest`s (a
   token; filters; a query). `x-events::recv` runs once per client message,
@@ -322,6 +342,13 @@ median from the answer to the event under 250 ms).
 
 ## Tests
 
+* The notify mark (#2853): `psinode-native/src/ui_events.rs`,
+  `the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers` and the
+  mask cases in `type_masks`; the tester's twin in `psitest/src/chain.rs`;
+  the SDK's bytes in `rust/psibase/src/history_event.rs`; a service on a
+  chain in `rust/test_contract`. The C++ node's twins are in
+  `UiEventsTests.cpp` and `packages/psibase_tests/test/test_emitted_events.cpp`
+  under the same name, with the same types and the same packed bytes.
 * `psinode-native/tests/ui_event_publish.rs`, 3 tests on real block
   contexts and a real fork database, with a `transact` that emits for every
   transaction: an execution that is not committed publishes nothing, ever
