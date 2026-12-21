@@ -23,11 +23,19 @@
 // `signedMissed`, `signedTold`;
 // Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
 // live list however many watch it.
+//
+// THE APPS' BADGES (hooks.ts `BadgeHooks`) are each app's own plugin's to say, on the dock's channel to it, and the
+// chain's time is Home's own plugin's (badge-door.ts, chain-time.ts): no app is named for them here. What the dock's
+// one supervisor says of the host behind each channel is handed on to them (`hostRuns`, `hostState`). WHERE THE NODE
+// TELLS THE PAGE OF NO BLOCK (it is at its limit), the head's time is read at a moment by ONE ORDINARY REQUEST of this
+// node, `/common/tapos/head` at Home's own origin, with the tree's one reader of it (common-lib tapos.ts): `HEAD_TIME`.
 import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/src/pql-prepared";
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { fetchHead, secondsOf } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
+import { type BadgeDoor, badgeDoor } from "./badge-door";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BadgeHooks, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -130,7 +138,13 @@ const fromHex = (text: string) => {
     return out;
 };
 
-export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHooks => {
+/** The live hooks: Home's own, the apps' badges, and what the supervisor says of the host behind each of the dock's channels (carry.ts `hostRuns`, `hostState`). */
+export type LiveHooks = HomeHooks & BadgeHooks & Pick<BadgeDoor, "hostRuns" | "hostState">;
+
+/** THE HEAD'S TIME BY ONE ORDINARY REQUEST OF THIS NODE, in seconds: `/common/tapos/head` at Home's own origin, never answered from a cache, read by common-lib's own reader. Rejects where the node did not say its head. */
+const HEAD_TIME = (): Promise<number> => fetchHead().then((head) => secondsOf(head.time));
+
+export const hooksLive = (prepared: () => Promise<Queries> = PREPARED, head: () => Promise<number> = HEAD_TIME): LiveHooks => {
     let door: Door | undefined;
     let account: string | null = null;
     /** Every open watch's way to ask again for the account now signed in. */
@@ -140,18 +154,18 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
 
     // A PLUGIN'S EVENT, heard for as long as some watch wants it. The carrier keeps a listener for good (it has no way
     // to take one back), so one is given it per app and event, and it tells whoever listens now.
-    const hearing = new Map<string, { app: string; event: string; told: Set<(block: number | undefined) => void> }>();
+    const hearing = new Map<string, { app: string; event: string; told: Set<(block: number | undefined, record: unknown) => void> }>();
     /** The listeners the door in use has been given. */
     let given = new Set<string>();
     const give = (key: string) => {
         const heard = hearing.get(key);
         if (!door || !heard || given.has(key)) return;
         given.add(key);
-        door.on(heard.app, heard.event, (block) => {
-            for (const tell of [...heard.told]) tell(block);
+        door.on(heard.app, heard.event, (block, record) => {
+            for (const tell of [...heard.told]) tell(block, record);
         });
     };
-    const hear = (app: string, event: string, tell: (block: number | undefined) => void): (() => void) => {
+    const hear = (app: string, event: string, tell: (block: number | undefined, record: unknown) => void): (() => void) => {
         const key = `${app} ${event}`;
         let heard = hearing.get(key);
         if (!heard) hearing.set(key, (heard = { app, event, told: new Set() }));
@@ -159,6 +173,9 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         give(key);
         return () => void heard.told.delete(tell);
     };
+
+    // THE APPS' BADGES AND THE CHAIN'S TIME (badge-door.ts): asked and heard through the same door, the event's record with it.
+    const badge = badgeDoor({ own: DOCK, ask, hear: (app, event, tell) => hear(app, event, (_block, record) => tell(record)), head });
 
     /**
      * A VALUE THAT IS ASKED FOR: asked when the watch is opened, and again when the account changes, when its failure's
@@ -427,8 +444,15 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         },
         began(now) {
             account = now;
+            // (The apps' badges first: no channel runs as anybody until its next host says so.)
+            badge.began(now);
             for (const anew of [...opened]) anew();
         },
+        badgeChannel: badge.badgeChannel,
+        chainTime: badge.chainTime,
+        moment: badge.moment,
+        hostRuns: badge.hostRuns,
+        hostState: badge.hostState,
 
         backgroundAsks: (onEvent) => {
             askHearers.add(onEvent);
@@ -583,4 +607,4 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
 };
 
 /** The dock's own: the one set of hooks its page is built with (`#hooks`). */
-export const hooks: HomeHooks = hooksLive();
+export const hooks: LiveHooks = hooksLive();

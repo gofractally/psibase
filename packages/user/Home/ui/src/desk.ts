@@ -13,6 +13,7 @@
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { type Approved, cleanApproved } from "./hosts-core";
+import { switchesOf } from "./badge-core";
 import { keptLayout } from "./launcher-kept";
 import type { Layout } from "./launcher-layout";
 
@@ -453,6 +454,12 @@ export interface HomeSettings {
      * person's own arranging is (main.ts `drawLauncher`, once when they are done).
      */
     launcher?: Layout;
+    /**
+     * "BADGES AND ALERTS", app by app: `false` for an app whose badge Home does not follow (badge-core.ts
+     * `followsBadge`): that app is asked nothing, and no count and no alert of it is shown. An app that is not named
+     * is followed, so only what the person switched off is kept here.
+     */
+    badges?: Record<string, boolean>;
 }
 /** Whether `app`'s page may bring up another app's approval page: the account's word; an app that is not named may. */
 export const mayAsk = (settings: Pick<HomeSettings, "asks"> | undefined, app: string): boolean => settings?.asks?.[app] ?? true;
@@ -490,6 +497,8 @@ const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
             .slice(0, MAX_REACH),
     );
 };
+/** The apps' switches "Badges and alerts" as they are taken from settings read from anywhere (badge-core.ts `switchesOf`): the apps switched off, and nothing else. What is no record of them: nothing. */
+const cleanBadges = (value: unknown): Record<string, boolean> | undefined => (!value || typeof value !== "object" || Array.isArray(value) ? undefined : switchesOf(value, isApp));
 export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
 /** The device's copy of them, for one account. */
 export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
@@ -503,6 +512,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
     ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
     ...(keptLayout(values.launcher, isApp) ? { launcher: keptLayout(values.launcher, isApp) } : {}),
+    ...(cleanBadges(values.badges) ? { badges: cleanBadges(values.badges) } : {}),
 });
 
 /**

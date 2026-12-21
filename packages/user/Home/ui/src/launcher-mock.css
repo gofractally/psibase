@@ -6,13 +6,22 @@
 }
 #stage { bottom: var(--mock-h); }
 #mock-foot { position: fixed; left: 0; right: 0; bottom: 0; height: var(--mock-h); padding: 0 calc(10px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(10px + env(safe-area-inset-left, 0px)); display: flex; align-items: center; gap: 10px; background: var(--sh-card); border-top: 1px dashed var(--sh-line); color: var(--sh-ink); font-size: 13px; }
+/* (The strip is nobody's press in Home: it stays in reach over the ground of an open panel, and a panel ends above it.) */
+#mock-foot { z-index: 27; }
+.panel, body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-alerts { max-height: calc(100% - var(--top) - 12px - var(--mock-h)); }
+#mock-foot .mock-set { display: contents; }
+#mock-foot .mock-set[hidden] { display: none; }
 #mock-foot b { font-variant-caps: all-small-caps; letter-spacing: .07em; font-size: 14px; color: var(--sh-dim); }
 #mock-foot button { min-height: 28px; padding: 0 9px; border: 1px solid var(--sh-line); border-radius: 7px; background: none; color: var(--sh-ink); }
 #mock-foot button[aria-pressed="true"] { background: var(--sh-ink); color: var(--sh-card); font-weight: 600; }
 #mock-foot button:focus-visible { outline: 2px solid var(--sh-acc); outline-offset: -2px; }
 #mock-foot button:disabled { color: var(--sh-dim); border-style: dashed; }
-body[data-width="narrow"] #mock-foot { gap: 6px; }
-body[data-width="narrow"] #mock-foot button { padding: 0 7px; }
+body[data-width="narrow"] #mock-foot { gap: 4px; }
+body[data-width="narrow"] #mock-foot button { padding: 0 6px; }
+/* ("Badges" turns the strip to its other presses: the word, and on a phone the bell alone.) */
+#mock-badges .bell { display: none; }
+body[data-width="narrow"] #mock-badges .bell { display: block; width: 16px; height: 16px; }
+body[data-width="narrow"] #mock-badges .mock-word { display: none; }
 body[data-width="narrow"] #mock-foot b { display: none; }
 #mock-app { height: 100%; overflow: auto; }
 #mock-app .st-back { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; min-width: 44px; margin: 8px 0 0 12px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
@@ -24,3 +33,5 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 .mock-frame { display: none; justify-items: center; gap: 12px; }
 .mock-frame.on { display: grid; }
 .mock-page { margin: 0; color: var(--dim); }
+/* (Where a notice's press took the app's page: the place inside the app.) */
+.mock-place { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }

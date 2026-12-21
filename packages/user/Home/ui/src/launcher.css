@@ -45,6 +45,9 @@ body[data-width="narrow"] :is(#launcher, .lx-air) .launch { font-size: 12px; }
 /* A folder: a tile holding the first four of its apps, each Home's own small mark. */
 :is(#launcher, .lx-air) .tile { flex: none; display: grid; grid-template: repeat(2, 1fr) / repeat(2, 1fr); gap: calc(var(--mark) * .07); padding: calc(var(--mark) * .12); background: var(--hi); border: 1px solid var(--line); }
 :is(#launcher, .lx-air) .tile .mark { width: 100%; height: 100%; border-radius: 28%; font-size: calc(var(--mark) * .19); }
+/* THE COUNT an app says for its icon (a folder: the sum of its apps'), as a phone's home screen draws one: red, over the
+   icon's upper right corner, and it grows to the left. It is in the icon's own box, so it wiggles and is carried with it. */
+:is(#launcher, .lx-air) .launch .count { position: absolute; z-index: 1; top: 0; right: calc(50% - var(--mark) / 2 - 9px); min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; display: grid; place-items: center; background: var(--count); color: var(--on-count); font-size: 12.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 1.5px var(--bg); pointer-events: none; }
 /* What an app in the air would go into, were it let go now. */
 #launcher .slot.onto .launch > .mark, #launcher .slot.onto .launch > .tile { box-shadow: 0 0 0 11px var(--hi), 0 0 0 13px var(--acc); }
 #launcher .slot.onto .name { visibility: hidden; }

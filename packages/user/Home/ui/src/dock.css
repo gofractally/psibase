@@ -46,6 +46,8 @@
     }
 }
 * { box-sizing: border-box; }
+/* (A count on an icon and by the bell is of neither palette: the red of a phone's, the same on dark and on light ground.) */
+:root { --count: #d92d20; --on-count: #ffffff; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
 /* (The strip under the stage, where a phone keeps its home indicator, is the bar's colour.) */
 body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; background: var(--bar); color: var(--text); -webkit-text-size-adjust: 100%; }
@@ -87,6 +89,17 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
 #me .ava { display: none; }
 
+/* THE BELL by the account's name (alerts-panel.ts): what the apps would tell the person, and by it the number of
+   notices not seen. What is drawn in it takes no press of its own: the press is the button's. */
+#alerts { position: relative; flex: none; justify-content: center; min-width: 36px; padding: 0 8px; }
+#alerts > * { pointer-events: none; }
+.bell { width: 19px; height: 19px; background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a1.6 1.6 0 0 1 1.6 1.6v.6a6.6 6.6 0 0 1 5 6.4v3.5l1.7 2.7a1 1 0 0 1-.85 1.5H4.55a1 1 0 0 1-.85-1.5l1.7-2.7v-3.5a6.6 6.6 0 0 1 5-6.4v-.6A1.6 1.6 0 0 1 12 2zm-2.6 17.6h5.2a2.6 2.6 0 0 1-5.2 0z'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2a1.6 1.6 0 0 1 1.6 1.6v.6a6.6 6.6 0 0 1 5 6.4v3.5l1.7 2.7a1 1 0 0 1-.85 1.5H4.55a1 1 0 0 1-.85-1.5l1.7-2.7v-3.5a6.6 6.6 0 0 1 5-6.4v-.6A1.6 1.6 0 0 1 12 2zm-2.6 17.6h5.2a2.6 2.6 0 0 1-5.2 0z'/%3E%3C/svg%3E") center / contain no-repeat; }
+#alerts .count { position: absolute; top: 1px; left: calc(50% + 1px); min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; display: grid; place-items: center; background: var(--count); color: var(--on-count); font-size: 10.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; box-shadow: 0 0 0 1.5px var(--bar); }
+body[data-width="narrow"] .bell { width: 23px; height: 23px; }
+body[data-width="narrow"] #alerts .count { top: 5px; min-width: 18px; height: 18px; border-radius: 9px; font-size: 11.5px; }
+
 /* (Nobody signed in: the bar is laid out as for an account, so the call to sign in stands where the account's control does. The network's button opens no list.) */
 body[data-signed="out"] #net .caret { display: none; }
 
@@ -118,12 +131,14 @@ body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
     transform: translateY(-10px); opacity: 0; visibility: hidden; transition: transform .16s ease-out, opacity .16s ease-out, visibility 0s .16s; }
 .panel.open { transform: none; opacity: 1; visibility: visible; transition: transform .16s ease-out, opacity .16s ease-out; }
 #panel-net { left: calc(8px + env(safe-area-inset-left, 0px)); }
-#panel-me, #panel-intro { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+#panel-me, #panel-intro, #panel-alerts { right: calc(8px + env(safe-area-inset-right, 0px)); width: 290px; }
+/* (A notice is two lines of up to eighty characters each, under its app's name.) */
+#panel-alerts { width: 380px; }
 /* (A role's row holds its account, "as yourself", what waits and its level on one line: ten more pixels.) */
 #panel-me { width: 300px; }
-body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
+body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro, body[data-width="narrow"] #panel-alerts { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
     border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
-body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open { transform: none; transition: transform .18s ease-out; }
+body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open, body[data-width="narrow"] #panel-alerts.open { transform: none; transition: transform .18s ease-out; }
 @media (prefers-reduced-motion: reduce) { .panel, .panel.open, #note, #ask > header, #ask-body, #bar { transition: none !important; animation: none !important; } }
 
 /* (One height for every row of both panels on a wide screen, 36: a row with a mark in it was 36 and one of text alone 34. A phone's rows are 44, below.) */
@@ -170,6 +185,32 @@ body[data-width="narrow"] .choice small { font-size: 15px; }
 .close { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dim); font-size: 18px; line-height: 1; }
 .close:hover { background: var(--hi); color: var(--text); }
 .close:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+/* THE LIST OF ALERTS (alerts-panel.ts): a row is one press. The app's mark and name are Home's own, with how long ago;
+   under them the app's two lines, as text. A row not seen until the list was opened is tinted. */
+.alerts-head { margin: 0; padding: 6px 9px 8px; font-size: 15px; font-weight: 700; line-height: 1.3; }
+.alerts-none { margin: 0; padding: 14px 9px 22px; color: var(--dim); text-align: center; }
+/* NOT LIVE (the node tells this page of no block: what is listed is as of the last moment): the title carries the one
+   sign of "no network", the fuel bar's line without its green, under it as the fuel's line is under the account's name. */
+.alerts-title { position: relative; display: inline-grid; padding-bottom: 6px; }
+.alerts-title .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+.alerts-title .fuel i { width: 100%; }
+.alert { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-width: 0; padding: 8px 9px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; }
+.alert + .alert { margin-top: 2px; }
+.alert:hover { background: var(--hi); }
+.alert.new { background: color-mix(in srgb, var(--acc) 16%, transparent); }
+.alert:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+.panel .alert .mark { width: 32px; height: 32px; margin-top: 2px; border-radius: 9px; font-size: 15px; }
+.alert-words { flex: 1; min-width: 0; display: grid; gap: 1px; line-height: 1.35; }
+.alert-from { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; color: var(--dim); font-size: 12px; }
+.alert-app { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alert-ago { flex: none; font-variant-numeric: tabular-nums; }
+.alert-title, .alert-text { min-width: 0; overflow-wrap: anywhere; }
+.alert-title { font-weight: 600; }
+body[data-width="narrow"] .alerts-head { padding: 8px 10px 8px; font-size: 20px; }
+body[data-width="narrow"] .alerts-none { font-size: 17px; padding: 18px 10px 28px; }
+body[data-width="narrow"] .alert { min-height: 44px; padding: 10px; font-size: 16px; }
+body[data-width="narrow"] .alert-from { font-size: 13px; }
+body[data-width="narrow"] .panel .alert .mark { width: 38px; height: 38px; border-radius: 10px; font-size: 17px; }
 /* The fuel section: one link. */
 .fuel-row { display: block; }
 .fuel-row .line { display: flex; justify-content: space-between; gap: 8px; }
@@ -385,6 +426,19 @@ body[data-width="narrow"] .switch { width: 51px; height: 31px; border-radius: 16
 body[data-width="narrow"] .switch::after { width: 27px; height: 27px; }
 body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 @media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+/* THE SWITCH "Notifications" (notify-settings.ts): a bell before its name. Refused by the person in their browser: it
+   cannot be pressed, and says so by its shape, not in words: the bell struck through, the switch an empty outline. */
+.notify-mark { flex: none; position: relative; width: 22px; height: 22px; display: grid; place-items: center; color: var(--dim); }
+.notify-mark .bell { width: 18px; height: 18px; }
+.notify-row.cant { color: var(--dim); cursor: default; }
+button.notify-row.cant:hover { background: none; }
+.notify-row.cant .notify-mark::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: currentColor; box-shadow: 0 0 0 1.5px var(--card); transform: rotate(-45deg); }
+.notify-row.cant .switch { background: none; box-shadow: inset 0 0 0 1.5px var(--line); }
+.notify-row.cant .switch::after { background: none; box-shadow: inset 0 0 0 1.5px var(--line); }
+body[data-width="narrow"] .notify-mark { width: 26px; height: 26px; }
+body[data-width="narrow"] .notify-mark .bell { width: 21px; height: 21px; }
+/* (At the top of the list of alerts, while the person was never asked: set apart from the notices under it.) */
+#panel-alerts .notify-row { margin: 0 0 6px; min-height: 44px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
 /* ---- "you were going to an app that is not installed": the dock's own line under the bar, over the store's page
    of that app (main.ts `drawCarried`; README, decision 45). The stage starts under it, whatever its height. ---- */
 #carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));

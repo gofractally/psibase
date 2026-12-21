@@ -479,6 +479,15 @@ export const carrier = (deps: {
      */
     hostState?(app: string, status: string, session: number | undefined): void;
     /**
+     * WHAT THE HOST BEHIND THE DOCK'S OWN CHANNEL TO `app`'s PLUGIN SAYS OF ITSELF, at each state that says who it runs
+     * as. `user`: who, in the state's own word ("": nobody; in a role: the role's account, which is who that app's
+     * plugin answers for). `another`: it is ANOTHER SESSION than the one this channel talked to before (the plugin
+     * was started again). `live`: it says it is live (connected to the network, its plugin started). Said LAST, after
+     * what was asked of the session before was ended: what is asked because of it is asked of this one. (`hostState`
+     * is said before that: a question asked at it, of a host that is another session, is ended with the old one's.)
+     */
+    hostRuns?(app: string, user: string, another: boolean, live: boolean): void;
+    /**
      * The supervisor says that the account's keys which were due to be published with a transaction made here WERE
      * NOT, and why (its own short word); "": they ride one now. The dock says it to the person.
      */
@@ -1220,6 +1229,7 @@ export const carrier = (deps: {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
+                    const before = mine.session;
                     if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
                     if (session) mine.session = session;
                     // THE LIVE QUERIES OF THE SESSION THAT IS OVER END WITH IT (the host that answered them let go of
@@ -1231,6 +1241,8 @@ export const carrier = (deps: {
                         if (mine.said !== undefined && mine.said !== 0 && mine.said !== session) endLives(mine, SESSION_ENDED);
                         mine.said = session;
                     }
+                    // (Who this host runs as, whether it is another numbered session than the last one, and whether it is live: `hostRuns`.)
+                    deps.hostRuns?.(mine.app, userOfState(m.payload) ?? "", !!session && before !== undefined && session !== before, status === "live");
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);
                     if (!waits) return;

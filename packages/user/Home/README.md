@@ -55,8 +55,9 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   breadcrumb, a section or anything else in it: nothing a frame says is
   drawn there, and there is no message by which one could ask. An app in the
   dock draws NO header of its own; where it is and its sections are in its
-  own page. The notifications bell is not built (its data is undecided) and
-  none is drawn.
+  own page. The bell by the account's name is the dock's own too: how many
+  notices the person's apps say that this device has not shown (decision
+  47). What an app writes is in the list the bell opens, never in the bar.
 - **What the bar opens drops DOWN from under it**, on a phone too: the
   network's panel, the account's panel, the dock's notes ("This browser
   cannot act as <you> here yet", "<App> cannot open inside this page"),
@@ -575,8 +576,8 @@ Each with the alternative that was not taken.
     the ground to every edge for a launcher that cuts its own shape
     (`maskable`), one for an iPhone. No shortcuts: the only places the dock
     has on every network are its own page, which is where it starts, and
-    "Account & keys". No badge: there is no count the dock knows (no bell,
-    decision 3's rule). Alternatives not taken: a manifest for each app
+    "Account & keys". No badge on the installed icon: the number by the
+    bell (decision 47) is not put there. Alternatives not taken: a manifest for each app
     (a person would install a dozen icons, each signed in apart, and none
     could show another's approval); `scope_extensions`, by which Chromium
     lets an app name other origins as its own (experimental, and every
@@ -1269,6 +1270,73 @@ Each with the alternative that was not taken.
     or, for a listed app, its page in the store, under the line that it
     is not one of the person's apps (it never left their list: `Carried`,
     "silent"). NOT SHOWN ON A CHAIN YET.
+47. **The apps' badges: a count on each icon, and a bell by the account's
+    name** (the owner, 2026-12-19 and 20: "each app should have a badge on
+    the home screen", "an Alert count that we can put in the tile bar by
+    user name with a drop down menu"). Each app the person added is asked
+    ONE thing, in the one form every app says its badge in (common-lib
+    `src/badge.ts`; `rust/psibase_client_plugin/src/badge.rs`): its
+    client plugin's `badge`, as that app's own view, on the dock's
+    channel to it (`hooks-live.ts` `badgeChannel`, `badge-door.ts`);
+    then its `badge_changed` is followed. No app is named in the dock's
+    code, and there is no timer and no second ask.
+    - The count on an icon is the app's own number. The bell's number is
+      the notices NOT SEEN ON THIS DEVICE; opening its list is seeing
+      (`badges.ts`). A notice's two lines are the app's, put in as text
+      under the mark and the listed name, which are the dock's
+      (`alerts-panel.ts`); its press shows the app at the notice's
+      place, which is never outside the app (`placeOf`).
+    - THE CHAIN'S TIME says how long ago a notice is and when one stamped
+      later has come; the device's clock is never read for it. The host
+      passes a block's time to client plugins only, so the dock's own
+      plugin follows the chain's head and says it (`client-plugin/`:
+      `chain_time`, `chain_time_changed`; `chain-time.ts`). UNTIL IT
+      IS KNOWN NO APP IS ASKED AND NOTHING IS SHOWN: no count, and no bell
+      that would say there are no alerts. A LIST THAT STANDS OPEN GOES ON
+      SAYING HOW LONG AGO BY ITSELF: at a later time by which a notice in
+      it says another age ("now" is "1m") it is drawn again, and at no
+      other block; nothing in the page counts time (`badges.ts`).
+    - Whose: the account in use (a role's, under a role), once the store
+      has said the account's apps and its settings were read; nobody
+      while signed out, or while the device and the account have parted
+      (`badges-home.ts` `followPlan`).
+    - A device keeps, for each chain, account NUMBER and app, how far it
+      announced and how far the person saw (`home.badges.v1`).
+    - A notice that is new while the window is out of sight is raised as
+      the system's notification, titled with the app's listed name
+      (`notify-core.ts`). The browser is asked only by a press on the
+      switch "Notifications": in Settings, General, and at the top of the
+      list while the person was never asked. Under it one switch for each
+      app, one of the account's settings (`HomeSettings.badges`: only
+      those turned off are written): off, that app is asked nothing and
+      has no count and no alert.
+    - A NODE AT ITS LIMIT, OR A CONNECTION THAT IS LOST (the owner: "if
+      the server runs out of websocket room; then the client needs to
+      revert to a refresh on action/navigation rather than live
+      updates"). The dock's own host was connected and says it is not any
+      more (`host-link.ts`, the judgment the fuel bar goes by): no block's
+      time and no app's event comes by itself. What is shown is then
+      brought up to date AT A MOMENT and at nothing else: the page's start
+      for whoever is signed in, another account or role in use, the list
+      of alerts opened, an app opened or brought forward. At a moment the
+      head's time is read by ONE ordinary request of the dock's own
+      origin, `/common/tapos/head`, with common-lib's own reader
+      (`tapos.ts`), and when it was read each followed app is asked
+      `badge` once more. Never on a clock; a request that fails is not
+      made again and nothing is known by it; a moment while a request or
+      an app's ask is under way starts no second one; the time only goes
+      forward. While the host is connected a moment requests nothing and
+      asks nobody: the plugin's road is the one (`chain-time.ts`,
+      `badges.ts`).
+    - NOT LIVE IS SAID BY THE ONE SIGN THE DOCK HAS FOR "NO NETWORK": the
+      fuel's line without its green (`dock.css` `.fuel.off`, its tip "No
+      network"). The list of alerts carries the same line under its title
+      while what it lists is as of a moment (`alerts-panel.ts`). No
+      sentence says it.
+    Alternatives not taken: the supervisor telling pages the chain's time
+    (it tells no page: only plugins); the device's clock; asking the apps
+    again on a timer; reading the head by request while the plugin's road
+    works; a mark of its own for "not live" beside the fuel's line.
 
 ## An address that loads (gofractally/psibase#2740)
 
@@ -2029,6 +2097,24 @@ refused the browser nothing.
   runs against this build.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium.
+- The apps' badges (decision 47) have not been walked on a node. The
+  page's part is held by unit tests with a played Carrier and played
+  plugins, the dock's plugin by its own tests with a played host, and the
+  made-up-data page by walks. A node at its limit has not been met by
+  the dock in a browser either: there the host's socket is closed a
+  moment after each start, so the dock's host says "live" and then "not
+  live" at each of its tries, and a start where no message came before
+  the close is not "lost" until the next try (the head is read then).
+  Whether an app's plugin answers `badge` with what the node says at
+  the ask, and not with what it last heard, is each app's half: it
+  decides whether a moment shows anything new of that app.
+  Where the fuel is not known, or the network does not bill, the bar
+  has no fuel line and so no sign of "no network"; the list's title
+  carries it all the same. On a chain where no block comes, no time is
+  known until one does. A browser that raises
+  notifications only through its service worker (Chrome on Android)
+  raises none. A notification stays up when its app says the notice no
+  longer.
 - Bridge appears in the list only where its package is installed and
   its page allows the dock to frame it.
 
@@ -2055,6 +2141,32 @@ cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # worker, an installed app's answer, reduced motion, the installed app): `node e2e/improve.mjs <port>` (the same
 # environment; SHOTS for its pictures). ITS CHAIN must be branded (a Branding profile named Psinet with a 128 px
 # logo) and have a download published at @home/downloads (ui/downloads/publish.sh).
+# decision 47 (the apps' badges): `src/badge-core.test.ts`, `src/badges.test.ts`, `src/alerts-panel.test.ts`,
+# `src/notify-core.test.ts`, `src/notify-settings.test.ts`, `src/chain-time.test.ts`, `src/badge-door.test.ts`,
+# `src/hooks-live-badges.test.ts`, `src/hooks-dummy-badges.test.ts`, `src/badges-home.test.ts`,
+# `src/badges-wiring.test.ts`; with a fault planted in each part: `node src/badges.faults.mjs`.
+# The dock's plugin, from the tree's top (not from `packages`, whose cargo config builds for wasm):
+# `cargo test -r --manifest-path packages/user/Cargo.toml --target-dir <dir> -p home-client-plugin`, and with faults
+# planted: `node packages/user/Home/client-plugin/chain-time.faults.mjs [--target-dir=<dir>]`.
+# On the made-up-data page (`yarn mock`), headless, no node: `node e2e/badges-mock.mjs <chromium|webkit>`,
+# `node e2e/notify-mock.mjs <chromium|webkit>`; with faults planted: `node e2e/badges-faults.mjs chromium`,
+# `node e2e/notify-faults.mjs chromium` (PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core).
+# A node at its limit on that page: the strip's "Network" switch (off: the dock's host is not connected, and
+# nothing comes by itself), or the address `#not-live` (the page starts at such a node).
+# In the dock's own page on the keeper's chain (as `e2e/address-reload.mjs` is; the chain must hold an app that
+# says a badge, the wallet's is #2795): `[ENGINE=webkit] [VIEW=1280x900|390x844] [HASHED_USER=1]
+# [HASHED_ACCOUNT=1] node e2e/badges-node.mjs` (its head says its eleven points, the one table of apps, and what
+# it cannot show). RUN ON A CHAIN, points 1 to 10, in Chromium and in Playwright's WebKit, at both sizes. One
+# line of point 9 (what waits for an account acted as is counted on its icon) is OPEN under issue 2855: an app's
+# queries carry the person's sign-in and not that account's, so its plugin reads nothing of it; the walk prints
+# that line with "OPEN (issue 2855)", counts it apart, and is red the day it holds while still marked. With
+# HASHED_ACCOUNT=1 point 9 is said as not walked: the page "New shared account" makes no account of such a name.
+# On a chain where NO APP SAYS A BADGE the walk can show points 1 to 3 only: `STOP_AFTER_POINT=3` ends it there
+# (point 4 is not begun, the last line says "points 1-3 only" and is never the whole walk's); held with no chain
+# by `node e2e/badges-node-plan.selftest.mjs [--faults]`.
+# POINT 11 WAS NEVER RUN: `AT_LIMIT=1` needs a node with no place for the browser's sockets, `--max-websockets
+# <N>` with N other sockets subscribed first (the file's head says why 0 is not that state); the keeper has no
+# switch for the option.
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, chain-tool.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \

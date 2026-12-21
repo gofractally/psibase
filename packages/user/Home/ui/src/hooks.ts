@@ -12,6 +12,7 @@
 // `Receipt` and nothing to draw: the change shows because the watched answer changed.
 //
 // TYPES ONLY: nothing in this file runs.
+import type { BadgeChannel } from "../../../CommonApi/common/packages/common-lib/src/badge";
 import type { Carrier } from "./carry";
 import type { Role } from "./roles-hooks";
 import type { StoreCard } from "./store";
@@ -177,6 +178,35 @@ export interface SignedHooks {
      * lists them no more when it is asked what was missed. Never rejects; no word in time: `no-answer`.
      */
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
+}
+
+// ---- the apps' badges: the count on each app's icon, and what the apps would tell the person now (badges.ts) ----
+/**
+ * WHAT THE APPS' BADGES ASK. Every app's client plugin says its badge in one form (rust/psibase_client_plugin/src/
+ * badge.rs), TO ITS OWN VIEW AND TO NO ONE ELSE; the pages' library follows one app's channel (common-lib badge.ts
+ * `followBadge`). Home asks each app once and follows its event: no timer and no second ask.
+ */
+export interface BadgeHooks {
+    /** The way to `app`'s client plugin as that app's own view: `badge` asked, `badge_changed` heard, who it runs as, and when its session is over. */
+    badgeChannel(app: string): BadgeChannel;
+    /**
+     * THE CHAIN'S TIME, in seconds: of the newest block the page was told of. Handed when it is known, and again at
+     * each later block the page is told of. No clock is read for it and nothing is asked: a notice is in time, and so
+     * long ago, by this and by nothing of the device's.
+     * `followed`: later times come by themselves. FALSE: THE NODE TELLS THIS PAGE OF NO BLOCK (it is at its limit, or
+     * the connection to it is lost): the time is as of the last moment (`moment`), and no app says a change of its
+     * badge by itself either. Handed again, with the time as it is, whenever `followed` is another.
+     */
+    chainTime: Watch<number>;
+    /**
+     * A MOMENT, as the page names one (the page's start for whoever is signed in, an app brought forward, the list of
+     * alerts opened, another account in use). WHERE THE CHAIN'S TIME IS NOT FOLLOWED it is read once for the moment,
+     * by one ordinary request of the node's head, and handed by `chainTime` if it is later; a moment while that
+     * request is under way waits for it, and no second is made. Never on a clock, and a request that fails is not
+     * made again. ANSWERS WHETHER A TIME WAS READ THAT WAY: the apps may then be asked again for the moment. Where
+     * the time is followed nothing is requested, and the answer is no.
+     */
+    moment(): Promise<boolean>;
 }
 
 /**

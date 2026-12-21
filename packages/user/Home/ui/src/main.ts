@@ -68,7 +68,7 @@ import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { ownPage } from "./own-page";
-import { hostLink, placeShows } from "./host-link";
+import { NO_NETWORK, hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
@@ -83,6 +83,13 @@ import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStil
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
+// (The apps' badges. Whose are followed and what is shown of them: badges-home.ts. The bell and its list as drawn: alerts-panel.ts. The switches: notify-settings.ts.)
+import { bellAs, whenPosted } from "./alerts-page";
+import { ALERTS_BELL, ALERTS_PANEL, ALERT_APP, ALERT_ID, alertsBell, alertsPanel } from "./alerts-panel";
+import { badgeTurned, followsBadge } from "./badge-core";
+import { homeBadges } from "./badges-home";
+import type { Device } from "./notify-core";
+import { BADGE_DO, NOTIFY_DO, notifyRows } from "./notify-settings";
 import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -398,6 +405,55 @@ const openFor = (asker: string, app: string, path: string | undefined) => {
 
 const appOf = (name: string): Named | undefined =>
     apps.find((a) => a.app === name) ?? storeKnown.get(name) ?? CANDIDATES.find((a) => a.app === name) ?? (name === STORE_APP ? { app: STORE_APP, name: "App Store", about: "" } : undefined) ?? (name === KEYS_APP ? { app: KEYS_APP, name: KEYS_NAME, about: "" } : undefined);
+
+// ---------------------------------------------------------------------
+// THE APPS' BADGES (badges-home.ts): the count each app the person added says, on its icon; the bell by the account's
+// name with the number of notices not seen on this device, and the list it opens; the system's notifications. EACH
+// APP IS ASKED AS ITS OWN VIEW, on the dock's own channel to its client plugin (hooks-live.ts), whatever app it is:
+// none is named here. NOTHING IS ASKED OF ANY APP, AND NOTHING IS SHOWN, UNTIL THE CHAIN'S TIME IS KNOWN, which is
+// Home's own client plugin's to say (chain-time.ts). ON A NODE THAT TELLS THE PAGE OF NO BLOCK (it is at its limit, or
+// the connection is lost: the page's own host says it is not connected, `onHostState`) nothing comes by itself: the
+// head's time is read by one ordinary request AT A MOMENT, and each app is asked again then: the page's start, another
+// account or role in use, the list of alerts opened (all three badges.ts's own), and an app opened or brought forward
+// (`show`). Never on a clock. The list's title then carries the one sign of "no network" (`fuelLine`).
+const badgeHome = homeBadges({
+    hooks,
+    storage: { getItem: (key) => localStorage.getItem(key), setItem: (key, value) => localStorage.setItem(key, value), removeItem: (key) => localStorage.removeItem(key) },
+    // (A chain is told from another by the network's host: what was seen on one is not taken for seen on another.)
+    chain: NETWORK,
+    origin: (app) => originOf(app, here),
+    device: (): Device | undefined => (typeof Notification === "undefined" ? undefined : Notification),
+    hidden: () => document.visibilityState === "hidden",
+    name: (app) => appOf(app)?.name ?? app,
+    focus: () => window.focus(),
+    // A NOTICE'S PRESS (its row of the list, or its notification): its app is brought forward at the notice's place,
+    // as a press on any row of the dock's that opens an app does it (`show`: the one rule for framing an app).
+    show: (app, place) => {
+        const at = new URL(place);
+        closePanel();
+        endWelcome();
+        tryAgain(app);
+        show(app, `${at.pathname}${at.search}${at.hash}`, true, undefined, "pressed");
+    },
+});
+/** The account's settings whose file was read, or could not be (`syncSettings`): from then on what they say of the apps' switches is gone by. */
+let settingsTried: object | undefined;
+/**
+ * WHOSE BADGES ARE FOLLOWED, AND OF WHICH APPS, by what the dock knows now (badges-home.ts `followPlan`). Said whenever
+ * any of it may have changed (`draw`): where the answer is the one before, nothing is asked and nothing is drawn.
+ */
+const followBadges = () =>
+    badgeHome.follow({
+        // (In a role: the role's account, which is who each app's plugin answers for.)
+        account: who ? inUse(who, rolePath) : null,
+        parted: apart !== undefined,
+        apps: apps.map((one) => one.app),
+        // (The store's own word of the account's apps, not what this device kept of it from before.)
+        listed: dockRead,
+        switches: settings?.get().badges,
+        // (In a role the settings are this device's alone: there is no file to wait for.)
+        settled: !!settings && (rolePath.length > 0 || settingsTried === settings),
+    });
 
 // ---------------------------------------------------------------------
 // Frames.
@@ -929,6 +985,9 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
     opened(desk, app, route);
+    // (AN APP IS OPENED OR BROUGHT FORWARD: a moment for the apps' badges. Where the node tells the page of no block,
+    // what they show is brought up to date now; where it does, nothing is asked. badges-home.ts `moment`.)
+    badgeHome.moment();
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
     if (apart !== undefined) {
@@ -1068,6 +1127,8 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
+            // (The switch "Notifications", this device's; and under it the switch of each app the person added, the account's: notify-settings.ts.)
+            ...notifyRows(el, badgeHome.notifyNow(), apps.map((one) => ({ app: one.app, name: one.name, mark: mark(one.app, one.name) })), settings?.get().badges),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
         ];
     if (section === "apps") {
@@ -1160,6 +1221,8 @@ const draw = () => {
     signedRowsSeen();
     // (The open apps are listed by which was in front last: open-apps.ts.)
     opens.seen(active);
+    // (Whose badges are followed, and of which apps: by what is known now.)
+    followBadges();
     drawTop();
     drawPanels();
 
@@ -1669,6 +1732,8 @@ const drawLauncher = () => {
         // here each time, and nothing is written for it; once arranged, the layout kept rules. starred.ts.)
         apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),
         kept: settings?.get().launcher,
+        // (The count each app says, on its icon: badges-home.ts. None while nothing can be said of any app.)
+        counts: badgeHome.counts(),
         store: STORE_APP,
         offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),
         shown: launcherUp() && !$("desktop").hidden,
@@ -2329,7 +2394,7 @@ const fuelLine = () => {
     if (!fuel || fuel === "none" || placeShows(fuelCant, link.dark(FUEL_APP)) === "cant") return undefined;
     const filled = el("i");
     filled.style.width = `${fuel.percent}%`;
-    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}${link.down ? " off" : ""}`, title: link.down ? "No network" : `Fuel: ${fuel.percent}%` }, filled);
+    return el("span", { class: `fuel${fuel.percent < 10 ? " low" : ""}${link.down ? " off" : ""}`, title: link.down ? NO_NETWORK : `Fuel: ${fuel.percent}%` }, filled);
 };
 const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is T => !!n);
 
@@ -2374,6 +2439,14 @@ const fillTop = () => {
         intro.setAttribute("aria-label", `Waiting for you: ${waiting.map((h) => `${h.from} in ${appOf(h.app)?.name ?? h.app}`).join(", ")}`);
         intro.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), el("b", {}, String(count)));
     }
+
+    // THE BELL (alerts-panel.ts): the number of notices the apps say that were not seen on this device. NOT THERE while
+    // nothing can be said of any app: nobody signed in, or the chain's time is not known (badges-home.ts `bell`). It
+    // stays the element it is, and is made to say what a newly drawn one says (alerts-page.ts `bellAs`).
+    const unseen = who ? badgeHome.bell() : undefined;
+    const bell = $(ALERTS_BELL);
+    bell.hidden = unseen === undefined;
+    bellAs(bell, alertsBell(el, unseen ?? 0, panel === "alerts"));
 
     const me = $<HTMLButtonElement>("me");
     me.setAttribute("aria-expanded", String(panel === "me"));
@@ -2448,7 +2521,7 @@ const fillTop = () => {
 const topHold = pressHold($("top"), window, fillTop);
 const drawTop = () => topHold.draw();
 
-type Panel = "net" | "me" | "intro";
+type Panel = "net" | "me" | "intro" | "alerts";
 /** What the bar has open. */
 let panel: Panel | undefined;
 let forgot = false;
@@ -2457,9 +2530,13 @@ const openPanel = (which: Panel) => {
     // (No account: no panel of an account's things, whoever asks.)
     if (!who) return;
     const moved = panel !== which;
+    // (The list of alerts gives way to another panel: it is put away, as by its own close.)
+    if (panel === "alerts" && moved) badgeHome.closed();
     panel = which;
     forgot = false;
     document.body.dataset.panel = which;
+    // (OPENING THE LIST OF ALERTS IS SEEING: the number by the bell clears, and what it lists is kept as seen.)
+    if (which === "alerts" && moved) badgeHome.opened();
     drawTop();
     drawPanels();
     // (The account's figures are watched: one that could not be read is opened again by this press.)
@@ -2469,8 +2546,8 @@ const openPanel = (which: Panel) => {
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
     // (The changed keys are the same directory's: asked once the rows' answer shows there is one.)
     if (which === "me") readKeyRows(false, readChangedKeys);
-    // The keyboard goes where the eye went.
-    if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
+    // The keyboard goes where the eye went. (Not into the list of alerts: it stays on the bell, which says the list is open.)
+    if (moved && which !== "alerts") window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
 };
 
 const closePanel = () => {
@@ -2479,6 +2556,8 @@ const closePanel = () => {
     const within = $(`panel-${was}`).contains(document.activeElement);
     panel = undefined;
     delete document.body.dataset.panel;
+    // (The list of alerts put away: nothing in it is drawn as new the next time.)
+    if (was === "alerts") badgeHome.closed();
     drawTop();
     drawPanels();
     if (within) $(was).focus({ preventScroll: true });
@@ -2559,6 +2638,9 @@ const syncSettings = () => {
         .then((done) => {
             syncing = false;
             if (settings !== mine) return;
+            // (The file was read, or could not be: what these settings say of the apps' switches is gone by from here.)
+            settingsTried = mine;
+            followBadges();
             const now = done && !mine.unwritten;
             if (now !== synced) {
                 synced = now;
@@ -3353,20 +3435,31 @@ const hostRows = (): Node[] => {
     ];
 };
 
-const PANELS = ["net", "me", "intro"] as const;
+const PANELS = ["net", "me", "intro", "alerts"] as const;
+/** What a row of a panel is known by, to keep the keyboard on it when the panel is drawn again. */
+const PANEL_ROW = ["data-open", "data-do", NET_CLOSE, "data-switch", ALERT_APP, ALERT_ID];
 /** What an open panel says, drawn into it: only when that changed. */
 const fillPanel = (which: (typeof PANELS)[number]) => {
     const section = $(`panel-${which}`);
     // (Drawn while it is open; what it held stays while it goes away.)
     if (panel !== which || !who) return;
-    const kids = which === "net" ? netPanel() : which === "me" ? mePanel() : introPanel();
+    // (The list of alerts: the app's mark and listed name are the dock's own, the notice's two lines the app's, put in
+    // as text; and at its top the switch "Notifications" while the person was never asked. alerts-panel.ts.)
+    const kids =
+        which === "net"
+            ? netPanel()
+            : which === "me"
+              ? mePanel()
+              : which === "intro"
+                ? introPanel()
+                : alertsPanel(el, mark, badgeHome.rows(), (app) => appOf(app)?.name ?? app, badgeHome.notifyNow() === "ask", badgeHome.notLive());
     const holder = el("div", {}, ...kids);
     if (section.dataset.html === holder.innerHTML) return;
     const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
-    const key = focused ? ["data-open", "data-do", NET_CLOSE, "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
+    const key = focused ? PANEL_ROW.map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
     section.dataset.html = holder.innerHTML;
     section.replaceChildren(...holder.childNodes);
-    if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", NET_CLOSE, "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
+    if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => PANEL_ROW.map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
 };
 /** NOT DRAWN AGAIN UNDER A PRESS THAT IS ON ITS WAY inside the panel: once the press is over (press-hold.ts). */
 const panelHolds = Object.fromEntries(PANELS.map((which) => [which, pressHold($(`panel-${which}`), window, () => fillPanel(which))])) as Record<(typeof PANELS)[number], PressHold>;
@@ -3384,6 +3477,19 @@ const drawPanels = () => {
 
 // (A row of pwa.ts would now read differently: an install became possible, a new build is ready.)
 pwa.onChange(() => drawPanels());
+// (What is shown of the apps' badges is another: an app said something, or the chain's time went on. The icons'
+// counts, the bell and its list are drawn. Where nothing can be said of any app any more, the list goes with its bell.)
+badgeHome.subscribe(() => {
+    if (panel === "alerts" && badgeHome.bell() === undefined) closePanel();
+    drawTop();
+    drawPanels();
+    drawLauncher();
+});
+// (A notice of Home's own that is posted while the list of alerts is open closes the list: it hangs where the notice
+// is posted, and the notice is a thing the person must see at once. alerts-page.ts.)
+whenPosted($("bg-notice-root"), () => {
+    if (panel === "alerts") closePanel();
+});
 
 
 document.addEventListener("keydown", (event) => {
@@ -3420,6 +3526,12 @@ document.addEventListener("click", (event) => {
     // crumb is where the person is: the press is the button's own, and opens the panel.
     const crumb = target.closest<HTMLElement>("#me [data-crumb]");
     if (crumb?.dataset.crumb && rolePath.length && document.body.dataset.width !== "narrow") return returnRole(crumb.dataset.crumb);
+    // THE BELL, and a row of the list it opens (alerts-panel.ts). A row's press brings its app forward at the notice's
+    // place and puts the list away (`badgeHome`, above); a notice its app says no longer opens nothing, and the list
+    // stays. A press there never does anything else.
+    if (target.closest(`#${ALERTS_BELL}`)) return panel === "alerts" ? closePanel() : openPanel("alerts");
+    const alert = target.closest<HTMLElement>(`#${ALERTS_PANEL} [${ALERT_APP}]`);
+    if (alert) return void badgeHome.open(alert.getAttribute(ALERT_APP) ?? "", alert.getAttribute(ALERT_ID) ?? "");
     const t = target.closest<HTMLElement>(`[data-role-enter],[data-role-return],[${NET_CLOSE}],[data-open],[data-do],[data-switch],[data-continue],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]`);
     // (A press anywhere else than in what the bar opened closes it. Asked of the path the press came by: a row of
     // pwa.ts that redraws its panel under the press, "Install <network>" in Settings, is no longer in the page by now.)
@@ -3550,6 +3662,21 @@ document.addEventListener("click", (event) => {
             putSettings({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
             drawPanels();
             return void document.querySelector<HTMLElement>(`#settings [data-do="media"][data-app="${app}"]`)?.focus();
+        }
+        case NOTIFY_DO:
+            // THE SWITCH "Notifications" (in Settings, and at the top of the list of alerts while the person was never
+            // asked): the one press that has the browser ask, in the press's own turn (notify-core.ts). Where the
+            // switch is drawn is drawn again when the browser has its answer; the list stays open.
+            return void badgeHome.notifyPress().then(() => drawPanels());
+        case BADGE_DO: {
+            // THE PERSON TURNS AN APP'S SWITCH "Badges and alerts": one of the account's settings. Off: that app is
+            // asked nothing from now, and its count and its alerts are gone (`followBadges`, in `draw`).
+            const app = t.dataset.app;
+            if (!who || !settings || !app || !isApp(app)) return;
+            const now = settings.get().badges;
+            putSettings({ badges: badgeTurned(now, app, !followsBadge(now, app)) });
+            draw();
+            return void document.querySelector<HTMLElement>(`#settings [data-do="${BADGE_DO}"][data-app="${app}"]`)?.focus();
         }
         case "close-panel":
             return closePanel();
@@ -4600,6 +4727,8 @@ const sheetUp = { background: false, signed: false };
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
     underBackground = sheetUp.background || sheetUp.signed;
+    // (A question of the dock's own comes up under the bar, where the list of alerts hangs: the list is put away.)
+    if (up && panel === "alerts") closePanel();
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
@@ -5104,7 +5233,15 @@ const start = (account_: string | null) => {
             // read through this node's own host until now, whether or not the store listed the app.)
             (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP || app === PROFILE_APP || (rolePath.length > 0 && roleAuth.includes(app))),
         device: onDevice,
-        hostState: onHostState,
+        // (And of Home's own host, whether the chain's time comes by itself or is read at a moment: the same word, by
+        // the same judgment as the fuel bar's sign. hooks-live.ts `hostState`.)
+        hostState: (app, status, session) => {
+            onHostState(app, status, session);
+            hooks.hostState(app, status, session);
+        },
+        // (What each host says of itself, after what was asked of its session before was ended: who an app's plugin
+        // answers for, and of Home's own host whether the chain's time can be asked of its plugin. hooks-live.ts.)
+        hostRuns: (app, user, another, live) => hooks.hostRuns(app, user, another, live),
         // (What the supervisor's frame said that the dock did not take, a question about background transactions on a channel that is not its app's page: said where somebody looking can read it.)
         dropped: (why) => console.warn(`dock: ${why}`),
     });
@@ -5250,6 +5387,8 @@ const onDevice = (user: string) => {
         peer.sync();
         if (apart === undefined) return;
         apart = undefined;
+        // (The two had parted when the file was to be read, above: read now.)
+        if (syncedAt === 0) syncSettings();
         drawDesktop();
         watchFigures();
         return active ? show(active, undefined, false) : draw();
@@ -5299,6 +5438,14 @@ const onDevice = (user: string) => {
     },
     get active() {
         return active;
+    },
+    /**
+     * The apps' badges as the dock holds them now: whose are followed (null: nobody's), whether they can be shown (the
+     * chain's time is known), the count of each app that has one, the number by the bell, and what was refused of an
+     * app's value (for whoever builds an app; a person is shown nothing of it).
+     */
+    get badges() {
+        return badgeHome.reading();
     },
     get open() {
         return [...desk.open];
