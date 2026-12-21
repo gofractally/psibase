@@ -17,7 +17,7 @@ const RETURN_TOO_MUCH: &str =
     "A favor returned cannot be more than the favors you have shown this person";
 const SIGN_IN: &str = "Sign in to Favor to see the favors you have given and been shown";
 
-use crate::units::{BTC, HOUR, PSI, USD};
+use favor_core::{BTC, HOUR, PSI, USD};
 /// An amount is a whole number of a unit's smallest steps, here as in
 /// every action and every answer. `S` is a hundred million of them: the
 /// figures of these tests are its multiples and its parts. (How many
