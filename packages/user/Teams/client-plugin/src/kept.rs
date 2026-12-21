@@ -14,14 +14,15 @@
 //! (`device_store::secret`), and the host keeps a plugin's tables for
 //! each account apart. A row is kept under 16 bytes made from that secret
 //! and the row's own key (`seal::kept_under`), and is sealed under the
-//! secret for its place with fresh randomness (`rows::put`). So the table
+//! secret for its place with fresh randomness (`rows::put`). So a table
 //! shows how many rows there are and about how long each is: not a team,
-//! not an account, not which kind of row, and not the stored bytes
-//! themselves (which are in their owner's files for anybody to read, so
-//! that a row holding them in the clear would say whose files this
-//! account reads: who is in which team).
+//! not an account, and not the stored bytes themselves (which are in
+//! their owner's files for anybody to read, so that a row holding them in
+//! the clear would say whose files this account reads: who is in which
+//! team).
 //!
-//! ONE TABLE, three kinds of row, by the row's own key:
+//! TWO TABLES. THE MEMBERS' FILES ([`Kept`]), two kinds of row, by the
+//! row's own key:
 //!
 //!   a part       `0 | the owner's account number | the part's number |
 //!                the team`: the part's stored bytes
@@ -29,10 +30,24 @@
 //!                each part of the file that is kept (0, 1, 2… without a
 //!                gap) and the id the folder had when they were read
 //!                ([`File`])
-//!   a picture    `2 | the author's account number | the picture | the
-//!                team`: the picture's stored bytes
+//!
+//! and THE PICTURES ([`Pictures`]):
+//!
+//!   a picture    `the author's account number | the picture | the team`:
+//!                the picture's stored bytes
 //!
 //! Accounts are their NUMBERS.
+//!
+//! THE MEMBERS' FILES ARE READ FROM THE DEVICE ONCE, WHOLE, when the store
+//! is opened ([`read`]): the table a page of the host's at a time
+//! (`rows::all`: one ask of the device for every hundred rows, each row
+//! answered with its own key), where a row by its key is one ask each.
+//! What a start needs of it is then found in memory ([`file`]), and the
+//! device is not asked for a row of that table again while the plugin
+//! runs. THE PICTURES ARE A TABLE OF THEIR OWN FOR THAT: a picture's row
+//! is as large as its file, a part is full at 8 KiB, and a page is a number
+//! of rows; a picture is asked for by its key when it is shown, one ask.
+//! So whoever has the device sees which rows are pictures, and how many.
 //!
 //! A FILE'S ROW NAMES EACH KEPT PART BY ITS ID, and is written after
 //! them. The folder's id it holds is believed only where every kept part
@@ -53,11 +68,18 @@ use device_store::{rows, Secret};
 use ipfs_client_api::apps::{id_of, ID_BYTES};
 use psibase_client_plugin::Result;
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
+use std::collections::BTreeMap;
 
 device_store::sealed_table!(
-    /// What is kept: see this file's head.
-    Kept
+    /// What is kept of the members' files: see this file's head.
+    Kept,
+    /// The pictures that are kept: see this file's head.
+    Pictures
 );
+
+/// THE ROWS OF THE MEMBERS' FILES AS THE DEVICE GAVE THEM when the store
+/// was opened ([`read`]), each by its own key.
+pub type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
 
 /// The name the store's secret is sealed under by the person's vault.
 pub const STORE: &str = "teams.store";
@@ -70,7 +92,6 @@ pub type Id = [u8; ID_BYTES];
 
 const PART: u8 = 0;
 const FILE: u8 = 1;
-const PICTURE: u8 = 2;
 
 fn part_key(team: &str, account: u64, n: usize) -> Vec<u8> {
     let mut key = vec![PART];
@@ -89,8 +110,7 @@ fn file_key(team: &str, account: u64) -> Vec<u8> {
 
 /// (`picture`: 32 bytes, `is_id`.)
 fn picture_key(team: &str, account: u64, picture: &str) -> Vec<u8> {
-    let mut key = vec![PICTURE];
-    key.extend_from_slice(&account.to_le_bytes());
+    let mut key = account.to_le_bytes().to_vec();
     key.extend_from_slice(picture.as_bytes());
     key.extend_from_slice(team.as_bytes());
     key
@@ -117,36 +137,46 @@ pub struct File {
     pub parts: Vec<(Id, Vec<u8>)>,
 }
 
-/// Empties the table: what [`device_store::secret::open`] runs before a new secret is written.
+/// Empties both tables: what [`device_store::secret::open`] runs before a new secret is written.
 pub async fn wipe() -> Result<()> {
-    rows::wipe::<Kept>().await
+    rows::wipe::<Kept>().await?;
+    rows::wipe::<Pictures>().await
 }
 
-/// What the device keeps of `account`'s file of the team. A part that the
-/// device does not give ends it there; and where a part is not the one the
-/// file's row names, or is not there, the folder's id is not known.
-pub async fn file(store: &Secret, team: &str, account: u64) -> File {
-    let row = rows::get::<Kept>(store, &file_key(team, account)).await;
-    let Some(row) = row
-        .ok()
-        .flatten()
-        .and_then(|row| psio::from_pssz::<FileRow>(&row).ok())
+/// EVERYTHING THE DEVICE KEEPS OF THE MEMBERS' FILES, read once and whole:
+/// the table a page of the host's at a time, each row with its own key
+/// (`rows::all`). A device that does not give it keeps nothing.
+pub async fn read(store: &Secret) -> Rows {
+    rows::all::<Kept>(store)
+        .await
+        .map(|rows| rows.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// What the device kept of `account`'s file of the team, FROM WHAT WAS
+/// READ OF IT ([`read`]): the device is not asked. A part that the device
+/// did not give ends it there; and where a part is not the one the file's
+/// row names, or is not there, the folder's id is not known.
+pub fn file(rows: &Rows, team: &str, account: u64) -> File {
+    let Some(row) = rows
+        .get(&file_key(team, account))
+        .and_then(|row| psio::from_pssz::<FileRow>(row).ok())
     else {
         return File::default();
     };
     let mut folder = Id::try_from(&row.folder[..]).ok();
     let mut parts = Vec::new();
     for (n, named) in row.parts.chunks(ID_BYTES).enumerate() {
-        match rows::get::<Kept>(store, &part_key(team, account, n)).await {
-            Ok(Some(part)) => {
-                let id = id_of(&part);
+        match rows.get(&part_key(team, account, n)) {
+            Some(part) => {
+                let id = id_of(part);
                 // (Not the part the row speaks of: the folder's id says nothing of it.)
                 if id[..] != *named {
                     folder = None;
                 }
-                parts.push((id, part));
+                parts.push((id, part.clone()));
             }
-            _ => {
+            None => {
                 return File {
                     folder: None,
                     parts,
@@ -155,6 +185,18 @@ pub async fn file(store: &Secret, team: &str, account: u64) -> File {
         }
     }
     File { folder, parts }
+}
+
+/// `account`'s file of the team is held in memory now, as it was read: its
+/// rows are dropped from what was read of the device (which says nothing
+/// the plugin does not hold, and would say what the device kept BEFORE
+/// whatever is stored there from here on).
+pub fn held(rows: &mut Rows, team: &str, account: u64) {
+    rows.remove(&file_key(team, account));
+    let mut n = 0;
+    while rows.remove(&part_key(team, account, n)).is_some() {
+        n += 1;
+    }
 }
 
 /// Keeps the stored bytes of part `n` of `account`'s file.
@@ -181,17 +223,17 @@ pub async fn put_file(
 
 /// The stored bytes of a picture of `account`'s, where they are kept.
 pub async fn picture(store: &Secret, team: &str, account: u64, picture: &str) -> Option<Vec<u8>> {
-    rows::get::<Kept>(store, &picture_key(team, account, picture))
+    rows::get::<Pictures>(store, &picture_key(team, account, picture))
         .await
         .ok()
         .flatten()
 }
 
 pub async fn put_picture(store: &Secret, team: &str, account: u64, picture: &str, stored: &[u8]) {
-    let _ = rows::put::<Kept>(store, &picture_key(team, account, picture), stored).await;
+    let _ = rows::put::<Pictures>(store, &picture_key(team, account, picture), stored).await;
 }
 
 /// A picture its owner took out is kept no longer.
 pub async fn erase_picture(store: &Secret, team: &str, account: u64, picture: &str) {
-    let _ = rows::erase::<Kept>(store, &picture_key(team, account, picture)).await;
+    let _ = rows::erase::<Pictures>(store, &picture_key(team, account, picture)).await;
 }

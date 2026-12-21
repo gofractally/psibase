@@ -1,7 +1,9 @@
 //! WHAT TEAMS KEEPS ON THE DEVICE of what it read in the members' files
 //! (`kept`), and what a start asks Files for with it: the id of each
 //! member's folder first, the folder's list where that is another, and a
-//! part only where what is kept of it is not what its owner stores.
+//! part only where what is kept of it is not what its owner stores. And
+//! what a start asks THE DEVICE: the table of the members' files once and
+//! whole, a hundred rows a page, and no row of it by its key.
 //!
 //! The teammates here write with their own devices and their own keys.
 //! Where a test must write what no plugin of this app writes (forty full
@@ -159,6 +161,18 @@ fn folders(accounts: &[&str]) -> String {
     format!("ids {}", places.join(" "))
 }
 
+/// WHAT THE DEVICE WAS ASKED of the table `table` since the `from`th thing
+/// the world was asked: how often for a row by its key, and how often for
+/// a page of the table.
+fn device_asked(world: &World, from: usize, table: &str) -> (usize, usize) {
+    let asked = world.asked_since(from);
+    let count = |what: String| asked.iter().filter(|asked| **asked == what).count();
+    (
+        count(format!("get {table}")),
+        count(format!("range {table}")),
+    )
+}
+
 /// What the vaults were asked since the `from`th thing they were asked.
 fn vault_since(world: &World, from: usize) -> Vec<String> {
     world.shared(|world| world.vault[from..].to_vec())
@@ -178,11 +192,19 @@ fn measure(label: &str, world: &World, log: usize, traffic: usize, vault: usize)
                 these.iter().map(|t| t.2).sum::<usize>()
             )
         };
-        let log = &world.log[log..];
-        let count = |start: &str| log.iter().filter(|what| what.starts_with(start)).count();
+        // (What the device was asked, each kind of ask of each table with how often.)
+        let mut device: std::collections::BTreeMap<&str, usize> = Default::default();
+        for what in &world.log[log..] {
+            if ["get ", "apply ", "range "]
+                .iter()
+                .any(|kind| what.starts_with(kind))
+            {
+                *device.entry(what.as_str()).or_default() += 1;
+            }
+        }
         eprintln!(
             "MEASURE {label}: Files {} requests, {} bytes asked, {} bytes answered: {}; {}; {}; {}; {}. \
-             The device: get x{} (Kept x{}), apply x{}, range x{}. The vault: {:?}",
+             The device: {:?}. The vault: {:?}",
             traffic.len(),
             traffic.iter().map(|t| t.1).sum::<usize>(),
             traffic.iter().map(|t| t.2).sum::<usize>(),
@@ -191,10 +213,7 @@ fn measure(label: &str, world: &World, log: usize, traffic: usize, vault: usize)
             of("app_list"),
             of("app_list_of"),
             format!("{}; {}", of("app_read"), of("app_read_of")),
-            count("get "),
-            count("get Kept"),
-            count("apply "),
-            count("range "),
+            device,
             &world.vault[vault..],
         );
     });
@@ -249,6 +268,9 @@ fn a_start_asks_one_question_where_everything_is_kept_and_reads_only_what_change
             nothing_kept.extend((0..40).map(|n| format!("read {member} t/T/{n}")));
         }
         assert_eq!(asked_of(&world, log, &team, "t/"), nothing_kept);
+        // (The store is made now: its table is emptied, which is one page that finds nothing, and what
+        // a store made now keeps is not asked for.)
+        assert_eq!(device_asked(&world, log, "Kept"), (0, 1));
         // (The person's own record is opened by their vault, and a store is made on the device.)
         assert_eq!(
             vault_since(&world, vault),
@@ -263,6 +285,10 @@ fn a_start_asks_one_question_where_everything_is_kept_and_reads_only_what_change
         let phone = world.device_named(cast.me, "phone");
         assert_eq!(said(&phone, &team), everything);
         assert_eq!(asked_of(&world, log, &team, "t/"), [folders(&members)]);
+        // THE DEVICE IS ASKED FOR TWO PAGES of what it keeps of the members' files: 123 rows (forty
+        // parts and the file's row for each of the three), a hundred a page. NO ROW IS ASKED FOR BY ITS
+        // KEY: a row at a time, that is 123 asks.
+        assert_eq!(device_asked(&world, log, "Kept"), (0, 2));
         // (ONE opening of the store by the vault, beside that of the person's own record.)
         assert_eq!(
             vault_since(&world, vault),
@@ -293,7 +319,50 @@ fn a_start_asks_one_question_where_everything_is_kept_and_reads_only_what_change
                 format!("read {} t/T/40", cast.bobby)
             ]
         );
+        assert_eq!(device_asked(&world, log, "Kept"), (0, 2));
         measure("everything kept, one new line", &world, log, traffic, vault);
+    });
+}
+
+/// TWO TEAMS: what the device keeps is read once for both.
+#[test]
+fn a_start_finds_every_teams_files_in_what_was_read_of_the_device_once() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team: garden,
+        } = garden(cast);
+        let orchard = bobby.create_team("Orchard");
+        bobby.invite(&orchard, cast.me);
+        assert_eq!(me.join(cast.bobby), orchard);
+        fill(&world, cast.bobby, &garden, 0..2);
+        fill(&world, cast.bobby, &orchard, 0..3);
+        me.refresh(&garden);
+        me.refresh(&orchard);
+
+        // THE PLUGIN IS STARTED AGAIN: each team is asked about with one question, the first as the
+        // second, and nothing is listed or read. (The second team's id is written U.)
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &garden), said(&me, &orchard)),
+            (filled(cast.bobby, 0..2), filled(cast.bobby, 0..3))
+        );
+        let of_both: Vec<String> = asked_of(&world, asked, &garden, "t/")
+            .into_iter()
+            .map(|what| what.replace(&orchard, "U"))
+            .collect();
+        assert_eq!(
+            of_both,
+            [
+                folders(&[cast.me, cast.bobby, cast.carol]),
+                folders(&[cast.me, cast.bobby]).replace("t/T", "t/U")
+            ]
+        );
+        // The device was asked for ONE page, which holds the rows of both teams.
+        assert_eq!(device_asked(&world, asked, "Kept"), (0, 1));
     });
 }
 
@@ -1005,6 +1074,46 @@ fn a_store_that_cannot_be_opened_just_now_is_done_without_and_nothing_of_it_is_l
     });
 }
 
+#[test]
+fn a_device_that_does_not_give_its_table_just_now_is_done_without_and_is_kept_on_all_the_same() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..2);
+        me.refresh(&team);
+
+        // STARTED AGAIN, AND THE DEVICE DOES NOT GIVE ITS TABLE JUST NOW: the host fails every page that
+        // is asked for (the store's secret is read and opened as ever).
+        drop(me);
+        let asked = world.asked();
+        let me = world.device_with(cast.me, |host| host.failing = Some((HOST, "table_range")));
+        // NOTHING FAILS FOR IT: the team is read from the files, as on a device that keeps nothing…
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
+        let reads = asked_of(&world, asked, &team, "t/")
+            .iter()
+            .filter(|what| what.starts_with("read "))
+            .count();
+        assert_eq!(reads, 3, "the person's one part and bobby's two");
+        // …AND THE STORE IS OPEN ALL THE SAME: what is read from here on is kept. Bobby writes, and it
+        // is read; the plugin started again on a device that gives its table, nothing is read.
+        bobby.write(minute(100), &team, "general", says("One-more"));
+        assert!(me.refresh(&team));
+        let asked = world.asked();
+        let me = again(&world, me);
+        let mut with_one_more = filled(cast.bobby, 0..2);
+        with_one_more.insert("One-more".to_string());
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (with_one_more, vec![folders(&members)])
+        );
+    });
+}
+
 // ------------------------------------------------- whose what is kept is
 
 #[test]
@@ -1056,18 +1165,34 @@ fn another_account_on_the_device_has_a_store_of_its_own_and_the_first_finds_thei
 fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
     each(|cast| {
         let Scene {
-            world, me, team, ..
+            world,
+            me,
+            bobby,
+            team,
         } = garden(cast);
         fill(&world, cast.bobby, &team, 0..3);
+        let sent = bobby.write(minute(100), &team, "plans", a_picture());
+        let file = sent.pictures[0].file.clone();
         me.refresh(&team);
-        let rows = |world: &World| -> BTreeSet<Vec<u8>> {
-            world.kept_on(cast.me, cast.me)["Kept"]
-                .keys()
-                .cloned()
+        assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
+        // (The rows of both tables: the members' files, and the pictures.)
+        let rows = |world: &World| -> BTreeSet<(String, Vec<u8>)> {
+            world
+                .kept_on(cast.me, cast.me)
+                .into_iter()
+                .filter(|(table, _)| table == "Kept" || table == "Pictures")
+                .flat_map(|(table, rows)| rows.into_keys().map(move |key| (table.clone(), key)))
                 .collect()
         };
         let before = rows(&world);
-        assert!(!before.is_empty());
+        assert_eq!(
+            before
+                .iter()
+                .filter(|(table, _)| table == "Pictures")
+                .count(),
+            1
+        );
+        assert!(before.len() > 1);
 
         // THE ACCOUNT'S KEY CHANGED: what its vault sealed for this app opens no more.
         world.shared(|world| *world.generation.entry(cast.me.to_string()).or_default() += 1);
@@ -1083,13 +1208,21 @@ fn a_store_that_opens_no_more_is_started_over_and_nothing_of_it_is_left() {
                 format!("seal {}", cast.me)
             ]
         );
-        // …and NO ROW OF THE OLD STORE IS LEFT on the device: what is there was kept since.
+        // …and NO ROW OF THE OLD STORE IS LEFT on the device, of the members' files or of the
+        // pictures: what is there was kept since.
         let after = rows(&world);
         assert!(!after.is_empty());
         assert_eq!(
             before.intersection(&after).count(),
             0,
             "rows of the store that opens no more"
+        );
+        // (The picture is READ when it is shown again, not shown from the device.)
+        let asked = world.asked();
+        assert_eq!(me.picture(&team, cast.bobby, &file), Some(vec![1, 2, 3]));
+        assert_eq!(
+            asked_of(&world, asked, &team, "f/"),
+            [format!("read {} f/T/{file}", cast.bobby)]
         );
     });
 }
@@ -1130,12 +1263,14 @@ fn what_is_kept_says_nothing_in_the_clear() {
             &part,
             &picture,
         ];
-        let kept = &world.kept_on(cast.me, cast.me)["Kept"];
-        // (The person's part and bobby's, a row for each of the two files, and the picture.)
-        assert!(kept.len() >= 5, "{} rows", kept.len());
+        let tables = world.kept_on(cast.me, cast.me);
+        // (The person's part and bobby's and a row for each of the two files; and the picture, which is
+        // in the table of the pictures and not among the rows a start reads.)
+        let (kept, pictures) = (&tables["Kept"], &tables["Pictures"]);
+        assert_eq!((kept.len(), pictures.len()), (4, 1));
         let within =
             |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|window| window == needle);
-        for (key, value) in kept {
+        for (key, value) in kept.iter().chain(pictures) {
             for (n, needle) in clear.iter().enumerate() {
                 assert!(
                     !within(key, needle) && !within(value, needle),
@@ -1215,6 +1350,33 @@ fn a_member_who_could_not_be_asked_about_keeps_what_is_held_of_them() {
         let asked = world.asked();
         me.refresh(&team);
         assert_eq!(asked_of(&world, asked, &team, "t/"), [folders(&members)]);
+        assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+#[test]
+fn what_is_kept_of_a_member_who_could_not_be_asked_about_at_a_start_is_found_once_files_answers() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        fill(&world, cast.bobby, &team, 0..2);
+        me.refresh(&team);
+        // THE PLUGIN IS STARTED AGAIN WHILE FILES TAKES BOBBY'S NAME FOR NO ACCOUNT'S (the test's pen
+        // says so): he could not be asked about.
+        world.shared(|world| world.refused.insert(cast.bobby.to_string()));
+        let me = again(&world, me);
+        assert_eq!(me.team(&team).unread_from, [cast.bobby]);
+        // FILES ANSWERS AGAIN: what the device kept of him when the store was opened is still found
+        // (the one question says that nothing changed, nothing is listed and no part is read), and the
+        // device is not asked again.
+        world.shared(|world| world.refused.remove(cast.bobby));
+        let asked = world.asked();
+        me.refresh(&team);
+        assert_eq!(asked_of(&world, asked, &team, "t/"), [folders(&members)]);
+        assert_eq!(device_asked(&world, asked, "Kept"), (0, 0));
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
         assert!(me.team(&team).unread_from.is_empty());
     });
 }

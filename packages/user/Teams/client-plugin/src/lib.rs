@@ -203,6 +203,11 @@ struct State {
     /// The store on this device, once it is open ([`store`]): its secret,
     /// here and nowhere else.
     store: Option<Secret>,
+    /// WHAT THE DEVICE KEPT OF THE MEMBERS' FILES when the store was
+    /// opened, read then, once and whole (`kept::read`): a start finds
+    /// here what it does not hold yet ([`held_file`]), and a file's rows
+    /// are dropped from it once the file is held as it was read.
+    kept: kept::Rows,
     held: BTreeMap<String, Held>,
     names: BTreeMap<String, String>,
     /// The first read of every team, for the badge (`badge::started`).
@@ -408,6 +413,10 @@ fn files() -> files::api::Proxy<Remote> {
 /// only. AT MOST ONE OPENING IS UNDER WAY ([`once`]): two at once could
 /// each start the store over and lose the other's rows.
 ///
+/// WHAT IT KEEPS OF THE MEMBERS' FILES IS READ AT THAT OPENING, once and
+/// whole (`kept::read`: a page of the host's at a time), and held beside
+/// the secret. A store that was made now keeps nothing and is not asked.
+///
 /// None: it is not open and cannot be opened now (the vault is locked;
 /// or the plugin serves another app's request, for which the host opens
 /// nothing: `device_store::secret`). Then nothing is read from the device
@@ -421,10 +430,15 @@ async fn store() -> Option<Secret> {
         let of = held_of();
         let opened = once(Reading::Store, || async {
             let opened = device_store::secret::open(kept::STORE, kept::wipe).await?;
+            let rows = match opened.new {
+                true => kept::Rows::new(),
+                false => kept::read(&opened.secret).await,
+            };
             STATE.with(|s| {
                 let mut state = s.borrow_mut();
                 if state.of == of {
                     state.store = Some(opened.secret);
+                    state.kept = rows;
                 }
             });
             Ok(true)
@@ -775,13 +789,10 @@ impl parts::Store for TeamFile<'_> {
 
 /// What is held of `account`'s file of the team, with the id its folder
 /// had when that was read (none: not known): what the plugin holds in
-/// memory, or else, at a start, what the device keeps of it. A kept part
-/// that does not open ends it there.
-async fn held_file(
-    team: &Joined,
-    account: &str,
-    device: Option<&Secret>,
-) -> (Vec<Part<Stored, Id>>, Option<Id>) {
+/// memory, or else, at a start, what the device kept of it when its store
+/// was opened (the device is not asked here: [`store`]). A kept part that
+/// does not open ends it there.
+fn held_file(team: &Joined, account: &str) -> (Vec<Part<Stored, Id>>, Option<Id>) {
     let held = with_held(&team.id, |held| {
         held.parts
             .get(account)
@@ -790,10 +801,10 @@ async fn held_file(
     if let Some(held) = held {
         return held;
     }
-    let (Some(device), Some(number)) = (device, fold::number(account)) else {
+    let Some(number) = fold::number(account) else {
         return (Vec::new(), None);
     };
-    let kept = kept::file(device, &team.id, number).await;
+    let kept = STATE.with(|s| kept::file(&s.borrow().kept, &team.id, number));
     let mut parts = Vec::new();
     for (n, (id, stored)) in kept.parts.into_iter().enumerate() {
         match open_part(team, account, n, &stored) {
@@ -959,7 +970,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
             break;
         }
         for account in next {
-            let file = held_file(team, &account, device.as_ref()).await;
+            let file = held_file(team, &account);
             known.extend(
                 file.0
                     .iter()
@@ -990,7 +1001,7 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
                 Ok(now) => {
                     let held = match held.remove(&account) {
                         Some(held) => held,
-                        None => held_file(team, &account, device.as_ref()).await,
+                        None => held_file(team, &account),
                     };
                     read_file(team, &account, held, now, device.as_ref()).await
                 }
@@ -1032,9 +1043,25 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         held.folders = folders;
         held.unread_from = failed;
         held.read = true;
-        changed
+        (
+            changed,
+            held.parts
+                .keys()
+                .filter_map(|a| fold::number(a))
+                .collect::<Vec<u64>>(),
+        )
     });
-    let changed = changed.unwrap_or(false);
+    // (What is held as it was read is found in memory from here on: what the device kept of it when the store
+    // was opened is held no longer.)
+    if let Some((_, read)) = &changed {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            for account in read {
+                kept::held(&mut state.kept, &team.id, *account);
+            }
+        });
+    }
+    let changed = changed.is_some_and(|(changed, _)| changed);
     if changed {
         live::say();
     }
@@ -1107,7 +1134,7 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     };
     // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
     // only where that is another.)
-    let (held, _) = held_file(team, &user, device.as_ref()).await;
+    let (held, _) = held_file(team, &user);
     let mine = parts::read(&store, &held).await?;
     let before = mine.len();
     let lines = lines_of(team);
@@ -2282,7 +2309,7 @@ impl ApiHandler for Teams {
                     listed: None,
                     device: device.as_ref(),
                 };
-                let (held, _) = held_file(&joined, &user, device.as_ref()).await;
+                let (held, _) = held_file(&joined, &user);
                 let mut mine = parts::read(&store, &held).await?;
                 // (The folder's id is not known from here on: as in `change`.)
                 held_mut(&user, &team, |held| held.folders.remove(&user));
