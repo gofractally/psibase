@@ -127,6 +127,8 @@ pub fn chase_rows(m: &crate::model::Model, market: u32) -> Vec<(u32, Chase)> {
 /// clock it belongs to), 13 follows 11 (the debt it paid), 15 stands right
 /// before 10 (the position it left):
 /// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17.
+/// (13 before 3: an action's covers are made before its own trade, and their
+/// numbers on the tape are the lower.)
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CoverEvent {
     /// 7, to everybody: the `Chase` row a cover wrote, whole.
@@ -173,6 +175,11 @@ pub enum CoverEvent {
         part_ppm: u32,
         /// How many positions were covered.
         accounts: u32,
+        /// THE COVER'S NUMBER ON THE TAPE (21 Dec; the last field): the
+        /// block's number << 32 | the number of this row in the block, in the
+        /// one sequence trades and covers share (`traded.seq`). The ring keeps
+        /// the cover's row under it (src/tape.rs).
+        seq: u64,
     },
     /// 15, to the account only: one for each position a cover touched, in
     /// the order covered (a `CoverMade` at a time; in it, steps ascending;
@@ -989,6 +996,7 @@ impl Run {
                 charge: *share,
             });
         }
+        let seq = self.cover_seq();
         self.x2.covers.push(CoverEvent::CoverMade {
             market: mk,
             token: td,
@@ -1002,6 +1010,7 @@ impl Run {
             crossed: 0,
             part_ppm: ((num as u128 * PPM / GRAIN as u128) as u32).max(1),
             accounts: touched.len() as u32,
+            seq,
         });
         Ok(())
     }
@@ -1225,6 +1234,7 @@ impl Run {
             }
             self.cover_books(mk, d, fees[d], charged, collected, sold[d], dust)?;
             self.pay_fills(mk, d, &bought[d].fills)?;
+            let seq = self.cover_seq();
             self.x2.covers.push(CoverEvent::CoverMade {
                 market: mk,
                 token: td,
@@ -1238,6 +1248,7 @@ impl Run {
                 crossed: cross[d],
                 part_ppm: 0,
                 accounts,
+                seq,
             });
         }
         Ok(())

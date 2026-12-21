@@ -284,7 +284,9 @@ pub fn check_step(
             return fail(format!("I6: market {id}: X*Y is under the kept product"));
         }
     }
-    crate::check2::check_step(before, sender, action, after, out, named)
+    crate::check2::check_step(before, sender, action, after, out, named)?;
+    // The tape: the numbers of the action's rows, and the rings.
+    crate::tape::check_step(before, after, out)
 }
 
 /// THE FIRST HALF OF AN ENTRY IN PROPORTION under stage 2 (rule 4c): the

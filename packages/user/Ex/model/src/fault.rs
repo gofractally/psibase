@@ -262,6 +262,20 @@ faults! {
     ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (a queue slice applied by a sweep)";
     TakeFeeRoundsDown = "take-pool", "a take's fee rounded down";
     TakeSkipsLevels = "take-level", "a take passes over the book's levels and fills from the pool alone";
+    // The tape (src/tape.rs, 21 Dec): a forced cover is a row of it. The vectors hold events,
+    // not the ring's rows: all but the first are held by tests/tape.rs.
+    TpCoverSeqNotTaken = "cover-stream", "a cover reads the next number of its block's tape and does not take it: the cover or the trade made next in the block carries the same seq";
+    TpCoverNotKept = "", "the ring keeps no row for a cover: a read after the block answers the trades alone";
+    TpCoverUnmarked = "", "a cover's row in the ring is marked as a trade's";
+    TpTradeMarked = "", "a trade's row in the ring is marked as a cover's";
+    TpCoverSideTurned = "", "a cover's row has its side turned: a purchase where quote was owed, a sale where base was owed";
+    TpCoverAmountsTurned = "", "a cover's row has its two amounts the wrong way round";
+    TpCoverPxOfPool = "", "a cover's row carries the pool's price after it, as a trade's does, not what was sold over what was bought";
+    TpCoverBlockTime = "", "a cover's row carries the block's time, not the cover's own (event 13's `time`)";
+    TpBeforeInclusive = "", "the read's `before` answers the row of that seq too: a page begins with the row the last one ended with";
+    TpBeforeSkipsOne = "", "the read's `before` passes over the newest row under it: that row is in no page";
+    TpRingOneMore = "", "the ring keeps one row more than its 240";
+    TpCoverZeroRowKept = "", "a cover one of whose amounts is 0 gets a row on the tape all the same, at a price of 0";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
