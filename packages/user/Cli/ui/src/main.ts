@@ -18,6 +18,7 @@ import { cellAt, keyOf, keysOfText } from "./keys";
 import { CANDIDATES } from "./apps";
 import { type Channel, connect, rootHost, waitsForDock } from "./link";
 import { startModule, toHex } from "./module";
+import { ENTER, shown } from "./screen";
 import { type Cmd, type Input, startShell } from "./shell";
 
 /** Numbers for the host's questions about files, apart from the shell's own. */
@@ -82,16 +83,11 @@ const start = async () => {
         return { cols, rows };
     };
     fit();
-    term.write("\x1b[?25l\x1b[2;3Hstarting…");
+    // The alternate screen before anything is drawn (screen.ts `ENTER`): there a change of size wraps nothing again.
+    term.write(`${ENTER}\x1b[2;3Hstarting…`);
 
     // For a test, and for anybody who wants the screen as text: what the terminal shows now.
-    const shown = () => {
-        const lines: string[] = [];
-        const buffer = term.buffer.active;
-        for (let y = 0; y < term.rows; ++y) lines.push(buffer.getLine(y)?.translateToString(true) ?? "");
-        return lines.join("\n");
-    };
-    const hooks = { text: shown, cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
+    const hooks = { text: () => shown(term), cols: () => term.cols, ready: false, views: {} as Record<string, string>, flushed: Promise.resolve() };
     (window as unknown as { __cli: typeof hooks }).__cli = hooks;
 
     // IN THE DOCK the supervisor is the dock's one frame, and this page reaches it through the dock (link.ts).

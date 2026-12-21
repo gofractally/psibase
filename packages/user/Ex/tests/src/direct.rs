@@ -460,6 +460,52 @@ fn the_personal_root_answers_only_its_user(chain: Chain) -> Result<(), Error> {
     Ok(())
 }
 
+/// THE DECLARED SHAPE OF `createMarket`: the two names are optional and
+/// last, so a body packed with the five arguments alone (29 bytes) gives
+/// none and makes the market. That holds because the two names are BOUNDED
+/// where they are packed: the same body read with two optional texts of no
+/// bound is refused, which is shown beside it. With the names given the
+/// market keeps them.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_five_argument_create_market_makes_a_market_with_no_names(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let five = (base, quote, 1_000_000_000u64, 100_000_000_000u64, 1000u32);
+    let (body, refused) = b.create_market_five(alice, five);
+    assert_eq!(body.len(), 29, "the five arguments alone");
+    type Unbounded = (u32, u32, u64, u64, u32, Option<String>, Option<String>);
+    assert!(
+        psio::from_pssz::<Unbounded>(&body).is_err(),
+        "two texts of no bound would read the old body too"
+    );
+    type Bounded = (u32, u32, u64, u64, u32, crate::Name, crate::Name);
+    assert_eq!(
+        psio::from_pssz::<Bounded>(&body).ok(),
+        Some((five.0, five.1, five.2, five.3, five.4, None, None))
+    );
+    assert_eq!(refused, None);
+    let m = b.market(1);
+    assert_eq!((m.base, m.quote, m.fee_ppm), (base, quote, 1000));
+    assert_eq!((m.base_name, m.quote_name), (None, None));
+    b.create_market_named(
+        alice,
+        base,
+        quote,
+        1_000_000_000,
+        100_000_000_000,
+        2000,
+        Some("BTC"),
+        Some("USD"),
+    )
+    .ok();
+    let m = b.market(2);
+    let kept = |n: crate::Name| n.map(|n| n.0);
+    assert_eq!(
+        (kept(m.base_name), kept(m.quote_name)),
+        (Some("BTC".to_string()), Some("USD".to_string()))
+    );
+    Ok(())
+}
+
 /// `quote` and `entry` run the action's rules: what they say is what the
 /// action then does, and asking changes nothing.
 #[psibase::test_case(packages("Tokens", "Ex"))]
@@ -995,6 +1041,43 @@ fn a_bid_that_earned_more_than_a_u64_since_it_joined_is_paid(chain: Chain) -> Re
     b.cancel(mallory, order).ok();
     assert_eq!(b.spot(mallory, quote), rests + 1);
     assert_eq!(b.at(base, paid_row(EX, market)), 0);
+    b.sound();
+    Ok(())
+}
+
+/// MARGIN, PART 2: THE POOL'S ROW CANNOT PAY WHAT IT HAS LENT. A margin
+/// sale of base the seller's margin row does not hold borrows all it
+/// hands over from the pool's row. The pool's figures count that base
+/// still; its row holds it no more. A share-holder who then leaves with
+/// nearly all the shares asks the row for more base than it holds: the
+/// exit is refused `pool is lent out`, in `ex`'s own words and not the
+/// token service's. A tenth of the shares leaves as before.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pool_does_not_pay_out_what_it_has_lent(chain: Chain) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let moved = b.ex(bob).toMargin(market, quote, 500_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    // Sells 10,000,000 base it does not hold: borrowed whole, fee included.
+    let sold = b.take(bob, market, 1, 1, 10_000_000, ratio(1, u64::MAX), 0);
+    assert_eq!(sold.refused, None);
+    assert_eq!(sold.u64("base"), 10_000_000);
+    assert_eq!(sold.u64("borrowed"), 10_000_000 + sold.u64("fee"));
+    b.sound();
+    let nothing = crate::Pair { base: 0, quote: 0 };
+    assert_eq!(
+        b.exit_pool(alice, market, 999_000_000, nothing)
+            .refused
+            .as_deref(),
+        Some("pool is lent out")
+    );
+    assert_eq!(
+        b.exit_pool(alice, market, 100_000_000, nothing).refused,
+        None
+    );
     b.sound();
     Ok(())
 }

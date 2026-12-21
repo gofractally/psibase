@@ -18,11 +18,20 @@
 
 pub mod chain;
 pub mod index;
+pub mod margin;
 pub mod math;
 pub mod rules;
 #[cfg(test)]
 #[path = "../../tests/src/mod.rs"]
 mod tests;
+pub mod two;
+
+/// The most bytes of a market's name of a token (rule 3, point (e)).
+pub const NAME_BYTES: usize = 8;
+/// A market's name of a token WHEREVER IT IS PACKED (createMarket's two
+/// last arguments, event 0, the market's row): bounded, so that a body
+/// without the two is read as none and none.
+pub type Name = Option<psio::pssz::BoundedString<NAME_BYTES>>;
 
 /// A resting price: `m * 2^x` quote atoms per base atom.
 #[derive(
@@ -148,8 +157,18 @@ pub struct OrderInput {
 pub struct TakeResult {
     pub base: u64,
     pub quote: u64,
+    /// All the taker paid on top, the surcharge included.
     pub fee: u64,
     pub levels: u32,
+    /// Why base was left: 0 nothing stopped it (or none was left); 1 the
+    /// level limit; 3 the speed limit left pool trade undone.
+    pub stopped: u8,
+    /// The part of `fee` booked to the surcharge pot.
+    pub surcharge: u64,
+    /// Margin (mode 1): atoms of the token handed over that were borrowed.
+    pub borrowed: u64,
+    /// Margin (mode 1): atoms of the token owed that were paid back.
+    pub repaid: u64,
 }
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
@@ -175,6 +194,10 @@ pub struct PlaceResult {
     pub restsAt: Option<Price>,
     pub rested: u64,
     pub returned: u64,
+    /// Margin (mode 1): atoms of the token handed over that were borrowed.
+    pub borrowed: u64,
+    /// Margin (mode 1): atoms of the token owed that were paid back.
+    pub repaid: u64,
 }
 
 /// What `cancelAll` did (rule 7b). `cancelled`: the orders it cancelled, at
@@ -223,6 +246,62 @@ pub struct EnterResult {
     pub levels: u32,
 }
 
+/// THE PROTECTIONS' FIGURES of a market (rule 21), and the defaults a new
+/// market takes. The order is the order event 16 carries them in; what the
+/// margin adds comes after these eight.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarginParams {
+    /// The speed limit: how far from the average the pool may be moved,
+    /// in millionths of the price. 0: no limit.
+    pub speedPpm: u32,
+    /// Seconds: the window of the slow average.
+    pub slowWindow: u32,
+    pub exitRatePpm: u32,
+    pub exitDay: u32,
+    pub exitGapCap: u32,
+    pub exitGenerationsMax: u32,
+    /// The most a pool leg pays, the market's fee and the surcharge together.
+    pub surchargeCapPpm: u32,
+    /// The least one deviation is, in millionths of the price.
+    pub deviationFloorPpm: u32,
+    // MARGIN PART 2's fifteen (the model's `PositionParams`), in its order.
+    /// The 1.25: collateral counts at 1,000,000 / this in the opening test.
+    pub openMarginPpm: u32,
+    pub maintMarginPpm: u32,
+    pub penaltyPpm: u32,
+    /// A token's debt against the pool's reserve of it; 0: none.
+    pub debtLimitPpm: u32,
+    /// The scale of a step's capacity; 0: none.
+    pub stepCapPpm: u32,
+    /// The most occupied steps a token.
+    pub stepsMax: u32,
+    /// The least loan of one action, atoms.
+    pub minBorrow: u32,
+    /// Seconds.
+    pub ratePeriod: u32,
+    pub rateGainPpm: u32,
+    pub rateMaxStepPpm: u32,
+    pub rateTargetPpm: u32,
+    /// Parts per million a year, as the two after it.
+    pub rateFloorPpm: u32,
+    pub rateCeilingPpm: u32,
+    pub rateInitialPpm: u32,
+    /// The most rate steps one clock step makes.
+    pub rateCatchupMax: u32,
+}
+
 /// The UI events' numbers (`event-wire`) and their data: the pssz record
 /// of the fields in the order `actions.md` section 5 gives.
 pub mod ui {
@@ -237,6 +316,155 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
+    /// The protections' events. (12 to 15 are not sent by this build;
+    /// their numbers are kept for them.)
+    pub const CLOCK_CHANGED: u8 = 8;
+    pub const SURCHARGE_CHANGED: u8 = 9;
+    /// Margin, part 2.
+    pub const POSITION_CHANGED: u8 = 10;
+    pub const DEBT_CHANGED: u8 = 11;
+    pub const PARAMS_CHANGED: u8 = 16;
+    pub const OPEN_CHANGED: u8 = 17;
+
+    /// 10, to the account only: the sender's margin rows of a market and
+    /// its position after an action that changed either. Absolute values.
+    /// `token` 0 with `units` 0: nothing is owed.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PositionChanged {
+        pub account: AccountNumber,
+        pub market: u32,
+        /// The margin rows after the action: base, quote.
+        pub heldBase: u64,
+        pub heldQuote: u64,
+        pub token: u32,
+        pub units: u128,
+        pub step: i32,
+        pub principal: u64,
+        pub cost: u64,
+    }
+
+    /// 11, to everybody: a token's debt in a market after an action that
+    /// changed it. The row whole, in its field order.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtChanged {
+        pub market: u32,
+        pub token: u32,
+        pub sd: u128,
+        pub shares: u128,
+        pub rate: u128,
+        pub rateTime: u32,
+        pub time: u32,
+        pub earned: u128,
+        pub residual: u128,
+        pub steps: u32,
+    }
+
+    /// 8: a market's clock after the clock step that moved it (and at
+    /// `createMarket`). The whole row: a picture replaces what it holds.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ClockChanged {
+        pub market: u32,
+        pub slow: i64,
+        pub time: u32,
+        pub variance: u128,
+        pub sample: i64,
+        pub sum: i128,
+    }
+
+    /// 9: a market's surcharge pots after an action that moved them. It
+    /// stands right after the action's `poolChanged`.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SurchargeChanged {
+        pub market: u32,
+        pub base: u64,
+        pub quote: u64,
+    }
+
+    /// 16: a market's figures after rule 21; market 0: the defaults.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ParamsChanged {
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// 17: rule 20. `built`: the parts this build has.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OpenChanged {
+        pub open: u32,
+        pub built: u32,
+    }
 
     #[derive(
         Debug,
@@ -280,6 +508,9 @@ pub mod ui {
         /// The quote token's precision as the market keeps it (`MarketRow.qp`):
         /// a buy's least take is held to one whole quote token.
         pub quotePrecision: u8,
+        /// The two names its maker gave (rule 3, point (e)); none: no name.
+        pub baseName: crate::Name,
+        pub quoteName: crate::Name,
     }
 
     #[derive(
@@ -450,6 +681,10 @@ pub mod tables {
         /// The quote token's precision, read once at creation as `bp` is: a
         /// buy's least take is held to one whole quote token.
         pub qp: u8,
+        /// The two names its maker gave (rule 3, point (e)): capitals A to
+        /// Z and digits, at most 8; none: no name.
+        pub base_name: crate::Name,
+        pub quote_name: crate::Name,
     }
     impl MarketRow {
         /// One market per pair and fee, either orientation (B6).
@@ -688,6 +923,228 @@ pub mod tables {
             (self.owner, self.id)
         }
     }
+
+    /// The protections' one row: the parts that are open (rule 20) and
+    /// the figures a new market takes (rule 21 with market 0). Not there:
+    /// nothing is open and the defaults are the build's own.
+    #[table(name = "Config2Table", index = 9)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Config2Row {
+        pub open: u32,
+        pub defaults: crate::MarginParams,
+    }
+    impl Config2Row {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
+    /// A market's figures: written at `createMarket` and by rule 21.
+    #[table(name = "ParamsTable", index = 10)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ParamsRow {
+        #[primary_key]
+        pub market: u32,
+        pub params: crate::MarginParams,
+    }
+
+    /// A MARKET'S CLOCK: the time of its last clock step, the slow average
+    /// `slow` (log2 of the price, times 2^48) and the three figures the
+    /// deviation is kept in (`ex_model::clock::Deviation`). Written at
+    /// most once per market and block time: by `createMarket`, then by
+    /// the clock step of the first action of a later block that names the
+    /// market, from the pool as that action found it.
+    #[table(name = "ClockTable", index = 11)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ClockRow {
+        #[primary_key]
+        pub market: u32,
+        pub time: u32,
+        pub slow: i64,
+        pub variance: u128,
+        pub sample: i64,
+        pub sum: i128,
+    }
+
+    /// A MARKET'S SURCHARGE POTS: what pool legs away from the average
+    /// paid above the market's fee, of each token. The atoms lie in the
+    /// pool's token rows, as the fee pots' do; a share's worth counts
+    /// them with the fee pots, each pot rounded by itself. No row: both
+    /// are 0.
+    #[table(name = "SurchargeTable", index = 12)]
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct SurchargeRow {
+        #[primary_key]
+        pub market: u32,
+        pub base: u64,
+        pub quote: u64,
+    }
+
+    /// MARGIN, PART 2. A PERSON'S POSITION in a market: ONE debt, in one
+    /// token. No row: nothing is owed. The collateral is not here: it is
+    /// in the person's own margin rows of the token service
+    /// (`{ex, person, 17, market}`), never pooled.
+    #[table(name = "PositionTable", index = 13)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct PositionRow {
+        pub account: AccountNumber,
+        pub market: u32,
+        /// The token owed (the market's base or its quote).
+        pub token: u32,
+        /// The step it is filed on. Never shown to anyone.
+        pub step: i32,
+        /// Its part of the token's debt: it owes
+        /// `ceil(units * Debt.sd / Debt.shares)`, atoms times 2^32.
+        pub units: u128,
+        /// Atoms of the token owed borrowed and not yet paid back.
+        pub principal: u64,
+        /// Atoms of the other token those were traded for.
+        pub cost: u64,
+    }
+    impl PositionRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.market)
+        }
+    }
+
+    /// WHAT A STEP HOLDS: the positions filed on one step of the ladder,
+    /// of one token owed in one market. No row: nobody is filed there.
+    /// `rung` is the step moved up by the ladder's span
+    /// (`margin::step_key`), so the rows of a token lie lowest step first.
+    #[table(name = "StepTable", index = 14)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct StepRow {
+        pub market: u32,
+        pub token: u32,
+        pub rung: u32,
+        /// The units of the positions filed on it.
+        pub units: u128,
+        /// Their counted collateral, atoms of the other token.
+        pub locked: u64,
+        /// How many positions.
+        pub members: u32,
+        /// The step's own ratio over 2^112, in four 64-bit limbs, lowest
+        /// first; all 0 (always, in this part): the ladder's figure.
+        pub ratio: [u64; 4],
+    }
+    impl StepRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32, u32) {
+            (self.market, self.token, self.rung)
+        }
+    }
+
+    /// A TOKEN'S DEBT in a market. Made with the market, or by the
+    /// market's first clock step with margin open.
+    #[table(name = "DebtTable", index = 15)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DebtRow {
+        pub market: u32,
+        pub token: u32,
+        /// All that is owed, interest included: atoms times 2^32.
+        pub sd: u128,
+        /// The units of all positions.
+        pub shares: u128,
+        /// The stored rate, a second, times 2^64.
+        pub rate: u128,
+        /// Up to when the rate's periods are counted.
+        pub rate_time: u32,
+        /// Up to when interest is in `sd`.
+        pub time: u32,
+        /// Interest charged so far, atoms times 2^32: the pool's.
+        pub earned: u128,
+        /// What rounding payments up to whole atoms has left, times 2^32.
+        pub residual: u128,
+        /// The occupied steps.
+        pub steps: u32,
+    }
+    impl DebtRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.market, self.token)
+        }
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -696,7 +1153,8 @@ pub mod service {
     use crate::math;
     use crate::rules::{self, OrderIn, R};
     use crate::{
-        CancelAllResult, EnterResult, OrderInput, Pair, PlaceResult, Price, Ratio, TakeResult,
+        CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
+        TakeResult,
     };
     use psibase::*;
 
@@ -744,8 +1202,22 @@ pub mod service {
 
     /// Rule 3. A new market of two listable tokens with its first
     /// liquidity, paid from the sender's spot rows; answers its number.
+    ///
+    /// `baseName`, `quoteName`: what the market calls its two tokens, each
+    /// at most 8 of the capitals A to Z and the digits (`bad name`); none
+    /// or empty: no name. They are the LAST two arguments, optional and
+    /// bounded: a body packed with the five arguments before them alone
+    /// gives none.
     #[action]
-    fn createMarket(base: u32, quote: u32, baseAmount: u64, quoteAmount: u64, feePpm: u32) -> u32 {
+    fn createMarket(
+        base: u32,
+        quote: u32,
+        baseAmount: u64,
+        quoteAmount: u64,
+        feePpm: u32,
+        baseName: crate::Name,
+        quoteName: crate::Name,
+    ) -> u32 {
         done(rules::create_market(
             &mut OnChain::new(),
             base,
@@ -753,6 +1225,7 @@ pub mod service {
             baseAmount,
             quoteAmount,
             feePpm,
+            (baseName, quoteName),
         ))
     }
 
@@ -837,6 +1310,8 @@ pub mod service {
             restsAt: out.rests_at.map(|p| Price { m: p.m, x: p.x }),
             rested: out.rested,
             returned: out.returned,
+            borrowed: out.borrowed,
+            repaid: out.repaid,
         }
     }
 
@@ -892,6 +1367,10 @@ pub mod service {
             quote: o.quote,
             fee: o.fee,
             levels: o.levels,
+            stopped: o.stopped,
+            surcharge: o.surcharge,
+            borrowed: o.borrowed,
+            repaid: o.repaid,
         }
     }
 
@@ -907,22 +1386,64 @@ pub mod service {
         done(rules::set_min_take(&mut OnChain::new(), n))
     }
 
-    /// Rule 12: stage 2. The three shapes exist; all answer `margin not open`.
+    /// Rule 19. Anybody: the market's clock step and nothing else.
     #[action]
-    #[allow(unused_variables)]
+    fn poke(market: u32) {
+        done(crate::two::poke(&mut OnChain::new(), market))
+    }
+
+    /// Rule 20. Only `ex` itself. `bits`: the parts that are open from now
+    /// on, the whole value. Refused `not built` for a part this build does
+    /// not have, `missing part` where a part that is never closed again
+    /// would be.
+    #[action]
+    fn setOpen(bits: u32) {
+        done(crate::two::set_open(&mut OnChain::new(), bits))
+    }
+
+    /// Rule 21. Only `ex` itself. A market's figures, after its clock step
+    /// with the old ones; market 0: the defaults a new market takes.
+    #[action]
+    fn setParams(market: u32, params: MarginParams) {
+        done(crate::two::set_params(&mut OnChain::new(), market, params))
+    }
+
+    /// Rule 12, margin part 2: `amount` of one of the market's two tokens
+    /// from the sender's spot row into its margin row of the market. If
+    /// the token is the one it owes, it pays back.
+    #[action]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::ToMargin,
+            market,
+            token,
+            amount,
+        ))
     }
 
+    /// From the sender's margin row of the market to its spot row; refused
+    /// `collateral in use` where what is left would not back what it owes.
     #[action]
-    #[allow(unused_variables)]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::ToSpot,
+            market,
+            token,
+            amount,
+        ))
     }
 
+    /// From the sender's margin row of the market to its own balance.
     #[action]
-    #[allow(unused_variables)]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        abort_message(rules::MARGIN)
+        done(crate::margin::moved(
+            &mut OnChain::new(),
+            crate::margin::Move::Withdraw,
+            market,
+            token,
+            amount,
+        ))
     }
 }

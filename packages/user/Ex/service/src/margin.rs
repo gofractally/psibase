@@ -1,0 +1,771 @@
+//! MARGIN, PART 2 (`model/src/margin.rs`), over a [`World`]: a person
+//! borrows one of a market's two tokens from the pool's row and keeps the
+//! collateral in its own margin rows.
+//!
+//! THE ARITHMETIC IS THE MODEL'S, called: the ladder ([`model::rung`]),
+//! the counted collateral ([`model::counted`]), the filing
+//! ([`model::file`]), what units owe ([`model::owed`]), a payment
+//! ([`model::payment`]), the tests ([`model::opening_ok`],
+//! [`model::debt_limit`], [`model::step_cap`], [`model::line_ok`] on
+//! [`model::ref_reserve`]), interest and the rate ([`model::interest`],
+//! [`model::utilisation`], [`model::catch_up`]). This file says which rows
+//! are read and written, which transfers are sent and in what order.
+//!
+//! WHAT THE MODEL KEEPS INSIDE ITS OWN RUN and is therefore written here
+//! again, each a line: a loan's units (`b * UNIT` for the first, else
+//! `ceil(b * 2^32 * shares / sd)`), the part of `principal` and `cost` a
+//! payment takes (`floor(v * n / units)`), what a loan fetched
+//! (`floor(got * b / need)`), the rate's whole periods, and what the pool
+//! has lent (`(sd - earned - residual) / 2^32`).
+//!
+//! THE ROWS. `PositionTable` by (account, market): one read and one write
+//! an action of the account. `StepTable` by (market, token, step): the
+//! step left and the step joined, a read and a write each. `DebtTable` by
+//! (market, token): the market's two, read once an action that steps the
+//! clock or is a margin action, written where they changed. After every
+//! action that names a market with margin open, the LOWEST occupied step
+//! of each token that is owed is read (the first row of the table's own
+//! key from (market, token)): on the ladder the lowest step is the first
+//! past its line, so one row answers for all. No scan anywhere.
+
+use crate::rules::{
+    debit_spot, pool_row, send, spot, Act, Event, Leg, World, KIND_MARGIN, NO_FUNDS, NO_MARKET,
+    OVERFLOW, R, TERMS_OWN, TERMS_POOL, TERMS_SPOT,
+};
+use crate::tables::*;
+use crate::two;
+use ex_model::margin as model;
+use ex_model::margin::{text, PositionParams};
+use ex_model::wide::{w as wide, W as Wide};
+use ex_model::Faults;
+use psibase::services::tokens::{Address, Kind, Tag};
+use psibase::AccountNumber;
+
+/// No fault is planted in a service.
+const F: Faults = Faults::NONE;
+
+/// A margin row's terms: `ex` takes funds out, anyone deposits, the row
+/// stays when it is empty.
+pub const TERMS_MARGIN: u8 = 0x25;
+
+/// The books do not add up: the action fails by this name; nothing is repaired.
+pub const BOOKS: &str = "fault: margin books";
+
+/// A person's margin row of a market (one a token of the pair).
+pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
+    Address {
+        trustee: ex,
+        beneficiary: a,
+        kind: Kind(KIND_MARGIN),
+        tag: Tag(market as u64),
+    }
+}
+
+/// THE ONE DEBIT OF A MARGIN ROW: `ex` takes funds out of a person's
+/// margin row only inside an action whose sender is that person.
+fn debit_margin<W: World>(
+    w: &mut W,
+    owner: AccountNumber,
+    market: u32,
+    token: u32,
+    to: &Address,
+    amount: u64,
+    terms: u8,
+    leg: &Leg,
+) -> R<()> {
+    if w.sender() != owner {
+        return Err("fault: margin");
+    }
+    let from = margin_row(w.ex(), owner, market);
+    send(w, token, &from, to, amount, terms, leg);
+    Ok(())
+}
+
+/// A market's fifteen figures of this part.
+pub fn params<W: World>(w: &mut W, market: u32) -> PositionParams {
+    two::params_of(w, market).model().pos
+}
+
+/// A step in the step table's key: moved up by the ladder's span, so the
+/// rows of a token lie lowest step first.
+pub fn step_key(step: i32) -> u32 {
+    (step + model::LADDER_SPAN) as u32
+}
+
+/// The step of a step row.
+pub fn step_of(s: &StepRow) -> i32 {
+    s.rung as i32 - model::LADDER_SPAN
+}
+
+/// A step row's own ratio over 2^112; 0: the ladder's.
+fn ratio_of(s: &StepRow) -> Wide {
+    let mut limbs = [0u64; 8];
+    limbs[..4].copy_from_slice(&s.ratio);
+    Wide(limbs)
+}
+
+/// The ratio a step stands at: its row's where one is written, else the ladder's.
+fn ratio_at(row: Option<&StepRow>, step: i32) -> Wide {
+    match row.map(ratio_of) {
+        Some(r) if !r.is_zero() => r,
+        _ => model::rung(step, F),
+    }
+}
+
+/// What the pool's row of a token holds less than its count: whole atoms lent.
+pub fn lent(d: &DebtRow) -> i128 {
+    (d.sd as i128 - d.earned as i128 - d.residual as i128) >> model::FP
+}
+
+/// The interest charged so far that is the pool's, whole atoms.
+pub fn earned(d: &DebtRow) -> u64 {
+    (d.earned >> model::FP) as u64
+}
+
+/// A MARKET'S TWO DEBT ROWS in hand: base, quote.
+pub struct Debts {
+    pub rows: [DebtRow; 2],
+    /// As they were stored; none: not made yet.
+    before: [Option<DebtRow>; 2],
+}
+
+impl Debts {
+    /// The two rows; one that is not there is made, at the market's
+    /// initial rate, from now.
+    pub fn load<W: World>(w: &mut W, m: &MarketRow, now: u32) -> Debts {
+        let before = [w.debt(m.id, m.base), w.debt(m.id, m.quote)];
+        let rate = model::per_year(params(w, m.id).rate_initial_ppm);
+        let fresh = |token: u32| DebtRow {
+            market: m.id,
+            token,
+            sd: 0,
+            shares: 0,
+            rate,
+            rate_time: now,
+            time: now,
+            earned: 0,
+            residual: 0,
+            steps: 0,
+        };
+        Debts {
+            rows: [
+                before[0].clone().unwrap_or_else(|| fresh(m.base)),
+                before[1].clone().unwrap_or_else(|| fresh(m.quote)),
+            ],
+            before,
+        }
+    }
+
+    /// THE CLOCK STEP'S PART: interest up to now, then the rate's whole
+    /// periods. `x`, `y`: the pool as the step found it.
+    pub fn clock(&mut self, x: u64, y: u64, now: u32, pp: &PositionParams) -> R<()> {
+        for (d, xd) in self.rows.iter_mut().zip([x, y]) {
+            if d.sd > 0 && now > d.time {
+                let charged = model::interest(d.sd, d.rate, now - d.time, F);
+                d.sd = d.sd.checked_add(charged).ok_or(OVERFLOW)?;
+                d.earned = d.earned.checked_add(charged).ok_or(OVERFLOW)?;
+                d.time = now;
+            }
+            let periods = (now.saturating_sub(d.rate_time) / pp.rate_period.max(1)) as u64;
+            if periods > 0 {
+                let limit = model::debt_limit(xd, pp.debt_limit_ppm);
+                let at_limit = d.shares > 0 && limit.is_some_and(|l| model::ceil_atoms(d.sd) >= l);
+                let used = model::utilisation(d.sd, xd);
+                d.rate = model::catch_up(d.rate, used, periods, at_limit, pp, F);
+                d.rate_time += periods as u32 * pp.rate_period;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn of(&mut self, token: u32) -> &mut DebtRow {
+        let i = (self.rows[0].token != token) as usize;
+        &mut self.rows[i]
+    }
+
+    /// The rows that changed are written and said (event 11), lowest token first.
+    pub fn write<W: World>(&mut self, w: &mut W) {
+        let order = if self.rows[0].token <= self.rows[1].token {
+            [0, 1]
+        } else {
+            [1, 0]
+        };
+        for i in order {
+            if self.before[i].as_ref() != Some(&self.rows[i]) {
+                w.put_debt(&self.rows[i]);
+                w.emit(Event::DebtChanged(self.rows[i].clone()));
+                self.before[i] = Some(self.rows[i].clone());
+            }
+        }
+    }
+}
+
+/// The margin part of a clock step made outside an [`Act`] (`poke`,
+/// `setParams`, `createMarket`): the market's debt rows, made where they
+/// are not there, with interest and the rate's periods where the clock
+/// `moved`. They are written; the caller says them with [`Debts::write`]
+/// after its own events.
+pub fn clock_rows<W: World>(w: &mut W, p: &PoolRow, now: u32, moved: bool) -> R<Option<Debts>> {
+    if !two::is_open(w, two::part::MARGIN) {
+        return Ok(None);
+    }
+    let m = w.market(p.id).ok_or(NO_MARKET)?;
+    let mut debts = Debts::load(w, &m, now);
+    if moved {
+        let pp = params(w, p.id);
+        debts.clock(p.x, p.y, now, &pp)?;
+    }
+    Ok(Some(debts))
+}
+
+/// UNTIL PART 3. After an action that names a market: a step past its
+/// line would be covered now. The action is refused. The lowest occupied
+/// step of each token owed answers for all of them.
+pub fn cover_check<W: World>(w: &mut W, market: u32) -> R<()> {
+    if !two::is_open(w, two::part::MARGIN) {
+        return Ok(());
+    }
+    let (Some(m), Some(p)) = (w.market(market), w.pool(market)) else {
+        return Ok(());
+    };
+    let mut slow = None;
+    for (token, quote) in [(m.base, false), (m.quote, true)] {
+        let Some(d) = w.debt(market, token).filter(|d| d.shares > 0) else {
+            continue;
+        };
+        let lowest = w.lowest_step(market, token).ok_or(BOOKS)?;
+        let slow = match slow {
+            Some(s) => s,
+            None => *slow.insert(w.clock(market).ok_or(two::NO_CLOCK)?.slow),
+        };
+        let pp = params(w, market);
+        let ref_d = model::ref_reserve(p.k, slow, quote);
+        let ratio = ratio_at(Some(&lowest), step_of(&lowest));
+        if !model::line_ok(d.shares, d.sd, ratio, ref_d, p.k, m.fee_ppm, &pp) {
+            return Err(text::COVER_DUE);
+        }
+    }
+    Ok(())
+}
+
+/// The three moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Move {
+    ToMargin,
+    ToSpot,
+    Withdraw,
+}
+
+/// What a margin action notes while it runs.
+pub struct Notes {
+    /// The sender pays from and is paid into its margin rows of the market.
+    mode: bool,
+    /// Borrowed, repaid.
+    lent: (u64, u64),
+    /// The ratio the sender's position stood at when it left its step.
+    off: Option<Wide>,
+    /// The pool before the action's own trade.
+    pool0: (u64, u64, u128),
+    /// The action made a loan; it took collateral out of the margin row.
+    loaned: bool,
+    took_out: bool,
+    /// The sender's position as stored, and as the action leaves it.
+    before: Option<PositionRow>,
+    pos: Option<PositionRow>,
+    /// The sender's margin rows as the action found them: base, quote.
+    held: [u64; 2],
+}
+
+fn leg(w: &'static str, mk: u32) -> Leg {
+    Leg {
+        w,
+        mk,
+        ..Default::default()
+    }
+}
+
+impl<'a, W: World> Act<'a, W> {
+    fn pos_params(&mut self) -> PositionParams {
+        params(self.w, self.m.id)
+    }
+
+    /// The sender's margin row of this market.
+    pub(crate) fn margin_at(&self) -> Address {
+        margin_row(self.ex, self.sender, self.m.id)
+    }
+
+    fn held(&mut self, token: u32) -> u64 {
+        let at = self.margin_at();
+        self.w.look(token, &at).amount
+    }
+
+    /// The action pays from and into the sender's margin rows.
+    pub(crate) fn margin_mode(&self) -> bool {
+        self.mg.as_ref().is_some_and(|g| g.mode)
+    }
+
+    /// What the action borrowed and paid back.
+    pub fn lent(&self) -> (u64, u64) {
+        self.mg.as_ref().map_or((0, 0), |g| g.lent)
+    }
+
+    fn debts(&mut self) -> &mut Debts {
+        if self.debts.is_none() {
+            self.debts = Some(Debts::load(self.w, &self.m, self.now));
+        }
+        self.debts.as_mut().unwrap()
+    }
+
+    /// The clock step moved: interest and the rate, from the pool as the
+    /// step found it.
+    pub(crate) fn margin_clock(&mut self) -> R<()> {
+        if !self.margin_open {
+            return Ok(());
+        }
+        let (x, y, now) = (self.p.x, self.p.y, self.now);
+        let pp = self.pos_params();
+        self.debts().clock(x, y, now, &pp)
+    }
+
+    /// The interest charged so far, whole atoms: (base, quote). A share's
+    /// worth counts it as it counts the fee pot.
+    pub(crate) fn earned(&mut self) -> (u64, u64) {
+        if !self.margin_open {
+            return (0, 0);
+        }
+        match &self.debts {
+            Some(d) => (earned(&d.rows[0]), earned(&d.rows[1])),
+            None => earned_of(self.w, &self.m),
+        }
+    }
+
+    /// Before the pool's row pays `amount` of `token`: it cannot pay what
+    /// it has lent.
+    pub(crate) fn pool_pays(&mut self, token: u32, amount: u64) -> R<()> {
+        if !self.margin_open || amount == 0 || self.dry {
+            return Ok(());
+        }
+        let out = match &mut self.debts {
+            Some(d) => lent(d.of(token)),
+            None => self.w.debt(self.m.id, token).as_ref().map_or(0, lent),
+        };
+        if out > 0 {
+            let pool = pool_row(self.ex, self.m.id);
+            if self.w.look(token, &pool).amount < amount {
+                return Err(text::LENT_OUT);
+            }
+        }
+        Ok(())
+    }
+
+    /// THE START of the sender's own margin action: the clock step, the
+    /// pool as it stands, and its position off its step.
+    pub(crate) fn margin_enter(&mut self) -> R<()> {
+        self.clock_step()?;
+        if self.mg.is_some() {
+            return Ok(());
+        }
+        let id = self.m.id;
+        self.debts();
+        let before = self.w.position(self.sender, id);
+        let held = [self.held(self.m.base), self.held(self.m.quote)];
+        let mut off = None;
+        if let Some(p) = &before {
+            let mut st = self.w.step(id, p.token, p.step).ok_or(BOOKS)?;
+            let r = ratio_at(Some(&st), p.step);
+            let locked = model::counted(p.units, r).ok_or(BOOKS)?;
+            st.units = st.units.checked_sub(p.units).ok_or(BOOKS)?;
+            st.locked = st.locked.checked_sub(locked).ok_or(BOOKS)?;
+            st.members = st.members.checked_sub(1).ok_or(BOOKS)?;
+            if st.members == 0 {
+                self.w.del_step(&st);
+                let d = self.debts().of(p.token);
+                d.steps = d.steps.checked_sub(1).ok_or(BOOKS)?;
+            } else {
+                self.w.put_step(&st);
+            }
+            off = Some(r);
+        }
+        self.mg = Some(Notes {
+            mode: false,
+            lent: (0, 0),
+            off,
+            pool0: (self.p.x, self.p.y, self.p.k),
+            loaned: false,
+            took_out: false,
+            pos: before.clone(),
+            before,
+            held,
+        });
+        Ok(())
+    }
+
+    /// A margin `take` or `placeLimit` begins: `margin not open` unless
+    /// the part is open and the mode is 1.
+    pub fn margin_begin(&mut self, mode: u8) -> R<()> {
+        if !self.margin_open || mode != 1 {
+            return Err(text::NOT_OPEN);
+        }
+        self.margin_enter()?;
+        self.mg.as_mut().unwrap().mode = true;
+        Ok(())
+    }
+
+    /// Before the action hands over `need` of `token`: what the margin
+    /// row lacks is lent by the pool's row. Answers the loan.
+    pub(crate) fn margin_fund(&mut self, token: u32, need: u128) -> R<u64> {
+        let held = self.held(token) as u128;
+        let Some(b) = need.checked_sub(held).filter(|b| *b > 0) else {
+            return Ok(0);
+        };
+        let b = u64::try_from(b).map_err(|_| OVERFLOW)?;
+        let owes = self
+            .mg
+            .as_ref()
+            .and_then(|g| g.pos.as_ref())
+            .map(|p| p.token);
+        if owes.is_some_and(|t| t != token) {
+            return Err(text::OWES_OTHER);
+        }
+        if b < self.pos_params().min_borrow as u64 {
+            return Err(text::BORROW_SMALL);
+        }
+        self.pool_pays(token, b)?;
+        let (pool, to) = (pool_row(self.ex, self.m.id), self.margin_at());
+        send(
+            self.w,
+            token,
+            &pool,
+            &to,
+            b,
+            TERMS_MARGIN,
+            &leg(model::transfer::BORROW.0, self.m.id),
+        );
+        Ok(b)
+    }
+
+    /// The loan's books: `b` atoms of `token`, traded for `fetched` of the other.
+    fn margin_lend(&mut self, token: u32, b: u64, fetched: u64) -> R<()> {
+        if b == 0 {
+            return Ok(());
+        }
+        let now = self.now;
+        let d = self.debts().of(token);
+        let n = if d.shares == 0 {
+            b as u128 * model::UNIT
+        } else {
+            wide(model::fp(b))
+                .mul(wide(d.shares))
+                .div_ceil(wide(d.sd))
+                .to_u128()
+                .ok_or(OVERFLOW)?
+        };
+        if d.sd == 0 {
+            d.time = now;
+        }
+        d.sd = d.sd.checked_add(model::fp(b)).ok_or(OVERFLOW)?;
+        d.shares = d.shares.checked_add(n).ok_or(OVERFLOW)?;
+        let (account, market) = (self.sender, self.m.id);
+        let g = self.mg.as_mut().ok_or(BOOKS)?;
+        let p = g.pos.get_or_insert(PositionRow {
+            account,
+            market,
+            token,
+            step: 0,
+            units: 0,
+            principal: 0,
+            cost: 0,
+        });
+        p.units = p.units.checked_add(n).ok_or(OVERFLOW)?;
+        p.principal = p.principal.checked_add(b).ok_or(OVERFLOW)?;
+        p.cost = p.cost.checked_add(fetched).ok_or(OVERFLOW)?;
+        g.lent.0 += b;
+        g.loaned = true;
+        Ok(())
+    }
+
+    /// THE END of the sender's own margin action: the token owed that its
+    /// margin row holds pays back; the position is filed again; the tests.
+    pub(crate) fn margin_end(&mut self) -> R<()> {
+        let Some(mut p) = self.mg.as_ref().and_then(|g| g.pos.clone()) else {
+            return Ok(());
+        };
+        let id = self.m.id;
+        let (d, c) = if p.token == self.m.base {
+            (self.m.base, self.m.quote)
+        } else {
+            (self.m.quote, self.m.base)
+        };
+        let pp = self.pos_params();
+        // 1. The payment.
+        let have = self.held(d);
+        let debt = self.debts().of(d).clone();
+        if let Some((n, removed, pay)) = model::payment(p.units, debt.sd, debt.shares, have, F) {
+            let pool = pool_row(self.ex, id);
+            debit_margin(
+                self.w,
+                self.sender,
+                id,
+                d,
+                &pool,
+                pay,
+                TERMS_POOL,
+                &leg(model::transfer::REPAY.0, id),
+            )?;
+            let debt = self.debts().of(d);
+            debt.sd = debt.sd.checked_sub(removed).ok_or(BOOKS)?;
+            debt.shares = debt.shares.checked_sub(n).ok_or(BOOKS)?;
+            debt.residual += model::fp(pay) - removed;
+            let units = p.units;
+            let part = |v: u64| {
+                wide(v)
+                    .mul(wide(n))
+                    .div_floor(wide(units))
+                    .to_u64()
+                    .unwrap_or(v)
+            };
+            p.principal -= part(p.principal);
+            p.cost -= part(p.cost);
+            p.units -= n;
+            self.mg.as_mut().unwrap().lent.1 += pay;
+        }
+        let g = self.mg.as_ref().unwrap();
+        let (loaned, took_out, off, pool0) = (g.loaned, g.took_out, g.off, g.pool0);
+        // 2. Nothing is owed any more.
+        if p.units == 0 {
+            self.mg.as_mut().unwrap().pos = None;
+            return Ok(());
+        }
+        // 3. Filed again, from the margin row alone.
+        let collateral = self.held(c);
+        let Some(step) = model::file(p.units, collateral, F) else {
+            return Err(if loaned {
+                text::UNDER_OPENING
+            } else if took_out {
+                text::IN_USE
+            } else {
+                text::COVER_DUE
+            });
+        };
+        let stored = self.w.step(id, d, step);
+        let ratio = ratio_at(stored.as_ref(), step);
+        let fell = off.is_some_and(|r| ratio < r);
+        let fresh = stored.is_none();
+        let debt = self.debts().of(d);
+        // A loan and a move down are held to the cap on occupied steps.
+        if (loaned || fell) && fresh && debt.steps >= pp.steps_max {
+            return Err(text::STEPS_MAX);
+        }
+        let locked = model::counted(p.units, ratio).ok_or(BOOKS)?;
+        let mut st = stored.unwrap_or(StepRow {
+            market: id,
+            token: d,
+            rung: step_key(step),
+            units: 0,
+            locked: 0,
+            members: 0,
+            ratio: [0; 4],
+        });
+        st.units = st.units.checked_add(p.units).ok_or(OVERFLOW)?;
+        st.locked = st.locked.checked_add(locked).ok_or(OVERFLOW)?;
+        st.members += 1;
+        debt.steps += fresh as u32;
+        let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
+        self.w.put_step(&st);
+        p.step = step;
+        self.mg.as_mut().unwrap().pos = Some(p);
+        // 4. The tests, against the pool BEFORE the action's own trade.
+        let (x0, y0, k0) = pool0;
+        let pool = if d == self.m.base {
+            model::Pool {
+                xd: x0,
+                xc: y0,
+                k: k0,
+            }
+        } else {
+            model::Pool {
+                xd: y0,
+                xc: x0,
+                k: k0,
+            }
+        };
+        let (fee_ppm, k) = (self.m.fee_ppm, self.p.k);
+        let opening = || model::opening_ok(shares, sd, ratio, pool, fee_ppm, &pp, F);
+        let full = || {
+            let fine = step < -model::LADDER_TICKS;
+            model::step_cap(shares, sd, ratio, fine, pool, pp.step_cap_ppm)
+                .is_some_and(|cap| model::owed(step_units, sd, shares) > cap)
+        };
+        let slow = self.w.clock(id).ok_or(two::NO_CLOCK)?.slow;
+        let past = || {
+            let ref_d = model::ref_reserve(k, slow, d == self.m.quote);
+            !model::line_ok(shares, sd, ratio, ref_d, k, fee_ppm, &pp)
+        };
+        if loaned {
+            if !opening() {
+                return Err(text::UNDER_OPENING);
+            }
+            if model::debt_limit(pool.xd, pp.debt_limit_ppm)
+                .is_some_and(|l| model::ceil_atoms(sd) > l)
+            {
+                return Err(text::DEBT_LIMIT);
+            }
+            if full() {
+                return Err(text::STEP_FULL);
+            }
+            if past() {
+                return Err(text::PAST_LINE);
+            }
+        } else if fell && took_out {
+            if !opening() {
+                return Err(text::IN_USE);
+            }
+            if full() {
+                return Err(text::STEP_FULL);
+            }
+            if past() {
+                return Err(text::PAST_LINE);
+            }
+        } else if fell && full() {
+            return Err(text::STEP_FULL);
+        }
+        Ok(())
+    }
+
+    /// A margin take's end: the loan's books, then [`Act::margin_end`].
+    /// `need`: what it handed over; `got`: what it received.
+    pub(crate) fn margin_traded(&mut self, token: u32, b: u64, need: u128, got: u64) -> R<()> {
+        let fetched = if need == 0 {
+            0
+        } else {
+            (got as u128 * b as u128 / need) as u64
+        };
+        self.margin_lend(token, b, fetched)?;
+        self.margin_end()
+    }
+
+    /// Before a margin order's transfers. `take`: what its part that
+    /// trades at once hands over and receives; `offered`: what rests, at
+    /// `at`. The margin row's own funds go to the trade first; the loan is
+    /// made now for both parts. Answers the loan and what it will have fetched.
+    pub(crate) fn margin_rest(
+        &mut self,
+        buy: bool,
+        token: u32,
+        take: (u128, u64),
+        offered: u64,
+        at: crate::math::Price,
+    ) -> R<(u64, u64)> {
+        let held = self.held(token) as u128;
+        let b = self.margin_fund(token, take.0 + offered as u128)?;
+        let b_take = take.0.saturating_sub(held).min(b as u128) as u64;
+        let b_rest = b - b_take;
+        let mut fetched = if take.0 == 0 {
+            0
+        } else {
+            (take.1 as u128 * b_take as u128 / take.0) as u64
+        };
+        // What the loan that rests fetches at the order's price, rounded down.
+        let at = ex_model::math::Price { m: at.m, x: at.x };
+        fetched += if buy {
+            ex_model::math::max_base(b_rest, at)
+        } else {
+            ex_model::math::quote_floor(b_rest, at).ok_or(OVERFLOW)?
+        };
+        // The margin row's own funds that rest are out of it.
+        if offered > b_rest {
+            self.mg.as_mut().ok_or(BOOKS)?.took_out = true;
+        }
+        Ok((b, fetched))
+    }
+
+    /// After a margin order's transfers: the loan's books, the filing, the tests.
+    pub(crate) fn margin_posted(&mut self, token: u32, lent: (u64, u64)) -> R<()> {
+        self.margin_lend(token, lent.0, lent.1)?;
+        self.margin_end()
+    }
+
+    /// Event 11's part of the action's end: the debt rows that changed.
+    pub(crate) fn debts_done(&mut self) {
+        if let Some(mut d) = self.debts.take() {
+            d.write(self.w);
+            self.debts = Some(d);
+        }
+    }
+
+    /// Event 10's part: the sender's position is written where it
+    /// changed, and said where it or its margin rows changed.
+    pub(crate) fn position_done(&mut self) {
+        let Some(g) = self.mg.take() else {
+            return;
+        };
+        let held = [self.held(self.m.base), self.held(self.m.quote)];
+        if g.pos != g.before {
+            match (&g.pos, &g.before) {
+                (Some(p), _) => self.w.put_position(p),
+                (None, Some(old)) => self.w.del_position(old),
+                (None, None) => {}
+            }
+        }
+        if g.pos != g.before || held != g.held {
+            self.w.emit(Event::PositionChanged {
+                account: self.sender,
+                market: self.m.id,
+                held,
+                pos: g.pos.clone(),
+            });
+        }
+    }
+}
+
+/// The interest charged so far of a market's two tokens, whole atoms, from the rows.
+pub fn earned_of<W: World>(w: &mut W, m: &MarketRow) -> (u64, u64) {
+    if !two::is_open(w, two::part::MARGIN) {
+        return (0, 0);
+    }
+    let of = |d: Option<DebtRow>| d.as_ref().map_or(0, earned);
+    (of(w.debt(m.id, m.base)), of(w.debt(m.id, m.quote)))
+}
+
+/// `toMargin`, `toSpot`, `withdrawMargin`.
+pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: u64) -> R<()> {
+    if !two::is_open(w, two::part::MARGIN) {
+        return Err(text::NOT_OPEN);
+    }
+    let mut act = Act::new(w, market)?;
+    if token != act.m.base && token != act.m.quote {
+        return Err(text::NOT_THIS_MARKET);
+    }
+    if amount == 0 {
+        return Err("zero amount");
+    }
+    act.margin_enter()?;
+    let (ex, sender) = (act.ex, act.sender);
+    let (mine, row) = (spot(ex, sender), act.margin_at());
+    let data = leg(model::transfer::MOVE.0, market);
+    match which {
+        Move::ToMargin => {
+            if act.w.look(token, &mine).amount < amount {
+                return Err(NO_FUNDS);
+            }
+            debit_spot(act.w, sender, token, &row, amount, TERMS_MARGIN, &data)?;
+        }
+        Move::ToSpot | Move::Withdraw => {
+            if act.held(token) < amount {
+                return Err(NO_FUNDS);
+            }
+            let (to, terms) = if which == Move::ToSpot {
+                (mine, TERMS_SPOT)
+            } else {
+                (Address::own(sender), TERMS_OWN)
+            };
+            debit_margin(act.w, sender, market, token, &to, amount, terms, &data)?;
+            act.mg.as_mut().ok_or(BOOKS)?.took_out = true;
+        }
+    }
+    act.margin_end()?;
+    act.done()
+}
+
+/// Kept for the rules: an order of this kind or above is a margin order.
+pub const KIND_ORDER: u8 = model::KIND_MARGIN;

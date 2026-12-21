@@ -318,6 +318,8 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         }],
     );
     let market = 1u32;
