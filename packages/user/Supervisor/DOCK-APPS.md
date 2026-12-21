@@ -37,8 +37,11 @@ own page.
 - A page that is the body of one of Home's windows, and no place in the app
   (a plugin's question, `ask.html`; an approval sheet, `approve.html`, section
   6), starts only in a frame. At the top of a tab it draws nothing, and the
-  tab goes to Home with the app's FRONT page (`UnionVote/site/ask-entry.js`,
-  `Profiles/ui/src/approve.ts`).
+  tab goes to Home: with the app's FRONT page (`UnionVote/site/ask-entry.js`,
+  `Profiles/ui/src/approve.ts`), or, where the sheet asks `onlyInHome()` as
+  any page does, at the sheet's own address in the app
+  (`Contacts/ui/src/approve.ts`, `Ipfs/ui/src/approve.ts`,
+  `Relay/ui/src/main.tsx`), which Home then opens in the app's own frame.
 - Its test runs the entry as a browser does at load, with a played window
   (`packages/entry-at-load.mjs`): at its own address nothing started and the
   tab sent to exactly that address; framed, it starts. No test reads the
@@ -67,7 +70,7 @@ that is not on it hands over.
 | `x-admin`, `x-proxy`, `x-signup` (and its `ready.html`) | A node's own services, answered by the node itself: not apps of the network, and Home frames none of them. |
 | The plugin tester (`CommonApi/common/packages/plugin-tester/ui`) | A legacy tool with a sign-in bar of its own at an app's address (`LoginBar`, on the old `Supervisor` class). Not changed here: it leaves with gofractally/psibase#2585. |
 | TEMPORARY: Config, Escrow, Evaluations, Workshop (each `ui/src/main.tsx`) | Legacy page: it cannot ask for permission inside Home; handed over when rewritten on the client plugin. (Its supervisor sends the page's own frame to the prompt, which refuses to be framed: seen in Escrow's walk. Commit d6a56476eb took the hand-over out of the four again. Config and Escrow can be framed by Home; Evaluations and Workshop have no `_csp` of their own, so Home shows a link that opens them at their own address.) |
-| TEMPORARY: `approve.html` of the Wallet, Contacts, Files and Relay | Sheets that still start at the top of a tab. Nothing leads there any more: the host's trip to them is gone (commit 625d6b193e) and no page can ask for it (commit 612269e2e2). Each is to start only in a frame, as Profile's does (commit d3e4a81d7a), and then leaves this list. What each is today: the Wallet's (`Tokens/ui/src/approve/main.ts`) starts at the top of a tab and still leaves by itself there after the answer (`lib/host.ts` `leaveTo`); Contacts' (`Contacts/ui/src/approve.ts`) and Files' (`Ipfs/ui/src/approve.ts`) start there, Files' with its own "Sign in" and "Back to" buttons; Relay's is its app's entry (`Relay/ui/src/main.tsx`), which leaves the sheet's address out of its hand-over. The entry test of Contacts', Files' and Relay's holds that the sheet starts at the top of a tab: it changes with the sheet. |
+| TEMPORARY: the Wallet's `approve.html` (`Tokens/ui/src/approve/main.ts`) | The one sheet that still starts at the top of a tab, and still leaves by itself there after the answer (`lib/host.ts` `leaveTo`). Nothing leads there any more: the host's trip to it is gone (commit 625d6b193e) and no page can ask for it (commit 612269e2e2). It is to start only in a frame, as the others do (Profile's, commit d3e4a81d7a; Contacts', Files' and Relay's, commit 415758ca78), and then leaves this list. |
 
 **A REDIRECT MADE BY THE HOST.** Should the node itself ever answer an app's
 address with a redirect to Home, in place of each page's `onlyInHome()`, it
@@ -253,7 +256,15 @@ gofractally/psibase#2905.)
   Home with your app's front page. It has nothing to press but the answer: no
   sign-in, no choice of account, no link out. Profile's is the example
   (`Profiles/ui/src/approve.ts`; `approve-entry.test.ts` and `approve.test.ts`
-  hold it). The sheets that do not do this yet are named in the list above.
+  hold it). Contacts', Files' and Relay's ask `onlyInHome()` first, as any
+  page does: at the top of a tab the tab goes to Home at the sheet's own
+  address (`approve-entry.test.ts` of Contacts and of Files, Relay's
+  `main.test.ts`). The Wallet's does not do this yet: it is named in the list
+  above.
+- WHERE HOME FRAMES IT: `Home/ui/src/main.ts` `ask` makes the frame and gives
+  it `https://<owning app>.<network>/approve.html?request=<id>&user=<account>`.
+  A frame is not the top of the tab, so `onlyInHome()` answers false there
+  and the sheet starts.
 - `host::dismiss_to(request, asker, back)` is still taken and answered by the
   host, and does nothing: nobody is sent back anywhere. It served the trip
   from a page at its own address, which is gone; a plugin need not call it.
