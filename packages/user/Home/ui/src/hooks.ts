@@ -210,11 +210,12 @@ export interface BadgeHooks {
 }
 
 /**
- * The dock's way to the apps' plugins (carry.ts): a question, an event, a channel kept open for events, a live query.
- * And its way to the supervisor's own records: of background transactions, and of which apps may read what this
- * browser sent.
+ * The dock's way to the apps' plugins (carry.ts): a question, which only reads (`ask`); what the person does in the
+ * dock's own UI (`intent`: the one call a plugin may have a transaction signed for); an event, a channel kept open
+ * for events, a live query. And its way to the supervisor's own records: of background transactions, and of which
+ * apps may read what this browser sent.
  */
-export type Door = Pick<Carrier, "ask" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold">;
+export type Door = Pick<Carrier, "ask" | "intent" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold">;
 
 export interface HomeHooks extends BackgroundHooks, SignedHooks {
     /** The dock has its one supervisor: the way to the plugins from here on. (The dummy asks nothing of it.) */
