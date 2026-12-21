@@ -241,6 +241,8 @@ const made = (user = "alice") => {
         /** The node published `block`: the head a request is answered from. */
         head: (block: number) => tell("EventsOfBlock", { block, sub: 0, events: [headIs(block)] }),
         answer: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 200, body: new TextEncoder().encode("{}") }),
+        /** The service refused the query of `sub`: a status that is not 200. */
+        refuses: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 403, body: new TextEncoder().encode("permission denied") }),
         /** The events of `block` under the subscription `sub` (0: the host's own filters). */
         events: (block: number, bodies: Body[], sub = 0) => tell("EventsOfBlock", { block, sub, events: bodies }),
         reset: (block: number) => tell("EventsReset", { block }),
@@ -618,6 +620,28 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         await until(() => terminal.said.some((p) => p.kind === "view-module"), "the terminal is given the view");
         const view = terminal.said.find((p) => p.kind === "view-module")!;
         expect(view.kind === "view-module" && view.ok && view.schema.length).toBe(2);
+    });
+
+    it("A SUBSCRIPTION OF THE INSTANCE THAT ENDED WHICH WAS HELD (one of its came to nothing before) is dropped with it: the app's next moment asks the node for nothing of it, and nothing is answered to its call", async () => {
+        const { h } = await running();
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        h.subscribes("shop", 41);
+        await until(() => queries().length === 1, "the plugin's subscription is on the socket");
+        // The service refuses it; the plugin, which keeps its subscription up, subscribes again at once: that one is held.
+        h.socket.refuses(queries()[0], 10);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(queries().length).toBe(1);
+        const answered = h.broker.answered.length;
+        // The app is upgraded, and a page of it connects: the instance that made call 42 is over.
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        // A MOMENT OF THE APP, with the new instance running: its page calls its plugin.
+        expect(await next.call()).toBe('1 ok "v2"');
+        await idle();
+        expect(queries().length).toBe(1);
+        expect(h.broker.answered.length).toBe(answered);
     });
 
     it("THE APP'S VIEW IN THE NETWORK'S TERMINAL is the app's code too: it is told to load again, and is given no view file for a plugin it was not built for; the view file is asked for again once the app's file was", async () => {
