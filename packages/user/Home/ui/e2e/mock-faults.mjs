@@ -219,5 +219,8 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         clean();
     }
     if (existsSync(scratch)) console.log(`NOT REMOVED: ${scratch}`);
-    process.exit(wrong ? 1 : 0);
+    // (The run ends once what it said is written out. Said into a pipe and ended at once, a long table lost its last
+    // lines, and with them the line that says how the run went.)
+    process.exitCode = wrong ? 1 : 0;
+    process.stdout.write("", () => process.exit());
 }
