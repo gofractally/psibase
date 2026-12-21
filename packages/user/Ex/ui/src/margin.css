@@ -57,6 +57,36 @@
 #form[data-mode=margin] .sum{margin-top:6px;padding-top:6px;gap:2px}
 #form[data-mode=margin] .sides{padding-top:8px}
 #form[data-mode=margin] #go{margin-top:9px}
+/* A DENSER MARGIN FORM IN A SHORT WINDOW. With its head and its lines the margin form with a position is taller than
+   a window of 800 has room for under the strip (and under Home's bar: a frame of 756). `--d` is what a press area
+   gives up: nothing in a window 940 high or higher (the form is as it was), 10 px in one of 760 or lower, in
+   proportion between; each height and gap gives up its share of it. Three columns and a pointer that hits small
+   things, only: where the form is pressed with a finger nothing is made lower (44 px stays the least). The Spot form
+   is not changed. */
+@media (min-width:1101px) and (pointer:fine){
+  #form[data-mode=margin]{--d:clamp(0px,calc((940px - 100vh)/18),10px)}
+  #form[data-mode=margin] .modes{margin-top:calc(12px - var(--d)*.4)}
+  #form[data-mode=margin] .modes button,#form[data-mode=margin] .sides button,#form[data-mode=margin] .types button,#form[data-mode=margin] .check{min-height:calc(44px - var(--d))}
+  #form[data-mode=margin] .mhead{margin-top:calc(6px - var(--d)*.2);padding-top:calc(4px - var(--d)*.2);padding-bottom:calc(4px - var(--d)*.2)}
+  #form[data-mode=margin] .mhead,#form[data-mode=margin] .sum{gap:calc(2px - var(--d)*.1)}
+  #form[data-mode=margin] .mhead>div{min-height:calc(22px - var(--d)*.2)}
+  #form[data-mode=margin] .mhead .mini{margin-top:calc(-9px - var(--d)*.2);margin-bottom:calc(-9px - var(--d)*.2)}
+  #form[data-mode=margin] .sides{padding-top:calc(8px - var(--d)*.2)}
+  #form[data-mode=margin] .types{padding-top:calc(8px - var(--d)*.4)}
+  #form[data-mode=margin]>.fld,#form[data-mode=margin] .pct{margin-top:calc(8px - var(--d)*.2)}
+  #form[data-mode=margin] .fld>span{margin-bottom:calc(4px - var(--d)*.1)}
+  #form[data-mode=margin] .inp,#form[data-mode=margin] .kind select{min-height:calc(46px - var(--d)*.8)}
+  #form[data-mode=margin] .inp input{height:calc(44px - var(--d)*.8)}
+  #form[data-mode=margin] .kind .info{height:calc(46px - var(--d)*.8)}
+  #form[data-mode=margin] .pct button,#form[data-mode=margin] .fold{min-height:calc(44px - var(--d)*1.4)}
+  #form[data-mode=margin] .fold{margin-top:calc(6px - var(--d)*.2)}
+  #form[data-mode=margin] .sum{margin-top:calc(6px - var(--d)*.2);padding-top:calc(6px - var(--d)*.2)}
+  #form[data-mode=margin] #go{margin-top:calc(9px - var(--d)*.3);min-height:calc(48px - var(--d)*.8)}
+  #form[data-mode=margin] #msg{margin-top:calc(8px - var(--d)*.4)}
+  /* (under the button: the form's own foot and the kept box's, which are one and the same 12 px) */
+  #form[data-mode=margin]{padding-bottom:calc(12px - var(--d)*.4)}
+  #form[data-mode=margin] .gobox{padding-bottom:calc(12px - var(--d)*.4);margin-bottom:calc(var(--d)*.4 - 12px)}
+}
 /* the button says why it is off, or what it offers in place: words, not a short label */
 #go.why,#go.offer{font-size:14px;line-height:1.25;white-space:normal;padding:6px 12px}
 #go.why:disabled{color:var(--ink2);font-weight:600}

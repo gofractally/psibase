@@ -165,14 +165,17 @@ for (const engine of ENGINES) {
 
         // ---- "opens": THE PANES END AT THE WINDOW'S EDGE WHEN THE EXCHANGE OPENS. Three columns: the past trades and the
         // account pane are whole within the window with the page not scrolled, in Spot and in Margin, whatever the form
-        // beside them needs (a margin form with a position is taller than both rows of panes) and whatever the strip's
+        // beside them needs (a margin form can be taller than both rows of panes: `TALL`) and whatever the strip's
         // height (long names make it two lines); and in the frame under Home's bar, 44 px shorter (with a strip of one
         // line: two lines and the bar are more than a window of 800 has room for, and the page is longer by a little).
         // The chart keeps a height it can be read at, the panes stand under the chart and the book and not over them,
         // THE POOL TAB STILL DRAWS ITS CHARTS, whole within the window (it is the chart above that gave way), and THE
         // BOOK SHOWS THE LEVELS THAT FIT, each whole: none is cut through at the panel's edge.
         if (part("opens") && width > 1100) {
-            for (const [state, query, frame] of [["Spot", "", true], ["Margin, nothing owed", "margin=none", true], ["Margin, a position", "margin=long", true], ["History, a position", "margin=long&atab=history", true], ["the Pool tab", "atab=pool", true], ["long names", "tokens=long", false], ["long names, a position", "margin=long&tokens=long", false]]) {
+            // (the form that is taller than both rows of panes in a window of 800: in a short window the margin form is
+            // denser, and with a position alone it is no longer; with a limit order over what the account carries it is)
+            const TALL = "margin=long&tokens=long&type=limit&amount=0.05&price=60000";
+            for (const [state, query, frame] of [["Spot", "", true], ["Margin, nothing owed", "margin=none", true], ["Margin, a position", "margin=long", true], ["History, a position", "margin=long&atab=history", true], ["the Pool tab", "atab=pool", true], ["long names", "tokens=long", false], ["long names, a position", "margin=long&tokens=long", false], ["long names, a position, a limit order over what the account carries", TALL, false]]) {
                 for (const high of frame ? [height, height - 44] : [height]) {
                     const page = await fresh(query, { high });
                     await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
@@ -197,10 +200,10 @@ for (const engine of ENGINES) {
                     await page.close();
                 }
             }
-            // (THE WALK'S OWN PREMISES: in a window of 800 the margin form with a position is taller than both rows of
+            // (THE WALK'S OWN PREMISES: in a window of 800 the margin form of `TALL` is taller than both rows of
             // panes, and long names make the strip higher than one line; else the two faults these states are for
             // would not be seen)
-            const page = await fresh("margin=long&tokens=long");
+            const page = await fresh(TALL);
             await page.waitForFunction(() => document.querySelectorAll("#traderows .tr").length > 3);
             const premise = await page.evaluate(() => ({ form: Math.round(document.querySelector("#form").getBoundingClientRect().bottom), panes: Math.round(document.querySelector("#trades").getBoundingClientRect().bottom), strip: Math.round(document.querySelector("#strip").getBoundingClientRect().height) }));
             ok((height > 800 || premise.form > premise.panes) && premise.strip > 70, "the walk's premise: the margin form is no taller than the panes, or long names leave the strip one line", premise);
@@ -658,6 +661,33 @@ for (const engine of ENGINES) {
             read = await loans(page);
             ok(read.every((l) => l.there && l.whole && (l.beside || l.under)) && (narrow || read.some((l) => l.under)), "the margin form, names at their limit: a loan's cost is neither beside the loan nor whole under it, or something is cut (the walk's premise at three columns: one cost at least does not fit beside its loan)", read);
             await page.close();
+            // A DENSER FORM IN A SHORT WINDOW (three columns, a pointer that hits small things). THE MEASURE: in a window of
+            // 800 under Home's bar (a frame 756 high) and in one of 800, the form that opens a position and the form with
+            // a position and a market order, of a long and of a short, end within the window with the page not scrolled:
+            // nothing of them is behind the button's box. In a tall window (960) the form is as it was: its press areas
+            // have the heights they had; in the short one each is lower, and none lower than 28 px.
+            if (!narrow) {
+                const stands = async (query, high) => {
+                    const page = await fresh(query, { high });
+                    await page.waitForFunction(() => /\d/.test(document.querySelector("#form #est")?.textContent ?? ""));
+                    const at = await page.evaluate(() => {
+                        const form = document.querySelector("#form"), box = document.querySelector("#gobox").getBoundingClientRect(), high = (s) => Math.round(form.querySelector(s)?.getBoundingClientRect().height ?? 0), f = form.getBoundingClientRect(); // prettier-ignore
+                        const under = [...form.querySelectorAll("#mhead>div, .sides, .types, .fld, .pct, .fold, #advbox>*, #mlines>div")].filter((e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.bottom > box.top + 0.5; }).map((e) => e.id || e.className); // prettier-ignore
+                        return { window: innerHeight, scrolled: Math.round(scrollY), form: [Math.round(f.top), Math.round(f.bottom)], under, heights: { mode: high(".modes button"), side: high(".sides button"), type: high(".types button"), field: high(".inp"), part: high(".pct button"), fold: high(".fold"), go: high("#go") } };
+                    });
+                    await page.close();
+                    return at;
+                };
+                for (const high of [756, 800]) {
+                    for (const [state, query] of [["opening a position", "margin=none&type=market&amount=0.03"], ["with a long position, a market order", "margin=long&type=market&amount=0.05"], ["with a short position, a market order", "margin=short&type=market&amount=0.05"]]) {
+                        const at = await stands(query, high);
+                        ok(at.scrolled === 0 && at.form[1] <= at.window && at.under.length === 0, `the margin form does not end within a window ${high} high, or something of it is behind the button's box: ${state}`, at);
+                    }
+                }
+                const tall = await stands("margin=long&type=market&amount=0.05", 960), short = await stands("margin=long&type=market&amount=0.05", 756); // prettier-ignore
+                ok(JSON.stringify(tall.heights) === JSON.stringify({ mode: 44, side: 44, type: 44, field: 46, part: 44, fold: 44, go: 48 }), "the margin form in a tall window (960): its press areas are not the heights they were", tall.heights);
+                ok(Object.entries(short.heights).every(([name, v]) => v < tall.heights[name] && v >= 28), "the margin form in a short window (756): a press area is no lower than in a tall one, or is lower than 28 px", short.heights);
+            }
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
@@ -883,8 +913,10 @@ for (const engine of ENGINES) {
                 await sweep(page, "Margin, a refusal come while typing, Advanced open");
                 await page.close();
             }
-            // (the measure means something only where a control stood under the box, or below the window, before it was brought)
-            ok(hidden > 0, "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
+            // (the measure means something only where a control stood under the box, or below the window, before it was
+            // brought. In three columns that is a window of 800: in one of 900 the margin form, denser under 940, has
+            // no control under the box in any state walked here, and only its lines are)
+            ok(hidden > 0 || (!narrow && height > 800), "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
             // (a wide window 900 high has the date field above the box as the page opens: there is nothing to cross there)
             if (height <= 800 || narrow) ok(crossed > 0, "the kept box never crossed the date field: the walk did not measure a press on a field half under it", crossed);
         }
