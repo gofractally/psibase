@@ -2043,10 +2043,12 @@ tests):
   on AND answered, then "live" again; each change once. Not the dock's own channel to the
   app's plugin (there "not live" is a host that lost the network), and not a guest's page;
   and while the socket's own word is not "live", that word is what a page is told.
-  The terminal host does not say it yet: its bar says what the socket says, and no view is
-  told of a hold. And one point is the terminal host's alone: an answer it cannot read with
-  what it compiled the query with is one that came to nothing there, and holds every next
-  one; the browser host fails that call and counts nothing.
+  The terminal host says it on its own bar, for the app in front: "not live" in the bar's
+  corner, and the same reason where the view gives no hint of its own, from the hold until
+  the subscription is passed on and answered. An app behind says nothing, a guest is told
+  nothing of it, and no view is told. One point is the terminal host's alone: an answer it
+  cannot read with what it compiled the query with is one that came to nothing there, and
+  holds every next one; the browser host fails that call and counts nothing.
   A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key

@@ -1376,11 +1376,19 @@ impl App {
             true => format!("{} (second view: separate from the first)", driver.user),
             false => driver.user.clone(),
         };
+        // What the bar says of the connection: the socket's word, and of
+        // THE APP IN FRONT that what it shows is not live while a
+        // subscription of its is held (the driver's `said_to`). An app
+        // behind says nothing.
+        let connection = match &self.front {
+            Some(front) => driver.said_to(front),
+            None => driver.connection.clone(),
+        };
         let chrome = Chrome {
             app: name,
             user: &who,
             network: &self.network,
-            connection: &driver.connection,
+            connection: &connection,
             block: driver.head.map(|h| h.block),
             hint,
             notice: &self.notice,
@@ -1821,6 +1829,41 @@ mod tests {
         m.pass(1000);
         app.open(&mut m.driver, MARKET).unwrap();
         assert_eq!(m.sent(), [format!("ask 2 {LIST}")]);
+    }
+
+    /// THE BAR SAYS A HELD SUBSCRIPTION OF THE APP IN FRONT: "not live" in
+    /// its corner, and the reason where the view gives no hint of its own.
+    /// With another app in front the bar says the socket's word: an app
+    /// behind says nothing.
+    #[test]
+    fn the_bar_says_not_live_and_why_for_the_app_in_front_while_a_subscription_of_its_is_held() {
+        use crate::driver::tests::{Live, MARKET};
+        use crate::views::tests::Fake;
+        let mut m = Live::made("tui-held");
+        m.driver.connection = crate::events::Connection::Live;
+        m.driver.open_view(1, "shop", Box::new(Fake::streams()));
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (100, 20),
+        );
+        app.open.push(MARKET.to_string());
+        app.open.push("shop".to_string());
+        app.open(&mut m.driver, MARKET).unwrap();
+        assert!(app.grid(&m.driver).to_text().contains("● live"));
+        m.refused();
+        let screen = app.grid(&m.driver).to_text();
+        assert!(screen.contains("◍ not live"), "{screen}");
+        assert!(
+            screen.contains("updates are on hold until your next action here"),
+            "{screen}"
+        );
+        app.open(&mut m.driver, "shop").unwrap();
+        let screen = app.grid(&m.driver).to_text();
+        assert!(screen.contains("● live"), "{screen}");
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

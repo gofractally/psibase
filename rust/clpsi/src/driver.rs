@@ -843,6 +843,11 @@ const KEPT_MS: u64 = 1000;
 /// otherwise ask the node in every turn. The browser host's `SHORT_ROW`.
 const SHORT_ROW: u32 = 8;
 
+/// WHY the bar says "not live" where the app in front has a subscription
+/// that is held ([`Driver::said_to`]): the browser host's `HELD_REASON`,
+/// word for word.
+const HELD_REASON: &str = "updates are on hold until your next action here";
+
 /// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
 /// content type and its body, compared exactly (the browser host's
 /// `sameAs`). How the same query asked again is known.
@@ -1285,6 +1290,12 @@ pub struct Driver {
     /// The held call that is being passed on now: it is not held again
     /// for what held it.
     passing: Option<u64>,
+    /// THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED
+    /// YET (the plugin's call, and its app): from the moment that passed
+    /// one on until the node's answer to it. Nothing of the app is
+    /// followed until then ([`Driver::said_to`]). The browser host's
+    /// `passedOn`.
+    passed_on: BTreeMap<u64, String>,
     /// How often the running modules are compared with what their apps
     /// have now (`CLPSI_MODULE_CHECK_MS`; default a minute), when that was
     /// last done, and whether it is being done.
@@ -2096,6 +2107,7 @@ impl Driver {
             failed_subs: HashMap::new(),
             held: BTreeMap::new(),
             passing: None,
+            passed_on: BTreeMap::new(),
             module_check: Duration::from_millis(
                 std::env::var("CLPSI_MODULE_CHECK_MS")
                     .ok()
@@ -2854,6 +2866,9 @@ impl Driver {
                 // (That it was answered does not yet say it was of use to
                 // the plugin: `let_go`.)
                 entry.at = Some(now);
+                // (One that was held and passed on is answered now: what
+                // its app shows is followed again, [`Driver::said_to`].)
+                self.passed_on.remove(&call);
                 entry.told = block;
                 let update = host::Update {
                     block,
@@ -4122,6 +4137,10 @@ impl Driver {
                 failed.passed = true;
             }
         }
+        // (Of those passed on at an earlier moment, the ones that were
+        // failed or let go of since are waited for no more.)
+        let broker = &self.broker;
+        self.passed_on.retain(|id, _| broker.is_open(*id));
         // (Those held NOW, each if it still is when its turn comes: a
         // plugin that is answered may let go of another in the same turn.)
         let held: Vec<u64> = self
@@ -4139,6 +4158,7 @@ impl Driver {
                 continue;
             }
             crate::dev_log(&format!("{app}: its held subscription is passed on"));
+            self.passed_on.insert(id, app.to_string());
             self.passing = Some(id);
             self.host_call(call);
             self.passing = None;
@@ -4210,6 +4230,41 @@ impl Driver {
     pub fn view_front(&mut self, seat: SeatId, app: &str) {
         if self.view_at(seat, app) {
             self.moment(app);
+        }
+    }
+
+    /// Whether nothing of `app` is followed now because A SUBSCRIPTION OF
+    /// ITS IS HELD, or was held, is passed on and is NOT ANSWERED YET (the
+    /// browser host's `quiet`). Only a call somebody still waits for
+    /// counts: one that was failed, let go of, or whose asker ended does
+    /// not. Never for a guest: nothing of a service is followed for a
+    /// guest at all, and its plugin was told so (`not-signed-in`).
+    fn quiet(&self, app: &str) -> bool {
+        let held = self.held.iter().map(|(id, call)| (id, call.app.as_str()));
+        let passed_on = self.passed_on.iter().map(|(id, of)| (id, of.as_str()));
+        !self.user.is_empty()
+            && held
+                .chain(passed_on)
+                .any(|(id, of)| of == app && self.broker.is_open(*id))
+    }
+
+    /// A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT (the browser host's
+    /// `saysHeld`). WHAT A TERMINAL'S BAR SAYS OF THE CONNECTION WHILE
+    /// `app` IS IN FRONT THERE: the socket's word; and where that word is
+    /// "live" and a subscription of the app's is held ([`Driver::quiet`]),
+    /// that what the app shows is NOT LIVE, with [`HELD_REASON`]. From the
+    /// hold until the subscription is passed on AND answered: until its
+    /// answer nothing is followed yet. The plugin is told nothing new
+    /// while its call is held, so its view goes on showing what it had,
+    /// and without this the bar went on saying "live" above it.
+    ///
+    /// Only the app in front is asked about: an app behind says nothing.
+    /// While the socket's own word is not "live", that word is what is
+    /// said. No view is told: the bar is the terminal's own.
+    pub fn said_to(&self, app: &str) -> Connection {
+        match self.connection {
+            Connection::Live if self.quiet(app) => Connection::NotLive(HELD_REASON.to_string()),
+            _ => self.connection.clone(),
         }
     }
 
@@ -10464,6 +10519,17 @@ pub(crate) mod tests {
             self.driver.ahead_ms += ms;
         }
 
+        /// The event socket's word is "live".
+        fn live(&mut self) {
+            self.driver.connection = Connection::Live;
+        }
+
+        /// What a terminal's bar says of the connection while the market's
+        /// view is in front there.
+        fn said(&self) -> Connection {
+            self.driver.said_to(MARKET)
+        }
+
         /// A message of the terminal's to the market's view there.
         fn tells(&mut self, method: &str) {
             self.driver.tell_view(self.seat, MARKET, method, Vec::new());
@@ -11082,5 +11148,106 @@ pub(crate) mod tests {
         m.key();
         m.key();
         assert_eq!(m.sent(), ["ask 2 { names }"]);
+    }
+
+    /// "Not live", with the browser host's reason, word for word.
+    fn on_hold() -> Connection {
+        Connection::NotLive("updates are on hold until your next action here".to_string())
+    }
+
+    /// A HELD SUBSCRIPTION IS SAID where its app is in front: from the hold
+    /// until it is passed on AND answered the bar says "not live" and why,
+    /// and "live" again after. Of another app nothing is said.
+    #[test]
+    fn where_its_app_is_in_front_a_held_subscription_is_said_from_the_hold_until_it_is_passed_on_and_answered(
+    ) {
+        let mut m = Live::made("said-held");
+        m.live();
+        // Asked and not held: the socket's word.
+        m.subscribes(LIST);
+        assert_eq!(m.said(), Connection::Live);
+        m.will_subscribe(LIST);
+        m.refuses(1);
+        // HELD: not live, and why. Where another app is in front the bar says the socket's word.
+        assert_eq!(m.said(), on_hold());
+        assert_eq!(m.driver.said_to("shop"), Connection::Live);
+        // PASSED ON AND NOT YET ANSWERED: nothing is followed yet.
+        m.pass(2000);
+        m.key();
+        assert_eq!(m.said(), on_hold());
+        // ANSWERED: live again.
+        m.answers(2);
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// ONLY A CALL SOMEBODY STILL WAITS FOR IS SAID. One that was passed on
+    /// and then REFUSED AGAIN, where its plugin does not ask again, is not.
+    #[test]
+    fn a_subscription_that_was_passed_on_and_then_failed_is_said_no_longer() {
+        let mut m = Live::made("said-refused");
+        m.live();
+        m.refused();
+        m.pass(2000);
+        m.key();
+        m.refuses(2);
+        assert_eq!(m.said(), Connection::Live);
+        // (At the next moment that passes on it is off the list of those waited for.)
+        m.pass(4000);
+        m.key();
+        assert!(m.driver.passed_on.is_empty());
+    }
+
+    /// Nor is one that was passed on and that its plugin LET GO OF before
+    /// its answer.
+    #[test]
+    fn a_subscription_that_was_passed_on_and_then_let_go_of_is_said_no_longer() {
+        let mut m = Live::made("said-let-go");
+        m.live();
+        let next = m.refused();
+        m.pass(2000);
+        m.key();
+        m.lets_go(next);
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// Nor is a held one WHOSE ASKER ENDED (the plugin was started again,
+    /// and asks nothing yet).
+    #[test]
+    fn a_held_subscription_whose_asker_ended_is_said_no_longer() {
+        let mut m = Live::made("said-ended");
+        m.live();
+        m.refused();
+        m.driver
+            .broker
+            .add_plugin(MARKET, Box::new(Fake::streams()));
+        m.driver.settle();
+        assert_eq!(m.said(), Connection::Live);
+    }
+
+    /// NOT A GUEST'S: nothing of a service is followed for a guest at all,
+    /// and its plugin was told so. And WHILE THE SOCKET'S OWN WORD IS NOT
+    /// "LIVE", that word is what the bar says: the hold is not what is
+    /// wrong then.
+    #[test]
+    fn a_hold_is_not_said_to_a_guest_and_not_where_the_sockets_own_word_is_not_live() {
+        let mut m = Live::of("said-guest", "", true);
+        m.driver.node.token = Some("a guest's token".to_string());
+        m.live();
+        // (The first is failed at once; the second is held.)
+        m.subscribes(LIST);
+        m.subscribes(LIST);
+        assert_eq!(m.said(), Connection::Live);
+
+        let mut m = Live::made("said-socket");
+        m.refused();
+        for word in [
+            Connection::Quiet,
+            Connection::Connecting,
+            Connection::Reconnecting("the node is gone".to_string()),
+            Connection::NotLive("the node is busy".to_string()),
+        ] {
+            m.driver.connection = word.clone();
+            assert_eq!(m.said(), word);
+        }
     }
 }
