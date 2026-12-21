@@ -2,8 +2,13 @@
 //!
 //! This crate is the ONE place a unit has a name. The service, the query
 //! service, the client plugin, its interface and the terminal view all
-//! depend on it; it depends on nothing of the chain, and its tests need
-//! none.
+//! depend on it. Declarations and plain arithmetic only: nothing here
+//! reads a table or calls the chain, and its tests need none.
+//!
+//! It also declares the service's UI events ([`ui`]: the service emits
+//! them, the client plugin decodes them) and holds the arithmetic of what
+//! a tie shows ([`tie`]: the query service and the client plugin answer
+//! by the same function).
 //!
 //! A UNIT is a number ([`Unit`], 16 bits) and one row of the table below:
 //! its letters, its name, and its PLACES, the number of decimal places its
@@ -32,6 +37,10 @@
 //! beside it). The service takes the codes from it; the query service and
 //! the client plugin the letters, names and places ([`UNITS`]); a view is
 //! given them by the plugin.
+
+pub mod entry;
+pub mod tie;
+pub mod ui;
 
 /// A unit's code: a row of [`UNITS`].
 ///

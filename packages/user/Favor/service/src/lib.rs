@@ -2,6 +2,7 @@ pub mod crypto;
 pub mod routing;
 pub mod tables;
 use crypto::{Context, Envelope, Hop, INVALID};
+use favor_core::ui::FavorUi;
 pub use favor_core::Unit;
 use psibase::{AccountNumber, ServiceWrapper, Table};
 pub use tables::tables::*;
@@ -35,6 +36,43 @@ pub fn pair_key(
     } else {
         (unit, b, a)
     }
+}
+/// The tie WHOLE, as the event that tells its two of it: `by` is the one
+/// whose side was just set (or the inviter), the other is `to`.
+pub fn extended(line: &Line, by: AccountNumber) -> FavorUi {
+    let low = by == line.low;
+    fn pick<T>(low: bool, a: T, b: T) -> (T, T) {
+        if low {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+    let (by_limit, to_limit) = pick(low, line.low_limit, line.high_limit);
+    let (by_fee_ppm, to_fee_ppm) = pick(low, line.low_fee, line.high_fee);
+    let (by_forwarding, to_forwarding) = pick(low, line.low_forward, line.high_forward);
+    FavorUi::Extended {
+        by,
+        to: if low { line.high } else { line.low },
+        unit: line.unit,
+        by_limit,
+        by_fee_ppm,
+        by_forwarding,
+        to_limit,
+        to_fee_ppm,
+        to_forwarding,
+        // (`Line::balance` is in low's favor when positive.)
+        balance: if low {
+            line.balance
+        } else {
+            line.balance.checked_neg().expect("Balance overflow")
+        },
+    }
+}
+/// A request's name as an event carries it: the 32 bytes its 64 hex
+/// digits spell.
+pub fn request_name(hash: &str) -> Option<[u8; crypto::HASH]> {
+    crypto::unhex(hash).ok()?.try_into().ok()
 }
 pub fn capacity(line: &Line, from: AccountNumber) -> u64 {
     let value = if from == line.low {
@@ -308,7 +346,11 @@ pub type Sealed = psio::pssz::BoundedBytes<{ crypto::ENVELOPE }>;
 /// The key quotes are sealed with: 32 bytes.
 pub type RouteSecret = psio::pssz::BoundedBytes<32>;
 
-#[psibase::service(name = "favor", tables = "tables::tables")]
+#[psibase::service(
+    name = "favor",
+    tables = "tables::tables",
+    ui_events = "favor_core::ui::FavorUi"
+)]
 pub mod service {
     use super::*;
     use psibase::*;
@@ -361,10 +403,9 @@ pub mod service {
         );
         assert_eq!(secret.len(), 32, "A 256-bit routing key is required");
         let table = RouteKeys::read_write();
-        let epoch = table
-            .get_index_pk()
-            .get(&0)
-            .map_or(1, |r| r.epoch.checked_add(1).expect("Key epochs exhausted"));
+        let before = table.get_index_pk().get(&0);
+        let first = before.is_none();
+        let epoch = before.map_or(1, |r| r.epoch.checked_add(1).expect("Key epochs exhausted"));
         table
             .put(&RouteKey {
                 key: 0,
@@ -372,6 +413,12 @@ pub mod service {
                 secret: secret.into_inner(),
             })
             .unwrap();
+        // TOLD: everybody, ONCE in a chain's life. From the first key on
+        // quotes can be sealed (`settings.routing_ready`); a later key
+        // changes nothing anybody is shown, and says nothing.
+        if first {
+            FavorUi::Ready {}.emit_public();
+        }
     }
     /// The sender's side of its tie with `peer` in `unit`: the good will it
     /// extends (`limit`, in the unit's smallest steps), what it keeps of a
@@ -415,15 +462,24 @@ pub mod service {
         }
         line.revision = line.revision.checked_add(1).expect("Revisions exhausted");
         Lines::read_write().put(&line).unwrap();
+        // TOLD: the two of the tie, the tie whole. Both see both sides.
+        extended(&line, sender).emit(&[sender, peer]);
     }
     #[action]
     fn set_receiving(request_only: bool) {
+        let account = get_sender();
         Preferences::read_write()
             .put(&Preference {
-                user: get_sender(),
+                user: account,
                 request_only,
             })
             .unwrap();
+        // TOLD: the sender alone.
+        FavorUi::Receiving {
+            account,
+            request_only,
+        }
+        .emit(&[account]);
     }
     /// `amount` in the unit's smallest steps; 0: any amount.
     #[action]
@@ -437,10 +493,7 @@ pub mod service {
         check_unit(unit);
         let amount = quantity(amount);
         let hash = hash.into_inner();
-        assert!(
-            crypto::unhex(&hash).is_ok_and(|b| b.len() == crypto::HASH),
-            "Invalid payment request"
-        );
+        let name = request_name(&hash).unwrap_or_else(|| abort_message("Invalid payment request"));
         assert!(
             expires_at > now() && expires_at <= now() + 30 * 86400,
             "Choose an expiry within 30 days"
@@ -453,10 +506,11 @@ pub mod service {
             table.get_index_pk().get(&hash).is_none(),
             "Payment request already exists"
         );
+        let account = get_sender();
         table
             .put(&Request {
                 hash,
-                owner: get_sender(),
+                owner: account,
                 unit,
                 amount,
                 expires_at,
@@ -465,6 +519,17 @@ pub mod service {
                 revoked: false,
             })
             .unwrap();
+        // TOLD: the sender alone. (A request's secret is handed on by the
+        // one who made it, outside this service.)
+        FavorUi::Asked {
+            account,
+            request: name,
+            unit,
+            amount,
+            expires_at,
+            payer,
+        }
+        .emit(&[account]);
     }
     #[action]
     fn revoke_request(hash: RequestName) {
@@ -480,6 +545,13 @@ pub mod service {
         );
         r.revoked = true;
         table.put(&r).unwrap();
+        // TOLD: the sender alone. (A stored request's name is 64 hex
+        // digits: `create_request` stores no other.)
+        FavorUi::Withdrawn {
+            account: r.owner,
+            request: request_name(&r.hash).expect("A stored request's name is 64 hex digits"),
+        }
+        .emit(&[r.owner]);
     }
     /// The complete encoded route is an action argument. Objective execution
     /// authenticates and checks only its rows; search is subjective query work.
@@ -574,6 +646,34 @@ pub mod service {
                     time,
                 })
                 .unwrap();
+            // TOLD: `owner` alone, its own part and nothing else of the
+            // way. One who passes the favor on is told the neighbour it
+            // reached them from, the neighbour it went on to and the two
+            // amounts: not who began it, who it is for, the note, or any
+            // other step. Only the two ends are told the other end and the
+            // note, and only the one it is for the request it used up.
+            //
+            // AT MOST `favor_core::ui::MAX_ACCOUNTS_ON_A_WAY` OF THESE: a
+            // way has at most `crypto::SLOTS` steps (`validate_route`).
+            FavorUi::Recorded {
+                account: owner,
+                id,
+                unit,
+                time,
+                from: incoming.map(|t| t.from),
+                received: incoming.map_or(0, |t| t.amount),
+                to: outgoing.map(|t| t.to),
+                sent: outgoing.map_or(0, |t| t.amount),
+                payer: (owner == payee).then_some(sender),
+                payee: (owner == sender).then_some(payee),
+                note: psio::pssz::BoundedString(if owner == sender || owner == payee {
+                    memo.clone()
+                } else {
+                    String::new()
+                }),
+                request: if owner == payee { c.request } else { None },
+            }
+            .emit(&[owner]);
         }
         if let Some(mut r) = invoice {
             r.consumed = true;
@@ -650,29 +750,43 @@ pub mod service {
         let unit = INVITE_UNIT;
         let key = pair_key(unit, inviter, newcomer);
         let inviter_is_low = inviter == key.1;
-        Lines::read_write()
-            .put(&Line {
-                id: next_id(1),
-                unit,
-                low: key.1,
-                high: key.2,
-                low_limit: if inviter_is_low { amount } else { 0 },
-                high_limit: if inviter_is_low { 0 } else { amount },
-                // (The sign of `Line::balance`: positive is in low's favor.)
-                balance: if inviter_is_low {
-                    amount as i64
-                } else {
-                    -(amount as i64)
-                },
-                low_fee: 0,
-                high_fee: 0,
-                low_forward: true,
-                high_forward: true,
-                revision: 1,
-            })
-            .unwrap();
+        let line = Line {
+            id: next_id(1),
+            unit,
+            low: key.1,
+            high: key.2,
+            low_limit: if inviter_is_low { amount } else { 0 },
+            high_limit: if inviter_is_low { 0 } else { amount },
+            // (The sign of `Line::balance`: positive is in low's favor.)
+            balance: if inviter_is_low {
+                amount as i64
+            } else {
+                -(amount as i64)
+            },
+            low_fee: 0,
+            high_fee: 0,
+            low_forward: true,
+            high_forward: true,
+            revision: 1,
+        };
+        Lines::read_write().put(&line).unwrap();
+        // TOLD: the two of the new tie, the tie whole as the invite leaves
+        // it (the inviter's good will, and all of it standing in the
+        // inviter's favor).
+        extended(&line, inviter).emit(&[inviter, newcomer]);
         let id = next_id(0);
         let time = now();
+        // TOLD: the same two, the entry of their two histories. It moves
+        // nothing: the tie above already stands as the invite left it.
+        FavorUi::Invited {
+            id,
+            unit,
+            time,
+            newcomer,
+            inviter,
+            amount,
+        }
+        .emit(&[inviter, newcomer]);
         for (owner, kind) in [(newcomer, "sent"), (inviter, "received")] {
             Receipts::read_write()
                 .put(&Receipt {
@@ -750,6 +864,17 @@ pub mod service {
                 id,
             })
             .unwrap();
+        // TOLD: the two of the tie. What the sender has shown `peer` is
+        // `amount` less.
+        FavorUi::Returned {
+            id,
+            unit,
+            time,
+            by: peer,
+            to: sender,
+            amount,
+        }
+        .emit(&[sender, peer]);
         id
     }
 }

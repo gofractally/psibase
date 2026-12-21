@@ -4,7 +4,7 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish = false
-description = "Favor's built-in units and how an amount of one is typed and written, with no dependency on the chain"
+description = "Favor's built-in units, how an amount of one is typed and written, the service's UI events and what a tie shows. Declarations and plain arithmetic only"
 
 [lib]
 crate-type = ["rlib"]
@@ -12,3 +12,6 @@ crate-type = ["rlib"]
 [dependencies]
 # The unit's wire forms (a number of 16 bits, in every form).
 psio.workspace = true
+# The events' types (an account's number) and their declaration
+# (`#[psibase::ui_events]`).
+psibase.workspace = true

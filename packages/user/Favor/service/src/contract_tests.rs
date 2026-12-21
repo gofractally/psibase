@@ -3192,3 +3192,7 @@ fn what_is_longer_than_its_bound_is_refused_where_the_arguments_are_read() {
     let q = f.preview(A, C, S, &"a".repeat(crypto::MAX_REFERENCE), None);
     f.ok(vec![q.with_note(A, &"x".repeat(MAX_MEMO))]);
 }
+
+// Who is told what: the service's UI events (a child, for the fixture).
+#[path = "ui_tests.rs"]
+mod ui_tests;

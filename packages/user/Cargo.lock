@@ -1852,6 +1852,7 @@ dependencies = [
 name = "favor-core"
 version = "0.29.0"
 dependencies = [
+ "psibase",
  "psio",
 ]
 

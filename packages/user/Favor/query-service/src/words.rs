@@ -7,7 +7,7 @@
 //! `kind`); they are told in these words and in no others. Nothing here
 //! reads a table.
 
-use favor::{capacity, Line, Receipt, INVITE_MEMO};
+use favor::{Line, Receipt, INVITE_MEMO};
 use psibase::AccountNumber;
 
 /// A tie between you and a peer in one unit, in the unit's smallest steps.
@@ -37,14 +37,22 @@ pub struct Figures {
 }
 
 /// The tie as `you` see it. `you` is one of the line's two accounts.
+///
+/// The four figures (what each has shown the other, what can flow each
+/// way) are `favor_core::tie::seen`'s: the client plugin answers the same
+/// tie from what it holds by the same function, so the two cannot
+/// disagree. That they are the service's own (`favor::capacity`, which
+/// is what a favor is checked against when it is recorded) is held by a
+/// test below.
 pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     let low = you == line.low;
     let peer = if low { line.high } else { line.low };
-    // In your favor when positive.
-    let balance = if low {
-        line.balance as i128
+    // In your favor when positive. (A stored balance is never the one
+    // number that has no negative: it is bounded by the two limits.)
+    let standing = if low {
+        line.balance
     } else {
-        -(line.balance as i128)
+        line.balance.saturating_neg()
     };
     fn pick<T>(low: bool, a: T, b: T) -> (T, T) {
         if low {
@@ -56,14 +64,15 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     let (you_extend, they_extend) = pick(low, line.low_limit, line.high_limit);
     let (your_fee_ppm, their_fee_ppm) = pick(low, line.low_fee, line.high_fee);
     let (your_forwarding, their_forwarding) = pick(low, line.low_forward, line.high_forward);
+    let seen = favor_core::tie::seen(standing, you_extend, they_extend);
     Figures {
         peer,
-        shown_to_you: (-balance).max(0) as u64,
-        shown_by_you: balance.max(0) as u64,
+        shown_to_you: seen.shown_to_you,
+        shown_by_you: seen.shown_by_you,
         you_extend,
         they_extend,
-        can_flow_to_you: capacity(line, you),
-        can_flow_to_them: capacity(line, peer),
+        can_flow_to_you: seen.can_flow_to_you,
+        can_flow_to_them: seen.can_flow_to_them,
         your_fee_ppm,
         their_fee_ppm,
         your_forwarding,
@@ -71,40 +80,33 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     }
 }
 
-/// The kinds of a history entry.
+/// The kinds of a history entry, by the names this service gives them
+/// (`favor_core::entry::Kind::name`).
 pub mod kind {
+    use favor_core::entry::Kind;
     /// You recorded a favor somebody showed you.
-    pub const SHOWN_TO_YOU: &str = "SHOWN_TO_YOU";
+    pub const SHOWN_TO_YOU: &str = Kind::ShownToYou.name();
     /// Somebody recorded a favor you showed them.
-    pub const SHOWN_BY_YOU: &str = "SHOWN_BY_YOU";
+    pub const SHOWN_BY_YOU: &str = Kind::ShownByYou.name();
     /// A favor between two others went by way of you.
-    pub const PASSED_ON: &str = "PASSED_ON";
+    pub const PASSED_ON: &str = Kind::PassedOn.name();
     /// You recorded that the peer returned a favor.
-    pub const RETURN_RECORDED: &str = "RETURN_RECORDED";
+    pub const RETURN_RECORDED: &str = Kind::ReturnRecorded.name();
     /// The peer recorded that you returned a favor.
-    pub const RETURNED: &str = "RETURNED";
+    pub const RETURNED: &str = Kind::Returned.name();
     /// Your inviter's favor: the fuel and the welcome gift your account began with.
-    pub const INVITE_SHOWN_TO_YOU: &str = "INVITE_SHOWN_TO_YOU";
+    pub const INVITE_SHOWN_TO_YOU: &str = Kind::InviteShownToYou.name();
     /// The favor you showed an account you invited.
-    pub const INVITE_SHOWN_BY_YOU: &str = "INVITE_SHOWN_BY_YOU";
+    pub const INVITE_SHOWN_BY_YOU: &str = Kind::InviteShownByYou.name();
     /// A row of a kind this code does not know (written by a later service).
-    pub const OTHER: &str = "OTHER";
+    pub const OTHER: &str = Kind::Other.name();
 }
 
 /// The kind of a history entry, from what the receipt stores. An invite's
 /// favor is told apart by its note, which `pay` refuses: no other receipt
 /// of the kinds "sent" and "received" can carry it.
 pub fn entry_kind(stored: &str, memo: &str) -> &'static str {
-    match (stored, memo == INVITE_MEMO) {
-        ("sent", true) => kind::INVITE_SHOWN_TO_YOU,
-        ("received", true) => kind::INVITE_SHOWN_BY_YOU,
-        ("sent", false) => kind::SHOWN_TO_YOU,
-        ("received", false) => kind::SHOWN_BY_YOU,
-        ("routed", _) => kind::PASSED_ON,
-        ("repayment-recorded", _) => kind::RETURN_RECORDED,
-        ("repaid", _) => kind::RETURNED,
-        _ => kind::OTHER,
-    }
+    favor_core::entry::Kind::of_stored(stored, memo == INVITE_MEMO).name()
 }
 
 /// A history entry, in its unit's smallest steps.
@@ -121,27 +123,23 @@ pub struct Told {
     pub earned: u64,
 }
 
+/// What the receipt says to its owner. The kind, the peer, the size and
+/// what was kept are `favor_core::entry`'s: the client plugin tells the
+/// same entry from the event it was sent by the same function.
 pub fn told(receipt: &Receipt) -> Told {
-    let kind = entry_kind(&receipt.kind, &receipt.memo);
-    let (peer, amount) = match kind {
-        kind::SHOWN_TO_YOU | kind::INVITE_SHOWN_TO_YOU => (receipt.outgoing, receipt.sent),
-        kind::PASSED_ON => (None, receipt.sent),
-        kind::OTHER => (
-            receipt.incoming.or(receipt.outgoing),
-            receipt.received.max(receipt.sent),
-        ),
-        _ => (receipt.incoming, receipt.received),
-    };
-    let earned = if receipt.received > 0 && receipt.sent > 0 {
-        receipt.received.saturating_sub(receipt.sent)
-    } else {
-        0
-    };
-    Told {
+    let kind = favor_core::entry::Kind::of_stored(&receipt.kind, receipt.memo == INVITE_MEMO);
+    let said = favor_core::entry::told(
         kind,
-        peer,
-        amount,
-        earned,
+        receipt.incoming,
+        receipt.outgoing,
+        receipt.received,
+        receipt.sent,
+    );
+    Told {
+        kind: kind.name(),
+        peer: said.peer,
+        amount: said.amount,
+        earned: said.earned,
     }
 }
 
@@ -258,6 +256,42 @@ mod tests {
         // The extreme balance does not overflow.
         let seen = figures(&line(0, 0, i64::MIN), account!("alice"));
         assert_eq!((seen.shown_to_you, seen.shown_by_you), (1 << 63, 0));
+    }
+
+    /// WHAT CAN FLOW, AS A VIEW IS TOLD IT, IS WHAT THE SERVICE ALLOWS:
+    /// the figures of `favor_core::tie::seen` are `favor::capacity`'s,
+    /// which a favor is checked against when it is recorded, for both of
+    /// a tie's two and over every standing and limit of a grid (zero, the
+    /// smallest step, an ordinary amount, the most an amount may be; a
+    /// standing within the limits and beyond one that was lowered).
+    #[test]
+    fn what_can_flow_is_what_the_service_allows() {
+        let max = favor::routing::MAX_AMOUNT;
+        let amounts = [0, 1, 7, 10, 500, max - 1, max];
+        let mut checked = 0;
+        for &low_limit in &amounts {
+            for &high_limit in &amounts {
+                for &size in &amounts {
+                    for balance in [size as i64, -(size as i64)] {
+                        let line = line(low_limit, high_limit, balance);
+                        for (you, peer) in [
+                            (account!("alice"), account!("bob")),
+                            (account!("bob"), account!("alice")),
+                        ] {
+                            let seen = figures(&line, you);
+                            assert_eq!(seen.peer, peer);
+                            assert_eq!(
+                                (seen.can_flow_to_you, seen.can_flow_to_them),
+                                (favor::capacity(&line, you), favor::capacity(&line, peer)),
+                                "limits {low_limit} and {high_limit}, balance {balance}, as {you}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 7 * 7 * 7 * 2 * 2);
     }
 
     #[test]
