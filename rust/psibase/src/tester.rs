@@ -12,11 +12,10 @@ use crate::{
     self as psibase, account, actions::login_action, create_boot_transactions, fetch_packages,
     services, status_key, tester_raw, AccountNumber, Action, ActionFormatter, BlockTime, Caller,
     Checksum256, CodeByHashRow, CodeRow, DbId, DirectoryRegistry, Error, EssentialServices,
-    HostConfigRow, HttpBody, HttpHeader, HttpReply, HttpRequest, InnerTraceEnum, JointRegistry,
-    KvHandle, KvMode, PackageOpFull, PackageRegistry, RunMode, SchemaFetcher, SchemaMap, Seconds,
-    SequenceMemory, ServiceSchema, ServiceWrapper, SignedTransaction, StatusRow, Table,
-    TableRecord, Tapos, TimePointSec, TimePointUSec, Transaction, TransactionBuilder,
-    TransactionTrace,
+    HostConfigRow, HttpBody, HttpHeader, HttpReply, HttpRequest, JointRegistry, KvHandle, KvMode,
+    PackageOpFull, PackageRegistry, RunMode, SchemaFetcher, SchemaMap, Seconds, SequenceMemory,
+    ServiceSchema, ServiceWrapper, SignedTransaction, StatusRow, Table, TableRecord, Tapos,
+    TimePointSec, Transaction, TransactionBuilder, TransactionTrace,
 };
 #[cfg(target_family = "wasm")]
 use crate::{MicroSeconds, PackageList};
@@ -24,6 +23,8 @@ use crate::{MicroSeconds, PackageList};
 /// The last result of the tester's own module (`tester_raw`), which keeps
 /// the forms it had: `size` bytes of it.
 fn get_result_bytes(size: u32) -> Vec<u8> {
+    // Written only where the tester's module exists.
+    #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
     let mut result = Vec::with_capacity(size as usize);
     if size > 0 {
         #[cfg(target_family = "wasm")]
@@ -52,7 +53,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::{marker::PhantomData, ptr::null_mut};
+use std::ptr::null_mut;
 
 /// Execute a shell command
 ///
@@ -825,22 +826,31 @@ impl Chain {
     ///
     /// Create a new account which authenticates using `auth-any`.
     /// Doesn't fail if the account already exists.
-    pub fn new_account(&self, account: AccountNumber) -> Result<(), anyhow::Error> {
-        services::accounts::Wrapper::push(self)
-            .newAccount(
-                account,
-                AccountNumber::new(account_raw!("auth-any")),
-                services::accounts::NewAccountMode::KeepExisting,
-            )
-            .get()?;
+    /// Pass a parsed [crate::AccountName] for a hash-backed primary account.
+    pub fn new_account(&self, account: impl Into<crate::AccountName>) -> Result<(), anyhow::Error> {
+        let account = account.into();
+        let service = services::accounts::Wrapper::push(self);
+        let auth = AccountNumber::new(account_raw!("auth-any"));
+        let mode = services::accounts::NewAccountMode::KeepExisting;
+        match account.registration_spelling() {
+            Some(name) => service.newNamed(name, auth, mode),
+            None => service.newAccount(account.number(), auth, mode),
+        }
+        .get()?;
         Ok(())
     }
 
     /// Deploy a service
     ///
     /// Set code on an account. Also creates the account if needed.
-    pub fn deploy_service(&self, account: AccountNumber, code: &[u8]) -> Result<(), anyhow::Error> {
+    pub fn deploy_service(
+        &self,
+        account: impl Into<crate::AccountName>,
+        code: &[u8],
+    ) -> Result<(), anyhow::Error> {
+        let account = account.into();
         self.new_account(account)?;
+        let account = account.number();
         // TODO: update setcode::setCode to not need a vec. Needs changes to the service macro.
         services::setcode::Wrapper::push_from(self, account)
             .setCode(account, 0, 0, code.to_vec().into())
@@ -850,11 +860,13 @@ impl Chain {
     /// Deploy a service and set its code flags in a single transaction.
     pub fn deploy_service_with_flags(
         &self,
-        account: AccountNumber,
+        account: impl Into<crate::AccountName>,
         code: &[u8],
         flags: u64,
     ) -> Result<(), anyhow::Error> {
+        let account = account.into();
         self.new_account(account)?;
+        let account = account.number();
         let actions = vec![
             services::setcode::Wrapper::pack_from(account).setCode(
                 account,

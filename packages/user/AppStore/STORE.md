@@ -163,7 +163,7 @@ the new site.
 
 Each of the network's own apps keeps its listing in its package
 (`<package>/listing`: `profile.json` and `appstore/`), carried into its
-site, and lists itself this way: Cli, Contacts, Exchange, Favor, Forum,
+site, and lists itself this way: Cli, Contacts, Favor, Forum,
 Invite. Three cannot name AppStore, and for them the call is in the
 AppStore package's own scripts, sent as `tokens`, `ipfs` and `vserver`
 beside the store's own (`service/Cargo.toml`); each still carries its
@@ -459,3 +459,40 @@ and no app, so a visitor reaches the store at its own address only; a way
 to it from Home's first screen is Home's to add. The network's own apps are listed by their packages as a
 chain boots ("A package that lists itself"); an app deployed as a folder
 is listed when its account sends `list`, which takes fuel in that account.
+
+## What an open page is told (UI events and live queries)
+
+(gofractally/psibase#2583.) A page of the store reads nothing on a clock and
+nothing again after a command. Each of its views is a LIVE QUERY of the
+store's client plugin (`client-plugin/src/live.rs`; the schema it publishes
+is `client-plugin/api/schema.bin`, as text `schema.graphql`): answered at
+once, and again when what it shows changes. The plugin knows of a change
+from the service's UI EVENTS (`appstore::ui::AppStoreUi`), which the node
+sends to the connections of the accounts each names and keeps nothing of.
+None is emitted by an ordinary transaction: using an app never calls the
+store.
+
+| What a page shows | The action that changes it | The event | To whom | What a page does with it |
+|---|---|---|---|---|
+| Whether the account has an app; its own apps (the dock) | `add`, `remove` | `Mine { account, app, on, added }` (bit 0) | The account | Sets `mine`, the count on every card held, and the account's own apps, with no read (one read of the list where no card of the app is held, or the app is pre-added) |
+| How many accounts added an app | `add`, `remove` | the same event's `added` | The account that added or removed, and nobody else | The account's own page follows; another account's page shows the count as of when it read it |
+| An app's rating; the account's own review | `review`, `removeReview` | `Reviewed { account, app, stars, time, bars }` (bit 1; `stars` 0: removed) | The reviewer and the app's own account | Replaces the rating with `bars`, with no read; reads the review's words (which the event does not carry) where it shows them; takes a removed review out with no read |
+| The catalogue: a card, an app's page | `list`, `listIfReady` (only where the row changed), `unlist`, `refresh` | `Listing { app, listed }` (bit 2) | Everybody | Reads again what shows that app, and the lists; drops it otherwise |
+| The featured apps | `setFeatured` | `FeaturedSet { apps }` (bit 3) | Everybody | Reads the featured cards again |
+| The pre-added apps (the start of every account's apps) | `setPreAdded`, `initPreAdded` (only where the list changed) | `PreAddedSet { apps }` (bit 4) | Everybody | Reads again what it shows |
+
+The three public events are of the catalogue, which anybody reads by the
+store's queries (`apps`, `app`, `featured`, `preAdded`): a listing changes
+once for each deploy of a listed app, and the two lists when the store's
+own account sets them. Who added which app, and who reviewed what when, are
+said only to the accounts concerned.
+
+What no event says: a listing that stopped being true because the app's site
+was replaced by a deploy that was not listed (the file store says that to
+the app's own account only); another account's add (the count on a card);
+another account's review on a page that is neither the reviewer's nor the
+app's. Those show when the page's query is opened anew. Nothing here changes
+by time alone.
+
+A visitor (nobody signed in) is served the catalogue when a view asks for
+it, and follows no event.

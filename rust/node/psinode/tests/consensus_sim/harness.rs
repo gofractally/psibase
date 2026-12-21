@@ -40,17 +40,19 @@ use psinode::node::{Action as NodeAction, Node};
 use psinode_native::db::SharedDatabase;
 use psinode_native::fork_db::{BlockHeaderState, ForkDb, ForkError, ForkResult};
 use psinode_native::system_context::SystemContext;
+use psinode_native::ui_events::{Counters, EventLimits, MarkedOutlet, UiEventHub};
 use psinode_native::vm_engine::WasmCache;
 use psinode_net::{
     BlockConfirm, BlockMessage, CommitMessage, Message, PeerId, PrepareMessage, ProducerConfirm,
     SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::{DatabaseConfig, OpenMode};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
@@ -58,6 +60,11 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 
 pub fn account(name: &str) -> AccountNumber {
+    if let [role @ b'a'..=b'g'] = name.as_bytes() {
+        if let Some(ids) = SCRIPTED_ROLES.get() {
+            return ids[usize::from(*role - b'a')];
+        }
+    }
     name.parse().unwrap()
 }
 
@@ -80,11 +87,51 @@ pub fn mock_transact() -> Vec<u8> {
     include_bytes!("MockTransact.wasm").to_vec()
 }
 
+/// `MockTransactMarked.wasm`: `mock-transact` built with its feature
+/// `marked`. As [`mock_transact`], and the start of every block emits one
+/// UI event that names `alice` and carries the notify mark: every block
+/// of a chain booted with it has a marked event
+/// (gofractally/psibase#2856).
+pub fn mock_transact_marked() -> Vec<u8> {
+    include_bytes!("MockTransactMarked.wasm").to_vec()
+}
+
+/// What a node's outlet of marked events was handed, over all the lives
+/// of the node: each block, and how many blocks it had waited for final
+/// (the outbox's `marked_lag` as that block left).
+#[derive(Default)]
+pub struct MarkedTaken {
+    counters: Mutex<Option<Arc<Counters>>>,
+    blocks: Mutex<Vec<(u32, Checksum256, u64)>>,
+}
+
+impl MarkedOutlet for MarkedTaken {
+    fn marked(&self, block: psibase::MarkedBlock) -> bool {
+        let lag = self
+            .counters
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(0, |c| c.marked_lag.load(Ordering::Relaxed));
+        self.blocks
+            .lock()
+            .unwrap()
+            .push((block.block, block.id, lag));
+        true
+    }
+}
+
 thread_local! {
+    // SingleNode scripts use a..g as roles in increasing producer-ID order.
+    // Leave real names alone in the network simulations and the fuzzer.
+    static SCRIPTED_ROLES: Cell<Option<[AccountNumber; 7]>> = const { Cell::new(None) };
     /// Who the thread is running (a node's name, or "main").
     static HOST: RefCell<String> = const { RefCell::new(String::new()) };
     /// The last lines logged, for the report of a failure.
     static RECENT: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
+    /// Every line a node logged above info since the simulation started
+    /// (`warned`).
+    static WARNED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 const RECENT_LINES: usize = 300;
@@ -109,6 +156,9 @@ impl log::Log for SimLog {
         if std::env::var_os("SIM_LOG").is_some() {
             eprintln!("{line}");
         }
+        if record.level() <= log::Level::Warn {
+            WARNED.with(|warned| warned.borrow_mut().push(line.clone()));
+        }
         RECENT.with(|recent| {
             let mut recent = recent.borrow_mut();
             if recent.len() == RECENT_LINES {
@@ -129,6 +179,7 @@ fn install_log() {
         _ => log::LevelFilter::Info,
     });
     RECENT.with(|recent| recent.borrow_mut().clear());
+    WARNED.with(|warned| warned.borrow_mut().clear());
 }
 
 fn set_host(name: &str) {
@@ -143,6 +194,22 @@ fn set_host(name: &str) {
 pub fn note(text: impl AsRef<str>) {
     set_host("main");
     log::info!(target: "sim", "{}", text.as_ref());
+}
+
+/// The lines logged above info so far, each as the log has it: the
+/// virtual time, the node in brackets, the target in brackets, the text.
+/// What the live tests ask of a C++ node's log ("logged nothing above
+/// info about a peer, a block or consensus"), for a case here.
+pub fn warned() -> Vec<String> {
+    WARNED.with(|warned| warned.borrow().clone())
+}
+
+/// Those of [`warned`] that contain `text`.
+pub fn warnings(text: &str) -> Vec<String> {
+    warned()
+        .into_iter()
+        .filter(|line| line.contains(text))
+        .collect()
 }
 
 fn recent_log() -> String {
@@ -244,6 +311,11 @@ fn set_consensus_action(producers: &ConsensusData) -> Action {
 
 /// C++ `makeBoot`.
 pub fn make_boot(producers: &ConsensusData) -> Vec<SignedTransaction> {
+    make_boot_with(producers, mock_transact())
+}
+
+/// [`make_boot`] of a chain whose `transact` is `transact`.
+pub fn make_boot_with(producers: &ConsensusData, transact: Vec<u8>) -> Vec<SignedTransaction> {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
@@ -252,7 +324,7 @@ pub fn make_boot(producers: &ConsensusData) -> Vec<SignedTransaction> {
             flags: CodeRow::IS_PRIVILEGED,
             vmType: 0,
             vmVersion: 0,
-            code: mock_transact(),
+            code: transact,
         }],
     };
     vec![
@@ -792,6 +864,10 @@ pub struct Sim {
     dirty: VecDeque<usize>,
     /// Calls into nodes so far.
     pub steps: u64,
+    /// With [`Sim::new_marked`]: every node has an event hub whose
+    /// hand-off of marked events is on, and this is what each node's
+    /// outlet was handed (with the node's hub of now).
+    marked: Option<RefCell<HashMap<AccountNumber, (Arc<MarkedTaken>, Arc<UiEventHub>)>>>,
     // Declared last: the nodes are dropped before the clock is.
     _clock: clock::mock::Guard,
     _permit: Permit,
@@ -824,9 +900,49 @@ impl Sim {
             default_jitter: Duration::ZERO,
             dirty: VecDeque::new(),
             steps: 0,
+            marked: None,
             _clock: clock,
             _permit: permit,
         }
+    }
+
+    /// A simulation whose chain has a marked UI event in every block
+    /// ([`mock_transact_marked`]) and whose nodes hand them over
+    /// (gofractally/psibase#2856): each node has an event hub, with its
+    /// own dispatch thread, and an outlet that keeps what it is handed
+    /// ([`Sim::marked_taken`]).
+    pub fn new_marked(seed: u64) -> Sim {
+        let mut sim = Sim::new(seed);
+        sim.marked = Some(RefCell::new(HashMap::new()));
+        sim
+    }
+
+    /// What the outlet of node `index` was handed so far, in order: the
+    /// block's number and id, and how many blocks it had waited for final.
+    pub fn marked_taken(&self, index: usize) -> Vec<(u32, Checksum256, u64)> {
+        let marked = self.marked.as_ref().expect("Sim::new_marked").borrow();
+        let (taken, hub) = marked
+            .get(&self.nodes[index].name)
+            .expect("the node's outlet");
+        hub.drain();
+        let blocks = taken.blocks.lock().unwrap().clone();
+        blocks
+    }
+
+    /// The counters of the hub node `index` has now.
+    pub fn marked_counters(&self, index: usize) -> Arc<Counters> {
+        let marked = self.marked.as_ref().expect("Sim::new_marked").borrow();
+        let (_, hub) = marked
+            .get(&self.nodes[index].name)
+            .expect("the node's outlet");
+        hub.drain();
+        hub.counters.clone()
+    }
+
+    /// The irreversible block of a height, as the first node that had it
+    /// irreversible has it (every other node is held to the same block).
+    pub fn irreversible_id(&self, num: u32) -> Option<Checksum256> {
+        self.committed.get(&num).map(|(id, _)| *id)
     }
 
     /// Virtual time since the simulation started.
@@ -874,6 +990,23 @@ impl Sim {
         let shared = SharedDatabase::open(dir, &config, mode)
             .unwrap_or_else(|e| panic!("open {}: {e:?}", dir.display()));
         let system_context = Rc::new(SystemContext::new(shared, self.wasm_cache.clone()));
+        if let Some(marked) = &self.marked {
+            // A hub that sheds nobody for being late (its thread reads
+            // the wall clock), with the hand-off on. A node that starts
+            // again has a new hub and the outlet it had.
+            let limits = EventLimits::default();
+            limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
+            let hub = UiEventHub::new(limits);
+            hub.start();
+            let mut marked = marked.borrow_mut();
+            let entry = marked
+                .entry(name)
+                .or_insert_with(|| (Arc::new(MarkedTaken::default()), hub.clone()));
+            entry.1 = hub.clone();
+            *entry.0.counters.lock().unwrap() = Some(hub.counters.clone());
+            hub.set_marked_outlet(Some(entry.0.clone()));
+            *system_context.ui_events.borrow_mut() = Some(hub);
+        }
         let mut chain = ForkDb::new(system_context).expect("fork database");
         // A run of blocks is never cut by the wall clock (`may_slice`).
         chain.slice_time = Duration::MAX;
@@ -1552,9 +1685,13 @@ impl Sim {
     /// C++ `boot(node, producers)`.
     pub fn boot(&mut self, index: usize, producers: &ConsensusData) {
         set_host(&self.nodes[index].name.to_string());
+        let transact = match self.marked {
+            Some(_) => mock_transact_marked(),
+            None => mock_transact(),
+        };
         let trace = self.nodes[index]
             .node_mut()
-            .push_boot(make_boot(producers))
+            .push_boot(make_boot_with(producers, transact))
             .unwrap_or_else(|e| panic!("boot: {e}"));
         if let Some(error) = &trace.error {
             panic!("boot: {error}\n{trace}");
@@ -1830,12 +1967,41 @@ pub struct SingleNode {
     pub sim: Sim,
     pub link: usize,
     client: Option<usize>,
+    _roles: ScriptedRoles,
+}
+
+struct ScriptedRoles;
+
+impl ScriptedRoles {
+    fn enter() -> Self {
+        // Both a..d and b..e are scripted BFT sets. Assign the ranks once,
+        // before creating any blocks. A proof's supplied order (including
+        // deliberate duplicates and inversions) must stay exactly as written.
+        assert!(SCRIPTED_ROLES.get().is_none());
+        let mut ids = ["a", "b", "c", "d", "e", "f", "g"].map(account);
+        ids.sort_unstable();
+        SCRIPTED_ROLES.set(Some(ids));
+        Self
+    }
+}
+
+impl Drop for ScriptedRoles {
+    fn drop(&mut self) {
+        SCRIPTED_ROLES.set(None);
+    }
 }
 
 impl SingleNode {
     pub fn new(producers: &[&str]) -> SingleNode {
+        SingleNode::named("a", producers)
+    }
+
+    /// The same with another name for the node: one that is not among
+    /// `producers` follows the chain it boots.
+    pub fn named(name: &str, producers: &[&str]) -> SingleNode {
+        let roles = ScriptedRoles::enter();
         let mut sim = Sim::new(seed_or(1));
-        sim.add("a");
+        sim.add(name);
         let puppet = sim.add_puppet("main");
         let link = sim.connect_puppet(puppet, 0);
         sim.boot(0, &bft(producers));
@@ -1844,6 +2010,7 @@ impl SingleNode {
             sim,
             link,
             client: None,
+            _roles: roles,
         }
     }
 

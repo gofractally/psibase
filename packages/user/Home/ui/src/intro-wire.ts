@@ -43,5 +43,5 @@ export interface IntroCodec {
     /** The packed IntroRequest. Throws on a name that is no account's. */
     pack(request: Request): Uint8Array;
     /** One packed IntroMessage. Throws on bytes that are not one. */
-    unpack(data: ArrayBuffer | Uint8Array): Message;
+    unpack(data: ArrayBuffer | Uint8Array): Message | Promise<Message>;
 }

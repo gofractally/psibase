@@ -563,9 +563,23 @@ namespace SystemService
    };
    boost::container::flat_map<RunAsKey, uint32_t> runAsMap;
 
+   // Who stands behind an account is asked FOR ONE ACTION all the way down:
+   // the accounts an auth service names as its delegates are asked about
+   // the action their root was asked about, as an auth service that
+   // forwards a top-level question passes it on. A service with two
+   // thresholds of its own (auth-sig's keys, auth-multi's numbers) tells
+   // them by the action (gofractally/psibase#2666). So a vertex is an
+   // account for one root's action (by its place: one root, one action),
+   // or an account asked about with no action.
+   struct AuthKey
+   {
+      psibase::AccountNumber account;
+      const ServiceMethod*   action = nullptr;
+      friend auto            operator<=>(const AuthKey&, const AuthKey&) = default;
+   };
    struct AuthVertex;
-   using AuthItem = std::pair<const psibase::AccountNumber, AuthVertex>;
-   using AuthMap  = std::map<psibase::AccountNumber, AuthVertex>;
+   using AuthItem = std::pair<const AuthKey, AuthVertex>;
+   using AuthMap  = std::map<AuthKey, AuthVertex>;
    struct AuthVertex
    {
       psibase::AccountNumber authService = {};
@@ -585,7 +599,7 @@ namespace SystemService
          {
             if (child->second.authorized)
             {
-               out.push_back(child->first);
+               out.push_back(child->first.account);
             }
          }
       }
@@ -603,11 +617,13 @@ namespace SystemService
       std::vector<psibase::AccountNumber> accounts;
       std::vector<AuthItem*>              stack;
       AuthMap                             authorized;
+      // The accounts that stand as they are, whatever the action
+      std::vector<psibase::AccountNumber> direct;
 
       // Safe to call multiple times
       AuthItem* addRoot(AccountNumber account)
       {
-         auto [iter, _] = authorized.try_emplace(account);
+         auto [iter, _] = authorized.try_emplace(AuthKey{account});
          ++iter->second.refs;
          if (!iter->second.queued && !iter->second.authorized)
          {
@@ -627,7 +643,9 @@ namespace SystemService
 
       void setAuthorized(psibase::AccountNumber account)
       {
-         auto [iter, _] = authorized.try_emplace(account);
+         if (!std::ranges::contains(direct, account))
+            direct.push_back(account);
+         auto [iter, _] = authorized.try_emplace(AuthKey{account});
          if (!iter->second.authorized)
          {
             // The queue isn't set up for removing arbitrary items
@@ -678,10 +696,15 @@ namespace SystemService
       void getDelegates(AuthItem& self)
       {
          auto delegates = to<AuthInterface>(self.second.authService)
-                              .getDlgsSys(self.first, self.second.getAction());
+                              .getDlgsSys(self.first.account, self.second.getAction());
          for (auto child : delegates)
          {
-            auto [iter, inserted] = authorized.try_emplace(child);
+            auto [iter, inserted] = authorized.try_emplace(AuthKey{child, self.second.action});
+            if (inserted && self.second.action)
+            {
+               iter->second.action     = self.second.action;
+               iter->second.authorized = std::ranges::contains(direct, child);
+            }
             if (!iter->second.queued && !iter->second.authorized)
             {
                stack.push_back(&*iter);
@@ -699,7 +722,7 @@ namespace SystemService
       {
          self.second.getArgs(accounts);
          if (to<AuthInterface>(self.second.authService)
-                 .isAuthSys(self.first, accounts, self.second.getAction()))
+                 .isAuthSys(self.first.account, accounts, self.second.getAction()))
          {
             setAuthorized(self);
          }
@@ -715,7 +738,7 @@ namespace SystemService
             {
                if (item->second.authService == psibase::AccountNumber{})
                {
-                  item->second.authService = to<Accounts>().getAuthOf(item->first);
+                  item->second.authService = to<Accounts>().getAuthOf(item->first.account);
                   getDelegates(*item);
                }
                checkAuth(*item);
@@ -735,13 +758,13 @@ namespace SystemService
       roots.reserve(allowedActions.size() + 1);
       if (!matched)
       {
-         roots.emplace_back(sender, AuthVertex{});
+         roots.emplace_back(AuthKey{sender, &action}, AuthVertex{});
          roots.back().second.action = &action;
          state.addRoot(&roots.back());
       }
       for (ServiceMethod& act : allowedActions)
       {
-         roots.emplace_back(sender, AuthVertex{});
+         roots.emplace_back(AuthKey{sender, &act}, AuthVertex{});
          roots.back().second.action = &act;
          state.addRoot(&roots.back());
       }
@@ -841,7 +864,8 @@ namespace SystemService
          }
          else if (target.action)
          {
-            auto& item         = actionRoots.emplace_back(target.sender, AuthVertex{});
+            auto& item =
+                actionRoots.emplace_back(AuthKey{target.sender, &*target.action}, AuthVertex{});
             item.second.action = &*target.action;
             state.addRoot(&item);
             roots.push_back(&item);
@@ -1223,7 +1247,9 @@ namespace SystemService
    // depend on a trace being kept (gofractally/psibase#2311).
    using ActionResults = std::vector<std::vector<char>>;
 
-   // The accounts the transaction being processed is applied as, and its id
+   // The senders of the top-level actions of the transaction being
+   // processed, one entry per action in action order (an account as often
+   // as it sent), and the transaction's id
    static std::vector<AccountNumber> appliedSenders;
    static Checksum256                appliedId;
 
@@ -1232,12 +1258,48 @@ namespace SystemService
    // has been processed, by whoever called processTransactionImpl and not
    // inside it: a service has 8 KB of stack, and packing the event on top
    // of that function's frame does not fit.
+   //
+   // EVERY DISTINCT SENDER IS TOLD, ONCE (gofractally/psibase#2720). An
+   // event names at most maxUiEventAudience accounts, so the distinct
+   // senders, in action order by first occurrence, are told 64 to an event:
+   // as many events as that takes, each with the transaction's id, and
+   // every sender in exactly one of them. (Cut at the first 64, whoever
+   // holds a key of an account and of 64 others could have a transaction
+   // applied as that account without it being told.) The Rust service
+   // does the same, line for line (service-rs: announce_applied); the
+   // number of events is counted against the block's limit, so it is a
+   // rule of consensus.
+   //
+   // The senders are told apart by sorting, not by looking each one up in
+   // the list of those seen: a transaction may have as many senders as its
+   // size allows, and this stays n log n.
    [[gnu::noinline]] static void announceApplied()
    {
       if (appliedSenders.empty())
          return;
-      Transact{}.emit().history().applied(Audience{std::move(appliedSenders)}, appliedId);
+      // (sender, place of the action): sorted, the first action of each
+      // sender is the first of its entries
+      std::vector<std::pair<std::uint64_t, std::uint32_t>> order;
+      order.reserve(appliedSenders.size());
+      for (std::uint32_t i = 0; i < appliedSenders.size(); ++i)
+         order.push_back({appliedSenders[i].value, i});
       appliedSenders.clear();
+      std::sort(order.begin(), order.end());
+      order.erase(std::unique(order.begin(), order.end(),
+                              [](const auto& a, const auto& b) { return a.first == b.first; }),
+                  order.end());
+      // Back in action order
+      std::sort(order.begin(), order.end(),
+                [](const auto& a, const auto& b) { return a.second < b.second; });
+      for (std::size_t start = 0; start < order.size(); start += maxUiEventAudience)
+      {
+         auto     end = std::min(order.size(), start + maxUiEventAudience);
+         Audience who;
+         who.readers.reserve(end - start);
+         for (std::size_t i = start; i < end; ++i)
+            who.readers.push_back(AccountNumber{order[i].first});
+         Transact{}.emit().history().applied(who, appliedId);
+      }
    }
 
    // Asks the event indexer for the merkle root of the events and writes it
@@ -1397,8 +1459,7 @@ namespace SystemService
       for (auto act : trx.actions())
       {
          AccountNumber sender = act.sender();
-         if (sender != AccountNumber{} && appliedSenders.size() < maxUiEventAudience &&
-             std::ranges::find(appliedSenders, sender) == appliedSenders.end())
+         if (sender != AccountNumber{})
             appliedSenders.push_back(sender);
       }
 

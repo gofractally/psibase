@@ -5,7 +5,10 @@
 // (the supervisor's device record). It shows that app's page in the App Store and keeps the place; the place is
 // opened only after the person adds the app there.
 //
-//   signed out, at the address       nothing of the app is asked for; the dock says where the person was going
+//   signed out, at the address       the app's frame is sent to the sign-in page by the node, and that page asks
+//                                    the dock for the tab: the dock takes the tab to the network's sign-in page
+//                                    itself, by the bar's own round, with the place to come back to (its fragment
+//                                    stays in the tab)
 //   sign-up from there               every new account enters by an invite (gofractally/psibase#2532): the name is
 //                                    chosen on the invite's page and the passkey is made in the vault's window,
 //                                    which ends in Home at /?welcome=<inviter>&invite=<id>, signed in. The place
@@ -41,7 +44,7 @@
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
-//                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
+//                                    (default: forum favor contacts; and `tokens` listed, not pre-added, for the row)
 //
 // THE CHAIN IT NEEDS IS NOT QUITE WHAT demo-chain.sh BOOTS (that chain pre-adds the wallet, Contacts and Favor;
 // this walk then breaks at "the store's page of contacts is in front…"). It needs:
@@ -79,7 +82,7 @@ if (!/^\d+$/.test(port ?? "")) {
     console.error("usage: node arrive.mjs <port> [app] [another app]   (there is no default port)");
     process.exit(2);
 }
-const APP = process.argv[3] ?? "exchange";
+const APP = process.argv[3] ?? "forum";
 const HOST = process.env.PSIBASE_HOST ?? "psibase.localhost";
 const SCHEME = process.env.PSIBASE_SCHEME ?? "https";
 const root = `${HOST}:${port}`;
@@ -202,8 +205,9 @@ const storeShows = async (app, where) => {
  * Returns `{ tab, landed }`: the window, with its passkeys, and the first address of Home it was at.
  */
 const signUp = async (name, tab) => {
-    // (The bar's own call: with nobody signed in the account control is it, at the welcome and over an app alike.)
-    await tab.locator("#me").click({ timeout: T });
+    // (The bar's own call: with nobody signed in the account control is it, at the welcome and over an app alike.
+    // Where the dock has taken the tab to the sign-in page already, a visitor at an app's place, there is none to press.)
+    if (new URL(tab.url()).host !== `supervisor.${root}`) await tab.locator("#me").click({ timeout: T });
     await tab.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await sleep(800);
     const end = Date.now() + 150000;
@@ -309,18 +313,15 @@ try {
     // (A VISITOR IS SHOWN AN APP AS ANYBODY IS, README "Somebody who is not signed in": the app's frame is made, and
     // for an app that is not public the node sends it to the sign-in page, which says no hello. visitor.mjs walks a
     // public one.)
-    await page.waitForFunction((a) => window.__home?.account === null && window.__home.slots?.[a]?.cover === "silent", APP, { timeout: T });
-    hold(framesOf(APP).length === 0, `signed out at /@${APP}${PLACE}: no document of ${APP}'s is in a frame`);
+    // THE DOCK TAKES THE TAB TO THE NETWORK'S SIGN-IN PAGE ITSELF (main.ts `sendVisitor`; the owner, 2026-12-19), by
+    // the bar's own round, with the place asked for to come back to (without its fragment, which stays in the tab).
+    await page.waitForURL((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html", { timeout: 20000 }).catch(() => undefined);
+    const taken = new URL(page.url());
+    hold(taken.host === `supervisor.${root}` && taken.pathname === "/sign-in.html", `signed out at /@${APP}${PLACE}: the dock takes the tab to the network's sign-in page, with no press`, page.url().slice(0, 120));
+    hold(taken.searchParams.get("app") === "home" && taken.searchParams.get("path") === `/@${APP}${PLACE.split("#")[0]}`, "signed out: the round is the bar's own: asked for home, to come back to the place asked for, without its fragment", `${taken.search.slice(0, 200)}`);
+    hold(taken.hash === "" && !(taken.searchParams.get("path") ?? "").includes("#"), "signed out: the private part of the link is not in the sign-in page's address", `${taken.hash} ${taken.searchParams.get("path")}`);
     const loads = askedOf(APP);
     hold(loads.length === 1 && loads[0].type === "document", `signed out: one thing was asked of ${APP}'s host, the frame's own document (which the node sent to sign in)`, loads.slice(0, 3));
-    const place = await page.evaluate((a) => {
-        const frame = document.querySelector(`#stage > iframe[data-app="${a}"]`);
-        const note = document.getElementById("note");
-        return { drawn: !!frame && getComputedStyle(frame).visibility !== "hidden", inert: !!frame?.inert, note: note.hidden ? "" : note.innerText.replace(/\s+/g, " ").trim(), presses: note.hidden ? 0 : note.querySelectorAll("button, a").length };
-    }, APP);
-    hold(!place.drawn && place.inert, "signed out: nothing of the frame is drawn and it takes no press", place);
-    hold(/did not open here for somebody who is not signed in/.test(place.note) && place.presses === 0, "signed out: the dock says the app did not open for a visitor, with no press of its own", place);
-    hold((await page.locator("#me").innerText()).trim() === "Sign up / Sign in", "signed out: the bar's account control is the call to sign up or sign in");
     // (That one request was the visitor's frame's, counted above. What an ACCOUNT's dock asks of the app's host is
     // counted from here: every "nothing was asked of the app" below is about the account.)
     asked.length = 0;
@@ -469,11 +470,16 @@ try {
     const other = process.argv[4] ?? "favor";
     const third = process.argv[5] ?? "contacts";
     const ROW = "tokens";
-    /** Brings an installed app to the front by its row in the network's panel (the person's own press). */
+    /** Brings an installed app to the front by the person's own press: its row among the open apps in the network's panel; one that is not open, by "Home" there and its icon on the home screen. */
     const toFront = async (app) => {
         await page.click("#net");
         await sleep(300);
-        await page.locator(`#panel-net [data-open="${app}"]:visible`).first().click({ timeout: T });
+        const row = page.locator(`#panel-net [data-open="${app}"]:visible`).first();
+        if (await row.isVisible().catch(() => false)) await row.click({ timeout: T });
+        else {
+            await page.locator('#panel-net [data-do="desktop"]:visible').first().click({ timeout: T });
+            await page.locator(`#track .slot[data-key="${app}"] .launch`).click({ timeout: T });
+        }
         const got = await until(async () => ((await dock()).active === app && framesOf(app)[0] ? true : undefined));
         await page.waitForFunction((a) => !document.querySelector(`#stage iframe[data-app="${a}"]`)?.dataset.waiting, app, { timeout: T }).catch(() => {});
         return !!got;
@@ -650,6 +656,8 @@ try {
         const second = await context.newPage();
         await second.goto(`${HOME}/`);
         await second.waitForFunction(() => window.__home?.store.read === true, null, { timeout: T });
+        // (The store's list is the screen behind the App Store's icon on the home screen.)
+        await second.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
         await second.locator(`#store [data-add="${third}"]`).first().click({ timeout: T });
         const added = await until(async () => ((await dock(second)).store.apps.includes(third) ? true : undefined), 90000);
         hold(!!added, `in a second tab the account adds ${third}`, (await dock(second)).store);
@@ -670,6 +678,7 @@ try {
         await sleep(300);
         await page.locator('#panel-net [data-do="desktop"]:visible').first().click();
         await sleep(500);
+        await page.locator('#track .slot[data-key="appstore"] .launch').click({ timeout: T });
         await page.locator(`#store [data-store-app="${third}"] a.store-about`).first().click({ timeout: T });
         const listing = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${third}` || f.url().includes(`/app/${third}`)));
         d = await dock();

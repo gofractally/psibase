@@ -9,7 +9,8 @@
 // is true. A hook goes real only when the service's builders name a commit that makes it real. Then, in this file:
 //   reads     ask `auth-multi+1` in pql (POST /pql; never the text query: packed bytes stay packed);
 //   actions   are pushed through the person's plugin path; `sendPreApproved` as an UNSIGNED transaction whose only
-//             action's sender is the account;
+//             action's sender is the account, which pays for it (`payAndSend`: the same send as the person's own
+//             transaction, for an account that cannot pay);
 //   SAMPLE    becomes false (or false per hook: `SAMPLE_HOOKS`).
 //
 // (Sign-in & security is not here. It is real today, against auth-sig: see security-data.js.)
@@ -33,6 +34,7 @@
  * @property {"ok"} status           (Paused and frozen are auth-sig's.)
  * @property {MemberView[]} members
  * @property {boolean} membersHidden  The asker may not see the list (a public record, seen by the public).
+ * @property {{ account: Account, level: Level, by: Account }[]} [invited]  Who is invited and has not accepted: no members.
  * @property {Account} [definedBy]   A service that defines the members: then they are not editable here.
  * @property {number} approvalsNeeded
  * @property {number} approvers
@@ -76,7 +78,7 @@
  * @property {number} approvals
  * @property {boolean} complete      The needed approvals are there: it can be sent.
  * @property {StepView[]} steps      Drives the ladder.
- * @property {Account} sentAs        The account the send is charged to.
+ * @property {Account} sentAs        The account its actions are sent as.
  * @property {ActionView[]} actions
  */
 /**
@@ -108,8 +110,31 @@
  *   | { kind: "membersChanged", account: Account, added: Account[], removed: Account[], changed: Account[] }} RecordEvent
  */
 /**
+ * @typedef {object} ToldLine  One line of a description.
+ * @property {string} name        A person, a key, or what a figure is ("To send").
+ * @property {string} value       What it WOULD BE.
+ * @property {string} [now]       What it is now, where that differs.
+ * @property {"" | "added" | "removed" | "changed"} change  How it stands against now.
+ * @property {string} label       A member's label: somebody's word, shown as theirs.
+ * @property {string} [labelNow]  The label now, where that differs ("": none now).
+ */
+/**
+ * @typedef {object} Told  WHAT ONE ACTION WOULD DO, worked out from the action itself, in fixed words. The page
+ *   draws it and decodes nothing. It is what an approver approves on, so nothing in it is anybody else's wording:
+ *   what somebody wrote travels apart (`says`, `quoted`, a line's `label`) and is shown as theirs.
+ * @property {string} title       The page's own one line of it; for an action that cannot be described, its
+ *                                service and method by name ("tokens: credit").
+ * @property {boolean} unknown    True: what it does cannot be said here (another service's action, or one that
+ *                                cannot be read). Nothing is made up for it and its data is not shown.
+ * @property {string} [says]      What the action's OWN service says of it, when it is another service's: theirs.
+ * @property {string} [quoted]    Words written inside the action by whoever sends it (a reason): theirs.
+ * @property {{ title: string, lines: ToldLine[] }[]} sections
+ * @property {string[]} cautions  What must be known before approving.
+ * @property {boolean} compared   False: what the account is now could not be read, so nothing is said to differ.
+ */
+/**
  * @typedef {object} Hooks
- * @property {(role: Account, person: Account) => Promise<Level>} mayAct
+ * @property {(role: Account, person: Account) => Promise<Level>} mayAct   The person's level in the account now: who may propose is given "Send now" for what it has approved.
  * @property {(account: Account) => Promise<RecordView>} record
  * @property {(person: Account) => Promise<ProposalView[]>} awaiting      Open proposals the person can approve, across accounts.
  * @property {(account: Account) => Promise<ProposalView[]>} proposalsOf
@@ -121,14 +146,17 @@
  * @property {(person: Account, role: Account) => Promise<number>} waitingCount
  * @property {(account: Account, person: Account) => Promise<{ outcome: "refused" | "propose" | "propose-and-approve" | "approve-and-send", approvalsNeededAfter: number, canApprove: Account[] }>} sendOutcome
  * @property {(account: Account, record: NewRecord, reason: string) => Promise<number>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal's number.
+ * @property {(account: Account, invites: { account: Account, level: Level }[], reason: string) => Promise<number>} proposeInviteMembers  The action `propose(account, [inviteMembers(account, invites)], reason, none)`: people added on the People tab. Each is a member once they accept. The proposal's number.
  * @property {(id: number) => Promise<boolean>} approve                   The person's own send. True: complete.
- * @property {(id: number) => Promise<void>} sendPreApproved              A second send, unsigned, charged to the account.
+ * @property {(id: number) => Promise<{ sent: true } | { sent: false, outOfFuel: Account }>} sendPreApproved
+ *   THE ACCOUNT'S OWN SEND of a proposal that has its approvals: a second send, unsigned, charged to the account.
+ *   `sent`: it was sent. Not sent, with `outOfFuel`: the account (named) cannot pay for it, and nothing was sent;
+ *   the page then offers that the person pays. Any other refusal is thrown.
+ * @property {(id: number) => Promise<void>} payAndSend                   The same send as the PERSON'S own transaction, which the person pays for, the space it uses included (the page's offer says so): only after they pressed the offer for an account that is out of fuel. A member who may propose or approve may (`mayAct`).
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
- * @property {(action: ActionView) => Promise<{ app: string, title: string, lines: [string, string][], cautions?: string[] }>} describe
- *   NOT THE ACCOUNT SERVICE'S: what an action says in words is told by the service it belongs to (its plugin
- *   renders it). Here until that path exists for a page.
+ * @property {(action: ActionView) => Promise<Told>} describe             What one action would do, in full: see `Told`.
  * @property {(account: Account) => string} nameOf                        NOT THE ACCOUNT SERVICE'S: an account's display name is its profile's.
  */
 
@@ -156,19 +184,38 @@ const solo = (person) => ({
     membersHidden: false, approvalsNeeded: 1, approvers: 1, public: false, controlNeeded: 1, lifetime: 7 * 86400, changes: 0, changed: null, yourLevel: "approve",
 });
 
-const SAID = new Map(); // what each sample action says in words, by its place: "<proposal>/<index>"
+const SAID = new Map(); // what each sample action is told as (`Told`), by its place: "<proposal>/<index>"
+const PUBLIC_MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+/** A sample line: (name, what it would be, what it is now where that differs, how it differs). */
+const line = (name, value, now, change = now === undefined ? "" : "changed") => ({ name, value, ...(now === undefined ? {} : { now }), change, label: "" });
+/** A sample `setRecord` of Acme Treasury, told in full: its people, then its rules. */
+const record = (title, people, rules, cautions = []) => ({ service: "auth-multi", method: "setRecord", title, unknown: false, sections: [{ title: "People", lines: [...people, line("Keys", "None")] }, { title: "Rules", lines: rules }], cautions, compared: true });
+/** A sample action of another service: named, not described; what that service says of it is its own line. */
+const foreign = (service, method, says) => ({ service, method, title: `${service}: ${method}`, unknown: true, says, sections: [], cautions: [], compared: true });
 const proposals = (person) => {
     const p = (id, o, said) => {
         SAID.set(`${id}/0`, said);
         const approvals = o.approved.length;
         return { id, account: "acme-treasury", onBehalfOf: [], proposer: o.approved[0].member, expired: false, control: false, rejected: [], approvalsNeeded: 2, approvals, complete: approvals >= 2, steps: [{ account: "acme-treasury", have: approvals, needed: 2 }], sentAs: "acme-treasury", ...o, actions: [{ sender: o.sentAs ?? "acme-treasury", service: said.service, method: said.method, rawData: said.bytes ?? BYTES }] };
     };
+    const three = [line(person, "Approve"), line("bob", "Approve"), line("carol", "Approve")];
     return [
-        p(51, { reason: "Invoice 118: website hosting for December", proposed: ago(3 * HOUR), expires: ahead(7 * DAY - 3 * HOUR), approved: [{ member: "bob", when: ago(3 * HOUR) }], canStillApprove: [person, "carol"] }, { service: "tokens", method: "credit", app: "Wallet", title: "Send 500 psi to dave", lines: [["To", "dave"], ["Amount", "500 psi"], ["Note", "Invoice 118"]] }),
-        p(52, { onBehalfOf: ["payroll"], sentAs: "payroll", reason: "December pay run", proposed: ago(5 * HOUR), expires: ahead(3 * DAY), approved: [{ member: "carol", when: ago(5 * HOUR) }], canStillApprove: [person, "bob"] }, { service: "tokens", method: "credit", app: "Wallet", title: "Pay 1,200 psi to erin", lines: [["To", "erin"], ["Amount", "1,200 psi"], ["Note", "December"]] }),
-        p(53, { control: true, reason: "Dave signs off invoices from January", proposed: ago(20 * HOUR), expires: ahead(6 * DAY), approved: [{ member: person, when: ago(20 * HOUR) }], canStillApprove: ["bob", "carol"] }, { service: "auth-multi", method: "setRecord", app: "Account", title: "Make dave an approver of Acme Treasury", lines: [["dave", "Propose → Approve"], ["Approvals needed", "2 of 4"]] }),
+        p(51, { reason: "Invoice 118: website hosting for December", proposed: ago(3 * HOUR), expires: ahead(7 * DAY - 3 * HOUR), approved: [{ member: "bob", when: ago(3 * HOUR) }], canStillApprove: [person, "carol"] }, foreign("tokens", "credit", "Send 500 psi to dave")),
+        p(52, { onBehalfOf: ["payroll"], sentAs: "payroll", reason: "December pay run", proposed: ago(5 * HOUR), expires: ahead(3 * DAY), approved: [{ member: "carol", when: ago(5 * HOUR) }], canStillApprove: [person, "bob"] }, foreign("tokens", "credit", "Pay 1,200 psi to erin")),
+        p(
+            53,
+            { control: true, reason: "Dave signs off invoices from January", proposed: ago(20 * HOUR), expires: ahead(6 * DAY), approved: [{ member: person, when: ago(20 * HOUR) }], canStillApprove: ["bob", "carol"] },
+            record("Change who controls acme-treasury: 2 of 4, 5 listed", [...three, line("dave", "Approve", "Propose"), line("erin", "View")], [line("To send", "2 of 4", "2 of 3"), line("To change who controls it", "2 of 4", "2 of 3"), line("Public", "No"), line("Proposals stay open for", "7 days")]),
+        ),
         // (bob wants the account public: what that opens is said to whoever is asked to approve, `cautions`.)
-        p(55, { control: false, reason: "The auditors start on Monday", proposed: ago(2 * HOUR), expires: ahead(7 * DAY - 2 * HOUR), approved: [{ member: "bob", when: ago(2 * HOUR) }], canStillApprove: [person, "carol"] }, { service: "auth-multi", method: "setRecord", bytes: new Uint8Array([55]), app: "Account", title: "Change who controls acme-treasury: 2 of 3, 5 listed, public", lines: [], cautions: ["acme-treasury would be public. Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading."] }),
+        p(
+            55,
+            { control: false, reason: "The auditors start on Monday", proposed: ago(2 * HOUR), expires: ahead(7 * DAY - 2 * HOUR), approved: [{ member: "bob", when: ago(2 * HOUR) }], canStillApprove: [person, "carol"] },
+            {
+                ...record("Change who controls acme-treasury: 2 of 3, 5 listed, public", [...three, line("dave", "Propose"), line("erin", "View")], [line("To send", "2 of 3"), line("To change who controls it", "2 of 3"), line("Public", "Yes", "No"), line("Proposals stay open for", "7 days")], [`acme-treasury would be public. ${PUBLIC_MEANS}`]),
+                bytes: new Uint8Array([55]),
+            },
+        ),
     ];
 };
 const closedHere = new Set(); // sample proposals answered on this page
@@ -194,11 +241,13 @@ export const hooks = {
     waitingCount: (person, role) => ok(role === "acme-treasury" ? open(person).filter((p) => p.canStillApprove.includes(person)).length : 0),
     sendOutcome: (account, person) => ok({ outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }),
     proposeSetRecord: (account, record, reason) => ok(54),
+    proposeInviteMembers: (account, invites, reason) => ok(55),
     approve: (id) => ok(true),
-    sendPreApproved: (id) => ok(void closedHere.add(id)),
+    sendPreApproved: (id) => ok((closedHere.add(id), { sent: true })),
+    payAndSend: (id) => ok(void closedHere.add(id)),
     reject: (id, reason) => ok(void closedHere.add(id)),
     withdraw: (id) => ok(void closedHere.add(id)),
     onEvent: (fn) => () => {},
-    describe: (action) => ok(structuredClone(SAID.get(`${action.rawData?.[0]}/0`) ?? [...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.title.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? { app: action.service, title: `${action.service}: ${action.method}`, lines: [] })),
+    describe: (action) => ok(structuredClone(SAID.get(`${action.rawData?.[0]}/0`) ?? [...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.says.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? foreign(action.service, action.method))),
     nameOf: (account) => NAMES[account] ?? account,
 };

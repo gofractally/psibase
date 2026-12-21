@@ -671,7 +671,7 @@ async fn receive_with(
         Some(token) => shown(token, units).await?,
         None => (first_name(&body), first_arrival(&body, units)),
     };
-    if said.receiver != user.to_string() {
+    if AccountNumber::from_exact(&said.receiver).ok() != Some(user) {
         return Ok(Received {
             text: format!(
                 "Received: {amount} {name} is waiting for {}, who takes it into their balance.",
@@ -1871,7 +1871,8 @@ impl ApiHandler for Bridge {
             .first()
             .copied()
             .unwrap_or(0);
-        let wrapped = query::home(token).await?.is_some();
+        // Asked and not used: see the note to Bridge's owner.
+        let _wrapped = query::home(token).await?.is_some();
         if units == 0 {
             let (name, _) = shown(token, 0).await?;
             return Err(Error::new(format!(

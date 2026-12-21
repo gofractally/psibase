@@ -85,11 +85,14 @@ callers' use of it), **large** (the storage layout or every caller).
 18. **`setOrder` does not open a waiting transfer's escrow.** The sender who wants the
     acceptance proven sends the transfer and then `setOrder` for the escrow it made, in one
     transaction. Why: that escrow's tag is made from the transaction and the transfer.
-    Reverse: small.
+    Reverse: small. (Since entry 117 the tag is the transfer's number: a service that sends
+    the transfer has it as the action's answer; a signed transaction still cannot name it
+    beforehand.)
 19. **Clearing an order where there is no row is nothing** (not an error). Reverse: small.
+    (Since entry 125: unless the trustee states terms, which opens the row empty.)
 20. **The merkle event is named `proven`** (a service's events share one namespace with
     its history event `transferred`) and carries the history event's columns less the
-    flags. Reverse: small.
+    flags. Reverse: small. (The history event is gone since entry 118; the name stays.)
 
 ## Who creates a row
 
@@ -182,8 +185,8 @@ callers' use of it), **large** (the storage layout or every caller).
     *Left as they are, and why:* the boot's treasury payment still accepts the network's token as the
     first producer (entry 62): the producers and `root` are the network's own accounts,
     set up by the boot before anybody exists. `init_billing` (vserver), `Invite::
-    openDeposits`, the exchange's `list_token` and the escrow accept
-    for THEMSELVES, which is right. (The symbol service stood in this list; it is removed.)
+    openDeposits` and the escrow accept
+    for THEMSELVES, which is right. (The symbol service and the old exchange stood in this list; they are removed.)
     *Open question (not built):* genesis is the trustee of every unclaimed welcome row,
     and the rule lets a waiting transfer's sender take it back, whole, at any time until
     it is claimed. No action of genesis does. Whether the network should take back
@@ -604,6 +607,7 @@ damage confined to the one token) are his and are in the design, not here.
     **Chosen:** in the one read rule a sender whose parent is the address's TRUSTEE is
     answered (`getEscrow`, `getBalance`); the query service has two read-only actions,
     `heldBy` and `eventsOf`, for a sender that is the trustee or its sub-account.
+    (`eventsOf` is replaced by `transfersOf` and `transfersIn`: entry 122.)
     Alternative: the same for the beneficiary's sub-accounts (the line could give it at
     no cost; not given, since his sentence names the trustee: to confirm), or a general
     delegation of read rights. Why: nothing new stored, the action service's memory
@@ -659,7 +663,8 @@ damage confined to the one token) are his and are in the design, not here.
     operations, and the payer's fuel identical to the unit. Measured by the node-side
     run of 6 December (instrumented node, not committed). So the system write happens
     only where a merkle event was emitted.
-95. **`eventsOf` for one ticket is read from an index** (asked by the escrow app,
+95. (Superseded by entries 118 and 122: there is no stored event and no `trustee_tag`
+    index.) **`eventsOf` for one ticket is read from an index** (asked by the escrow app,
     #2410): a group index `trustee_tag` on the stored `transferred` event, declared at
     install: (trustee, kind, tag) of the from-side or of the to-side, with the token.
     With a token, a kind and a tag `eventsOf` reads it and costs the rows it returns;
@@ -679,7 +684,7 @@ What this step built where the owner's rule left room. His rules themselves (a t
 `issuer.name`, one 64-bit name, no symbol service, `psi` issues the network's token, the
 icon as a content reference) are his and are not repeated.
 
-97. **The service checks a name only for 0** ("not a token name"), not that the number
+97. (Superseded by entry 127.) **The service checks a name only for 0** ("not a token name"), not that the number
     is a text's code. Why: the coder's tables are about 3 KB of data and the action
     service's data is limited by a test (`footprint::DATA`, 23,000 bytes), a limit that
     is the owner's and is not raised. Whoever sends a name makes it from text
@@ -749,7 +754,7 @@ icon as a content reference) are his and are not repeated.
     query `accepted`. Why: who accepted is state (the balance row; the display index
     behind `holders` for an issuer that sees all), and nothing read the event. The UI
     event `Accepted` (11) stays. `HISTORY` is 0, 1, 2, 12, 13, 17. Reverse: small.
-110. **The stored `transferred` event's tag columns are signed** (`from_tag`, `to_tag`:
+110. (Superseded by entry 118: there is no stored `transferred` event.) **The stored `transferred` event's tag columns are signed** (`from_tag`, `to_tag`:
     `i64` with the tag's bits). Why: the stored history is read through SQLite, which
     has no unsigned 64-bit number; an unsigned column from 2^63 up reads back as a
     rounded floating-point number and cannot be sought by its value, and half of all
@@ -801,7 +806,71 @@ icon as a content reference) are his and are not repeated.
     14, `NameSet` 16 to 15, `DayClosed` 17 to 16. `EVENT_COUNT` is 17 and `HISTORY` is
     0, 1, 2, 11, 12, 16; a stored `tokenLog` row's `kind` is its event's number, so
     proxies are kind 11 and a cancellation kind 12. (Earlier entries of this record
-    name the numbers of their day: 61 and 109.) Reverse: none wanted.
+    name the numbers of their day: 61 and 109.) Reverse: none wanted. (Since entry 118
+    there is no `HISTORY` list and no `tokenLog`: every event is a UI event.)
+
+## Numbered transfers and the history log (step 3, 18 December, gofractally/psibase#2582)
+
+117. **Every transfer takes one number of the chain's sequence** (`Seq`,
+    `psibase::get_sequence`, #2580), once the built-in rule is known to run and before any
+    row is read, and the action answers it (`transfer`, `baseTransfer`, `mint`, `burn`,
+    `issuerEvent`; `Seq::NONE` where the issuer's service did a proxied transfer itself).
+    A waiting transfer's tag is that number, so two transfers alike in everything wait as
+    two rows. The block's time is the number's high half: the service reads no status row
+    and calls `transact` no more. Reverse: none wanted.
+118. **History is a log in the service's own tables; the stored history events are gone**
+    (`transferred`, `tokenLog`, `dayclosed`, their indexes with the `events` service, and
+    the packages `Events` and `EventsService` as dependencies). An entry is a transfer (with
+    its memo and data), a change to a token, or a swept row that held funds, under its
+    number. Indexes: `(account, seq)` and `(account, token, seq)` for every party of the
+    entry; `(token, seq)` only for a token whose issuer sees all and keeps a history. The
+    rule is `core/src/log.rs`, over a store; the rows are written raw by
+    `service/src/history.rs` (a value does not repeat its key). Reverse: large.
+119. **Phase 1: the rows are in the main state and are billed to the transfer's payer**: 211
+    bytes in 5 rows, billed 316, for a transfer between two own balances with no memo and
+    no data. Whoever's transaction removes an expired entry is credited its bytes. The
+    place is one constant (`INDEX_DB`). Alternative: the key-only indexes in the write-only
+    database, unbilled. Reverse: one constant.
+120. **An entry is kept 18 months** (548 days, counted from the entry's own number to the
+    number of the entry being written). Each new entry removes up to two expired ones,
+    oldest first; `cleanLog(n)`, which anyone may call, up to 64 more, and answers how many.
+    A waiting transfer older than that keeps its row and its funds and loses its memo.
+    Reverse: constants.
+121. **The issuer's list of every transfer of its token is a setting that goes on and off**
+    (`KEEPS_HISTORY`, 8; `setHistory`), only on a token whose issuer sees all;
+    `setTokenConf(8)` is refused. Entries are listed from the moment it is on. The query
+    `tokenHistory` answers only while it is on. Alternative: see `DECISIONS-FOR-REVIEW.md`.
+    Reverse: small.
+122. **The query service reads the log**: `transfer(user, seq)` and `transfers(user, seqs)`
+    (a non-party is refused, not answered null), `history` and `tokenHistory` with typed
+    cursors (`Seq`; `ActivityConnectionBySeq`), `AddressRow.transfer` (a waiting row's
+    sender's memo, by the row's tag; null for a row of any other kind), `Transfer.waited`;
+    and for a party's own services `transfersOf(party, seqs)` and `transfersIn(party,
+    token_id, counterparty, kind, tag_prefix, after, limit)` in place of `eventsOf`. The
+    filters of `history` and of `transfersIn` have no index: at most 512 entries are read
+    a request, and the answer says where it stopped. `headBlock` stays for now. Reverse:
+    medium (the views read these).
+123. **A token's day totals are rows of `DayTable`** (it was the stored event `dayclosed`),
+    written by the first counted movement of a later day, kept 18 months, removed with the
+    token's record. The UI event `DayClosed` stays. Reverse: small.
+124. **The log's tables are numbered 100 to 103**, not 11 to 14: the tables declared with
+    `#[table]` are numbered from 0 with no gap, and `DayTable` is 11. Reverse: none on a
+    new chain.
+125. **A trustee opens a row empty with no standing order**: `setOrder(.., false, terms)`
+    on an address with no row, with terms that keep the row at zero (32; refused without:
+    "an escrow opened empty needs the term that keeps it at zero (32)"). Why: `on = true`
+    was the only way to open a row empty, and left the trustee's proof order on it.
+    Reverse: small.
+126. **The model makes the chain's numbers** (the block's seconds, then the count of numbers
+    given in the block), gives a failed action's numbers back, and mirrors the log, its
+    indexes and the day rows; `MemLedger::check` replays the log into balances while no
+    entry has expired. Reverse: none wanted.
+127. **A name is the exact code of its text, checked on chain** (`setName`, `createNamed`:
+    "not a token name"), and the memory test no longer limits the action service's data
+    bytes (the coder's tables are in the service). Replaces entry 97. Reverse: small.
+128. **Not built in this step:** the UI events declared and bounded (a `tokens-events`
+    crate; they are still packed by hand); phase 2 of the log (an index service); an index
+    for the filters of `transfersIn`.
 
 ### Observed by an app built on tokens (gofractally/psibase#2410; recorded, not built)
 

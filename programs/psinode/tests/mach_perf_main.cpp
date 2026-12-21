@@ -21,6 +21,9 @@ int main()
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <system_error>
 #include <thread>
 
 namespace mp = psibase::mach_perf;
@@ -77,10 +80,22 @@ namespace
 
 int main()
 {
-   char pattern[] = "/tmp/psinode-mach-perf.XXXXXX";
-   if (!::mkdtemp(pattern))
+   // In the temporary folder ($TMPDIR), and removed however main ends
+   struct Folder
+   {
+      ~Folder()
+      {
+         std::error_code ec;
+         if (!path.empty())
+            std::filesystem::remove_all(path, ec);
+      }
+      std::filesystem::path path;
+   } folder;
+   auto pattern = (std::filesystem::temp_directory_path() / "psinode-mach-perf.XXXXXX").string();
+   if (!::mkdtemp(pattern.data()))
       return 1;
-   const auto temp  = std::filesystem::weakly_canonical(pattern);
+   folder.path      = pattern;
+   const auto temp  = std::filesystem::weakly_canonical(folder.path);
    const auto db    = temp / "db";
    const auto other = temp / "db-other";
    std::filesystem::create_directory(db);
@@ -198,12 +213,6 @@ int main()
    ::munmap(partly, 4 * len);
    ::munmap(anonymous, anonymousSize);
    ::munmap(wasm, 2 * len);
-   std::filesystem::remove(db / "segs");
-   std::filesystem::remove(db / "partly");
-   std::filesystem::remove(other / "segs");
-   std::filesystem::remove(db);
-   std::filesystem::remove(other);
-   std::filesystem::remove(temp);
    return failures == 0 ? 0 : 1;
 }
 

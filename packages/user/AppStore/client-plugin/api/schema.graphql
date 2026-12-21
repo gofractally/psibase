@@ -1,0 +1,194 @@
+scalar UInt64
+
+type Query {
+  """
+  The account this answer is of: who is signed in where the plugin
+  runs; empty for nobody. A view that shows what is one account's
+  (`myApps`, whether an app is `mine`, `myReview`) selects it with
+  what it shows, and shows nothing of an answer that names another.
+  """
+  user: String!
+  "The store's categories, in its order. They do not change."
+  categories: [String!]!
+  """
+  The apps featured at the top of the front page: their cards (at
+  most 4), those of the store's list that are listed now. Anybody's
+  to see. Answered again when the store's own account sets the list
+  and when a listing changes (the service says both to everybody).
+  """
+  featured: [Card!]
+  """
+  The listed apps in the order of their names, from the first: all
+  (`category` and `search` empty), those of one category, those whose
+  name starts with `search`. `first`: how many cards (1 to 480; a
+  view that shows more asks with a larger number, and only what it
+  did not have is read). `hasNextPage`: there are more. Anybody's to
+  see. Answered again when a listing changes; a card's count of
+  accounts follows the signed-in account's own add and remove, and
+  its rating a review the account wrote or (for the app's own
+  account) received; otherwise both are as of when they were read.
+  """
+  apps(first: Int!, category: String!, search: String!): Apps
+  """
+  One app's page: its card, its developer's name, how its account is
+  controlled, its description, screenshots, what it works with, its
+  links and terms, how it is rated, and for a signed-in account
+  whether it has the app (`mine`) and its own review (`myReview`).
+  Null: the app is not in the store. Anybody's to see (`mine` is
+  false and `myReview` null for nobody). Answered again when the
+  account adds or removes the app, here or on another device (no
+  read: the service says it to the account, with the app's new
+  count); when the account reviews it or removes its review (the
+  rating with no read; the review's words by one read); and when the
+  listing changes (one read).
+  """
+  app(account: String!): AppPage
+  """
+  The cards of several apps in one answer: one entry for each
+  account, in the order given, NULL at the place of an account that
+  is not in the store (or is no account's name). At most 200; more is
+  this field's failure, not a shorter answer. Anybody's to see.
+  Answered again as `apps` is.
+  """
+  cards(accounts: [String!]!): [Card]
+  """
+  The signed-in account's own apps, in a dock's order: the pre-added
+  ones it did not remove, then the ones it added. At most 200. An
+  app of them that has no listing in the store has its `account` and
+  `preAdded` only (its `name` is empty). Nobody signed in: none.
+  Answered again when the account adds or removes an app, here or on
+  another device (with no read where the app's card is held), when
+  the store's own account sets the pre-added apps, and when a
+  listing changes.
+  """
+  myApps: [Card!]
+  """
+  The reviews of an app, newest first, from the newest: `first` of
+  them (1 to 480; a view that shows more asks with a larger number,
+  and only what it did not have is read). Everybody's, shown to
+  everybody; each is its author's words, as plain text. Answered
+  again when the signed-in account reviews the app or removes its
+  review (and, for the app's own account, when anybody does);
+  another account's review shows when the query is opened anew.
+  """
+  reviews(app: String!, first: Int!): Reviews
+}
+
+"An app as a card shows it."
+type Card {
+  account: String!
+  name: String!
+  line: String!
+  category: String!
+  """
+  The addresses of its icon and of its banner on the store's own
+  host; "" for one it has not.
+  """
+  icon: String!
+  banner: String!
+  """
+  "" (nothing is shown), "robot", "lock" or "other".
+  """
+  control: String!
+  "How many accounts added it; not counted for a pre-added app."
+  added: UInt64!
+  preAdded: Boolean!
+  "Seconds since 1970."
+  published: Int!
+  updated: Int!
+  """
+  How many reviews it has, and their average to one decimal ("4.6").
+  Nobody reviewed it: 0 and "".
+  """
+  reviews: UInt64!
+  average: String!
+}
+
+"""
+The listed apps a view shows, in the order of their names, from the
+first one.
+"""
+type Apps {
+  edges: [AppEdge!]!
+  "There are more than were asked for: ask with a larger `first`."
+  hasNextPage: Boolean!
+}
+
+"One card of a list, and where the list goes on after it."
+type AppEdge {
+  node: Card!
+  cursor: String!
+}
+
+"An app's page."
+type AppPage {
+  card: Card!
+  """
+  The developer account's own name for itself, or "".
+  """
+  developerName: String!
+  "The sentence that says how the app's account is controlled."
+  controlSays: String!
+  "The description: the developer's markdown, as text."
+  about: String!
+  "The addresses of its screenshots on the store's own host."
+  shots: [String!]!
+  worksWith: [WorksWith!]!
+  """
+  Where the source code is: an https link, or "".
+  """
+  source: String!
+  """
+  The app's terms of service: its own markdown, as text. "" for none.
+  """
+  terms: String!
+  "Whether the signed-in account has it."
+  mine: Boolean!
+  rating: Rating!
+  """
+  The signed-in account's own review of it, if it wrote one. (It
+  may have one and no longer have the app.)
+  """
+  myReview: Review
+}
+
+"An app the app works with."
+type WorksWith {
+  account: String!
+  "The name people know it by; the account's name where it has none."
+  name: String!
+  reason: String!
+}
+
+"How an app is rated."
+type Rating {
+  reviews: UInt64!
+  """
+  The average to one decimal ("4.6"); "" where there is no review.
+  """
+  average: String!
+  "How many reviews gave 5, 4, 3, 2 and 1 stars, in that order."
+  bars: [Int!]!
+}
+
+"A review of an app: an account's rating and its own words."
+type Review {
+  account: String!
+  """
+  The account's own name for itself (Profile), or "".
+  """
+  name: String!
+  "1 to 5."
+  stars: Int!
+  "Seconds since 1970: when it was written, or last changed."
+  time: Int!
+  "PLAIN TEXT, possibly of several lines, possibly empty."
+  text: String!
+}
+
+"An app's reviews, newest first, from the newest."
+type Reviews {
+  reviews: [Review!]!
+  "There are older ones: ask with a larger `first`."
+  hasNextPage: Boolean!
+}

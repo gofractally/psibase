@@ -246,10 +246,13 @@ TEST_CASE("events")
    CHECK(query<Acct>(chain, R"""(SELECT * FROM "history.test-svc.account" ORDER BY ROWID)""") ==
          std::vector<Acct>{
              {AccountNumber{"tkucanun"}}, {AccountNumber{"t1201"}}, {AccountNumber{"s"}}});
+   // An account column is compared by account number, not by spelling:
+   // tkucanun is 0x227223f4db400000, t1201 0x22b3ff0000000000 and
+   // s 0x2380000000000000.
    CHECK(query<Acct>(
              chain,
              R"""(SELECT * FROM "history.test-svc.account" WHERE a >= 't1201' ORDER BY ROWID)""") ==
-         std::vector<Acct>{{AccountNumber{"tkucanun"}}, {AccountNumber{"t1201"}}});
+         std::vector<Acct>{{AccountNumber{"t1201"}}, {AccountNumber{"s"}}});
    // repeat the query using an index
    expect(testService.to<Events>()
               .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"account"}, 0)
@@ -257,8 +260,9 @@ TEST_CASE("events")
    CHECK(query<Acct>(
              chain,
              R"""(SELECT * FROM "history.test-svc.account" WHERE a >= 't1201' ORDER BY ROWID)""") ==
-         std::vector<Acct>{{AccountNumber{"tkucanun"}}, {AccountNumber{"t1201"}}});
+         std::vector<Acct>{{AccountNumber{"t1201"}}, {AccountNumber{"s"}}});
    // Verify that an explicit collate on the comparison works
+   // (by spelling: 's' < 't1201' < 'tkucanun')
    CHECK(
        query<Acct>(
            chain,

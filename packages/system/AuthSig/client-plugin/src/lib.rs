@@ -16,7 +16,7 @@ struct AuthSig;
 /// What an account name may be: checked before it is put into a query.
 pub fn is_account(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 18
+        && name.len() <= 24
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -174,10 +174,19 @@ pub fn read_status(account: &str, answer: &str) -> Result<Status> {
             ..Status::default()
         });
     }
-    let status = status_of(row)?;
-    if status.account != account {
+    let mut status = status_of(row)?;
+    // WHOSE THE ANSWER IS, IS SAID BY NUMBER. `account` is the NAME that
+    // was asked (who is signed in, or what a person typed); the answer's
+    // account is the text of the record's NUMBER, which for an account
+    // whose name does not fit the number (a hashed one) is `#...` and
+    // never that name: the two texts are not compared
+    // (`psibase_client_plugin::names`, gofractally/psibase#2718).
+    let number = psibase_client_plugin::AccountNumber::from_text;
+    if number(account).is_none() || number(&status.account) != number(account) {
         return Err(bad("not the account that was asked about"));
     }
+    // Said under the name it was asked by, as "no record" is above.
+    status.account = account.to_string();
     Ok(status)
 }
 

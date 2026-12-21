@@ -69,8 +69,9 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
-import { asksVault, signed, signedButApart } from "./signed-mark";
+import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
+import { MAY_ONLY_READ, markSent } from "./host/failure";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -473,6 +474,20 @@ export class Supervisor implements AppInterface {
     /** What `rolesSend` is adding to the transaction of the call that is running. */
     private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
     /**
+     * THE CALL THAT RUNS IS ONE OF THIS FRAME'S OWN THAT ONLY ASKS A PLUGIN SOMETHING (`ownCall` with nothing to send:
+     * the `wrap`, `render`, `working-on` and `level` of the roles hook, and the read of an account's auth service).
+     * Every call of the legacy kind runs between `start-tx` and `finish-tx`, and what a plugin adds to the open
+     * transaction meanwhile is signed as the signed-in person and pushed: a plugin that is merely asked to describe
+     * an action could so send one of its own, with no press of the person's. WHILE THIS IS SET:
+     *   - of the transaction plugin only what a reader needs is reached, the token its queries are made with and a
+     *     query made with it (`call`); every other function of it (an action added, a signature, evidence, a
+     *     proposal, a hook on what is sent) is refused before the plugin is called;
+     *   - NO TRANSACTION PASSES THE DOOR to the node (`checkOutgoing`), whoever built or signed it.
+     * Both in the host's words (host/failure.ts `MAY_ONLY_READ`). What the bottom layer signs (`rolesSend`) and a
+     * page's own call (`entry`) never set it. (`sign` is not closed: a reader's token is had by a signature.)
+     */
+    private ownReads = false;
+    /**
      * WHO THE PLUGINS OF THE CALL THAT RUNS ARE TOLD IS SIGNED IN, where that is not the person (a role in use): set
      * for one entry, from the dock's word for the page's app (`entry`) or from what the dock's own call names
      * (`ownCall`). Read in `call`, where a plugin's question to `host:accounts` is answered (host/acting.ts
@@ -514,6 +529,8 @@ export class Supervisor implements AppInterface {
             // (A request this call makes that the node does not answer: plugin-host.ts `sendRequestNow`.)
             this.requestUnanswered = () => void (unanswered = true);
             this.rolesSending = sending;
+            // (Nothing to send: the call only asks.)
+            this.ownReads = sending === undefined;
             this.legacyTold = told === undefined ? undefined : { as: told };
             this.readAtLeast = atLeast;
             try {
@@ -523,6 +540,7 @@ export class Supervisor implements AppInterface {
                 this.requestUnanswered = undefined;
                 this.readAtLeast = undefined;
                 this.legacyTold = undefined;
+                this.ownReads = false;
                 this.rolesSending = undefined;
                 this.ownResults.delete(id);
             }
@@ -892,6 +910,10 @@ export class Supervisor implements AppInterface {
                 throw new Error(`host:${plugin} ${intf ?? ""}.${method}: ${said.why}`);
             }
         }
+        // A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`): THE OPEN TRANSACTION IS NOBODY'S TO CHANGE. Of the
+        // transaction plugin a reader reaches its token (`auth`) and a query made with it (`authorized`), and
+        // nothing else: whatever else it has, now or later, is refused here, before the plugin is called.
+        if (this.ownReads && service === "transact" && plugin === "plugin" && intf !== "auth" && intf !== "authorized") throw new Error(`host: ${MAY_ONLY_READ}`);
         // A CLIENT PLUGIN'S TRANSACTION (hostSubmit): nothing is added to
         // it after the check. The legacy `finish-tx` asks the legacy
         // resource plugin to add a refill of fuel; for these transactions
@@ -1317,7 +1339,7 @@ export class Supervisor implements AppInterface {
         if (!latest) return;
         const at = typeof held?.at === "number" ? held.at : 0;
         // What this frame took up last for the app, in its own storage: the keys' account and when they were placed.
-        const MARK = `psibase.taken-up.v1.${app}`;
+        const MARK = takenUpKey(app);
         const note = () => {
             try {
                 window.localStorage.setItem(MARK, JSON.stringify({ account: latest, at }));
@@ -1453,11 +1475,44 @@ export class Supervisor implements AppInterface {
         return next;
     }
 
+    // For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT (the person's): the app at `appOrigin`, another
+    // app than the calling page's, is logged out as `hostSignOut` logs the calling page's out (the same plugin
+    // call: the account's token for the app retired at the node, the app's host told to drop its session cookie,
+    // the record of who the app is entered as removed), IF THE KEY STORE SAYS IT IS ENTERED AS `account`, AND
+    // ONLY THEN. An app the key store has entered as another account is that account's: it is not touched, and
+    // the caller is told whose it is. Nothing is taken up first (`seedFromVault`): a sign-in this frame's store
+    // never heard of has no token here to retire. `appOrigin` and `account` are the caller's to establish (the
+    // origin of an app of this network, made by this frame; the account that is leaving, by the key store's own
+    // word or the sign-in pages' record): neither is ever a page's word. A failure of any part rejects.
+    /** Logs the app at `appOrigin` out if the key store has it entered as `account`. Answers who it was entered as; nobody: undefined. */
+    hostSignOutAs(appOrigin: string, account: string): Promise<string | undefined> {
+        const run = async (): Promise<string | undefined> => {
+            try {
+                await networkNamePromise;
+                this.setParentOrigination(appOrigin);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
+                const was = typeof user === "string" && user ? user : undefined;
+                if (was === account) this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                return was;
+            } finally {
+                this.plugins.disposeAll();
+                this.cleanupSessionState();
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        return next;
+    }
+
     // The client plugin's transaction being signed, if one is: what the check
     // allowed, and how many transactions have left for it (one may).
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
+    // `left`: a push of this submit passed the door, in any of its signings: the signed transaction LEFT FOR THE NODE.
+    //         Never reset while the submit lasts (`seen` and `passed` begin again when it is signed again for its
+    //         sequence). A submit that fails after it says so on its failure (`hostSubmit`: host/failure.ts `markSent`).
     private hostTx:
         | {
               /** Why what is about to be pushed is not what was checked; undefined: it is. */
@@ -1468,8 +1523,20 @@ export class Supervisor implements AppInterface {
               passed: number;
               block: number;
               floor: number;
+              left: boolean;
+              /**
+               * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
+               * for a transaction no page asked for (`HostTransaction.background`), that it is one, with the words its
+               * host gave for it: for the log of what is sent.
+               */
+              sentFor: { app: string; shell?: string; background?: true; words?: string };
           }
         | undefined;
+
+    /** The app the client plugin's transaction being signed is for, if one is being signed: what the log of what is sent files a push under (host/signed-log.ts). */
+    sendingFor(): { app: string; shell?: string; background?: true; words?: string } | undefined {
+        return this.hostTx?.sentFor;
+    }
 
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
@@ -1550,7 +1617,8 @@ export class Supervisor implements AppInterface {
     // does not look, has not sent the checked transaction.
     checkOutgoing(req: HttpRequest): void {
         // IN A ROLE NOTHING IS PUSHED FROM HERE: the call ends where its transaction would leave.
-        if (this.roleCapture) {
+        // AND FOR A CALL OF THIS FRAME'S OWN THAT ONLY ASKS (`ownReads`) NOTHING IS PUSHED AT ALL: refused.
+        if (this.roleCapture || this.ownReads) {
             let at: string;
             try {
                 at = new URL(req.uri, window.location.href).pathname;
@@ -1558,8 +1626,11 @@ export class Supervisor implements AppInterface {
                 at = req.uri;
             }
             if (at.endsWith("/push_transaction")) {
-                this.roleCapture.stopped = true;
-                throw new RoleSignal();
+                if (this.ownReads) throw new Error(`host: ${MAY_ONLY_READ}`);
+                if (this.roleCapture) {
+                    this.roleCapture.stopped = true;
+                    throw new RoleSignal();
+                }
             }
         }
         const guard = this.hostTx;
@@ -1593,6 +1664,7 @@ export class Supervisor implements AppInterface {
         address.searchParams.set("wait_for", "block");
         req.uri = address.toString();
         guard.passed++;
+        guard.left = true;
     }
 
     // THE CHECK before a client plugin's transaction is signed here: the one
@@ -1642,6 +1714,9 @@ export class Supervisor implements AppInterface {
             ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "Background transactions" (host/background-store.ts), read here once more, for a
+            // transaction no page asked for (host/consent.ts BACKGROUND). Loaded only for one.
+            background: async (u, other) => u === user && (await (await import("./host/background-store")).idbBackground(indexedDB).get(chain, u, other))?.on === true,
         }, shell);
     }
 
@@ -1764,6 +1839,11 @@ export class Supervisor implements AppInterface {
                     passed: 0,
                     block: 0,
                     floor: 0,
+                    left: false,
+                    sentFor: {
+                        ...(shell !== undefined && shell !== app ? { app, shell } : { app }),
+                        ...(transaction.background ? { background: true as const, words: transaction.background.words } : {}),
+                    },
                     made: [],
                     why: (signed, made) => {
                         const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
@@ -2049,8 +2129,13 @@ export class Supervisor implements AppInterface {
                     }
                 }
             } catch (e) {
+                // WHETHER THE SIGNED TRANSACTION LEFT FOR THE NODE before this failure (a push passed the door,
+                // `checkOutgoing`): said on the failure itself (host/failure.ts `markSent`), for the host that asked.
+                // A background transaction that was sent and not applied is told to the person; one that was
+                // refused before it was sent is not (host/host.ts `toldOf`). The failure's text is as it was.
+                const sent = <T>(failed: T): T => (this.hostTx?.left === true ? markSent(failed) : failed);
                 if (e instanceof PromptSignal)
-                    throw new Error("needs-user: this needs a question the supervisor cannot ask from here");
+                    throw sent(new Error("needs-user: this needs a question the supervisor cannot ask from here"));
                 const err = getRecoverableError(e);
                 if (err) {
                     // The chain's refusal crosses to the client plugin as
@@ -2060,9 +2145,9 @@ export class Supervisor implements AppInterface {
                     const failed = new Error(`chain: ${failureWords(err)}`);
                     const refusal = getPushRefusal(err);
                     if (refusal) (failed as Error & { refusal?: Refusal }).refusal = refusal;
-                    throw failed;
+                    throw sent(failed);
                 }
-                throw e;
+                throw sent(e);
             } finally {
                 this.hostTx = undefined;
                 holdPluginClock(undefined);

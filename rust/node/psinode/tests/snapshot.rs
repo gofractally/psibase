@@ -1081,10 +1081,11 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.get_log_start(), head.header.blockNum);
     assert_eq!(stats.applied.map(|x| x.id), Some(head.blockId));
     let texts: Vec<String> = logged().into_iter().map(|(_, _, text)| text).collect();
-    for phrase in [
-        "Receiving snapshot from peer",
-        "Verifying snapshot with producers: CFT:[a,b,c]",
-    ] {
+    let producers = format!(
+        "Verifying snapshot with producers: {}",
+        common::script_producers("CFT", "abc")
+    );
+    for phrase in ["Receiving snapshot from peer", producers.as_str()] {
         assert!(
             texts.iter().any(|t| t.contains(phrase)),
             "not logged: {phrase}"
@@ -1934,7 +1935,9 @@ fn a_changed_transfer_is_refused() {
         let after = made_up_header(&mut messages);
         cases.push((
             "a made-up header after one that was given",
-            |m| drop(made_up_header(m)),
+            |m| {
+                let _ = made_up_header(m);
+            },
             does_not_link(after),
         ));
     }
@@ -2076,4 +2079,145 @@ fn which_header_signatures_the_light_validator_checks() {
     }
     eprintln!("a changed header signature is refused at blocks {refused:?} and not noticed at blocks {accepted:?}");
     assert!(!refused.is_empty(), "no header signature is checked");
+}
+
+// ---- a snapshot and a header dated ahead (gofractally/psibase#2591) ----
+
+/// The clock of this thread at `seconds` since 1970, standing still.
+fn clock_at(seconds: u64) -> psinode::clock::mock::Guard {
+    psinode::clock::mock::install(std::time::Duration::from_secs(seconds), 1)
+}
+
+/// A header of a fast-forward that is dated more than 30 s ahead of the
+/// node's clock is refused and its connection dropped: nothing of it is
+/// held, the node has no validator for the peer, and the head and the
+/// irreversible mark are where they were. Dated exactly 30 s ahead it is
+/// taken as ever. (A new node and a header that announces a block far
+/// above it, as in `a_true_transfer_with_pauses_under_the_limit_completes`.)
+#[test]
+fn a_fast_forward_header_dated_ahead_is_refused() {
+    use psinode::blocknet::FUTURE_BLOCK_REFUSED;
+    const NOW: u64 = 1_800_000_000;
+    for (ahead, refused) in [(31u32, true), (30, false), (0, false)] {
+        let _clock = clock_at(NOW);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _shared) = new_node(dir.path());
+        harness.connect(0).unwrap();
+        let head = *harness.node.chain.get_head_state().block_id();
+        let commit = harness.node.chain.commit_index();
+        let validator = harness.node.chain.light_validate().unwrap();
+        let mut header = harness.node.chain.get_head_state().info.header.clone();
+        header.blockNum += 1000;
+        header.previous = [7; 32];
+        header.consensusState = validator.state_hash;
+        header.time = psibase::BlockTime::from_ticks(NOW as u32 + ahead);
+        harness.recv(0, header_message(header, None).0).unwrap();
+        let error = harness.node.stats.last_peer_error.clone();
+        if refused {
+            assert_eq!(harness.disconnected, vec![0], "{ahead} s ahead: {error:?}");
+            let error = error.expect("an error");
+            assert!(
+                error.starts_with("block header ") && error.ends_with(FUTURE_BLOCK_REFUSED),
+                "{error}"
+            );
+            assert_eq!(harness.node.snapshot.stats.headers_received, 0);
+            assert!(!harness.node.snapshot.validators.contains_key(&0));
+        } else {
+            assert!(
+                harness.disconnected.is_empty(),
+                "{ahead} s ahead: {error:?}"
+            );
+            assert_eq!(harness.node.snapshot.stats.headers_received, 1);
+            assert!(harness.node.snapshot.validators.contains_key(&0));
+        }
+        assert_eq!(*harness.node.chain.get_head_state().block_id(), head);
+        assert_eq!(harness.node.chain.commit_index(), commit);
+        assert_eq!(harness.node.blocks_held(), 0, "a header is never held");
+    }
+}
+
+/// The recorded transfer (`the_recorded_transfer_replays_into_the_receiver`)
+/// to a node whose clock is behind the block the snapshot lands on.
+///
+/// The headers and the parts are received with the clock exactly 30 s
+/// behind that block, so none of them is ahead. Then the message that
+/// has the snapshot applied arrives:
+///
+/// * with the clock 31 s behind the block: refused, the connection
+///   dropped, no snapshot applied, the head and the irreversible mark
+///   where they were;
+/// * with the clock 30 s behind: applied as ever, the head and the
+///   irreversible mark at the snapshot's block.
+#[test]
+fn a_snapshot_whose_block_is_dated_ahead_is_refused() {
+    use psinode::blocknet::FUTURE_BLOCK_REFUSED;
+    let Some(corpus) = corpus() else { return };
+    let recording = recording(&corpus);
+    let landing = file_head(&SnapshotFile::read(&corpus.join("cluster/node-1.statedump")).unwrap());
+    let time = u64::from(landing.header.time.ticks());
+    let is_verify = |frame: &Vec<u8>| {
+        matches!(
+            psinode_net::decode_frame(frame),
+            Ok(Frame::Native(Message::SnapshotVerify(_)))
+        )
+    };
+    let verify_at = recording
+        .from_sender
+        .iter()
+        .position(is_verify)
+        .expect("the transfer has a verify message");
+    for (behind, refused) in [(31u64, true), (30, false)] {
+        let clock = clock_at(time - 30);
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, _shared) = new_node(dir.path());
+        harness.connect(0).unwrap();
+        let head = *harness.node.chain.get_head_state().block_id();
+        let commit = harness.node.chain.commit_index();
+        for frame in &recording.from_sender[..verify_at] {
+            harness.recv_frame(0, frame).unwrap();
+        }
+        assert!(
+            harness.disconnected.is_empty(),
+            "before the verify message: {:?}",
+            harness.node.stats.last_peer_error
+        );
+        assert!(harness.node.snapshot.stats.parts_received > 0);
+        assert!(harness.node.snapshot.loaders.contains_key(&0));
+        // The block the rows name, before anything is verified: the one
+        // the snapshot lands on.
+        assert_eq!(
+            harness
+                .node
+                .chain
+                .snapshot_head_time(&harness.node.snapshot.loaders[&0]),
+            Some(landing.header.time)
+        );
+        assert_eq!(*harness.node.chain.get_head_state().block_id(), head);
+
+        drop(clock);
+        let _clock = clock_at(time - behind);
+        harness
+            .recv_frame(0, &recording.from_sender[verify_at])
+            .unwrap();
+        let error = harness.node.stats.last_peer_error.clone();
+        if refused {
+            assert_eq!(harness.disconnected, vec![0], "{error:?}");
+            let error = error.expect("an error");
+            assert!(
+                error.starts_with("snapshot of block ") && error.ends_with(FUTURE_BLOCK_REFUSED),
+                "{error}"
+            );
+            assert_eq!(harness.node.snapshot.stats.snapshots_applied, 0);
+            assert_eq!(*harness.node.chain.get_head_state().block_id(), head);
+            assert_eq!(harness.node.chain.commit_index(), commit);
+        } else {
+            assert!(harness.disconnected.is_empty(), "{error:?}");
+            assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
+            assert_eq!(
+                *harness.node.chain.get_head_state().block_id(),
+                landing.blockId
+            );
+            assert_eq!(harness.node.chain.commit_index(), landing.header.blockNum);
+        }
+    }
 }

@@ -164,6 +164,9 @@ if(Python_Interpreter_FOUND)
     # A producer that is told to stop finishes its open block and sends it
     # before it closes its connections.
     add_psinode_test(test_clean_stop)
+    # One execution's share of sequence numbers (gofractally/psibase#2655),
+    # with a real transaction on a running node.
+    add_psinode_test(test_sequence_share)
 endif()
 
 configure_file(config.in ${ROOT_BINARY_DIR}/share/psibase/config.in COPYONLY)

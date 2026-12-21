@@ -17,7 +17,7 @@ describe("the log-in form, reached by a link", () => {
     });
 
     it("takes nothing that is not an account's name to the letter", () => {
-        for (const bad of ["Prod", "1abc", "pro d", "prod-", "a".repeat(19), "prod%0Aevil", "<b>x</b>", "prod&name=other", "@prod", "prod.evil"]) {
+        for (const bad of ["Prod", "pro d", "prod-", "a".repeat(25), "prod%0Aevil", "<b>x</b>", "prod&name=other", "@prod", "prod.evil"]) {
             expect(of(`step=account&intent=login&name=${bad}`), bad).toEqual({ screen: true, name: "" });
         }
     });
@@ -33,5 +33,14 @@ describe("the log-in form, reached by a link", () => {
         expect(logInWords("prod", false)).toEqual({ headline: "Log in as prod", lede: "Your passkey signs you in.", back: false });
         expect(logInWords("prod", true).back).toBe(true);
         expect(logInWords("", false)).toEqual({ headline: "Log in to another account", lede: "Enter its username. Its passkey signs you in.", back: true });
+    });
+});
+
+// AN ACCOUNT'S NAME IS WHAT THE TREE'S SHARED RULE SAYS (gofractally/psibase#2845): it may begin with a digit (a
+// bought name). One name that reads back from its number, one that is hashed (#2608), one of the longest.
+describe("the name a log-in link carries, by the tree's shared rule for an account's name (#2845)", () => {
+    it("a person whose name begins with a digit got the log-in form EMPTY from a link that names them (the admin page's, after the account was handed to their passkey), and had to type the name: the form comes with it; a hyphen at its end, two together or more than 24 characters is still no name", () => {
+        for (const name of ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"]) expect(of(`step=account&intent=login&name=${name}`), name).toEqual({ screen: true, name });
+        for (const bad of ["4you-", "4--you", "4".repeat(25)]) expect(of(`step=account&intent=login&name=${bad}`), bad).toEqual({ screen: true, name: "" });
     });
 });

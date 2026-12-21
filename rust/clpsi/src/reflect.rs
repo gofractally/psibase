@@ -30,6 +30,7 @@ impl Plugin {
         driver.broker.add_plugin(service, Box::new(running));
         // Standing in for the app's view: its events come here.
         driver.broker.listen(service);
+        driver.stand_in(service);
         driver.settle();
         Ok(Plugin {
             service: service.to_string(),
@@ -45,6 +46,7 @@ impl Plugin {
         if !driver.broker.has(service) {
             return Plugin::start(driver, service);
         }
+        driver.stand_in(service);
         // (Only its schema is read from this instance; it is not added.)
         let schema = driver.apps.plugin(service)?.start()?.schema()?;
         let reflect = Reflect::of(service, schema.clone())?;
@@ -90,7 +92,10 @@ impl Plugin {
                     None => events.push_back(self.event_json(&message.method, &message.body)),
                 }
             }
-            driver.step(Duration::from_secs(1)).await;
+            // (Until something comes, or a time somebody set: the answer
+            // and the end of the request's time are both of that kind.
+            // The wait has no clock of its own.)
+            driver.step(crate::driver::NO_LIMIT).await;
         }
     }
 
@@ -281,9 +286,9 @@ impl Plugin {
             if now >= end {
                 bail!("no event `{name}` in {} s", limit.as_secs());
             }
-            driver
-                .step((end - now).min(Duration::from_millis(500)))
-                .await;
+            // (Until something comes or the caller's time is over, and
+            // for nothing in between.)
+            driver.step(end - now).await;
         }
     }
 }
@@ -365,6 +370,20 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
             }
         }
     });
+    session_on(driver, plugin, &mut rx).await
+}
+
+/// THE LOOP OF `clpsi session`, on the lines it is given, until there are
+/// no more. Between two lines the driver goes on (what the node sends,
+/// what a module asked to be woken for). The loop WAITS FOR WHAT CAN
+/// COME: a line, or the end of the driver's step, which ends when
+/// something came or at a time somebody set. It has NO CLOCK OF ITS OWN:
+/// while nothing happens it does not turn.
+async fn session_on(
+    driver: &mut Driver,
+    plugin: &Plugin,
+    lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<()> {
     let mut events = VecDeque::new();
     let error = |e: anyhow::Error| {
         format!(
@@ -374,8 +393,8 @@ pub async fn session(driver: &mut Driver, plugin: &Plugin) -> Result<()> {
     };
     loop {
         let line = tokio::select! {
-            line = rx.recv() => match line { Some(line) => line, None => return Ok(()) },
-            _ = driver.step(Duration::from_millis(200)) => continue,
+            line = lines.recv() => match line { Some(line) => line, None => return Ok(()) },
+            _ = driver.step(crate::driver::NO_LIMIT) => continue,
         };
         let line = line.trim();
         let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -435,15 +454,112 @@ mod tests {
     }
 
     fn plugin() -> Plugin {
+        plugin_of("probe")
+    }
+
+    /// The probe's interface as the plugin of `service`.
+    fn plugin_of(service: &str) -> Plugin {
         let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
         builder.insert_interface::<probe::api::Tag>().unwrap();
         builder.insert_argument_lists::<probe::api::Tag>().unwrap();
         let schema = builder.finish();
         Plugin {
-            service: "probe".to_string(),
+            service: service.to_string(),
             schema: schema.clone(),
-            reflect: Reflect::of("probe", schema).unwrap(),
+            reflect: Reflect::of(service, schema).unwrap(),
         }
+    }
+
+    /// A CALL THAT WAITS FOR ITS PLUGIN IS WOKEN BY NOTHING, AND ENDS WHEN
+    /// THE ANSWER COMES. `Plugin::call` steps the driver until its answer
+    /// is there; the step has no limit of the call's own. Seen as the
+    /// call's task: while the plugin does not answer and nothing else
+    /// happens, nothing wakes it. (One thing is due, four seconds on:
+    /// the plugin, when it is asked, asks the host to wake it then. With
+    /// that wake it answers the call.)
+    ///
+    /// FAULT CAUGHT: a limit of the call's own on the driver's step (as
+    /// it was: a second).
+    #[tokio::test]
+    async fn a_call_that_waits_for_its_plugin_is_woken_by_nothing_and_ends_when_the_answer_comes() {
+        use crate::driver::tests::{a_driver, at_rest_within, Polled};
+        use psibase_client_plugin::envelope::{Envelope, HOST, OK};
+        let (mut driver, shop, _home) = a_driver("call-rest", false);
+        shop.will_send(HOST, 21, "sleep", &psio::to_pssz(&(4000u32,)));
+        let plugin = plugin_of("shop");
+        let (called, polls) = Polled::of(async move {
+            let mut events = VecDeque::new();
+            plugin
+                .call(&mut driver, "other", r#"{"x":7}"#, &mut events)
+                .await
+        });
+        let outside = async {
+            let called = tokio::task::spawn_local(called);
+            // THE PLUGIN DOES NOT ANSWER, and nothing else happens: nothing wakes the call.
+            assert!(
+                at_rest_within(&polls, 2).await,
+                "the call's loop turns while it waits"
+            );
+            assert!(!called.is_finished(), "the call ended with no answer");
+            let asked = shop
+                .got()
+                .into_iter()
+                .rev()
+                .find(|envelope| envelope.method == "other")
+                .expect("the plugin was not asked");
+            // THE ANSWER COMES, with the plugin's wake.
+            shop.will_say(Envelope {
+                instance: shop.instance(),
+                in_reply_to: Some(asked.request),
+                method: OK.to_string(),
+                body: psio::to_pssz(&()),
+                ..Envelope::default()
+            });
+            let answer = tokio::time::timeout(Duration::from_secs(10), called)
+                .await
+                .expect("the call did not end when its answer came")
+                .unwrap();
+            assert_eq!(answer.unwrap(), "null");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A WAIT FOR AN EVENT IS WOKEN BY NOTHING WHILE NONE COMES, AND ENDS
+    /// WHEN ITS TIME IS OVER. `Plugin::wait` steps the driver until the
+    /// event is there or the caller's time has passed; the step has no
+    /// limit of the wait's own in between. Seen as the wait's task:
+    /// nothing wakes it for its four seconds, and then it says that no
+    /// event came.
+    ///
+    /// FAULT CAUGHT: a limit of the wait's own on the driver's step (as
+    /// it was: half a second).
+    #[tokio::test]
+    async fn a_wait_for_an_event_is_woken_by_nothing_while_none_comes_and_ends_when_its_time_is_over(
+    ) {
+        use crate::driver::tests::{a_driver, at_rest_within, Polled};
+        let (mut driver, _shop, _home) = a_driver("wait-rest", false);
+        let plugin = plugin_of("shop");
+        let (waited, polls) = Polled::of(async move {
+            let mut events = VecDeque::new();
+            plugin
+                .wait(&mut driver, "arrived", Duration::from_secs(4), &mut events)
+                .await
+        });
+        let outside = async {
+            let waited = tokio::task::spawn_local(waited);
+            assert!(
+                at_rest_within(&polls, 2).await,
+                "the wait's loop turns while nothing comes"
+            );
+            assert!(!waited.is_finished(), "the wait ended before its time");
+            let said = tokio::time::timeout(Duration::from_secs(10), waited)
+                .await
+                .expect("the wait did not end when its time was over")
+                .unwrap();
+            let said = format!("{:#}", said.expect_err("an event came"));
+            assert_eq!(said, "no event `arrived` in 4 s");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
     }
 
     fn words(text: &str) -> Vec<String> {
@@ -458,6 +574,36 @@ mod tests {
         std::fs::write(dir.join("--odd"), b"o").unwrap();
         std::env::set_current_dir(&dir).unwrap();
         std::env::current_dir().unwrap()
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF `clpsi session` DOES NOT TURN.
+    /// It waits for a line and for the driver's step, and has no clock of
+    /// its own. Seen as the loop's task: nothing wakes it while no line
+    /// comes; a line does (it is answered on standard output), and with
+    /// no more lines the loop ends.
+    ///
+    /// FAULT CAUGHT: a limit of the loop's own on the driver's step (as
+    /// it was: 200 ms).
+    #[tokio::test]
+    async fn the_loop_of_a_session_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{a_driver, at_rest, Polled};
+        let (mut driver, _shop, _home) = a_driver("session-loop-rest", false);
+        let plugin = plugin();
+        let (lines, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (looped, polls) =
+            Polled::of(async move { session_on(&mut driver, &plugin, &mut rx).await });
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            lines.send("events".to_string()).unwrap();
+            drop(lines);
+            let ended = tokio::time::timeout(Duration::from_secs(10), looped).await;
+            assert!(
+                matches!(ended, Ok(Ok(Ok(())))),
+                "the session's loop did not end with its lines"
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
     }
 
     #[test]

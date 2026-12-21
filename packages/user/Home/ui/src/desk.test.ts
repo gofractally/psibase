@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -122,7 +122,7 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
         const apps = appsOf(names);
         expect(apps[0]).toMatchObject({ app: "tokens", name: "Wallet" });
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
-        expect(called).toMatchObject({ bridge: "Token Bridge", ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
+        expect(called).toMatchObject({ bridge: "Token Bridge", ipfs: "Files", favor: "Favor", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
     });
 });
@@ -155,30 +155,8 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
     });
 });
 
-describe("the account's favourite apps (the network's panel)", () => {
-    const installed = ["tokens", "ipfs", "forum"];
-    it("a new account sees every installed app, until it edits the list", () => {
-        const desk: Desk = { open: [], routes: {} };
-        expect(favouritesOf(desk, installed)).toEqual(installed);
-        expect(installed.every((app) => isFavourite(desk, app))).toBe(true);
-    });
-    it("the first star taken away writes the list down as it was shown, less that one; a star given joins the end", () => {
-        const desk: Desk = { open: [], routes: {} };
-        toggleFavourite(desk, "ipfs", installed);
-        expect(desk.favs).toEqual(["tokens", "forum"]);
-        expect(isFavourite(desk, "ipfs")).toBe(false);
-        toggleFavourite(desk, "ipfs", installed);
-        expect(favouritesOf(desk, installed)).toEqual(["tokens", "forum", "ipfs"]);
-    });
-    it("an edited list may be empty, and stays empty; an app that is no longer installed is not shown; one that is not installed is not starred", () => {
-        const desk: Desk = { open: [], routes: {}, favs: ["gone", "forum"] };
-        expect(favouritesOf(desk, installed)).toEqual(["forum"]);
-        toggleFavourite(desk, "forum", installed);
-        toggleFavourite(desk, "gone", installed);
-        toggleFavourite(desk, "NOT AN APP", installed);
-        expect(favouritesOf(desk, installed)).toEqual([]);
-    });
-    it("is kept with the account's desk, and what is read back is held to app names", () => {
+describe("the stars a device kept before the account had settings", () => {
+    it("are carried with the account's desk as they were kept, held to app names (keeping the desk does not take them away)", () => {
         const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
         expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
         expect(stored.desks.bob.favs).toBeUndefined();
@@ -379,6 +357,9 @@ describe("the account's settings", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
         expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
+        // The home screen as the person arranged it (launcher-kept.ts): a layout of apps' accounts, or nothing.
+        expect(cleanSettings({ launcher: { pages: [["tokens", "Not An App", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } })).toEqual({ launcher: { pages: [["tokens", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } });
+        expect(cleanSettings({ launcher: ["tokens"] })).toEqual({});
         // "May reach me when closed": the account's word app by app; NO app is on until it says so, whatever its name.
         expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
         expect(cleanSettings({ reach: ["chat"] })).toEqual({});
@@ -488,6 +469,14 @@ describe("the account panel's two ways to an account that is not listed", () => 
     it("logging in comes first, in the sign-in page's own words and with no ＋; making one stands under a rule of its own", () => {
         expect(accountWays(true)).toEqual([{ way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
     });
+    it("the rows that make an account under an auth service come before both, in the order handed in", () => {
+        const make = [
+            { way: "make" as const, id: "a", label: "＋ New account", app: "one", path: "/new.html" },
+            { way: "make" as const, id: "b", label: "＋ New shared account", app: "two", path: "/new.html" },
+        ];
+        expect(accountWays(true, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }, { way: "rule" }, { way: "create", label: "＋ Create a new account" }]);
+        expect(accountWays(false, make)).toEqual([...make, { way: "log-in", label: "Log in to another account" }]);
+    });
     it("a network without the Invite app: logging in, and nothing else", () => {
         expect(accountWays(false)).toEqual([{ way: "log-in", label: "Log in to another account" }]);
     });
@@ -526,5 +515,18 @@ describe("the first thing painted after a new account arrives is the right one (
     });
     it("an ordinary visit paints the landing page from the first: decided at once", () => {
         expect(ownPagePaints({ welcome: welcomeOnStart("/", "", "bob", undefined), storeSilent: false })).toBe("landing");
+    });
+});
+
+describe("the stage stays plain for an app that waits to be known (waitsPlain)", () => {
+    const waiting = { pending: true, appsRead: true, dockRead: false, storeFailed: false };
+    it("ONLY while the store has neither answered nor failed: the app's place is not painted over with the landing page for a moment", () => {
+        expect(waitsPlain(waiting)).toBe(true);
+        expect(waitsPlain({ ...waiting, dockRead: true })).toBe(false);
+        expect(waitsPlain({ ...waiting, pending: false })).toBe(false);
+        expect(waitsPlain({ ...waiting, appsRead: false })).toBe(false);
+    });
+    it("A STORE THAT FAILED NEVER LEAVES THE STAGE PLAIN: the landing page is shown, with the store's reason in the list's own place", () => {
+        expect(waitsPlain({ ...waiting, storeFailed: true })).toBe(false);
     });
 });

@@ -5,4 +5,5 @@ plugin_error! {
     AccountNotFound(account: &'a str) => "Account not found: {account}",
     ClaimProofMismatch => "Number of proofs does not match number of claims",
     BadResponse(msg: &'a str) => "Bad response: {msg}",
+    InvalidActionAccount(name: &'a str) => "Invalid action account: {name}",
 }

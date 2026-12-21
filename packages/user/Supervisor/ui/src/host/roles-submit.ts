@@ -24,6 +24,7 @@
 // The dock's answer is believed for one thing only: that this frame does NOT
 // sign. It can make no transaction go out from here.
 
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { toHex } from "./roles-wire";
 
 export const ROLES_SUBMIT = "ROLES_SUBMIT";
@@ -148,10 +149,10 @@ export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said ==
  */
 /** What the dock answered a legacy page's frame: the word, and in a role the account its app is told (a rung of the stack). */
 export type RoleOfPage = { role: "none" | "unknown" } | { role: "role"; as: string | undefined };
-/** THE DECISION PART, read strictly from the dock's answer. */
+/** THE DECISION PART, read strictly from the dock's answer. (The account told is an account, by the tree's one rule for its name: it may begin with a digit.) */
 export const roleOfAnswer = (m: { role?: unknown; as?: unknown } | null | undefined): RoleOfPage => {
     const word = roleWord(m?.role);
-    return word === "role" ? { role: "role", as: typeof m?.as === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.as) ? m.as : undefined } : { role: word };
+    return word === "role" ? { role: "role", as: typeof m?.as === "string" && accountNamePattern.test(m.as) ? m.as : undefined } : { role: word };
 };
 export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<RoleOfPage> =>
     new Promise((resolve) => {

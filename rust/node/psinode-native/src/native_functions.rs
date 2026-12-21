@@ -33,8 +33,8 @@ use std::rc::{Rc, Weak};
 const WASI_ERRNO_INVAL: i32 = 28;
 const WASI_ERRNO_NOSYS: i32 = 52;
 
-/// C++ `numEventKinds` (`UiEvent.hpp:39`).
-pub const NUM_EVENT_KINDS: u32 = 2;
+/// C++ `numEventKinds` (`UiEvent.hpp`): the one in `ui_events`.
+pub use crate::ui_events::NUM_EVENT_KINDS;
 /// C++ `EventKind::ui`: the one kind a service can emit while the
 /// transaction is aborting.
 pub const EVENT_KIND_UI: u32 = 0;
@@ -660,8 +660,16 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
     checked.map_err(|e| Error::msg(format!("state delta: native table {table}: {e}")))
 }
 
-/// `verifyWriteSubjective`: a write to `nativeSubjective`.
-fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()> {
+/// `verifyWriteSubjective`: a write to `nativeSubjective` by the service
+/// whose code is `writer` (`writer_is_local`: the node's own code, not the
+/// chain's).
+fn verify_write_subjective(
+    db: &Database,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+    value: &[u8],
+) -> Result<()> {
     check_as(
         key.len() >= 2,
         Cause::Argument,
@@ -695,12 +703,59 @@ fn verify_write_subjective(db: &Database, key: &[u8], value: &[u8]) -> Result<()
             db.set_callback_flags(DatabaseCallbacks::RUN_QUEUE_FLAG);
         }
         Ok(())
+    } else if table == nt::MARKED_OUTLET_TABLE {
+        check_marked_outlet_writer(writer, writer_is_local)?;
+        check_as(
+            strict::<nt::MarkedOutletRow>(value),
+            Cause::Argument,
+            "MarkedOutletRow has invalid format",
+        )?;
+        check_as(
+            key == psio::to_key(&nt::marked_outlet_key()).as_slice(),
+            Cause::Argument,
+            "MarkedOutletRow has incorrect key",
+        )?;
+        db.set_callback_flags(DatabaseCallbacks::MARKED_OUTLET_FLAG);
+        Ok(())
     } else {
         Err(Error::caused(
             Cause::Argument,
             "Unrecognized key in nativeSubjective",
         ))
     }
+}
+
+/// The local service that is handed the marked UI events of irreversible
+/// blocks (gofractally/psibase#2856).
+pub const NOTIFY_SERVICE: AccountNumber = psibase::account!("x-notify");
+
+/// C++ `checkMarkedOutletWriter`: who may write or remove the
+/// `MarkedOutletRow`, the row that turns the hand-off of marked events on
+/// and off. It is taken from the code of the local service `x-notify`
+/// only: any local service that is privileged can hold a handle to
+/// `nativeSubjective`, and a chain service that has the name is not the
+/// node's `x-notify`.
+pub fn check_marked_outlet_writer(writer: AccountNumber, writer_is_local: bool) -> Result<()> {
+    check(
+        writer_is_local && writer == NOTIFY_SERVICE,
+        "Only x-notify may turn the hand-off of marked events on or off",
+    )
+}
+
+/// `verifyRemoveSubjective`: a removal from `nativeSubjective`. The one
+/// row whose removal the node acts on is the `MarkedOutletRow`: taking it
+/// away turns the hand-off off, and is its writer's alone.
+fn verify_remove_subjective(
+    db: &Database,
+    writer: AccountNumber,
+    writer_is_local: bool,
+    key: &[u8],
+) -> Result<()> {
+    if key.len() >= 2 && native_table_of(key) == nt::MARKED_OUTLET_TABLE {
+        check_marked_outlet_writer(writer, writer_is_local)?;
+        db.set_callback_flags(DatabaseCallbacks::MARKED_OUTLET_FLAG);
+    }
+    Ok(())
 }
 
 /// The local service whose check says that a request is an admin's.
@@ -992,6 +1047,16 @@ impl NativeFunctions {
 /// `getSequence`: the largest count of a block under one root (24 bits).
 pub const MAX_SEQUENCE_COUNT: u32 = (1 << 24) - 1;
 
+/// `getSequence`: how many numbers one execution may take (a transaction,
+/// a trial run of one, an index request): its share. The count of a block
+/// is everybody's, and a call costs its caller a host call: without a
+/// share one transaction took every number of its block in a sixth of a
+/// second, and every later transaction of that block failed
+/// (gofractally/psibase#2655). The call past the share fails the caller's
+/// own execution. To use up a block's 2^24 numbers now takes
+/// 2^24 / 1024 = 16,384 executions in that block.
+pub const SEQUENCE_SHARE: u32 = 1024;
+
 /// `getSequence`: a block's time in whole seconds (rounded down), the
 /// high half of the numbers made in it.
 pub fn sequence_seconds(time: psibase::BlockTime) -> u32 {
@@ -1117,7 +1182,7 @@ fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
         .map_err(|text| Error::caused(Cause::Refused, text))
 }
 
-fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRefused) -> Error {
+fn refuse_open(refused: OpenRefused) -> Error {
     match refused {
         // (the node's refusal: it returns to no service)
         // (a number that is no mode is the argument's content)
@@ -1386,7 +1451,13 @@ fn kv_put_impl(
                 tc.storage_usage.set(usage);
             }
         } else if bucket_db == DbId::NativeSubjective {
-            verify_write_subjective(&database, &full_key, value)?;
+            verify_write_subjective(
+                &database,
+                host.code.codeNum,
+                host.is_local(),
+                &full_key,
+                value,
+            )?;
             if write {
                 admit_stored_code(tc, &full_key, value, true)?;
                 crate::usage_meter::note_run_posted(&tc.block_context, &full_key);
@@ -1458,6 +1529,9 @@ fn kv_remove_key(
                     psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                 tc.storage_usage.set(usage);
             }
+        }
+        if bucket_db == DbId::NativeSubjective {
+            verify_remove_subjective(&database, host.code.codeNum, host.is_local(), full_key)?;
         }
         bucket_db
     };
@@ -1900,7 +1974,7 @@ impl Host for NativeFunctions {
             host.is_privileged(),
             host.is_local(),
         )
-        .map_err(|refused| refuse_open(host, &tc, refused))?;
+        .map_err(refuse_open)?;
         let mode = KvMode::from_u32(mode).expect("check_open accepted the mode");
         Ok(host
             .buckets
@@ -2459,6 +2533,12 @@ impl Host for NativeFunctions {
             Cause::Refused,
             "getSequence can only be called by a transaction",
         )?;
+        let taken = tc.sequence_taken.get();
+        check_as(
+            taken < SEQUENCE_SHARE,
+            Cause::Refused,
+            "getSequence: this transaction has no more sequence numbers",
+        )?;
         let bc = &tc.block_context;
         let (seconds, root) = match bc.sequence_root.get() {
             Some(index) => index,
@@ -2471,6 +2551,7 @@ impl Host for NativeFunctions {
             "getSequence: the block has no more sequence numbers",
         )?;
         bc.sequence_count.set(count + 1);
+        tc.sequence_taken.set(taken + 1);
         Ok((u64::from(seconds) << 32) | (u64::from(root) << 24) | u64::from(count))
     }
 

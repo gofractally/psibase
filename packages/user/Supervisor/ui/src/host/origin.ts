@@ -1,13 +1,17 @@
-// Which app a page is, from its origin. This file imports nothing: the
-// host-only frame (../host-entry.ts) must not load the legacy supervisor's
-// utilities (../utils.ts), which start its network queries when they are
-// imported. That file takes `serviceFromOrigin` from here.
+// Which app a page is, from its origin. This file imports nothing but the
+// one rule of an app's name (shared-ui account-form.ts, which itself
+// imports nothing): the host-only frame (../host-entry.ts) must not load
+// the legacy supervisor's utilities (../utils.ts), which start its network
+// queries when they are imported. That file takes `serviceFromOrigin` from
+// here.
 //
 // THE SCHEME IS PART OF IT. An origin of another scheme is not of this
 // network, whatever its host: on a network served over https the one
 // origin somebody on the path can produce is `http://<app>.<root>`, and a
 // page there must not be taken for the app. (A chain served over plain
 // http has both sides http, and passes.)
+
+import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 const rootOf = (origin: string): { scheme: string; root: string; first: string } | undefined => {
     try {
@@ -31,6 +35,25 @@ export const serviceFromOrigin = (callerOrigin: string, mine: string = window.or
     const me = rootOf(mine);
     if (!caller || !me || !caller.first) return undefined;
     return caller.scheme === me.scheme && caller.root === me.root ? caller.first : undefined;
+};
+
+/**
+ * The origin of `app`'s pages on this document's own network: this document's
+ * scheme, the app's name, and the rest of this document's host with its port.
+ * What `serviceFromOrigin` reads back as `app`. Undefined for what is not an
+ * app's name, or where this document's origin is none. (`mine` is given only
+ * by tests.)
+ *
+ * AN APP'S NAME is what the one shared rule says (`appNamePattern`): 1 to 24
+ * characters, a letter first, then letters and digits, with single hyphens
+ * only between them. The origin is made of the NAME: an account whose number
+ * does not give its name back (a hashed one, written `#...`) has no other
+ * address, and the text of a number is no name.
+ */
+export const originOfApp = (app: string, mine: string = window.origin): string | undefined => {
+    const me = rootOf(mine);
+    if (!me || !me.root || !appNamePattern.test(app)) return undefined;
+    return `${me.scheme}//${app}.${me.root}`;
 };
 
 /**
@@ -86,8 +109,16 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // that does not list ancestors (Firefox) admits nothing here: an app's
 // page in the dock is refused there, as before.
 
-/** The dock's account. The same name as common-lib's `DOCK_APP` (dock.ts): this file imports nothing, so it is said again, and origin.test.ts holds the two equal. */
+/** The dock's account. The same name as common-lib's `DOCK_APP` (dock.ts): this file imports none of the library, so it is said again, and origin.test.ts holds the two equal. */
 export const DOCK_APP = "home";
+
+/**
+ * THIS HOST'S OWN NAME among the network's apps: the account these pages are served at. The plugins know a page of
+ * this origin by it (supervisor.ts `setParentOrigination`), the sign-in pages sign it in as each account they bring
+ * to the browser (sign-in/device.ts `adoptFromVault("supervisor", ...)`), and the node takes a host's cookie from
+ * its origin and no other (CommonApi `/common/set-host-cookie`).
+ */
+export const SUPERVISOR_APP = "supervisor";
 
 /**
  * Whether the page this frame is embedded by is an app's page shown by the

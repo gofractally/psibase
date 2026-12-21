@@ -288,7 +288,7 @@ struct Secrets::Impl
    Impl(const std::filesystem::path& path, DecryptedFile&& contents)
        : file{{.params{std::move(contents.params)},
                .key{std::move(contents.key)},
-               .iv_invocation{0},
+               .iv_invocation = 0,
                .filename{path}}},
          items(psio::from_pssz<std::vector<KeyValue>>(contents.data))
    {

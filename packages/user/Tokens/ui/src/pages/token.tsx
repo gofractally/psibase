@@ -17,6 +17,7 @@ import {
 import { AlwaysAcceptOffer } from "@/components/pending-transfers";
 import { AcceptAll } from "@/components/accept-all";
 import { RowActionDialog } from "@/components/row-action-dialog";
+import { TokenHeading } from "@/components/own-name";
 import { Back, Panel } from "@/components/screen";
 import { SetUpEscrow } from "@/components/set-up-escrow";
 import { TokenFacts } from "@/components/token-facts";
@@ -338,7 +339,7 @@ const Details = ({
  * beside the token list, with its head laid out across.
  */
 export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
-    const { user, wallet, fuel, stamp } = useWallet();
+    const { user, wallet } = useWallet();
     const [open, setOpen] = useState(false);
     // The rows whose details are open, and how many rows are read.
     const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
@@ -354,13 +355,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
     const lookup = useToken(tokenId, held === undefined);
     const token = held ?? lookup.data ?? undefined;
     // The token's balances in their three groups, as the plugin says them.
-    const groups = useGroups(
-        user,
-        token === undefined ? undefined : tokenId,
-        fuel,
-        stamp,
-        rows,
-    );
+    const groups = useGroups(user, token === undefined ? undefined : tokenId, rows);
     // Whether the user has accepted the token: the plugin's answer says;
     // until it is here the live wallet does for the balances it holds,
     // and where it has no balance of the token the chain is asked (which
@@ -460,26 +455,30 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                             accepted={iconShownFor(wallet, user, tokenId)}
                             className="mx-auto mb-2 size-14 text-xl lg:mx-0 lg:mb-0 lg:shrink-0"
                         />
-                        <div className="min-w-0">
-                            <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-lg font-semibold lg:justify-start">
-                                {groups.data ? (
+                        <TokenHeading
+                            user={user}
+                            tokenId={tokenId}
+                            unique={groups.data?.token_name ?? name}
+                            title={
+                                groups.data ? (
                                     <GroupTitle groups={groups.data} />
                                 ) : (
                                     // (Until the plugin has answered: the
                                     // name as the page knows it.)
                                     <span data-testid="token-title">{name}</span>
-                                )}
-                                <button
-                                    type="button"
-                                    aria-label="Details and settings"
-                                    aria-expanded={open}
-                                    onClick={() => setOpen((was) => !was)}
-                                    className="text-muted-foreground hover:text-foreground rounded-full"
-                                >
-                                    <Info className="size-4" />
-                                </button>
-                            </div>
-                        </div>
+                                )
+                            }
+                        >
+                            <button
+                                type="button"
+                                aria-label="Details and settings"
+                                aria-expanded={open}
+                                onClick={() => setOpen((was) => !was)}
+                                className="text-muted-foreground hover:text-foreground rounded-full"
+                            >
+                                <Info className="size-4" />
+                            </button>
+                        </TokenHeading>
                     </div>
                     {!cancelled && (
                         <div className="lg:w-80 lg:shrink-0">
@@ -570,7 +569,7 @@ export const TokenScreen = ({ tokenId }: { tokenId: number | undefined }) => {
                     funds it: it then stands under what the user holds for
                     others. */}
                 {!cancelled && accepted && (
-                    <SetUpEscrow tokenId={tokenId} me={user} onDone={actions.again} />
+                    <SetUpEscrow tokenId={tokenId} me={user} />
                 )}
                 <RowActionDialog
                     user={user}

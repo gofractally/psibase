@@ -13,8 +13,6 @@ export type WalletContextValue = {
      * handed to the wallet's client plugin, which words the fuel row.
      */
     fuel?: Fuel;
-    /** Changes when something of the user's did (`useWalletStamp`). */
-    stamp: string;
 };
 
 export const WalletContext = createContext<WalletContextValue | null>(null);

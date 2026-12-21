@@ -1,0 +1,1526 @@
+scalar UInt64
+
+type Query {
+  """
+  The account this answer is of: who is signed in at the wallet where
+  the plugin runs; empty for nobody. A view that shows one account
+  selects it with what it shows, and shows nothing of an answer that
+  names another.
+  """
+  user: String
+  """
+  Whether what the wallet shows is being kept current. Select `state`,
+  `label` and `title`: the other members say when the node was last
+  heard from and differ with every answer.
+  """
+  liveness: Liveness
+  """
+  The user's balances: the first `first` (at most 100) of the tokens
+  it holds, has accepted or is offered. Null until the wallet's first
+  answer has come (`liveness.state` is `starting`); it fails with the
+  node's word if the node refused the wallet's query.
+  """
+  balances(first: Int!): BalanceLineConnection
+  """
+  The user's own balance (what it can spend) of each of these tokens
+  (at most 100), in the order given: `units` in the token's smallest
+  unit, `text` the same with the token's precision ("0" where the
+  user has no record of the token). A number that is no token's is
+  null at its place. The list form of `balances`, for a view that
+  shows given tokens (select `tokens(ids)` beside it for each one's
+  name and precision). Answered again when one of them changes. Null
+  until the wallet's first answer has come, and failing, as
+  `balances`; it fails with `not-signed-in` if nobody is signed in.
+  """
+  balancesOf(tokens: [Int!]!): [OneBalance]
+  """
+  The transfers that wait: those sent to the user that it has not
+  accepted, and those it sent that were not accepted yet; the first
+  `first` (at most 100). Null and failing as `balances`.
+  """
+  waiting(first: Int!): PendingTransferConnection
+  """
+  What others hold for the user (escrows, an app's holding of its
+  funds); the first `first` (at most 100). Null and failing as
+  `balances`.
+  """
+  heldForMe(first: Int!): HeldConnection
+  """
+  The details of every token the first page of `waiting` and of
+  `heldForMe` names: a row of those lists says its token's number,
+  and this says what each is. Null and failing as `balances`.
+  """
+  mentioned: [TokenInfo!]
+  """
+  The user's tokens, each with the three figures of its groups
+  (spendable, held for the user, held for others); the first `first`
+  (at most 100). Null and failing as `balances`.
+  """
+  figures(first: Int!): TokenFiguresConnection
+  """
+  One token's balances in three groups, row by row, with what each
+  row offers to do. `rows`: how many rows of each of the token's two
+  lists are read (0: the first page). Null as `balances`; it fails
+  in the plugin's words where there is no such token.
+  """
+  groups(token: Int!, rows: Int!): Groups
+  """
+  A token's public details, by its number; null: there is no such
+  token.
+  """
+  token(id: Int!): TokenInfo
+  """
+  FOR THE WALLET'S OWN VIEW AND FOR ANOTHER APP'S PLUGIN (for a
+  signed-in user). The public details of several tokens in one answer: one entry for
+  each number, in the order given; a number that is no token's is
+  null at its place. At most 100; more is this field's failure, not a
+  shorter answer.
+  """
+  tokens(ids: [Int!]!): [TokenInfo]
+  """
+  The token a person named, by its number ("3", "#3") or by what it
+  is called ("psi", "alice.gold"); null: there is none. It fails in
+  the plugin's words where the text can name no token.
+  """
+  findToken(name: String!): TokenInfo
+  """
+  A token's public totals (transfers, volume, holders); null: there
+  is no such token, or it has none yet.
+  """
+  tokenStats(id: Int!): TokenStats
+  """
+  The tokens the user issues (those it created); the first `first`
+  (at most 100).
+  """
+  issuedTokens(first: Int!): TokenInfoConnection
+  """
+  Where the user stands with one token: whether it accepted it, what
+  the issuer recorded for it, and the token itself. It fails in the
+  plugin's words where there is no such token or nobody is signed in.
+  """
+  acceptance(token: Int!): Acceptance
+  """
+  What is at one address of a token, and whether its issuer froze it.
+  The node tells the address's two accounts and the token's issuer:
+  for anybody else it fails with the node's refusal.
+  """
+  addressAt(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!): AddressState
+  """
+  Whether `custodian` would take the user's deposit of a token in its
+  holding of type `kind`, on what terms, and what it holds for the
+  user there now.
+  """
+  custody(token: Int!, custodian: String!, kind: Int!): CustodyTerms
+  """
+  What the user lets apps take from its balance without being asked
+  each time; the first `first` (at most 100).
+  """
+  permissions(first: Int!): StandingPermissionConnection
+  """
+  The apps the user let read its balances, and those it refused; the
+  first `first` (at most 100).
+  """
+  readers(first: Int!): BalanceReaderConnection
+  """
+  The user's history, newest first: `first` entries (at most 100)
+  after the entry whose number is `after` (not given: from the
+  newest). An entry's cursor is its number: the sequence number of
+  the transfer, which is its place in history (a newer entry has a
+  larger one). `pageInfo.endCursor` is where the list goes on from.
+  `token` 0 is every token. Nothing is left out: a movement of the
+  user's fuel is an entry as any other. The newest page is answered
+  again when a movement that names the user was taken; a page after
+  an entry stays as it was read.
+  """
+  history(token: Int!, first: Int!, after: UInt64): ActivityConnectionByUInt64
+  """
+  The history of one address of a token the user is a party of: the
+  movements in and out of it, newest first, AMONG the newest `first`
+  entries (at most 100) of the user's history of the token. The
+  service's history takes no filter: the page read is the token's,
+  and the entries of this address are kept from it, so the answer
+  can hold fewer than `first` rows, or none, with
+  `pageInfo.hasNextPage` true where older entries were not read.
+  """
+  addressHistory(token: Int!, trustee: String!, beneficiary: String!, kind: Int!, tag: UInt64!, first: Int!): ActivityConnectionByUInt64
+  """
+  One request another app made of the wallet, by its id, for the
+  account the wallet is open as: what an approval screen shows, and
+  where the request stands (`state`). The call `request` as a field:
+  an id nothing can be shown or decided under here (never asked,
+  used, expired, withdrawn, another account's) is this field's
+  failure `no-request`. Answered again when a request is made,
+  decided, used or withdrawn. `expires` is an instant: what is left
+  of the time is counted from it by whoever shows it, and nothing is
+  answered again because time went by.
+  """
+  request(id: String!): Requested
+  """
+  FOR ANOTHER APP'S PLUGIN: what the ASKING app holds for the
+  signed-in person in these tokens (at most 100): the rows whose
+  trustee is the app that asks, each with its kind, tag, amount,
+  terms, whether it is frozen, and the number of the last transfer
+  that changed it (as far as the plugin was told). Whose rows is the
+  broker's word for who asks, never an argument; no grant is needed,
+  since they are the app's own account's rows. Answered again when a
+  row is opened (also one that holds nothing and is kept), changed
+  or removed. It fails with `not-signed-in` if nobody is signed in,
+  and for the wallet's own view.
+  """
+  heldBy(tokens: [Int!]!): HeldBy
+  """
+  FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
+  person's own balance of each of these tokens (at most 100), in the
+  order given; a number that is no token's is null at its place.
+  Only for the asking app's own page, and only once the person let
+  that app read their balances: without the grant the field fails
+  with `not-granted` (the app asks with `request_read`; a query asks
+  the person nothing). It fails for the wallet's own view.
+  """
+  userBalances(tokens: [Int!]!): [OneBalance]
+  """
+  FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the tokens
+  the person accepted or rejected, the first `first` (at most 100).
+  Who may select it, and how it fails, is as for `userBalances`.
+  """
+  acceptances(first: Int!): AcceptanceOfConnection
+  """
+  The user's tokens as the person's own list shows them: in the
+  order they put them in, each under the name they gave it (beside
+  its unique name, never in its place), with a figure only for what
+  is not zero, and grouped by issuer where they asked for that. The
+  first hundred of the user's tokens (`more` says there are others).
+  `search`: what a person typed to find a token; a list of more
+  than 8 tokens is narrowed to those whose own name or unique name
+  has it, or whose issuer is exactly the account typed (held by its
+  number); empty: the whole list. The names, the order and the
+  groups are kept on this device, by the account's number, and are
+  nowhere on chain. Answered again when the person changes one of
+  them, and when a token's row changes. Null and failing as
+  `balances`.
+  """
+  tokenList(search: String!): TokenList
+  """
+  The person's own name for each of these tokens (at most 100), in
+  the order given: the name they gave it on this device
+  (`name_token`), empty where they gave none. Kept on this device
+  and nowhere on chain. Answered again when the person names a
+  token. It fails with `not-signed-in` if nobody is signed in.
+  """
+  ownNames(tokens: [Int!]!): [String!]
+}
+
+"""
+Whether what the wallet shows is being kept current, from what the
+host gave: the blocks its subscription brought and when.
+"""
+type Liveness {
+  """
+  The state as one word: one of `live::*` ("starting", "live",
+  "silent", "ended", "snapshot", "failed").
+  """
+  state: String!
+  """
+  One or two words: "Live", "Connecting", "Reconnecting", "Not live",
+  "Stalled".
+  """
+  label: String!
+  "What that means, in a sentence."
+  title: String!
+  """
+  The whole line: "Live · head block 120 · heard 10:00:01 UTC". It
+  says WHEN and does not count: a view with a clock may add how long
+  ago that is.
+  """
+  text: String!
+  "The highest block the subscription brought news of."
+  head: Int!
+  "The block the tables are current as of."
+  block: Int!
+  """
+  When the node was last heard from: `HH:MM:SS` (UTC) by this
+  device's clock; empty: never.
+  """
+  heard: String!
+  """
+  How long ago that was when this was answered, in milliseconds; 0
+  where the node was never heard from.
+  """
+  quietMs: UInt64!
+  "Nothing heard for longer than this is `silent`."
+  stallMs: UInt64!
+}
+
+type BalanceLineConnection {
+  edges: [BalanceLineEdge!]!
+  pageInfo: PageInfo!
+  nodes: [BalanceLine!]!
+}
+
+type BalanceLineEdge {
+  node: BalanceLine!
+  cursor: String!
+}
+
+"""
+One token as the user holds it: the line of `balances` and the body of
+the event `balance_changed`. A line exists for every token something of
+the user's mentions, also where the user has not accepted the token
+(`accepted` false: something only waits or is held for them).
+"""
+type BalanceLine {
+  "The token's details as the plugin holds them now."
+  token: TokenInfo!
+  """
+  What the user can spend: the amount of their own balance, as
+  decimal text with the token's places.
+  """
+  amount: String!
+  """
+  The total, as decimal text, of the rows of this token whose
+  beneficiary is the user and whose terms let the beneficiary
+  withdraw, the own balance excepted. So it includes transfers that
+  wait for the user and the user's own sub-accounts, and leaves out
+  what the user cannot take out (prepaid fuel). Of the rows the
+  plugin holds.
+  """
+  heldForMe: String!
+  """
+  The total, as decimal text, of the rows of this token whose
+  trustee is the user, the own balance excepted: transfers the user
+  sent that wait, escrows the user keeps for others, and the user's
+  own sub-accounts (which are therefore in both totals). Of the rows
+  the plugin holds.
+  """
+  heldForOthers: String!
+  """
+  What happens to what others send to this balance: one of
+  `state::*` ("ask", "accept", "reject").
+  """
+  state: String!
+  """
+  The token's issuer has frozen the user's balance: nothing arrives
+  and nothing leaves until it is unfrozen.
+  """
+  frozen: Boolean!
+  """
+  The user has accepted the token: this is a balance, and not only
+  a line for something that waits or is held for them.
+  """
+  accepted: Boolean!
+}
+
+"""
+A token's public details: what it is called, how amounts of it are
+written, how much of it exists, and which rights its issuer still has
+over it. Amounts in it are decimal text with `precision` places.
+"""
+type TokenInfo {
+  """
+  The token's number: given by the service when the token is created,
+  never changed and never used again. 0 is no token.
+  """
+  id: Int!
+  """
+  How many decimal places an amount of the token has (0 to 8). The
+  smallest unit is 10^-precision.
+  """
+  precision: Int!
+  """
+  The name its issuer gave it ("usd-savings"); empty for none.
+  """
+  name: String!
+  """
+  WHAT THE TOKEN IS CALLED, and what a person types for it: its
+  name alone where that is its issuer's account name ("psi": the
+  token `psi` of the account `psi`); else `issuer.name`
+  ("mybank.usd-savings"); and "alice.#7" while its issuer has not
+  named it. A view shows this and decides nothing.
+
+  THE ISSUER IN IT IS THE ACCOUNT'S SPELLING wherever the plugin
+  answers or tells a token (an issuer whose name is hashed is asked
+  of the host). In a ROW of the plugin's tables it is the text of
+  the issuer's NUMBER (`#...` for a hashed issuer): nothing stored
+  holds a spelling.
+  """
+  label: String!
+  "The issuer gave up its right to transfer from any address."
+  unrecallable: Boolean!
+  """
+  How much was ever issued (minted), as decimal text. What exists
+  now is `issued` less `retired`.
+  """
+  issued: String!
+  "What was destroyed: the amount at the token's retired address."
+  retired: String!
+  """
+  The most that may ever be issued, as decimal text: set when the
+  token is created.
+  """
+  maxIssued: String!
+  """
+  THE TOKEN'S ICON: the handle of its image in the content store
+  (the Files app), the 36 bytes of its content id; empty for no
+  icon. Bytes, not text: a page asks its own host for the image, at
+  `/proxy/ipfs/ipfs/<the content id's text>`; outside a page it is
+  at `https://ipfs.<network>/ipfs/<that text>` (the text: `b`, then
+  the bytes in base32, lower case; `psibase::package_handle_text`).
+  """
+  icon: [Int!]!
+  "The issuer gave up freezing addresses (it may still unfreeze)."
+  unfreezable: Boolean!
+  "The token's issuer: the account that created it, for good."
+  issuer: String!
+  """
+  The issuer chooses who may accept the token (never with
+  `open_to_all`).
+  """
+  approvesHolders: Boolean!
+  "The issuer gave up choosing its holders, for good."
+  openToAll: Boolean!
+  """
+  The issuer may read every balance and transfer of the token:
+  fixed when the token was created.
+  """
+  issuerSeesAll: Boolean!
+  """
+  The issuer gave up cancelling the issuance. Clear: the issuer can
+  cancel this token; balances are then gone.
+  """
+  uncancellable: Boolean!
+  """
+  ISSUER OVERRIDES, as bits (1 transfers, 2 who may hold it, 4
+  set-up, 8 balances; `proxy::*`): the groups of the token's actions
+  routed to its issuer's service now.
+  """
+  proxies: Int!
+  """
+  The groups the issuer may still come to route (the same bits):
+  fixed when the token is created, and only ever made smaller.
+  Not 0: this token is run by its issuer's contract; the network
+  guarantees only its interface ([`RUN_BY_ISSUER`]).
+  """
+  mayProxy: Int!
+  """
+  0, or the issuance is cancelled and this is the time (seconds
+  since 1970) from which anyone may remove what is left of it.
+  """
+  cancelled: Int!
+  """
+  THE TOKEN KEEPS A RECORD OF EVERY TRANSFER OF IT FOR ITS ISSUER
+  (the service's setting 8). Only a token whose issuer sees all can;
+  its issuer turns it on and off ([`Wallet::set_history`]), and a
+  token created here to let its issuer see all is created keeping
+  it. While it is off there is no list for `token_history` to read:
+  transfers made meanwhile are never in it.
+  """
+  keepsHistory: Boolean!
+}
+
+type PageInfo {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: String
+  endCursor: String
+}
+
+"One balance of the user's, as another app is told it."
+type OneBalance {
+  "The amount in the token's smallest unit."
+  units: UInt64!
+  """
+  The same as decimal text ("0" where the user has no record of the
+  token).
+  """
+  text: String!
+}
+
+type PendingTransferConnection {
+  edges: [PendingTransferEdge!]!
+  pageInfo: PageInfo!
+  nodes: [PendingTransfer!]!
+}
+
+type PendingTransferEdge {
+  node: PendingTransfer!
+  cursor: String!
+}
+
+"""
+A transfer that waits to be accepted. On the chain it is the amount at
+the temporary escrow `{creditor, debitor, kind 1, tag}`: its sender
+holds it for its receiver until the receiver accepts it or sends it
+back, or the sender takes it back. Each of the three takes all of it.
+"""
+type PendingTransfer {
+  "The token's number."
+  tokenId: Int!
+  """
+  The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
+  for a token the plugin has no record of).
+  """
+  token: String!
+  "Who sent it."
+  creditor: String!
+  "Who is to accept it."
+  debitor: String!
+  "How much waits, as decimal text with the token's places."
+  amount: String!
+  """
+  What its sender said it is for. It is in no row of the ledger: it
+  is read from the history's sending event, and is empty where that
+  could not be read.
+  """
+  memo: String!
+  """
+  Which of several between the same two accounts: the temporary
+  escrow's tag, a number (never 0). `accept`, `decline` and `cancel`
+  take it back as it is.
+  """
+  tag: UInt64!
+  "It waits for the user (true) or was sent by the user (false)."
+  incoming: Boolean!
+  """
+  The token's issuer has frozen it: it is neither accepted nor sent
+  back nor taken back until it is unfrozen.
+  """
+  frozen: Boolean!
+  """
+  (Added later: a trailing optional.) THE PLUGIN'S PENDING STATE of
+  this row: `Some(true)` while it is in a transaction this plugin
+  sent (`accept_all`) and the row has not left the picture yet. A
+  view draws it as being accepted and offers nothing on it. It ends
+  when the transaction's events take the row away, or when the
+  transaction was not applied.
+  """
+  settling: Boolean
+}
+
+type HeldConnection {
+  edges: [HeldEdge!]!
+  pageInfo: PageInfo!
+  nodes: [Held!]!
+}
+
+type HeldEdge {
+  node: Held!
+  cursor: String!
+}
+
+"""
+What an account holds for the user: an escrow `{custodian, user, kind,
+tag}` whose beneficiary is the user, other than a transfer that waits.
+The custodian may be the user (a sub-account is one of these).
+"""
+type Held {
+  "The token's number."
+  tokenId: Int!
+  """
+  The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
+  for a token the plugin has no record of).
+  """
+  token: String!
+  "The escrow's trustee: the account that holds the amount."
+  custodian: String!
+  "How much is held, as decimal text with the token's places."
+  amount: String!
+  """
+  The escrow's type (the address's `kind`): 16 and up are types the
+  custodian gives a meaning; 0 is an escrow with no type.
+  """
+  kind: Int!
+  "The escrow's tag; 0 for none."
+  tag: UInt64!
+  """
+  The user, as the beneficiary, may take funds out of it (the
+  escrow's terms have the beneficiary's withdraw bit).
+  """
+  withdrawable: Boolean!
+  """
+  Funds leave it only as the whole amount (the terms' all-or-nothing
+  bit).
+  """
+  wholeOnly: Boolean!
+  "The token's issuer has frozen it."
+  frozen: Boolean!
+}
+
+type TokenFiguresConnection {
+  edges: [TokenFiguresEdge!]!
+  pageInfo: PageInfo!
+  nodes: [TokenFigures!]!
+}
+
+type TokenFiguresEdge {
+  node: TokenFigures!
+  cursor: String!
+}
+
+"""
+A token in the list of the user's tokens: the same three figures as
+its screen's three groups.
+"""
+type TokenFigures {
+  "The token's details."
+  token: TokenInfo!
+  """
+  The token as it is called: "psi", "Token #3".
+  """
+  tokenName: String!
+  "The wallet's page of the token: the path `/token/<id>`."
+  route: String!
+  "Yours, held for you, held by you: always the three, in this order."
+  figures: [Figure!]!
+  "Something waits for the user to claim."
+  waiting: Boolean!
+  """
+  Of a token not accepted with something waiting: what waits, from
+  whom, and what claims it ([`Groups::to_claim`]). Empty otherwise.
+  """
+  toClaim: String!
+  """
+  "cancelled, to be removed" for a cancelled token; empty otherwise.
+  """
+  status: String!
+  "The accounts written `@name` in `to_claim`."
+  names: [String!]!
+}
+
+"One of a token's three figures in the list of tokens."
+type Figure {
+  "Which group the figure is the total of: one of `group::*`."
+  id: String!
+  """
+  "Yours", "Held for you", "Held by you".
+  """
+  label: String!
+  """
+  Grouped, the token's places: "222.4500".
+  """
+  figure: String!
+  "It is zero."
+  zero: Boolean!
+}
+
+"One token's balances as every view lays them out."
+type Groups {
+  "The token's details."
+  token: TokenInfo!
+  """
+  The token as it is called (`TokenInfo::label`): "psi",
+  "alice.gold", "alice.#3".
+  """
+  tokenName: String!
+  "The screen's title: `token_name`."
+  title: String!
+  """
+  The user has accepted the token (it has a balance of it, which may
+  be empty).
+  """
+  accepted: Boolean!
+  """
+  The user has not accepted the token and its issuer rejected the
+  account, so that nothing of it can be claimed.
+  """
+  refused: Boolean!
+  """
+  The user's own balance, to spend: always there, with its marks.
+  Its figure is the token screen's "to spend"; for a token whose
+  balances its issuer keeps it is what the issuer's contract
+  answered ("not answered" where it did not), and `note` says so.
+  """
+  balance: GroupRow!
+  """
+  The user's own: `total` is the balance and the sub-accounts
+  together; `rows` are the balance and each sub-account, and are
+  empty where there is no sub-account (the total is the balance).
+  """
+  yours: Group!
+  """
+  What others hold for the user: the user is the beneficiary and
+  somebody else the trustee (payments that wait for the user, fuel,
+  an app's holdings).
+  """
+  heldForYou: Group!
+  """
+  What the user holds for others: the user is the trustee and
+  somebody else the beneficiary (payments the user sent that wait,
+  escrows the user keeps).
+  """
+  heldByYou: Group!
+  """
+  Of a token not accepted with something waiting: "100.0000 waiting
+  from @genesis: accept psi's terms to claim it". Empty otherwise.
+  """
+  toClaim: String!
+  """
+  What is said of the token as a whole before its balances: that it
+  is cancelled, that it is run by its issuer's contract. A sentence
+  each; may be empty.
+  """
+  notes: [String!]!
+  """
+  Where a list was not read to its end: "There are more than were
+  read: the totals are of these rows." Empty: all of it is here.
+  """
+  more: String!
+  "The block it was read at (0: the node did not say)."
+  block: Int!
+  "The accounts written `@name` in `to_claim` and `notes`."
+  names: [String!]!
+}
+
+"One address of a token the user is a party of, as a view shows it."
+type GroupRow {
+  "The address the amount is at."
+  address: Address!
+  """
+  `trustee/beneficiary/kind/tag`: the row's key among a token's rows
+  (the tag in decimal digits, `0` for none).
+  """
+  key: String!
+  """
+  What the row is: one of `row::*` ("balance", "sub", "waiting",
+  "fuel", "holding").
+  """
+  what: String!
+  """
+  The OTHER account of the address: its trustee under "held for
+  you", its beneficiary under "held by you"; empty under "yours".
+  """
+  party: String!
+  """
+  What the address is for: "Fuel", "Welcome · waiting", "Payment ·
+  waiting", "Holding · type 16", a sub-account's name, "Balance".
+  For a payment that waits it begins with what its sender wrote (cut
+  to a few words): text a person wrote, never searched for names.
+  """
+  name: String!
+  "A waiting payment's memo, whole and as written; empty otherwise."
+  memo: String!
+  """
+  The amount as the token writes it ("122.4500").
+  """
+  amount: String!
+  """
+  The same grouped in thousands ("1,204.5000"): what a view shows.
+  """
+  figure: String!
+  """
+  What stands where an action would, when the user may not move it,
+  or beside the actions when something must be said: "only @vserver
+  moves it", "Frozen by the token's issuer". May be empty.
+  """
+  note: String!
+  """
+  More that is said of the row, a sentence each (fuel: what is
+  credit and what waits in the escrow). A view shows them under the
+  row.
+  """
+  detail: [String!]!
+  "Its terms and state as marks."
+  marks: [Mark!]!
+  "What its terms let THIS user do, the one a view puts forward first."
+  actions: [RowAction!]!
+  """
+  What else can be done to it, which a view keeps a step away: the
+  user's own standing order, the issuer's freeze and take.
+  """
+  more: [RowAction!]!
+  """
+  The accounts written `@name` in `note`, in `detail` and in the
+  text of `marks`.
+  """
+  names: [String!]!
+}
+
+"""
+A tokens address, as text: the trustee holds for the beneficiary; an
+account's own balance is that account as both, type 0, no tag. Its
+accounts are the text of their numbers (a spelling, or `#...` for a
+hashed account), and two addresses are the same by those NUMBERS.
+"""
+type Address {
+  "The account that holds the amount: an account name."
+  trustee: String!
+  "The account the amount is held for: an account name."
+  beneficiary: String!
+  """
+  The type of the address: 0 none (an own balance, or an escrow with
+  no type), 1 a transfer that waits, 2 unissued, 3 retired, 4 to 15
+  reserved, 16 and up whatever its trustee means by it.
+  """
+  kind: Int!
+  """
+  The tag; 0 for none. A tag needs a type: an address of type 0
+  has none.
+  """
+  tag: UInt64!
+  """
+  The tag as the name it is, where the address is one of the user's
+  own sub-accounts ([`Address::tag_name`]); empty everywhere else.
+  Written by the wallet's plugin; ignored where an app gives an
+  address.
+  """
+  name: String!
+}
+
+"""
+A row's terms or state as a small mark in plain words: "Kept when
+empty", "Frozen", "Your standing order".
+"""
+type Mark {
+  "The mark's words."
+  text: String!
+  "`plain`, `frozen` (a warning) or `order` (a standing order)."
+  tone: String!
+}
+
+"""
+One thing that can be done to a row: what its button says and the
+draft that does it. `form` false: the draft is complete, `place(draft)`
+does it. True: something is asked first, `form(draft)` says what.
+"""
+type RowAction {
+  """
+  The button's word ("Claim", "Send back", "Withdraw").
+  """
+  label: String!
+  "The one a view puts forward."
+  primary: Boolean!
+  """
+  Something is asked first (true: `form(draft)`), or the draft is
+  complete (false: `place(draft)`).
+  """
+  form: Boolean!
+  "The draft that does it."
+  draft: Draft!
+}
+
+"""
+What a person fills in for a command: the typed members are text as
+typed; `form(draft)` says what to ask and what is wrong, `place(draft)`
+does it. Which members a kind reads: [`kind`] (the order of a kind's
+fields is also the order of the words of its command line).
+"""
+type Draft {
+  """
+  Which command this is a draft of: one of `draft::*` ("send",
+  "deposit", "accept", ...). It decides which other members are read.
+  """
+  kind: String!
+  """
+  The token by number, where a row gave it; 0: `token_text` is read
+  ("alice.gold", "3", "#3").
+  """
+  token: Int!
+  """
+  The token as typed: its number ("3", "#3") or its issuer's name
+  of it ("alice.gold"). Read only while `token` is 0.
+  """
+  tokenText: String!
+  """
+  The other account, as typed: who is sent to, the keeper (custodian),
+  the app, who is recalled from, a waiting transfer's other party.
+  """
+  account: String!
+  "`deposit-for`: who will own it."
+  beneficiary: String!
+  """
+  The amount as typed (".1", "1,000.5"); the form's own draft has it
+  with the token's places.
+  """
+  amount: String!
+  "The memo as typed: at most 80 bytes."
+  memo: String!
+  """
+  A sub-account's name (`move`: the one moved from; empty or `-` is
+  the balance). For `create`: the name the issuer gives the token.
+  """
+  name: String!
+  "`move`: the sub-account moved to (empty or `-` is the balance)."
+  other: String!
+  """
+  A keeper's type of account, as typed ("16").
+  """
+  typeText: String!
+  """
+  An escrow's or a waiting transfer's tag, AS TEXT: a form's member
+  is what a person typed or a row gave ([`tag_text`] of the row's
+  tag: nothing, or the number's decimal digits; the name where the
+  row is a sub-account of the user's own), and is read with
+  [`tag_of_text`].
+  """
+  tag: String!
+  "A standing permission's limit for one payment, as typed."
+  each: String!
+  "A standing permission's limit for any `days` days, as typed."
+  total: String!
+  """
+  A standing permission's days, as typed ("30": 1 to 366).
+  """
+  days: String!
+  """
+  One more word, by kind: keep (`y`/`n`), a token's state, on/off, a
+  name, a number of decimals, a flag's name, an offer's settings.
+  """
+  option: String!
+  "And another: the most that may exist, the most to pay, a file, on/off."
+  second: String!
+  """
+  `move`, `between`, `order`, `take`, `freeze`: the address funds
+  leave (or the address acted on), where a row gave it. `move`: all
+  empty means `name` and `other` are read.
+  """
+  from: Address!
+  """
+  `move`, `between`, `revoke-payment`: the address funds go to, where
+  a row gave it.
+  """
+  to: Address!
+  """
+  `send`: the transfer waits for its receiver's acceptance even
+  where it would go straight into their balance.
+  """
+  requireAck: Boolean!
+  """
+  A view sets this where it WANTS the form to offer "from now on" (a
+  remembered choice: always accept this token). Off by default: no
+  form offers one unasked, and nothing is remembered.
+  """
+  fromNowOn: Boolean!
+  """
+  The members ANOTHER APP'S LINK asked for and the user does not
+  edit (field names, as [`Draft::set`] takes them): a link that asks
+  for a payment (`link` of an invoice, a permission request, a
+  deposit or a withdrawal) answers its draft with these. `form` marks
+  each such field [`Field::fixed`] and says the request's own words
+  ([`Form::asks`], [`Form::decline`]): a view shows what is asked and
+  offers to do it or not, and lets none of it be typed over. `None`:
+  an ordinary form.
+  """
+  fixed: [String!]
+}
+
+"One of the three groups of a token's balances."
+type Group {
+  """
+  Which of the three groups: one of `group::*` ("yours",
+  "held-for-you", "held-by-you").
+  """
+  id: String!
+  """
+  "YOURS", "HELD FOR YOU", "HELD BY YOU FOR OTHERS".
+  """
+  heading: String!
+  """
+  "(yours, kept by someone else)"; empty for the user's own.
+  """
+  role: String!
+  """
+  The heading of a row's first column: "Kept by" or "Belongs to";
+  empty for the user's own.
+  """
+  partyHeading: String!
+  """
+  The heading of the second column: "Name".
+  """
+  nameHeading: String!
+  """
+  The heading of the third column: "Amount".
+  """
+  amountHeading: String!
+  """
+  What the group's rows add up to, grouped: "222.4500". Of the rows
+  that were read.
+  """
+  total: String!
+  """
+  "and more" where the list goes on past the rows that were read;
+  empty otherwise.
+  """
+  totalNote: String!
+  """
+  What a view says in place of an empty table: "Nothing is held for
+  you". Empty where there are rows, and for the user's own (whose
+  total always shows).
+  """
+  empty: String!
+  "The group's rows, one address each."
+  rows: [GroupRow!]!
+}
+
+"""
+A token's public totals (gofractally/psibase#2470). Counts as
+digits; amounts as decimals with the token's places.
+"""
+type TokenStats {
+  """
+  How many movements there were after which the tokens were another
+  account's: a count, as digits.
+  """
+  transfers: String!
+  "How much those movements moved in all: a decimal amount."
+  volume: String!
+  """
+  How many movements there were after which the same account's
+  tokens were in another's keeping (into an app's, or out of it): a
+  count, as digits.
+  """
+  custodyMoves: String!
+  "How much those movements moved in all: a decimal amount."
+  custodyVolume: String!
+  "The accounts whose own balance of the token is not zero."
+  holders: Int!
+  "What has been issued, as a decimal amount."
+  issued: String!
+  "What has been retired (destroyed), as a decimal amount."
+  retired: String!
+  "The day these are the totals of: days since 1 January 1970."
+  day: Int!
+}
+
+type TokenInfoConnection {
+  edges: [TokenInfoEdge!]!
+  pageInfo: PageInfo!
+  nodes: [TokenInfo!]!
+}
+
+type TokenInfoEdge {
+  node: TokenInfo!
+  cursor: String!
+}
+
+"""
+Where the user stands with one token, as the node says now: what
+`acceptance_state` answers.
+"""
+type Acceptance {
+  "The token's details, read with the answer."
+  token: TokenInfo!
+  """
+  The user has accepted the token (agreed to its issuer's terms): it
+  has a balance of it, which may be empty.
+  """
+  accepted: Boolean!
+  "`standing::*`: what the issuer recorded for the user."
+  standing: String!
+  "Not accepted, and rejected by the issuer: accepting would fail."
+  refused: Boolean!
+}
+
+"What is at an address of a token now."
+type AddressState {
+  "What is there, as the token writes amounts."
+  amount: String!
+  "There is a row there (it may hold nothing)."
+  exists: Boolean!
+  "The token's issuer has frozen it."
+  frozen: Boolean!
+}
+
+"""
+What the wallet says before the user deposits with a custodian or takes
+back from it: of the escrow without a tag that the custodian holds, or
+would hold, for the user under one of its types. The terms are that
+escrow's own where there is one, and otherwise those the custodian
+offers now (the service's rule).
+"""
+type CustodyTerms {
+  "A deposit by the user would be taken there."
+  takesDeposits: Boolean!
+  "The user may take back what is held there themselves."
+  withdrawable: Boolean!
+  "What is held there leaves only all at once."
+  wholeOnly: Boolean!
+  "There is an escrow there already (it may hold nothing)."
+  opened: Boolean!
+  "What is held for the user there now, as the token writes amounts."
+  held: String!
+  "The block this was read at (0: the client gave no stamp)."
+  block: Int!
+  """
+  The token's issuer has frozen the escrow: nothing goes in and
+  nothing comes out.
+  """
+  frozen: Boolean!
+}
+
+type StandingPermissionConnection {
+  edges: [StandingPermissionEdge!]!
+  pageInfo: PageInfo!
+  nodes: [StandingPermission!]!
+}
+
+type StandingPermissionEdge {
+  node: StandingPermission!
+  cursor: String!
+}
+
+"""
+What the user lets an app take from their balance without being asked
+each time: one app, one token, at most `each` a payment and `total` in
+any `days` days. Kept on this device only (the chain holds nothing of
+it); taking it back needs no transaction.
+"""
+type StandingPermission {
+  "The app that may take payments: its account name."
+  app: String!
+  "The token's number."
+  tokenId: Int!
+  """
+  The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
+  for a token the plugin has no record of).
+  """
+  token: String!
+  """
+  The most one payment may be, as decimal text with the token's
+  places.
+  """
+  each: String!
+  "The most all payments may be in any `days` days, as decimal text."
+  total: String!
+  """
+  The length of the stretch `total` is counted over, in days (1 to
+  366).
+  """
+  days: Int!
+  """
+  What was taken that still counts against `total` now, as decimal
+  text. Payments are counted by day (UTC), and a day counts for
+  `days` more days. A payment is counted before it is sent and stays
+  counted whatever becomes of it.
+  """
+  taken: String!
+  """
+  What the app may still take now: `total` less `taken`, as decimal
+  text (one payment is still at most `each`).
+  """
+  left: String!
+  """
+  When it was given (or last given again with other limits): seconds
+  since 1970.
+  """
+  since: UInt64!
+  "The latest payments, newest first: at most 32."
+  payments: [StandingPayment!]!
+  """
+  (Added later: a trailing optional.) Where its payments go, when
+  that is not the app's own balance: a permission given on a payment
+  request is for one destination.
+  """
+  to: Address
+}
+
+"A payment an app took under a standing permission."
+type StandingPayment {
+  """
+  When it was counted (before its transaction was sent): seconds
+  since 1970.
+  """
+  at: UInt64!
+  "How much, as decimal text with the token's places."
+  amount: String!
+  "The memo the app gave with it."
+  memo: String!
+}
+
+type BalanceReaderConnection {
+  edges: [BalanceReaderEdge!]!
+  pageInfo: PageInfo!
+  nodes: [BalanceReader!]!
+}
+
+type BalanceReaderEdge {
+  node: BalanceReader!
+  cursor: String!
+}
+
+"An app the user decided about reading their balances."
+type BalanceReader {
+  "The app that asked (`request_read`)."
+  app: String!
+  """
+  The user let it read (true) or refused it (false). Either answer
+  stands until `forget_reader`.
+  """
+  allowed: Boolean!
+}
+
+type ActivityConnectionByUInt64 {
+  edges: [ActivityEdgeByUInt64!]!
+  pageInfo: PageInfoByUInt64!
+  nodes: [Activity!]!
+}
+
+type ActivityEdgeByUInt64 {
+  node: Activity!
+  cursor: UInt64!
+}
+
+"""
+A movement in the user's history: one stored transfer of the token
+service, from one address to another.
+"""
+type Activity {
+  """
+  What the movement was, worked out from the two addresses it moved
+  between (`logic::describe` of the legacy plugin): `minted`,
+  `burned`, `taken` (by the issuer's right), `transferred` (balance
+  to balance), `credited` (into a transfer that waits), `debited`
+  (out of one, to its receiver), `returned` (out of one, back to its
+  sender), `fueled`, `fuel-used`, `fuel-returned`, `held` (a balance
+  to an escrow), `released` (an escrow to a balance), `moved`
+  (escrow to escrow), `reported` (the issuer's own account of a
+  movement in books it keeps).
+  """
+  kind: String!
+  "The token's number."
+  tokenId: Int!
+  """
+  The token's label ("psi", "alice.gold", "alice.#7"; "Token #7"
+  for a token the plugin has no record of).
+  """
+  token: String!
+  "The trustee of the address the funds left."
+  fromHolder: String!
+  "The beneficiary of the address the funds left."
+  fromOwner: String!
+  """
+  The trustee of the address the funds arrived at. For a transfer
+  that waits this is its sender: the funds are in the temporary
+  escrow, not in the receiver's balance.
+  """
+  toHolder: String!
+  "The beneficiary of the address the funds arrived at."
+  toOwner: String!
+  """
+  "incoming", "outgoing" or "neither": what it did to the user's balance.
+  """
+  effect: String!
+  "How much moved, as decimal text with the token's places."
+  amount: String!
+  """
+  What whoever made this movement said. A transfer that waited is
+  two movements, each with its own memo.
+  """
+  memo: String!
+  """
+  The time of the block the movement is in (RFC 3339, UTC, whole
+  seconds: the high half of `seq`).
+  """
+  time: String!
+  "The type of the address the funds left (2: unissued, 3: retired)."
+  fromKind: Int!
+  """
+  The type of the address the funds arrived at (1: a transfer that
+  waits, 3: retired).
+  """
+  toKind: Int!
+  """
+  The tag of the waiting transfer this movement sent or ended; 0
+  for a movement of neither.
+  """
+  waitingTag: UInt64!
+  """
+  For a movement that ended a waiting transfer: what its sender said
+  when it was sent. Empty otherwise, or where not known.
+  """
+  sentMemo: String!
+  """
+  Whose act it was: a party of the address the funds left, or the
+  token's issuer taking by its right.
+  """
+  by: String!
+  """
+  THE TRANSFER'S NUMBER (the service's `Seq`): its id and its place
+  in history; a later movement has a larger one. Its high 32 bits
+  are the time of its block in seconds. It is also the cursor of
+  its edge (there as decimal digits), and where the movement sent a
+  transfer that waits, that transfer's tag.
+  """
+  seq: UInt64!
+}
+
+type PageInfoByUInt64 {
+  hasPreviousPage: Boolean!
+  hasNextPage: Boolean!
+  startCursor: UInt64
+  endCursor: UInt64
+}
+
+"""
+Another app's request, as the wallet's OWN view is given it by its id
+(`request(id)`): everything an approval screen shows comes from here
+and nothing from an address or from the asking app's words.
+"""
+type Requested {
+  """
+  The request's id: 32 hex digits (128 random bits). It names a
+  record on this device and says nothing of who asked or when.
+  """
+  id: String!
+  """
+  The app whose VIEW started it: the broker's stamp, never an
+  argument.
+  """
+  asker: String!
+  """
+  The app whose PLUGIN sent it (the same as `asker` when one app did
+  both): the broker's stamp, never an argument.
+  """
+  sender: String!
+  "The account it was made as."
+  user: String!
+  """
+  `what::*`. A view shows the kinds it knows and treats any other as
+  a request it cannot show, never as a payment.
+  """
+  what: String!
+  """
+  The token's number (0 for a request about no token: the read
+  grant).
+  """
+  token: Int!
+  """
+  For a payment: the amount with the token's places, exactly as the
+  action will carry it. Empty for another kind.
+  """
+  amount: String!
+  """
+  For a payment: the same amount in the token's smallest unit, as
+  digits. Empty for another kind.
+  """
+  units: String!
+  """
+  For a payment: where the funds are taken from (an address whose
+  beneficiary is the user). All empty for another kind.
+  """
+  from: Address!
+  "For a payment: where the funds go. All empty for another kind."
+  to: Address!
+  """
+  For a payment: the memo the action will carry, as the asker gave
+  it.
+  """
+  memo: String!
+  """
+  While `pending`: the standing permission the asker asked for, if it
+  asked for one. Once decided: the one the USER gave with the
+  decision, with the user's own limits whatever was asked; nothing
+  if none was given (one payment approved, or declined).
+  """
+  standing: Limits
+  "When it was asked: seconds since 1970."
+  made: UInt64!
+  """
+  Until when it can be decided (and, for a payment, until when its
+  approval can be used): seconds since 1970; 0 where none is
+  recorded.
+  """
+  expires: UInt64!
+  """
+  `request_state::*`. A decided request still answers until it
+  expires or its asker has used it.
+  """
+  state: String!
+  """
+  This user has never approved anything on this device for this
+  (asker, sender, destination). Read from a note that is written
+  only by an approval in the wallet's own view.
+  """
+  firstTime: Boolean!
+  """
+  When they first did, seconds since 1970; nothing while
+  `first_time`.
+  """
+  firstApproved: UInt64
+  """
+  Where to go back, ONCE DECIDED (never while pending): a path on the
+  ASKER's own origin (it begins with `/`), or empty where the host
+  returns by itself.
+  """
+  back: String
+}
+
+"The limits of a standing permission, as asked for or as given."
+type Limits {
+  """
+  The most one payment may be, as decimal text with the token's
+  places. More than zero.
+  """
+  each: String!
+  """
+  The most all payments may be in any `days` days, as decimal text.
+  At least `each`.
+  """
+  total: String!
+  """
+  The length of the stretch `total` is counted over, in days: 1 to
+  366.
+  """
+  days: Int!
+}
+
+"""
+What the asking app holds for the signed-in person in the tokens it
+named (a live query's `heldBy`).
+"""
+type HeldBy {
+  """
+  The rows, in the order of the tokens asked, each token's by kind
+  and tag: every row that EXISTS, one that holds nothing included
+  (it is kept at zero); a row that was removed is not among them.
+  """
+  rows: [HeldByRow!]!
+  "A token asked for has more rows than were read (100 of each)."
+  more: Boolean!
+}
+
+"""
+ONE ADDRESS THE ASKING APP HOLDS FOR THE SIGNED-IN PERSON (a live
+query's `heldBy`): a row of the token whose trustee is the app that
+asks and whose beneficiary is the person.
+"""
+type HeldByRow {
+  "The token's number."
+  tokenId: Int!
+  "The address's kind: the app's own number for this holding (16 and up)."
+  kind: Int!
+  "The address's tag; 0 for none."
+  tag: UInt64!
+  """
+  What is held there, as the token writes amounts. "0" (with the
+  token's places) for a row that is kept while it holds nothing.
+  """
+  amount: String!
+  """
+  The row's terms, as the service's bits (who may withdraw, who may
+  deposit, kept at zero, all or nothing).
+  """
+  terms: Int!
+  "The token's issuer has frozen the row."
+  frozen: Boolean!
+  """
+  The number (the service's `Seq`) of the last transfer that changed
+  the row, as far as this plugin was told since it started; null: no
+  transfer has changed it since then (the row is as it was read).
+  """
+  changed: UInt64
+}
+
+type AcceptanceOfConnection {
+  edges: [AcceptanceOfEdge!]!
+  pageInfo: PageInfo!
+  nodes: [AcceptanceOf!]!
+}
+
+type AcceptanceOfEdge {
+  node: AcceptanceOf!
+  cursor: String!
+}
+
+"""
+One token the user has accepted, as an app with the read grant is
+told it (`acceptances`).
+"""
+type AcceptanceOf {
+  "The token's number."
+  tokenId: Int!
+  "`accepted::ACCEPTED` or `accepted::REJECTED`."
+  state: String!
+}
+
+"""
+The user's tokens as their own list shows them: in the order the
+person put them in, under the names they gave them, grouped by issuer
+where they asked for that.
+"""
+type TokenList {
+  """
+  Grouped by issuer: one group an issuer, in the person's order of
+  issuers. Not grouped: one group of every token. None where no
+  token is listed.
+  """
+  groups: [TokenGroup!]!
+  "The list is grouped by issuer (`group_by_issuer`)."
+  byIssuer: Boolean!
+  """
+  The user has more tokens than [`own_list::SEARCH_FROM`]: a view
+  offers to search the list.
+  """
+  searchable: Boolean!
+  """
+  The user has more tokens than the wallet holds (its first
+  hundred): those past them are not in this list.
+  """
+  more: Boolean!
+  """
+  What was searched for matched no token: [`own_list::NO_MATCH`].
+  Empty otherwise.
+  """
+  noMatch: String!
+  """
+  This is only what a search found: every group is open whatever
+  the person folded, and a view offers no fold while it is so (a
+  fold pressed here would be kept and seen only when the search is
+  cleared).
+  """
+  searched: Boolean!
+}
+
+"""
+The tokens of one issuer in the person's list; or every token, where
+the list is not grouped.
+"""
+type TokenGroup {
+  """
+  The issuer whose tokens these are; empty: the list is not grouped
+  by issuer, and this is its one group.
+  """
+  issuer: String!
+  """
+  The person folded this issuer's group away (`fold_issuer`): a view
+  shows its head and none of its tokens. Never while a search is
+  answered: what was searched for is shown.
+  """
+  folded: Boolean!
+  "The group's tokens, in the person's order."
+  tokens: [ListedToken!]!
+}
+
+"""
+A token as the person's own list shows it ([`TokenList`]): what
+[`TokenFigures`] says of it, with the person's own name for it and a
+line only for a figure that is not zero.
+"""
+type ListedToken {
+  "The token's details."
+  token: TokenInfo!
+  """
+  The token as it is called, its unique name: "psi", "Token #3". A
+  view shows it beside `own_name`, never replaced by it.
+  """
+  tokenName: String!
+  """
+  The person's own name for the token, kept on this device
+  (`name_token`); empty: they gave it none.
+  """
+  ownName: String!
+  "The wallet's page of the token: the path `/token/<id>`."
+  route: String!
+  """
+  Of Yours, Held for you and Held by you, in this order, those that
+  are not zero: no figure of a token nothing of which is the
+  person's now.
+  """
+  figures: [Figure!]!
+  "Something waits for the user to claim."
+  waiting: Boolean!
+  "As [`TokenFigures::to_claim`]."
+  toClaim: String!
+  "As [`TokenFigures::status`]."
+  status: String!
+  "The accounts written `@name` in `to_claim`."
+  names: [String!]!
+}

@@ -481,6 +481,63 @@ user types into it. The network's terminal page does not read a path at all: the
 request brings up the client's question and the browser's chooser, and the view is given the
 bytes of what the user chose, whatever was typed.)
 
+### What an account is called
+
+An account is a 64-bit number. A name that compresses into 55 bits is read back from its
+number alone. Every other name is HASHED: the number does not give the name back, its own
+text is `#` and 13 characters (`#jjd2ptpohohaa`), and the spelling is kept only in the
+account's row in Accounts. So **a plugin holds numbers and compares numbers, and asks for
+text only to word something for a person.** A sentence worded from a hashed number reads
+"only @#jjd2ptpohohaa moves it"; an account's text compared with the user's name is unequal
+for the user's own account when it is hashed. These are host services of a client plugin
+(`psibase_client_plugin::host`); a view has neither, and asks its plugin.
+
+| Service | What it does |
+|---|---|
+| `account_names(numbers: [AccountNumber]) -> [String]` | what each account is called, in the order asked. At most 64 numbers a call (`names::MAX_ACCOUNT_NAMES`): more is refused (a failure of the kind `host`) and nothing is asked of the node. A number whose name is read from it is that name, with no request. A hashed one is the spelling Accounts stores for it; a numbered account (`+N`) is its primary's spelling and `+N`. An account with NO stored spelling is answered with the text of its number (`#...`): an answer like any other, so the call does not fail for it and the rest is answered |
+| `account_of(spelling: String) -> AccountNumber?` | the account a person means by a name they typed: its number, only where a row is stored under EXACTLY that spelling (a name, or a name with `+N`). None: nobody registered it; or the row of that number has another spelling (two spellings can have one hashed number, and the first registered holds it); or the text is no name (a capital letter, a space, a `#...` text, nothing), for which the node is not asked |
+| `rt::user_number() -> AccountNumber` | NOT a host service: the signed-in user's number, computed in the plugin from the name the host signed it in with. No host is asked. With nobody signed in it is the null account, 0, as `rt::user()` is empty; no account has that number, so nothing compares equal to it |
+
+`AccountNumber` is the plugin library's own (`psibase_client_plugin::AccountNumber`, one
+`value: u64`): the same 8 bytes as the chain's. Between a module and a host that is not Rust
+the broker writes a number as a string of digits (a JSON number where it fits one), both
+ways.
+
+**The rule, which every host keeps.** It is written once in Rust
+(`psibase_client_plugin::names`: `Directory`, `typed_number`, `account_of_answer`; `clpsi`'s
+driver and a played host answer by it) and once in the browser
+(`shared-ui/lib/account-resolver.ts`, `names` and `numberOf`), and one file of cases holds
+all of them to it (`rust/psibase_client_plugin/tests/data/host-account-names.json`):
+
+1. **One read at most.** The hashed numbers of a call whose spelling is not known are ONE
+   request to Accounts (`accountNames`, answered row by row from the key, 64 at most), made
+   as the signed-in user and at the floor, as every read is. `account_of` is one read each
+   time it is asked.
+2. **The node's word is checked.** A spelling is taken only if it is a name whose number is
+   the number asked. Anything else is treated as not stored: the `#` text is answered, and
+   the spelling is neither shown nor kept. A node cannot make a client word another
+   account's name.
+3. **What was read is kept FOR THE ASKING APP ONLY**, 2048 spellings an app, the oldest
+   dropped first. Never one store for all apps: a plugin has a clock, and an answer that
+   needs no request comes sooner than one that does, so with one store an app could tell
+   which accounts ANOTHER app had named. The app is the one the BROKER says asked, never a
+   word of the plugin's. A number another app already asked about costs this app its own
+   request. In the browser the same holds for every name the host reads (`host/pql.ts`): an
+   app's reads, its subscriptions and what its plugin answers its pages use that app's part,
+   and the host's own questions a part no app shares.
+4. **A miss is not kept.** An account with no stored spelling is read again the next time it
+   is asked (it may have been registered since). `account_of` keeps nothing. A spelling
+   never changes once it is stored, so what is kept is not refreshed, and a plugin may keep
+   what it was answered.
+5. **A fork drops everything kept, for every app** (the browser with its floors; `clpsi`
+   when a subscription ends with the kind `reset` or the event socket is gone). An answer
+   that was on its way is given to the plugin that asked and is not kept.
+6. **Said with nobody to answer** (a notification), nothing is read.
+
+A host without the two services answers "no such method" (`Error::is_unknown_method`): then
+the text of the number (`AccountNumber::text`) is all there is. A plugin's own tests are
+answered by `names::testing::Played`, which is the rule above over the rows a test gives it.
+
 ### An app's commands
 
 A convention (`psibase_client_plugin::command`), like `card`: a client plugin may have
@@ -531,6 +588,22 @@ A transaction for a page of `p` as `u` is signed if and only if every action's s
   its pinned shape and nothing else.
 - **CONFIRMED**: `confirm` true. REFUSED until the consent page exists; then a one-use,
   short-lived grant for exactly the bytes about to be signed.
+- **BACKGROUND**: for a transaction NO PAGE ASKED FOR, and for no other (the host's own
+  mark, set only where no page's call is at the root): `confirm` false, `under` = `p`
+  itself, nothing joined, no evidence; NO fuel prefix (`fuel` 0: nothing buys fuel while
+  nobody is there, until an app has a fuel budget of its own, gofractally/psibase#2531;
+  where a refill would be needed it is refused and the plugin is told it needs fuel);
+  every action's service is `p`; `p` is not on the denylist; nothing is published with
+  it; and the user has "Background transactions" switched ON for `p` on this device, read
+  at that moment from the host's own record, which no plugin and no page of an app can
+  write. A page of `p` must be open WHERE THE PERSON CAN BE TOLD: in the browser a page
+  of `p` that the dock (Home) carries, and it is signed through that page (the app open
+  at its own address only is refused). *Every one is told to the person*, once, when the
+  network has answered: the app, the time, applied or not, and the words the plugin gave
+  `submit_under`, shown as the app's own (the browser host posts it to the dock's top
+  page and to no other window). The whole rule, the calls an app asks and is woken by,
+  and where the switch is kept: `packages/user/Supervisor/BACKGROUND-SEND.md`. Without
+  the mark, `under` = `p` is refused as before.
 
 The branches are exclusive on the broker's fields: `under` with `confirm` true is refused,
 not resolved.
@@ -995,7 +1068,13 @@ Every host follows the same rule: the browser host checks the same export.
     The broker says which of the calls the host started a transaction answers
     (`HostCall.root`), and the host knows which page made that call, so two tabs of one app
     in the middle of a command each get their own. A transaction with no page's call at its
-    root (one a plugin starts of its own accord, from an event or a timer) is refused.
+    root (one a plugin starts of its own accord, from an event or a timer) is refused,
+    with one exception the user switches on for one app at a time, off by default: the
+    app's own plugin's `submit_under` of the app's own service's actions, while a page of
+    the app is open (the check's branch BACKGROUND, below;
+    `packages/user/Supervisor/BACKGROUND-SEND.md`). Nobody is asked at that moment, and
+    every other such transaction is refused as before, in words that say which condition
+    failed.
     What this cannot see: if A's plugin serves its page's request by calling B, and the
     broker mislabels B's action as A's, the host cannot tell. That is the wasm's own
     correctness, and it is as far as a guard in JS can go.
@@ -1802,8 +1881,22 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   because it only reports what the source app says; an app that is not bundled needs that grant.
   No change to the supervisor. A change of the dock's account loads every app's frame anew at the
   same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
-  anywhere but on the device; Files, Contacts, Exchange and Resources dropping their own header in
-  a frame.
+  anywhere but on the device; Files, Contacts and Resources dropping their own header in a frame.
+- **What an account is called (a candidate, #2699, 18 December 2026; not on head; see "What
+  an account is called"):** `host::account_names`, `host::account_of` and
+  `rt::user_number` in the runtime (`psibase_client_plugin/src/host.rs`, `rt.rs`; the rule
+  every host answers by and the played host in `names.rs`). The broker carries both calls
+  with no change of its own. Answered by the browser's host (`Supervisor/ui/src/host/host.ts`
+  through `pql.ts` and `shared-ui/lib/account-resolver.ts`, where the one store of names
+  behind every app's reads became one for each app and one for the host) and by `clpsi`
+  (`driver.rs`, `Naming`). Tests: the cases of
+  `psibase_client_plugin/tests/data/host-account-names.json` in all three
+  (`psibase_client_plugin/tests/names.rs`, `driver::tests`, `host/account-names.test.ts`),
+  `psibase_broker/tests/names.rs` (two apps' plugins, the app the broker names), and
+  `host/live-wasm.test.ts` (a real plugin through the real `supervisor.wasm`: the wire).
+  With a played node only: NOT yet run against a node, in a browser or under a real `clpsi`.
+  *Not built:* a wording helper for a plugin's sentences; one request shared by two calls of
+  an app that ask the same number at the same time (each makes its own).
 - **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
   `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
   whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
@@ -1918,8 +2011,15 @@ tests):
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back on a schedule (3 s, doubling, at most a minute)
-  after one came to nothing. A stream a plugin lets go of is cancelled at the node (`cancel`).
+  HOST holds an app's next subscription back after one came to nothing. The terminal host
+  (`clpsi`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
+  sets no timer for it: a subscription that failed is not asked for again because time
+  passed. Its call stays open until a person's moment in that app (a page of the app
+  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
+  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
+  passes nothing on, except for an app that has no page and no dock channel of its own in
+  that host (its plugin runs because another app's plugin addressed it): a moment of any
+  page there is taken for it. A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
@@ -1989,33 +2089,13 @@ tests):
   `sub_accounts_of(token, page)` lists one token's sub-accounts with the service's
   `mine(user, tokenId, trustee: user)`; a sub-account is looked up with `address(...)`.
 - An app whose plugin holds no subscription is not said to be "connecting": the title bar
-  says nothing of a connection until one is opened. `exchange` is among the apps the
-  landing page lists where its modules exist (a candidate without modules is not listed).
+  says nothing of a connection until one is opened. The landing page lists a candidate app
+  only where its modules exist (a candidate without modules is not listed).
 - Sub-accounts in the wallet (the client plugin's `sub_accounts`, `create_sub_account`,
   `sub_deposit`, `sub_withdraw`, `sub_move`, `name_sub_account`, `set_offer`; the terminal
   wallet's screen 7): an amount set apart under a name is an escrow the user holds for
   themselves. With it every write action of tokens' service has a client method and a
   screen: the table is in `packages/user/Tokens/client-plugin/README.md`.
-
-- The exchange (`packages/user/Exchange/client-plugin`, `cli-view`, and its web page
-  `ui/`, a view of the same plugin through the host-only frame; covered by
-  `rust/clpsi/tests/exchange_test.py` against a node, by native tests and, for the page, by
-  `packages/user/Exchange/e2e/page.mjs` in a browser; a CANDIDATE stack with the service's
-  port to `tokens`, not on head). The build makes `Exchange.psi` with the page and both
-  modules (`/client/client-plugin.wasm`, `/cli/cli.wasm`) on the exchange's site; the package is
-  in the index, so it can be installed, and in none of the sets a chain boots with. What
-  the plugin does: an opened market followed by
-  the service's events (relay, book, the user's trading balances), every action a command,
-  and tickets: a command as a person fills it in, with the plugin's estimate before it is
-  sent (`estimate`, `place`). The terminal view has a ticket or a key for each, every one
-  also a hit region (a level of the book opens a limit ticket at its price), and says
-  "applied in block N" from the receipt; what changed arrives by events. The user's
-  positions are read once and then kept from `positionChanged`, `levelsChanged` and
-  `stopBatch` (an order is folded entirely by the crate the service shares,
-  `exchange_core::owner::Orders`); a new stop, a new loan and a liquidated loan are read
-  again at the event's block, because no event carries the pool's trigger or the cohort's
-  units (the plugin's README says what would). Deposits and withdrawals are one
-  transaction the wallet's plugin adds its transfer to, asked of the user by the client.
 
 Built but not exercised by any host: `supervisor.wasm`'s interface for a host that is not Rust
 (`rust/psibase_broker/src/wasm.rs`); it does not yet carry `Broker::sign` or
@@ -2119,8 +2199,25 @@ Known shortcuts and gaps in the prototype:
   passphrase one terminal gave are never used for another terminal's transaction; a
   read's and a push's block (`--at-least-block`) is the asking terminal's. *What is
   nobody's* (a plugin acted of its own accord, on an event or a timer; or the terminal has
-  left) is never put before whoever is attached, and it is not the user's "no" either:
-  a question, a transaction that crosses apps and a locked key's passphrase are refused
+  left) is never put before whoever is attached, and it is not the user's "no" either.
+  *A transaction no view asked for is not signed*, whatever kind it is (one that crosses
+  apps, one under a standing permission, one a plugin sends of its own accord with
+  `--yes` given): it is refused whole before anything is packed or asked, as the browser
+  host refuses one no page asked for, `host: no view asked for this transaction` (the
+  broker's `root` is 0), or, where the view's request it answers has ended since or was
+  another app's view's, with the sentence that says so (`driver.rs` `view_that_asked`).
+  *The one way through for it is the BACKGROUND branch* (above), which the terminal host
+  keeps as the browser does (`driver.rs` `in_background`): the app's own plugin's
+  `submit_under`, the user's switch on for the app (`clpsi background`), and a view of the
+  app open at a terminal of this run, whose transaction it then is; nobody is asked
+  anything for it, and `--yes` does not stand for the switch. What that rule refuses is
+  told `host: no view asked for this transaction: ` and which condition failed. What it
+  lets through is TOLD TO THE PERSON at that terminal when the network's answer is known
+  (`driver.rs` `acted`): clpsi's own sentence, and the app's words apart from it; on the
+  screen's bars in clpsi's colour until the person lets it go, or one line on the error
+  stream of a command's run.
+  A question (`host.ask`, a chooser), and "Sign this transaction?" or a locked key's
+  passphrase that was open when its terminal left, are refused
   with the host's OWN refusal, `needs-user: no-terminal: <sentence>` (the kind
   `needs-user`; `Error::needed()` is none for it; the word is the ONE constant
   `psibase_client_plugin::NO_TERMINAL`, built by `no_terminal(..)` and read by

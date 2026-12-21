@@ -1,0 +1,4 @@
+query($bytes: UInt64!) {
+  user
+  quote(bytes: $bytes) { bytes diskText curveText networkSurgeText accountSurgeText totalText total backText giveBackBytes giveBackDiskText giveBackText giveBackFeeText giveBack estimate }
+}

@@ -2589,7 +2589,6 @@ name = "psibase_names"
 version = "0.29.0"
 dependencies = [
  "psibase-rust-workspace-hack",
- "seahash",
 ]
 
 [[package]]
@@ -3673,7 +3672,6 @@ dependencies = [
  "psibase",
  "psibase-plugin-workspace-hack",
  "psio",
- "regex",
  "serde",
  "serde_json",
  "wit-bindgen-rt",

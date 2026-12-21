@@ -2668,6 +2668,18 @@ fn a_device_keeps_at_most_a_hundred_links() {
 // ---- receive ----
 
 #[test]
+fn the_bridge_recognizes_the_signed_in_users_hashed_receiver() {
+    let name = "abcdefghijklmnopqrstuvwx";
+    assert!(account(name).is_hashed());
+    let mut host = Host::start_as(name);
+    host.wrapped.push((there(), 3, 12));
+    let body = lock(0xbb, 3, 1000, name, "carol");
+    host.arriving(&there(), 4, &body);
+    let received = host.receive(&there(), 4, &text(&body)).unwrap();
+    assert_eq!(received.text, HELD_12);
+}
+
+#[test]
 fn receiving_ones_own_transfer_is_one_transaction_into_what_the_bridge_holds_and_take_brings_it_home(
 ) {
     let mut host = Host::start_as("bob");
@@ -4863,16 +4875,16 @@ fn this_chain_is_the_chain_the_plugin_runs_on() {
 }
 
 /// A typed token is bounded by THE LONGEST LABEL A TOKEN CAN HAVE
-/// (`tokens_core::name::MAX_LABEL`, 33: an account's 10 characters, a
+/// (`tokens_core::name::MAX_LABEL`, 47: an account's 24 characters, a
 /// sub-account's "+255", the dot, a name's 18): text up to it is the
 /// wallet's to read, whole; longer text names no token and nobody is
 /// asked.
 #[test]
 fn a_typed_token_is_read_whole_up_to_the_longest_label_and_longer_text_is_no_token() {
     use bridge_client_plugin::api::About;
-    let longest = "abcdefghij+255.abcdefghijklmnopqr";
+    let longest = "abcdefghijklmnopqrstuvwx+255.abcdefghijklmnopqr";
     assert_eq!(longest.len(), tokens_core::name::MAX_LABEL);
-    assert_eq!(tokens_core::name::MAX_LABEL, 33);
+    assert_eq!(tokens_core::name::MAX_LABEL, 47);
     let mut host = Host::start();
     host.tokens.push(token(20, longest, true, true));
     let mut about = |host: &mut Host, token: &str| -> About {
@@ -4890,7 +4902,7 @@ fn a_typed_token_is_read_whole_up_to_the_longest_label_and_longer_text_is_no_tok
     assert_eq!(host.preview(longest, "1", "bob").map(drop), Ok(()));
     // One character more: no token, and the wallet is not asked.
     host.finds.clear();
-    for long in [format!("{longest}s"), "x".repeat(37)] {
+    for long in [format!("{longest}s"), "x".repeat(51)] {
         assert_eq!(about(&mut host, &long), About::default(), "{long}");
         assert_eq!(
             host.preview(&long, "1", "bob"),

@@ -63,12 +63,26 @@ psibase::define_trust! {
 
 struct TransactPlugin {}
 
-fn validate_action_name(action_name: &str) -> Result<(), HostTypes::Error> {
-    let re = regex::Regex::new(r"^([a-zA-Z0-9_]+|#[a-z]{16})$").unwrap();
-    if re.is_match(action_name) {
-        return Ok(());
+// Direct and staged actions must use the same method codec as dispatch.
+// Both source spellings and the tagged literal emitted by a typed caller
+// are valid. Zero is the empty method and cannot identify an action.
+fn action_method(text: &str) -> Result<psibase::MethodNumber, HostTypes::Error> {
+    let method = psibase::MethodNumber::from_name(text);
+    if method.value == 0 {
+        return Err(InvalidActionName(text).into());
     }
-    Err(InvalidActionName(action_name).into())
+    Ok(method)
+}
+
+// AccountNumber's lenient parser maps malformed text to zero. A sender
+// or service must have a canonical spelling and a non-null base account.
+fn action_account(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error> {
+    let account =
+        psibase::AccountNumber::from_exact(name).map_err(|_| InvalidActionAccount(name))?;
+    if account.base().value == 0 {
+        return Err(InvalidActionAccount(name).into());
+    }
+    Ok(account)
 }
 
 fn get_action_sender(service: &str, method: &str) -> Result<String, HostTypes::Error> {
@@ -104,15 +118,15 @@ fn schedule_action(
     method_name: String,
     packed_args: Vec<u8>,
 ) -> Result<(), HostTypes::Error> {
-    validate_action_name(&method_name)?;
+    let method = action_method(&method_name)?;
     let sender = get_action_sender(service.as_str(), method_name.as_str())?;
 
-    let action = psibase::Action::from(Action {
-        sender,
-        service,
-        method: method_name,
-        raw_data: packed_args,
-    });
+    let action = psibase::Action {
+        sender: action_account(&sender)?,
+        service: action_account(&service)?,
+        method,
+        rawData: packed_args.into(),
+    };
 
     if OpenTx::latch_is_active() {
         OpenTx::add_latched(action);
@@ -123,14 +137,16 @@ fn schedule_action(
     Ok(())
 }
 
-fn pack_staged_propose(actions: Vec<Action>, auto_exec: bool) -> (String, String, Vec<u8>) {
-    let inner: Vec<psibase::Action> = actions.into_iter().map(Into::into).collect();
+fn pack_staged_propose(
+    actions: Vec<psibase::Action>,
+    auto_exec: bool,
+) -> (String, String, Vec<u8>) {
     (
         psibase::services::staged_tx::SERVICE.to_string(),
         <psibase::services::staged_tx::action_structs::propose as psio::interface::Method>::NAME
             .to_string(),
         psio::to_pssz(&psibase::services::staged_tx::action_structs::propose {
-            actions: inner,
+            actions,
             auto_exec,
         }),
     )
@@ -144,17 +160,6 @@ fn flush_propose_latch() -> Result<(), HostTypes::Error> {
         .map_err(ConnectionChanged)?;
     OpenTx::flush_latch(OpenTx::connection_user().as_deref())
         .map_err(|_| NotLoggedIn("flush_propose_latch").into())
-}
-
-impl From<Action> for psibase::Action {
-    fn from(action: Action) -> Self {
-        psibase::Action {
-            sender: action.sender.parse().unwrap(),
-            service: action.service.parse().unwrap(),
-            method: psibase::MethodNumber::from(action.method.as_str()),
-            rawData: action.raw_data.into(),
-        }
-    }
 }
 
 impl Hooks for TransactPlugin {
@@ -245,6 +250,17 @@ impl Api for TransactPlugin {
     fn propose(actions: Vec<Action>, auto_exec: bool) -> Result<(), HostTypes::Error> {
         assert_authorized_with_whitelist(FunctionName::propose, vec!["packages".into()])?;
 
+        let actions = actions
+            .into_iter()
+            .map(|a| {
+                Ok(psibase::Action {
+                    sender: action_account(&a.sender)?,
+                    service: action_account(&a.service)?,
+                    method: action_method(&a.method)?,
+                    rawData: a.raw_data.into(),
+                })
+            })
+            .collect::<Result<Vec<_>, HostTypes::Error>>()?;
         let (service, method, packed) = pack_staged_propose(actions, auto_exec);
         schedule_action(service, method, packed)
     }
@@ -266,6 +282,39 @@ impl Network for TransactPlugin {
 impl Authorized for TransactPlugin {
     fn graphql(query: String) -> Result<String, HostTypes::Error> {
         Server::post_graphql_get_json(&query)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{action_account, action_method};
+
+    #[test]
+    fn actions_require_canonical_non_null_accounts() {
+        for name in ["alice", "alice+255", "tokens", "r-exchange"] {
+            assert_eq!(action_account(name).unwrap(), name.parse().unwrap());
+        }
+        for name in ["", "?", "+1", "bad!+1", "alice+256", "alice+0", "ALICE"] {
+            assert!(action_account(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn direct_and_staged_methods_share_the_dispatch_codec() {
+        for name in ["setCode", "read_v2", "someVeryLongMethodNameThatHashes"] {
+            let id = action_method(name).unwrap();
+            assert_eq!(id, psibase::MethodNumber::from_name(name));
+            assert_eq!(action_method(&id.to_string()).unwrap(), id);
+        }
+        for invalid in [
+            "",
+            "bad-name",
+            "#7fffffffffffffff",
+            "#nradiemmicaayrpu",
+            &"a".repeat(257),
+        ] {
+            assert!(action_method(invalid).is_err());
+        }
     }
 }
 

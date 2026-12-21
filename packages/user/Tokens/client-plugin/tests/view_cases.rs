@@ -25,6 +25,7 @@ mod group_cases;
 
 use serde_json::{json, Value};
 use tokens_client_plugin::api::{self, draft as kind, Address, Draft};
+use tokens_client_plugin::own_list::{self, OwnList, OwnName};
 use tokens_client_plugin::show::{self, AccountFacts};
 use tokens_client_plugin::ticket::{self, Context};
 
@@ -575,7 +576,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "outgoing",
         "alice",
-        "Bought fuel",
+        "Fuel refill",
     ),
     (
         "fueled",
@@ -583,7 +584,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "@genesis gave you fuel",
+        "Fuel refill from @genesis",
     ),
     (
         "fueled",
@@ -591,7 +592,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "Fuel was added for you",
+        "Fuel refill",
     ),
     (
         "fueled",
@@ -2120,6 +2121,54 @@ fn figures() -> Vec<Value> {
         .collect()
 }
 
+/// What the PAGE shows of the same tokens in the person's own list
+/// (gofractally/psibase#2848): the token's name, a figure only for what
+/// is not zero (`says_not`: the labels it leaves out), what waits to be
+/// claimed; and, last, a token the person gave a name of their own, whose
+/// unique name stays beside it.
+fn listed() -> Vec<Value> {
+    let of = |name: &str, f: api::TokenFigures, own: &OwnList| {
+        let list = own_list::arrange(vec![f.clone()], false, own).expect("a list");
+        let token = &list.groups[0].tokens[0];
+        let mut says = texts(&[&token.own_name, &token.token_name]);
+        for figure in &token.figures {
+            says.extend([figure.label.clone(), figure.figure.clone()]);
+        }
+        says.extend(texts(&[&token.to_claim, &token.status]));
+        let left_out: Vec<String> = f
+            .figures
+            .iter()
+            .filter(|figure| !token.figures.iter().any(|kept| kept.id == figure.id))
+            .map(|figure| figure.label.clone())
+            .collect();
+        json!({ "name": name, "me": group_cases::ME, "list": record(&list), "says": says, "says_not": left_out })
+    };
+    let cases = group_cases::cases();
+    let mut out: Vec<Value> = cases
+        .iter()
+        .filter(|case| case.kept.is_none())
+        .map(|case| of(case.name, case.figures(), &OwnList::default()))
+        .collect();
+    let named = cases
+        .iter()
+        .find(|case| case.kept.is_none())
+        .expect("a case")
+        .figures();
+    let own = OwnList {
+        names: vec![OwnName {
+            token: named.token.id,
+            name: "Rainy day".into(),
+        }],
+        ..OwnList::default()
+    };
+    out.push(of(
+        "a name of the person's own: the token's unique name stays beside it",
+        named,
+        &own,
+    ));
+    out
+}
+
 const ROOT: &str = "psibase.localhost:8080";
 
 /// The addresses of the page's tests: (route, query), read with [`ROOT`].
@@ -2442,7 +2491,7 @@ fn said() -> Vec<Value> {
 
 fn cases() -> Value {
     json!({
-        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form.",
+        "about": "Made by client-plugin/tests/view_cases.rs from the plugin's own functions; never edited by hand. Every view draws every case of `groups`, `figures`, `rows`, `waiting`, `activity`, `forms`, `links` and `said` and must show every text of its `says`. `groups` is one token's balances in three groups (the user's own, held for the user, held by the user for others) and `figures` the same token's row in the list of tokens: the layout of gofractally/psibase#2404; a case of `groups` also has `says_when_open`, by a row's key: what a view shows of that row once it is opened or selected. Of `rows` (what `accounts` answers) a view draws the user's sub-accounts, which is the one list it still makes of them: a balance and what a keeper holds are rows of a token's groups now. `says_among_tokens` (the token's name) is required only where rows of several tokens are listed together; a screen of one token shows the figure alone. `not_held_yet` lists texts the plugin answers whose words are still to be chosen: no view is held to them yet. `typed` is the table of amounts as typed (what `amount_typed` answers): each of its refusals is also said by a form. `listed` is the same tokens in the person's own list as the page draws it (gofractally/psibase#2848; what `tokenList` answers): a figure only for what is not zero, and `says_not` the labels of the figures left out, which the page must not show; the terminal view still lists the three figures (`figures`) and is not held to `listed` yet.",
         "rows": rows(),
         "waiting": waiting(),
         "activity": activity(),
@@ -2452,6 +2501,7 @@ fn cases() -> Value {
         "typed": typed(),
         "groups": groups(),
         "figures": figures(),
+        "listed": listed(),
     })
 }
 
@@ -2467,7 +2517,7 @@ fn the_cases_every_view_is_held_to_are_what_the_plugin_answers() {
     // Enough of them: every list, every kind of form, every state of the liveness.
     let cases = cases();
     let count = |list: &str| cases[list].as_array().unwrap().len();
-    assert!(count("groups") >= 16 && count("figures") >= 14);
+    assert!(count("groups") >= 16 && count("figures") >= 14 && count("listed") >= 15);
     assert!(
         count("rows") >= 11
             && count("waiting") >= 4
@@ -2576,5 +2626,130 @@ fn a_form_refuses_a_word_typed_as_a_tag_but_at_the_users_own_sub_account() {
         // What is no name there is refused as neither.
         let bad = withdraw(&a.user, &kind_.to_string(), "two words");
         assert_eq!(field(&bad).problem, ticket::NOT_A_TAG);
+    }
+}
+
+// ------------------------------ an account whose name does not fit its number
+//
+// gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does
+// not fit the number is hashed: the number's own text is `#` and 13
+// characters, and is never the name. A form's `Context::user` is the NAME
+// the host signed the account in with; an address a row hands a form holds
+// its accounts as the text of their NUMBERS. Whose an address is, is
+// therefore said by comparing numbers (`api::same_account`).
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// An account as a row's address holds it: the text of its number.
+fn written(name: &str) -> String {
+    psibase::AccountNumber::from_exact(name)
+        .unwrap()
+        .to_string()
+}
+
+fn the_names_are_what_the_tests_take_them_for() {
+    for name in [HASHED, OTHER_HASHED] {
+        assert!(
+            written(name).starts_with('#') && written(name) != name,
+            "{name} is written {}",
+            written(name)
+        );
+    }
+    assert_eq!(written(READABLE), READABLE);
+}
+
+/// The form of a movement between two rows, for `user` signed in.
+fn moved(user: &str, from: Address, to: Address) -> api::Form {
+    ticket::form(
+        &Draft {
+            token: 1,
+            amount: "1".into(),
+            from,
+            to,
+            ..Draft::of(kind::MOVE)
+        },
+        &Context {
+            user: user.into(),
+            ..alice()
+        },
+    )
+}
+
+/// `owner`'s sub-account "demo", as a row's address holds it.
+fn demo_of(owner: &str) -> Address {
+    Address {
+        kind: api::sub_account::KEPT,
+        tag: api::typed_tag("demo", api::sub_account::KEPT, true).unwrap(),
+        ..Address::own(written(owner))
+    }
+}
+
+/// THE FAULT THIS CATCHES (the form of a movement between rows, "both
+/// accounts must be yours"): each address's beneficiary, the text of its
+/// number, compared with the NAME signed in with. A user whose name is
+/// hashed could move nothing between its own accounts from their rows: the
+/// form refused with "Both accounts must be yours: to pay somebody, send."
+#[test]
+fn a_movement_between_a_users_own_rows_is_taken_whether_or_not_its_name_is_hashed() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let own = Address::own(written(user));
+        for (from, to) in [(demo_of(user), own.clone()), (own.clone(), demo_of(user))] {
+            let form = moved(user, from, to);
+            assert_eq!(form.problem, "", "{user}, written {}", written(user));
+        }
+        // Somebody else's account at either end is still refused, hashed or not.
+        for other in [OTHER_HASHED, "bob"] {
+            for (from, to) in [
+                (Address::own(written(other)), own.clone()),
+                (demo_of(user), Address::own(written(other))),
+            ] {
+                assert_eq!(
+                    moved(user, from, to).problem,
+                    "Both accounts must be yours: to pay somebody, send.",
+                    "{user} and {other}"
+                );
+            }
+        }
+    }
+}
+
+/// THE FAULT THIS CATCHES (the same form's sentence): an address's
+/// trustee, the text of its number, compared with the NAME signed in with.
+/// A user whose name is hashed read its own sub-account as somebody
+/// else's keeping: "From what @#lahl5g6q6hxia keeps for you to your
+/// balance."
+#[test]
+fn a_users_own_sub_account_is_called_its_own_whether_or_not_its_name_is_hashed() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let own = Address::own(written(user));
+        assert_eq!(
+            moved(user, demo_of(user), own.clone()).note,
+            "From your account \"demo\" to your balance.",
+            "{user}, written {}",
+            written(user)
+        );
+        assert_eq!(
+            moved(user, own.clone(), demo_of(user)).note,
+            "From your balance to your account \"demo\".",
+            "{user}, written {}",
+            written(user)
+        );
+        // What another account keeps for the user is said so.
+        let kept = Address {
+            trustee: "exchange".into(),
+            beneficiary: written(user),
+            kind: 16,
+            ..Address::default()
+        };
+        assert!(
+            moved(user, kept, own).note.contains("keeps for you"),
+            "{user}"
+        );
     }
 }

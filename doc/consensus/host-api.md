@@ -308,6 +308,12 @@ The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjec
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 
+`emitEvent` is unchanged by the notify mark (gofractally/psibase#2853): the mark is in the bytes
+of the event the service packs (the top byte of `UiEventBody.type`), not in the call. The `kind`
+argument, its check (`kind < numEventKinds`) and a block's count of events per kind are as they
+were, so the mark changes no transaction's validity. What a node keeps of the mark is not
+consensus: events are not in a block (`rust/node/psinode/UI-EVENTS.md`).
+
 ### `getSequence` (gofractally/psibase#2580)
 `env.getSequence () -> i64`: a number no other call returns for the life of the chain, and a
 time stamp. `(seconds << 32) | (root << 24) | count`. `seconds`: the time of the block the run
@@ -332,6 +338,12 @@ block-start transaction.
   request. Refused everywhere else (a query, every subjective callback, proof verification,
   after a switch to a subjective run mode): `getSequence can only be called by a transaction`.
   Not privileged. After the transaction was told of an abort the call fails as `emitEvent` does.
+- A SHARE: one execution (a transaction, a trial run of one, one index request, one block-end
+  call) is answered at most 1,024 times. The call after that fails it:
+  `getSequence: this transaction has no more sequence numbers`. Without the share one
+  transaction took every number of its block (2^24 calls in about a sixth of a second) and
+  every later transaction of the block failed (gofractally/psibase#2655); with it that takes
+  16,384 executions in one block. A trial run counts as the real one does.
 - The call after count `0xffffff` fails the transaction:
   `getSequence: the block has no more sequence numbers`.
 - A transaction that is not included, an index request that fails and a block-end call of the

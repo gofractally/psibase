@@ -115,6 +115,7 @@ fn world() -> (MemLedger, Tid) {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -150,7 +151,9 @@ fn world() -> (MemLedger, Tid) {
             terms::BENEFICIARY_WITHDRAWS | terms::ALL_OR_NOTHING,
         ),
         (ONE_WAY_IN, FUEL_TERMS),
-        (LONG_LIVED, EXCHANGE_TERMS),
+        // (Not linked: what a linked row costs more is counted by
+        // itself, `a_linked_row_costs_...`.)
+        (LONG_LIVED, EXCHANGE_TERMS & !terms::LINKS),
     ] {
         l.push(
             TRUSTEE,
@@ -964,8 +967,9 @@ fn an_offer_names_who_may_withdraw_and_only_what_can_be_offered() {
         l.push(TRUSTEE, &offer(terms::ANYONE_DEPOSITS | terms::KEEP_ZERO)),
         Err(Error::BadSettings)
     );
-    // Reject is an own balance's, and 0x08 and 0x80 are no terms.
-    for bad in [terms::REFUSES, 0x08, 0x80] {
+    // Reject is an own balance's, and 0x80 is no term. (0x08 is one:
+    // the trustee links the row's transfers by counterparty.)
+    for bad in [terms::REFUSES, 0x80] {
         assert_eq!(
             l.push(TRUSTEE, &offer(terms::DEFAULT | bad)),
             Err(Error::BadSettings)
@@ -1479,8 +1483,17 @@ fn the_issuer_gives_each_right_up_for_good_and_separately() {
     assert_eq!(l.push(BEN, &conf(recall)), Err(Error::NotOwner));
     // A setting is named by its bit's VALUE, as `Create` takes it. A bit
     // that is no setting, and no bit at all, name none.
-    for none in [0, 8, 32, 64, 128, 8 | recall] {
+    for none in [0, 32, 64, 128, 32 | recall] {
         assert_eq!(l.push(ISSUER, &conf(none)), Err(Error::BadFlag), "{none}");
+    }
+    // (8 is the issuer's history of the token, which goes on and off with
+    // `SetHistory` and is no right given up.)
+    for history in [8, 8 | recall] {
+        assert_eq!(
+            l.push(ISSUER, &conf(history)),
+            Err(Error::HistoryBySetHistory),
+            "{history}"
+        );
     }
     assert_eq!(l.token(t).unwrap().flags, 0);
     // Unfreezable: no new freeze; what is frozen can still be unfrozen;
@@ -1607,6 +1620,7 @@ fn the_issuer_is_the_account_that_created_the_token_for_good() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     assert_eq!(l.token(t).unwrap().issuer, ISSUER);
     // Creation is an acceptance: the creator's balance is opened, with
@@ -1675,7 +1689,10 @@ fn the_issuer_is_the_account_that_created_the_token_for_good() {
         for _ in 0..300 {
             let tokens: Vec<Tid> = created.keys().copied().collect();
             let (sender, action) = random_action(&mut r, &CAST, &tokens);
-            if let (Ok(Some(id)), Action::Create { .. }) = (l.push(sender, &action), &action) {
+            if let (Some(id), Action::Create { .. }) = (
+                l.push(sender, &action).ok().and_then(|done| done.token()),
+                &action,
+            ) {
                 created.insert(id, sender);
             }
             for (id, issuer) in &created {
@@ -1733,7 +1750,11 @@ fn the_issuer_approves_or_rejects_an_account_in_advance_and_is_asked_where_it_ch
         flags: token_flag::ISSUER_SEES_ALL,
         may_proxy,
     };
-    let t = l.push(ISSUER, &create(proxy::ACCEPT)).unwrap().unwrap();
+    let t = l
+        .push(ISSUER, &create(proxy::ACCEPT))
+        .unwrap()
+        .token()
+        .unwrap();
     l.push(
         ISSUER,
         &Action::Mint {
@@ -1853,7 +1874,11 @@ fn the_issuer_approves_or_rejects_an_account_in_advance_and_is_asked_where_it_ch
     assert_eq!(l.push(EXCHANGE, &accept), Err(Error::NotApproved));
     assert_eq!(l.row(t, &own(EXCHANGE)), None);
     // (BEN, in another token of the same issuer: the call names the token.)
-    let u = l.push(ISSUER, &create(proxy::ACCEPT)).unwrap().unwrap();
+    let u = l
+        .push(ISSUER, &create(proxy::ACCEPT))
+        .unwrap()
+        .token()
+        .unwrap();
     l.push(
         ISSUER,
         &Action::SetProxies {
@@ -1907,7 +1932,7 @@ fn the_issuer_approves_or_rejects_an_account_in_advance_and_is_asked_where_it_ch
     assert_eq!(l.holder(t, VSERVER), None);
     // A token created with nothing asked for is open to all from the
     // start: nothing is recorded for it and nobody is ever asked.
-    let open = l.push(ISSUER, &create(0)).unwrap().unwrap();
+    let open = l.push(ISSUER, &create(0)).unwrap().token().unwrap();
     assert_eq!(
         l.push(
             ISSUER,
@@ -1952,6 +1977,7 @@ fn whether_the_issuer_sees_all_is_given_at_creation_and_never_changed() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     let unseen = l
         .push(
@@ -1964,6 +1990,7 @@ fn whether_the_issuer_sees_all_is_given_at_creation_and_never_changed() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     // (Alone, and with a setting that could be turned on: all of the
     // call is refused.)
@@ -2641,7 +2668,6 @@ fn the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_by_ordering_it_
     // Two actions of one transaction: the transfer, then the standing
     // order on the temporary escrow it made, whose trustee the sender is.
     let service = l.service;
-    l.transaction += 1;
     actions::execute(
         &mut l,
         service,
@@ -2712,8 +2738,75 @@ fn the_sender_of_a_transfer_that_waits_has_its_acceptance_proven_by_ordering_it_
     l.check(t);
 }
 
+/// A TRUSTEE OPENS A ROW EMPTY AND LEAVES NO ORDER ON IT: `SetOrder` with
+/// `on` false and terms that keep the row at zero. The row is there, at
+/// zero, with those terms and no order; it takes a deposit; and nobody
+/// has a proof order to clear.
 #[test]
-fn two_transfers_alike_in_everything_in_one_transaction_wait_as_one_and_others_apart() {
+fn a_trustee_opens_a_row_empty_with_no_order_to_clear() {
+    let (mut l, t) = world();
+    // (A kind the trustee has no offer for: the terms are its to state.)
+    let addr = Addr::tagged(TRUSTEE, BEN, 200, 9);
+    let kept = terms::DEFAULT | terms::KEEP_ZERO;
+    let open = |terms| Action::SetOrder {
+        token: t,
+        addr,
+        on: false,
+        terms,
+    };
+    // With no terms stated: nothing, as ever.
+    l.push(TRUSTEE, &open(None)).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    // The beneficiary opens nothing.
+    l.push(BEN, &open(Some(kept))).unwrap();
+    assert_eq!(l.row(t, &addr), None);
+    // Terms that would not keep an empty row: refused.
+    assert_eq!(
+        l.push(TRUSTEE, &open(Some(terms::DEFAULT))),
+        Err(Error::EmptyNeedsKeepZero)
+    );
+    assert_eq!(l.row(t, &addr), None);
+    l.take_events();
+    // The trustee, with terms that keep it: the row, empty, no order.
+    l.push(TRUSTEE, &open(Some(kept))).unwrap();
+    assert_eq!(
+        l.row(t, &addr),
+        Some(Row {
+            amount: 0,
+            terms: kept,
+            orders: 0
+        })
+    );
+    assert_eq!(
+        l.take_events(),
+        vec![(
+            Audience::of(&[TRUSTEE, BEN]),
+            Event::OrdersSet {
+                token: t,
+                addr,
+                terms: kept,
+                orders: 0
+            }
+        )]
+    );
+    // Again: nothing new.
+    l.push(TRUSTEE, &open(Some(kept))).unwrap();
+    assert!(l.take_events().is_empty());
+    // It is funded and emptied, and stays; no transfer out of it is proven.
+    l.push(TRUSTEE, &transfer(t, own(TRUSTEE), addr, 10, 0))
+        .unwrap();
+    l.push(TRUSTEE, &transfer(t, addr, own(TRUSTEE), 10, 0))
+        .unwrap();
+    assert_eq!(l.row(t, &addr).map(|r| (r.amount, r.orders)), Some((0, 0)));
+    assert!(l.proofs.is_empty());
+    l.check(t);
+}
+
+/// TWO TRANSFERS ALIKE IN EVERYTHING, in one transaction, WAIT AS TWO
+/// ROWS: each is kept at the address whose tag is its own number, to be
+/// taken or sent back by itself.
+#[test]
+fn two_transfers_alike_in_everything_wait_as_two_rows() {
     let (mut l, t) = world();
     l.push(
         BEN,
@@ -2725,22 +2818,27 @@ fn two_transfers_alike_in_everything_in_one_transaction_wait_as_one_and_others_a
     .unwrap();
     let send = |l: &mut MemLedger, amount| {
         let service = l.service;
-        actions::execute(
+        let seq = actions::execute(
             l,
             service,
             TRUSTEE,
             &transfer(t, own(TRUSTEE), own(BEN), amount, 0),
         )
-        .unwrap();
-        rested(l)
+        .unwrap()
+        .transfer()
+        .expect("a transfer answers its number");
+        Addr::tagged(TRUSTEE, BEN, kind::WAITING, seq)
     };
     // (`execute` without `push`: the same transaction.)
     let a = send(&mut l, 30);
     let b = send(&mut l, 30);
     let c = send(&mut l, 40);
-    assert_eq!(a, b);
-    assert_ne!(a, c);
-    assert_eq!((l.at(t, &a), l.at(t, &c)), (60, 40));
+    assert!(a != b && a != c && b != c);
+    assert!(a.tag < b.tag && b.tag < c.tag, "the numbers only grow");
+    assert_eq!((l.at(t, &a), l.at(t, &b), l.at(t, &c)), (30, 30, 40));
+    // Each is taken by itself.
+    l.push(BEN, &transfer(t, a, own(BEN), 30, 0)).unwrap();
+    assert_eq!((l.at(t, &a), l.at(t, &b)), (0, 30));
     l.check(t);
 }
 
@@ -2919,6 +3017,7 @@ fn retired_never_pays_out() {
 fn mint_and_burn_are_transfers_and_emit_a_transfers_events() {
     let (mut l, t) = world();
     l.events.clear();
+    let minted_as = l.next_seq();
     l.push(
         ISSUER,
         &Action::Mint {
@@ -2930,6 +3029,7 @@ fn mint_and_burn_are_transfers_and_emit_a_transfers_events() {
     .unwrap();
     let minted = Event::Transferred {
         token: t,
+        seq: minted_as,
         from: Addr::unissued(ISSUER),
         from_terms: 0,
         to: own(ISSUER),
@@ -3093,7 +3193,7 @@ fn a_token_that_does_not_exist_is_said_to_be_not_found() {
 // ---- memo and data ----
 
 #[test]
-fn memo_and_data_are_in_no_row() {
+fn memo_and_data_are_in_the_transfers_log_entry_and_in_no_other_row() {
     let (mut l, t) = world();
     l.push(
         BEN,
@@ -3129,15 +3229,24 @@ fn memo_and_data_are_in_no_row() {
     l.push(TRUSTEE, &marked(own(TRUSTEE), Addr::retired(ISSUER), 5))
         .unwrap();
     assert!(l.row(t, &waiting).is_some());
-    // Everything the ledger stores, as text: the memo is nowhere in it
-    // (and a row has no field that could hold it or the data).
-    let stored = format!("{:?}", l.state);
+    // Everything the ledger stores but the log, as text: the memo is
+    // nowhere in it (and a row has no field that could hold it or the
+    // data).
+    let stored = format!("{:?}", l.state.without_log());
     assert!(!stored.contains(MARK), "the memo is stored");
     assert!(
         !stored.contains("77, 65, 82, 75, 68, 65, 84, 65"),
         "the data is stored"
     );
-    // They are in the events: the history event and, where asked, the proof.
+    // THEY ARE IN THE LOG, once for each transfer, under its number.
+    let logged = l
+        .state
+        .log
+        .values()
+        .filter(|e| matches!(e, crate::log::Entry::Transfer { memo, data, .. } if memo == MARK && data == &DATA))
+        .count();
+    assert_eq!(logged, 4);
+    // They are in the events: the UI event and, where asked, the proof.
     let carried = l.events.iter().filter(|(_, e)| matches!(e, Event::Transferred { memo, data, .. } if memo == MARK && data == &DATA)).count();
     assert_eq!(carried, 4);
     assert!(l.proofs.iter().all(|p| p.4 == MARK && p.5 == DATA) && l.proofs.len() == 4);
@@ -3164,10 +3273,8 @@ enum Key {
     FileSize(Handle),
     /// The call to a token's issuer.
     Asks(Account, Tid),
-    /// The id of the transaction, for a waiting transfer's tag.
-    Transaction,
-    /// The day of the block, for a token's totals.
-    Day,
+    /// The head row of a pair's chain.
+    Head(Account, Account),
 }
 
 impl Key {
@@ -3175,7 +3282,7 @@ impl Key {
     fn is_row(&self) -> bool {
         !matches!(
             self,
-            Key::AccountExists(_) | Key::FileSize(_) | Key::Asks(..) | Key::Transaction | Key::Day
+            Key::AccountExists(_) | Key::FileSize(_) | Key::Asks(..)
         )
     }
 }
@@ -3291,12 +3398,32 @@ impl Ledger for Counting<'_> {
     fn unlist_holder(&mut self, token: Tid, account: Account) {
         self.l.unlist_holder(token, account)
     }
-    fn now(&self) -> u32 {
-        self.l.now()
+    // (A number of the sequence is no read and no write of a row; the
+    // log and the day rows are no rows an action reads back. Counted in
+    // `log_tests`.)
+    fn sequence(&mut self) -> crate::log::Seq {
+        self.l.sequence()
     }
-    fn day(&self) -> u16 {
-        self.read(Key::Day);
-        self.l.day()
+    fn log(&mut self, seq: crate::log::Seq, entry: &crate::log::Entry, for_issuer: bool) {
+        self.l.log(seq, entry, for_issuer)
+    }
+    fn clean_log(&mut self, now: u32, n: u32) -> u32 {
+        self.l.clean_log(now, n)
+    }
+    // (A pair's head IS a row an action reads back: counted.)
+    fn pair_head(&self, a: Account, b: Account) -> Option<crate::log::Seq> {
+        self.read(Key::Head(a, b));
+        self.l.pair_head(a, b)
+    }
+    fn set_pair_head(&mut self, a: Account, b: Account, head: Option<crate::log::Seq>) {
+        self.writes.push(Key::Head(a, b));
+        self.l.set_pair_head(a, b, head)
+    }
+    fn close_day(&mut self, token: Tid, day: u16, totals: &crate::stats::DayTotals, now: u32) {
+        self.l.close_day(token, day, totals, now)
+    }
+    fn remove_days(&mut self, token: Tid) {
+        self.l.remove_days(token)
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
         // THE INVARIANT, counted: nothing was written before the call.
@@ -3312,10 +3439,6 @@ impl Ledger for Counting<'_> {
     }
     fn data_ok(&self, data: &[u8]) -> bool {
         self.l.data_ok(data)
-    }
-    fn pending_tag(&mut self, about: &[u8]) -> u64 {
-        self.read(Key::Transaction);
-        self.l.pending_tag(about)
     }
     fn emit(&mut self, audience: Audience, event: Event) {
         self.l.emit(audience, event)
@@ -3340,11 +3463,10 @@ fn counted(
     l: &mut MemLedger,
     sender: Account,
     action: &Action,
-) -> (Result<Option<Tid>>, usize, usize, usize) {
+) -> (Result<crate::actions::Done>, usize, usize, usize) {
     let before = l.state.clone();
-    let (emitted, proven) = (l.events.len(), l.proofs.len());
+    let (emitted, proven, count) = (l.events.len(), l.proofs.len(), l.count);
     let service = l.service;
-    l.transaction += 1;
     l.depth = 0;
     l.entered_at = l.writes;
     let mut counting = Counting {
@@ -3361,6 +3483,7 @@ fn counted(
         l.state = before;
         l.events.truncate(emitted);
         l.proofs.truncate(proven);
+        l.count = count;
     }
     // (A sweep reads what its caller names, and a caller may name a row
     // twice: the second time it is not there.)
@@ -3390,10 +3513,78 @@ fn counted(
     (result, gets, writes.len(), calls)
 }
 
+/// A LINKED ROW COSTS ONE GET AND ONE PUT OF A HEAD ROW FOR EACH PAIR, AND
+/// AN UNLINKED ROW NOTHING: the same transfers through two kinds of row
+/// one trustee offers on the same terms, one with `terms::LINKS`.
+#[test]
+fn a_linked_row_costs_one_get_and_one_put_for_each_pair_and_an_unlinked_row_none() {
+    let (mut l, t) = world();
+    const LINKED: u8 = 60;
+    const PLAIN: u8 = 61;
+    let open = terms::DEFAULT | terms::ANYONE_DEPOSITS | terms::KEEP_ZERO;
+    for (kind, terms) in [(LINKED, open | terms::LINKS), (PLAIN, open)] {
+        l.push(
+            EXCHANGE,
+            &Action::SetOffer {
+                token: t,
+                kind,
+                terms: Some(terms),
+            },
+        )
+        .unwrap();
+    }
+    let both = |l: &mut MemLedger, sender, from: fn(u8) -> Addr, to: fn(u8) -> Addr| {
+        let cost = |l: &mut MemLedger, kind: u8| {
+            let (result, gets, writes, calls) =
+                counted(l, sender, &transfer(t, from(kind), to(kind), 3, 0));
+            result.unwrap();
+            let heads = l.state.heads.len();
+            (gets, writes, calls, heads)
+        };
+        let plain = cost(l, PLAIN);
+        let linked = cost(l, LINKED);
+        (plain, linked)
+    };
+    // A deposit that opens the row (a new pair), and one into the row as
+    // it is (the pair's head is there): one get and one put more each
+    // time, and nothing for the row that is not linked.
+    for (round, heads) in [("opens", 1), ("existing", 1)] {
+        let (plain, linked) = both(
+            &mut l,
+            BEN,
+            |_| own(BEN),
+            |kind| Addr::escrow(EXCHANGE, BEN, kind),
+        );
+        assert_eq!(
+            plain.3,
+            heads - 1 + (round == "existing") as usize,
+            "{round}"
+        );
+        assert_eq!(
+            (linked.0, linked.1, linked.2, linked.3),
+            (plain.0 + 1, plain.1 + 1, plain.2, heads),
+            "{round}"
+        );
+    }
+    // Between two people's rows of that trustee: two pairs, two gets and
+    // two puts more.
+    let (plain, linked) = both(
+        &mut l,
+        EXCHANGE,
+        |kind| Addr::escrow(EXCHANGE, BEN, kind),
+        |kind| Addr::escrow(EXCHANGE, STRANGER, kind),
+    );
+    assert_eq!(
+        (linked.0, linked.1, linked.2),
+        (plain.0 + 2, plain.1 + 2, plain.2)
+    );
+    assert_eq!(linked.3, 2);
+    l.check(t);
+}
+
 /// The keys one accepted action wrote.
 fn written_by(l: &mut MemLedger, sender: Account, action: &Action) -> Vec<Key> {
     let service = l.service;
-    l.transaction += 1;
     l.depth = 0;
     l.entered_at = l.writes;
     let mut counting = Counting {
@@ -3437,7 +3628,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "lands",
         TRUSTEE,
         transfer(t, own(TRUSTEE), own(BEN), 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // One that waits: the sender's row, the receiver's (to learn that it
     // asks), the temporary escrow's; the receiver's is not written.
@@ -3454,7 +3645,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "waits: the send",
         TRUSTEE,
         transfer(t, own(TRUSTEE), own(BEN), 5, 0),
-        (4, 3, 2),
+        (4, 3, 0),
     );
     let waiting = rested(&l);
     case(
@@ -3472,7 +3663,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "waits: refused",
         BEN,
         transfer(t, waiting, own(TRUSTEE), 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     l.push(TRUSTEE, &transfer(t, own(TRUSTEE), own(BEN), 5, 0))
         .unwrap();
@@ -3482,7 +3673,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "waits: cancelled",
         TRUSTEE,
         transfer(t, waiting, own(TRUSTEE), 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // Mint and burn: the token's record, its totals and one balance;
     // the totals and the balance are written. A mint into the issuer's
@@ -3500,7 +3691,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
             amount: 5,
             memo: String::new(),
         },
-        (3, 2, 1),
+        (3, 2, 0),
     );
     case(
         &mut l,
@@ -3511,7 +3702,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
             amount: 5,
             memo: String::new(),
         },
-        (3, 3, 1),
+        (3, 3, 0),
     );
     assert!(written_by(
         &mut l,
@@ -3532,28 +3723,28 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "fuel: the first purchase",
         BEN,
         transfer(t, own(BEN), fuel, 50, 0),
-        (4, 3, 1),
+        (4, 3, 0),
     );
     case(
         &mut l,
         "fuel: a purchase",
         BEN,
         transfer(t, own(BEN), fuel, 50, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     case(
         &mut l,
         "fuel: settlement",
         TRUSTEE,
         transfer(t, fuel, own(TRUSTEE), 7, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     case(
         &mut l,
         "fuel: a refund",
         TRUSTEE,
         transfer(t, own(TRUSTEE), fuel, 2, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // A deposit into an exchange balance that exists, and a fill between
     // two of them.
@@ -3567,14 +3758,14 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "deposit",
         BEN,
         transfer(t, own(BEN), mine, 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     case(
         &mut l,
         "fill",
         TRUSTEE,
         transfer(t, mine, theirs, 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // The issuer by its right (what recall was): the token row too.
     case(
@@ -3582,14 +3773,14 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "the issuer takes",
         ISSUER,
         transfer(t, mine, Addr::retired(ISSUER), 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     case(
         &mut l,
         "the issuer moves",
         ISSUER,
         transfer(t, mine, theirs, 1, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // What is not a transfer.
     // (The token's record, as every action reads it: a cancelled token
@@ -3637,6 +3828,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -3705,7 +3897,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
             "proxied transfer: continue",
             ISSUER,
             transfer(p, own(ISSUER), own(BEN), 5, 0),
-            (4, 3, 2),
+            (4, 3, 1),
         );
         l.issuer_services
             .insert(ISSUER, Handler::new(|_, _, _| Ok(Reply::Handled(0))));
@@ -3734,7 +3926,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
             flags: 0,
             terms: 0,
         };
-        case(&mut l, "baseTransfer", ISSUER, base, (3, 3, 1));
+        case(&mut l, "baseTransfer", ISSUER, base, (3, 3, 0));
         case(
             &mut l,
             "setProxies",
@@ -3799,12 +3991,12 @@ fn each_case_reads_and_writes_what_the_design_says() {
         use crate::model::{icon_handle, several_handle};
         assert_eq!(
             counts(&mut l, set(icon_handle(1))),
-            (Ok(None), (2, 1, 1)),
+            (Ok(crate::actions::Done::Nothing), (2, 1, 1)),
             "setIcon"
         );
         assert_eq!(
             counts(&mut l, set(icon_handle(1))),
-            (Ok(None), (2, 0, 0)),
+            (Ok(crate::actions::Done::Nothing), (2, 0, 0)),
             "setIcon: the same"
         );
         assert_eq!(
@@ -3870,7 +4062,7 @@ fn each_case_reads_and_writes_what_the_design_says() {
         "lands, on one who accepted",
         BEN,
         transfer(t, own(BEN), own(VSERVER), 5, 0),
-        (3, 3, 1),
+        (3, 3, 0),
     );
     // (The token row, the offer, and the trustee's own balance: a
     // trustee holds only a token it has accepted.)
@@ -3952,6 +4144,7 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                 },
             )
             .unwrap()
+            .token()
             .unwrap();
         l.push(
             TRUSTEE,
@@ -4071,7 +4264,7 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
             }
             if let Ok(done) = result {
                 accepted += 1;
-                tokens.extend(done.filter(|_| tokens.len() < 4));
+                tokens.extend(done.token().filter(|_| tokens.len() < 4));
                 if let Action::Transfer { from, to, .. } = &action {
                     // A transfer is never more than: the two rows, the
                     // temporary escrow or the beneficiary's own balance
@@ -4079,14 +4272,22 @@ fn no_key_is_read_twice_and_no_row_written_twice_in_any_action() {
                     // an escrow) the trustee's own balance.
                     // (And where the token proxies transfers: the record
                     // before the call, alone if the issuer handled it.)
+                    // (And where a row is linked: the head of each pair
+                    // the transfer is on, read once and written once.)
+                    let pairs = done
+                        .transfer()
+                        .and_then(|seq| l.state.log.get(&seq))
+                        .map_or(0, |entry| crate::log::links(entry).len());
+                    assert!(pairs <= crate::log::MAX_LINKS);
                     assert!(
-                        ((2..=7).contains(&gets) && writes <= 3) || (gets == 1 && writes == 0),
-                        "{action:?}: {gets} gets, {writes} writes"
+                        ((2..=7 + pairs).contains(&gets) && writes <= 3 + pairs)
+                            || (gets == 1 && writes == 0),
+                        "{action:?}: {gets} gets, {writes} writes, {pairs} pairs"
                     );
                     if !from.is_of_token() && !to.is_of_token() && from.has(sender) {
                         // A party's own transfer between rows reads no
                         // token row unless it needed the issuer's right.
-                        transfers_reading_the_token += (gets > 4) as usize;
+                        transfers_reading_the_token += (gets > 4 + pairs) as usize;
                     }
                 }
             }

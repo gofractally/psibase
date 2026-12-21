@@ -13,6 +13,14 @@
 //!
 //! WORDS: shared account, people, proposal, approve. The plumbing's own are
 //! behind `d`, Details, as on the page.
+//!
+//! ACCOUNTS ARE SAID BY NAME (gofractally/psibase#2718 item 8). The
+//! plugin's reads say an account as the service does, the text of its
+//! number, which for a name that does not fit the number is `#` and 13
+//! characters. After each read of the screen the view has the plugin name
+//! those (`names`): all of the screen in ONE asking ([`unnamed`],
+//! [`name`]), and none where there is none. What is whose is told by
+//! number ([`same`]), named or not.
 
 use auth_multi_client_api::{self as api, Proposal, Record, Shared};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
@@ -66,10 +74,65 @@ pub enum Group {
     ForOthers,
 }
 
+/// Whether two texts are of ONE ACCOUNT: by number. The host says who is
+/// signed in by name; the service says an account whose name does not fit
+/// its number as the text of the number (`#...`). Text that is no
+/// account's is nobody's.
+pub fn same(one: &str, other: &str) -> bool {
+    match (
+        pcp::AccountNumber::from_text(one),
+        pcp::AccountNumber::from_text(other),
+    ) {
+        (Some(a), Some(b)) => a.value == b.value,
+        _ => false,
+    }
+}
+
+/// Every account the screen says of one shared account: its own, the role
+/// it is reached through, and of each open proposal who proposed it and the
+/// service and the sender of each action.
+fn said_of(account: &mut Account) -> Vec<&mut String> {
+    let mut out = vec![&mut account.name, &mut account.via];
+    for p in account.open.iter_mut().flatten() {
+        out.push(&mut p.proposer);
+        for action in &mut p.actions {
+            out.push(&mut action.service);
+            out.push(&mut action.sender);
+        }
+    }
+    out
+}
+
+/// THE ACCOUNTS OF THE SCREEN THAT ARE HELD AS THE TEXT OF A NUMBER WHICH
+/// GIVES NO NAME (`#...`): each once, in the order the screen says them.
+/// These, and only these, are asked of the plugin, together.
+pub fn unnamed(accounts: &mut [Account]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in accounts.iter_mut().flat_map(said_of) {
+        let is_one = pcp::AccountNumber::from_text(text)
+            .is_some_and(|number| number.is_hashed() && number.text() == *text);
+        if is_one && !out.contains(text) {
+            out.push(text.clone());
+        }
+    }
+    out
+}
+
+/// Writes `names` (the plugin's answer for `texts`, in order) wherever the
+/// screen says one of `texts`. An account the plugin has no name for is
+/// answered as it came, and stays.
+pub fn name(accounts: &mut [Account], texts: &[String], names: &[String]) {
+    for text in accounts.iter_mut().flat_map(said_of) {
+        if let Some(at) = texts.iter().position(|known| known == text) {
+            text.clone_from(&names[at]);
+        }
+    }
+}
+
 pub fn group(p: &Proposal, user: &str) -> Group {
     if p.complete {
         Group::Ready
-    } else if p.can_still_approve.iter().any(|m| m == user) {
+    } else if p.can_still_approve.iter().any(|m| same(m, user)) {
         Group::ForYou
     } else {
         Group::ForOthers
@@ -89,15 +152,15 @@ pub fn shown(m: &Model) -> Vec<&Proposal> {
     out
 }
 
-/// What a proposal would send, in a line.
+/// What a proposal would send, in a line. (A method whose number gives no
+/// name is not said here: `api::plain_line`. Details says the number.)
 pub fn what(p: &Proposal) -> String {
     match p.actions.as_slice() {
         [] => "nothing".to_string(),
-        [one] => format!("{} · {}", one.service, one.method),
+        [one] => api::plain_line(&one.service, &one.method),
         [first, rest @ ..] => format!(
-            "{} · {} and {} more",
-            first.service,
-            first.method,
+            "{} and {} more",
+            api::plain_line(&first.service, &first.method),
             rest.len()
         ),
     }
@@ -113,7 +176,7 @@ fn level_words(level: &str) -> &'static str {
 }
 
 fn proposal_lines(p: &Proposal, user: &str, selected: bool, details: bool) -> Vec<String> {
-    let by = if p.proposer == user {
+    let by = if same(&p.proposer, user) {
         "you".to_string()
     } else {
         p.proposer.clone()
@@ -277,7 +340,7 @@ pub fn to_approve(m: &Model) -> std::result::Result<u64, String> {
             "Proposal {} has the approvals it needs; it waits to be sent.",
             p.id
         )),
-        Group::ForOthers if p.approved.iter().any(|a| a.member == m.user) => {
+        Group::ForOthers if p.approved.iter().any(|a| same(&a.member, &m.user)) => {
             Err(format!("You have approved proposal {} already.", p.id))
         }
         Group::ForOthers => Err(format!("Proposal {} is not yours to approve.", p.id)),
@@ -359,6 +422,16 @@ async fn load() {
             record,
             open,
         });
+    }
+    // The accounts of the screen that have no name yet, named by the plugin: ONE asking for the whole screen.
+    // (Where the names cannot be had, the screen is shown as it was read.)
+    let texts = unnamed(&mut accounts);
+    if !texts.is_empty() {
+        if let Ok(names) = plugin().names(texts.clone()).await {
+            if names.len() == texts.len() {
+                name(&mut accounts, &texts, &names);
+            }
+        }
     }
     with(|s| {
         s.model.failed = None;

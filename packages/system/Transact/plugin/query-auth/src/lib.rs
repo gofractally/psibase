@@ -29,6 +29,17 @@ fn check_caller(allowed: &[&str], context: &str) {
     }
 }
 
+// AccountNumber's lenient parser maps malformed text to zero. A sender
+// or service must have a canonical spelling and a non-null base account.
+fn action_account(name: &str) -> Result<psibase::AccountNumber, Error> {
+    let account =
+        psibase::AccountNumber::from_exact(name).map_err(|_| InvalidActionAccount(name))?;
+    if account.base().value == 0 {
+        return Err(InvalidActionAccount(name).into());
+    }
+    Ok(account)
+}
+
 impl From<Claim> for psibase::Claim {
     fn from(claim: Claim) -> Self {
         psibase::Claim {
@@ -84,10 +95,10 @@ impl Api for TransactQueryAuth {
         let root_host: String = serde_json::from_str(&Server::get_json("/common/rootdomain")?)
             .map_err(|_| BadResponse("Failed to deserialize rootdomain"))?;
         let actions = vec![psibase::Action {
-            sender: user.parse().unwrap(),
-            service: app.parse().unwrap(),
-            method: psibase::MethodNumber::from("loginSys"),
-            rawData: psio::to_pssz(&(root_host,)),
+            sender: action_account(&user)?,
+            service: action_account(&app)?,
+            method: psibase::method!("loginSys"),
+            rawData: psio::to_pssz(&(root_host,)).into(),
         }];
 
         let user_auth = user_auth::UserAuth::of(&mut Chain, &user)?;

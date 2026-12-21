@@ -6,12 +6,16 @@
 //
 //   reads     the service's client plugin (/client/client-plugin.wasm), which asks the query service `auth-multi+1`
 //             as whoever is signed in. The page holds no token and opens no connection.
-//   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record are the
-//             person's own transactions; send-pre-approved is the account's own UNSIGNED send, charged to the
-//             account, which the host pushes (supervisor:roles/host push-pre-approved).
+//   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record,
+//             propose-invite-members (somebody added is invited, and is a member once they accept) are the
+//             person's own transactions. THE SEND OF AN APPROVED PROPOSAL IS THE ACCOUNT'S OWN, AND THE ACCOUNT
+//             PAYS: send-pre-approved, with no key, which the host pushes (supervisor:roles/host
+//             push-pre-approved). Only where the account cannot pay, and the person then says so on the page,
+//             is it the person's own transaction instead, which the person pays for: pay-and-send. (That
+//             transaction is the one action and nothing else: the service takes a member's send only alone.)
 //
-// A page never packs bytes: packed arguments travel as the plugin gave them (hex text from the client plugin),
-// and are shown only through `describe`.
+// A page never packs or reads bytes: packed arguments travel as the plugin gave them (hex text from the client
+// plugin), and what they say is the plugin's to work out (`describe`).
 import { clientPlugin, getSupervisor } from "/common/common-lib.js";
 
 /** False: every answer below is read from this network. */
@@ -32,6 +36,7 @@ const record = (r) =>
         status: r.status,
         members: r.members.map((m) => ({ account: or(m.account), keyService: or(m.key_service), key: m.key_service ? bytes(m.key) : undefined, level: m.level, label: m.label })),
         membersHidden: r.members_hidden,
+        invited: (r.invited ?? []).map((i) => ({ account: i.account, level: i.level, by: i.by })),
         definedBy: or(r.defined_by),
         approvalsNeeded: Number(r.approvals_needed),
         approvers: Number(r.approvers),
@@ -83,6 +88,48 @@ const closed = (c) => ({
     methods: c.methods,
 });
 
+// WHAT ACCOUNTS ARE CALLED (long names, gofractally/psibase#2608). An account is a number, and the text of a number
+// whose name does not fit it is `#` and 13 characters, which is no name.
+//   - WHAT THE READS ABOVE ANSWER SAYS ACCOUNTS BY NAME ALREADY. The host writes every account of a compiled answer
+//     by its name before the client plugin has it (packages/user/Supervisor/ui/src/host/pql.ts, `compiled`: the
+//     names are asked of Accounts first, and the answer is given after), and the plugin hands the texts on as they
+//     are. So what a read answers is held against what the page holds (who is signed in, the account of its
+//     address) as it stands, and nothing here names it again.
+//   - `describe` works an action's packed arguments out itself (the service's plugin, a component with no call that
+//     names an account) and says an account as the text of its number: it is shown with names (`named`), which the
+//     client plugin gives (`names`: each account's name; one the host cannot name, as the text of its number).
+//     What somebody wrote is left as they wrote it.
+// (One-shot, as every read of this file is: it goes with them when this page reads live, #2712.)
+const NUMBERED = /#[a-z2-7]{13}(?![a-z0-9])/g;
+/** The names the page was given so far, by the text of the account's number: what `nameOf` answers from. */
+const known = new Map();
+/** What each of `texts` is called, in ONE asking; the texts as they came where the plugin gives no such answer. */
+const names = async (texts) => {
+    let said;
+    try {
+        said = await read("names", { accounts: texts });
+    } catch {
+        return texts;
+    }
+    if (!Array.isArray(said) || said.length !== texts.length || said.some((name) => typeof name !== "string")) return texts;
+    said.forEach((name, i) => name !== texts[i] && !name.startsWith("#") && known.set(texts[i], name));
+    return said;
+};
+/**
+ * What the plugin said an action would do (`told`), with every account it says by a number said by its name: in
+ * the title, the lines and the cautions, in one asking for all. A label and a reason are their writer's words:
+ * not touched.
+ */
+const named = async (told) => {
+    const said = [told.title, ...told.cautions, ...told.sections.flatMap((s) => s.lines.flatMap((l) => [l.name, l.value, l.now]))];
+    const numbered = [...new Set(said.flatMap((text) => String(text ?? "").match(NUMBERED) ?? []))];
+    if (!numbered.length) return told;
+    const answers = await names(numbered);
+    const name = new Map(numbered.map((text, i) => [text, answers[i]]));
+    const say = (text) => text?.replace(NUMBERED, (account) => name.get(account) ?? account);
+    return { ...told, title: say(told.title), cautions: told.cautions.map(say), sections: told.sections.map((s) => ({ ...s, lines: s.lines.map((l) => ({ ...l, name: say(l.name), value: say(l.value), now: say(l.now) })) })) };
+};
+
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Reads until `seen` says the chain has what was just sent (a command resolves when it was pushed), at most ~12 s. */
 const until = async (get, seen) => {
@@ -95,6 +142,14 @@ const until = async (get, seen) => {
     return last;
 };
 let person = null; // who the page last asked about: the person signed in
+/**
+ * THE MARK OF "THE ACCOUNT CANNOT PAY FOR ITS SEND": an error of this service's own plugin of the kind `out-of-fuel`
+ * (packages/system/MultiAuth/plugin/src/errors.rs, `OutOfFuel`). The plugin alone decides what is one (logic.rs,
+ * `refused_for_fuel`: its one function for it); this goes by the plugin's mark and reads nothing of what the
+ * network said. An error of the same words from anybody else is not it.
+ */
+const OUT_OF_FUEL = "out-of-fuel: ";
+const outOfFuel = (e) => Boolean(e && typeof e === "object" && e.pluginId?.service === SERVICE && e.pluginId?.plugin === "plugin" && typeof e.message === "string" && e.message.startsWith(OUT_OF_FUEL));
 
 /** @type {import("/hooks.js").Hooks} */
 export const hooks = {
@@ -115,7 +170,7 @@ export const hooks = {
         for (const person of [told, ...members.filter((m) => m !== told)]) if (await read("waiting_count", { person, role: account }).then(() => true, () => false)) return person;
         return told;
     },
-    /** The account's proposals that have the approvals they need and only wait to be sent (any member may send). */
+    /** The account's proposals that have the approvals they need and only wait to be sent. */
     readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
     waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),
     sendOutcome: async (account, who) => {
@@ -131,15 +186,44 @@ export const hooks = {
         if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
         return Math.max(...made);
     },
+    proposeInviteMembers: async (account, invites, reason) => {
+        const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
+        await command("api", "proposeInviteMembers", [account, invites.map((i) => ({ account: i.account, level: i.level })), reason]);
+        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
+        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
+        if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
+        return Math.max(...made);
+    },
     approve: async (id) => {
         await command("api", "approve", [BigInt(id)]);
         const p = await until(() => hooks.proposal(id), (p) => !p || p.approved.some((a) => a.member === person));
         return Boolean(p?.complete);
     },
+    // THE SEND OF A PROPOSAL THAT HAS ITS APPROVALS: THE ACCOUNT'S OWN, WHICH THE ACCOUNT PAYS FOR. It carries no
+    // key and nothing of the person's: the host pushes it (the plugin's send-pre-approved). The account is the
+    // proposal's own, as the service says it.
+    //
+    // WHERE THE ACCOUNT CANNOT PAY (the plugin's mark, `outOfFuel`) nothing was sent and nothing failed that the
+    // person can mend here: it is ANSWERED, with the account that is out of fuel, and the page offers that the
+    // person pays. Every other refusal is thrown as it came.
     sendPreApproved: async (id) => {
         const p = await hooks.proposal(id);
         if (!p) throw new Error("That proposal is not open any more.");
-        await command("api", "sendPreApproved", [p.account, BigInt(id)]);
+        try {
+            await command("api", "sendPreApproved", [p.account, BigInt(id)]);
+        } catch (e) {
+            if (!outOfFuel(e)) throw e;
+            return { sent: false, outOfFuel: p.account };
+        }
+        await until(() => hooks.proposal(id), (p) => !p);
+        return { sent: true };
+    },
+    // THE SAME SEND AS THE PERSON'S OWN TRANSACTION, WHICH THE PERSON PAYS FOR: asked for only after the person
+    // pressed the page's offer for an account that is out of fuel. The service takes it from a member who may
+    // propose or approve, and from nobody else. (The person pays for the space the send uses too: whoever pays
+    // for a transaction pays for what its actions store. The page's offer says so.)
+    payAndSend: async (id) => {
+        await command("api", "payAndSend", [BigInt(id)]);
         await until(() => hooks.proposal(id), (p) => !p);
     },
     reject: async (id, reason) => {
@@ -154,21 +238,33 @@ export const hooks = {
     // The client plugin says `roles_members_changed` {account} for every change of an account's people that this
     // person is sent (the service's event 6). Returns the function that stops it.
     onMembersChanged: (fn) => reads.on("roles_members_changed", (args) => fn(args?.account)),
-    // What an action says is its own service's to tell: the host asks that service's plugin (`render` of the roles
-    // contract) for this service's plugin (`describe`), and answers the plain "service: method" for a service
-    // that has no such word. The page asks no other service's plugin itself.
+    // WHAT ONE ACTION WOULD DO, in full (`Told`): worked out by this service's plugin (`describe`: the one decoder,
+    // packages/system/MultiAuth/plugin/src/logic.rs) from the action's own data and the account's record as it is
+    // now. This file only carries its answer to the page; nothing is decoded here. Of another service's action
+    // the plugin says the service and the method and nothing else, and passes that service's own line of it on as
+    // that service's (the host asks its plugin, `render` of the roles contract). No answer at all is "cannot say".
     describe: async (action) => {
-        const plain = { app: action.service, title: `${action.service}: ${action.method}`, lines: [] };
         try {
             // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
             await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
-            const said = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
-            // (What an approver must be told beyond that line is this service's own word about its own actions.)
-            const cautions = action.service === SERVICE ? await command("api", "cautions", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]) : [];
-            return { ...plain, ...(said?.headline ? { title: said.headline } : {}), cautions: [...(cautions ?? [])] };
+            const d = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
+            const told = {
+                title: d.title,
+                unknown: !d.known,
+                says: or(d.says),
+                quoted: or(d.quoted),
+                sections: d.sections.map((s) => ({ title: s.title, lines: s.lines.map((l) => ({ name: l.name, value: l.value, now: l.now ?? undefined, change: l.change, label: l.label, labelNow: l.labelNow ?? undefined })) })),
+                cautions: [...d.cautions],
+                compared: d.compared,
+            };
+            // (The plugin says an account as the text of its number: the page shows its name.)
+            return await named(told);
         } catch {
-            return plain;
+            // (A method is a number, and the text of one whose name does not fit the number is `#` and the digits
+            // of a hash: no name. The plain line then says the service alone, as the plugin's own does.)
+            return { title: String(action.method).startsWith("#") ? action.service : `${action.service}: ${action.method}`, unknown: true, sections: [], cautions: [], compared: true };
         }
     },
-    nameOf: (account) => account,
+    // An account's name where a description learned it (`named`); else the text the page has of it.
+    nameOf: (account) => known.get(account) ?? account,
 };

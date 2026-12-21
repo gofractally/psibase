@@ -46,6 +46,134 @@ one action of this service (`host::transaction()`), and replies when it was
 applied or failed; `request_changed` says each step. Only the wallet's own
 views may give them.
 
+## Live queries: what the wallet's own page reads
+
+The wallet's page reads through LIVE QUERIES (gofractally/psibase#2583), not
+by calling the reads below one by one and again after each event. The plugin
+is of contract 2 and has one method for it, `live(query)`: `query` is the
+bytes of a query prepared against the schema the plugin publishes
+(`api/schema.bin`; the same as text, with each field's description, is
+`api/schema.graphql`), and it is answered at once and again whenever its
+answer changed, for as long as the view keeps it open. `src/live.rs` says how:
+each field of the schema's root is one of the plugin's own reads, made when a
+query first selects it and again only when what it says may have changed:
+
+- something of the chain or of the user's settings was said to have changed
+  (an event of the service, a decision made on this device, the user's own
+  command once it is APPLIED): every read of an open query is made again;
+- the wallet took a movement that names the user: the newest page of a
+  history is read again (and only then); a page after an entry, never;
+- a block went by, or only the liveness changed: nothing is read; an answer
+  that is the same as the last is not sent again.
+
+A field of the user's lists is null until the wallet's own first answer has
+come (`liveness.state` then says `starting`). A field that could not be read
+fails by itself, in the plugin's words, and is tried again; the query stays
+open. A history entry's cursor is its number (the transfer's sequence
+number), typed.
+
+A live query is opened by the wallet's own view or by another app's plugin
+(`live` is of the class `Live`); what each field answers, and whom, is the
+field's own rule, which is the rule of the call it is made of
+(`tests/live_apps.rs`). For another app's plugin: `heldBy(tokens)` (the rows
+whose trustee is the app that asks, by the broker's stamp; no grant, as
+`held_by_app`), `userBalances(tokens)` and `acceptances` (the person's own:
+its own page and the read grant, as `balance_of_user` and `acceptances`),
+`tokens(ids)` (public). Every other field is the wallet's own view's and
+fails for anybody else.
+The page's queries are `ui/src/queries/*.graphql`, prepared by its build
+(`psibase_page_queries` in `web-apps.cmake`); `tests/live.rs` holds the
+behaviour, `tests/schema.rs` the two schema files, and
+`tests/page_queries.rs` the request and answer bytes the page's own tests
+read (`ui/src/fixtures`; `PSIO_WRITE_FIXTURES=1` writes all of them again).
+
+Still read by a call, on the Issue page, when the issuer presses for it:
+`holders`, `holder`, `token_history`. The terminal view (`cli-view`) and the
+approval page (`ui/src/approve`) are as they were: calls and the plugin's
+events.
+
+### The person's own list of their tokens (`tokenList`, `ownNames`)
+
+gofractally/psibase#2848, stage A. The list of the user's tokens is the
+person's to arrange, and what they made of it is the plugin's to keep and
+to answer (`src/own_list.rs`); the page draws the answer and has no order,
+no name and no rule of its own.
+
+- `tokenList(search)`: the tokens of `figures`, IN THE PERSON'S ORDER (a
+  token they gave no place comes after those they did, by its number), each
+  under THE NAME THEY GAVE IT (`own_name`; the unique name, `token_name`, is
+  always there beside it: a name a person typed never stands for the token),
+  with A FIGURE ONLY FOR WHAT IS NOT ZERO, in one group or, where they asked
+  for that, IN A GROUP FOR EACH ISSUER (in the person's order of the issuers;
+  `folded`: the person folded the group away, and a view draws none of its
+  tokens). There is no count of the tokens. `searchable`: the list has more
+  than 8 tokens, and only then does `search` narrow it: to the tokens whose
+  own name, or unique name AS IT IS SHOWN, holds what was typed, and to the
+  tokens of the issuer whose name is exactly what was typed, compared BY THE
+  ACCOUNT'S NUMBER (so a hashed issuer the host gave no spelling for is found
+  by its name). While a search is answered no group is folded and the answer
+  says that it is what a search found (`searched`): A VIEW OFFERS NO FOLD ON
+  IT, since a fold pressed there would be kept unseen and found when the
+  search is cleared. Where nothing is found `no_match` says so. A token
+  whose issuer does not read as an account fails the list, naming the
+  token: it is never put in a group under a guess.
+- `ownNames(tokens)`: the person's own name for each token asked about (at
+  most 100), in the order asked; empty where they gave none.
+- `name_token(token, name)`, `move_token(token, beside, after)`,
+  `move_issuer(issuer, down)`, `group_by_issuer(on)`,
+  `fold_issuer(issuer, folded)`: what the person does to their list. A token
+  is moved among the tokens listed, an issuer among the issuers of those.
+
+A NAME is one line of at most 24 characters, with no character that is not
+shown and none that turns the text around it (a zero-width space, a mark of
+direction: refused; a joiner inside an emoji or a script that needs one
+passes). It is given only to a token there is (a token the wallet holds
+needs no read; for another number the node is asked for the token once),
+and an empty name takes one away from any number, with no read.
+
+NAMES ARE NOT TAKEN AWAY WHEN A TOKEN LEAVES THE LIST: a token that comes
+back is under its name again. A person may keep 500. The 501st takes the
+place of the OLDEST name of a token that is not in their list now, so the
+names of tokens long gone never stand in the way and nobody has to find
+them; only where all 500 are of tokens in the list is the person told to
+take one away, and each of those is in the list to be found.
+
+THE ORDER keeps a place for at most 1000 tokens and 1000 issuers. A token
+that leaves the list keeps its place between the two it stood between, and
+comes back there. Past 1000 the places of tokens that are not listed now are
+given up, the last first; a listed token's never. Each answer looks the
+places up in one map made of the kept order once (100 rows at most, 1000
+places at most).
+
+All of it is the wallet's own view's (`OwnView`) and a signed-in person's;
+another app's plugin is told nothing of it and changes nothing of it. NONE
+OF IT IS A TRANSACTION AND NONE OF IT IS ON THE CHAIN: it is one row an
+account (`OwnList`, keyed by the account's NUMBER) in the plugin's kept
+tables, which the host stores on this device; never in the page's own
+storage. A change is told to the open queries at once (`announce_own_list`):
+they read the kept row again and nothing else, and a block or an event of
+the chain never reads the kept row. The row is written only if it is still
+what was read (two pages changing it at one moment: the later change is made
+again on top of the earlier, four times at most, then the person is told).
+
+ONE INSTANCE, ONE ACCOUNT. An instance of the plugin has one user for its
+whole life: a browser's host is one shared worker for each network and
+user (`Supervisor/ui/src/host/frame.ts:404`, `acting.ts:147`), a broker is
+for one user (`rust/psibase_broker/src/broker.rs:608`), and the sign-in is
+an instance's first message (`rust/psibase_client_plugin/src/rt.rs:694`);
+gofractally/psibase#2849 found the same for Chat. The list does not lean on
+it: what a query read of the kept row is held under the NUMBER of the
+account it was read for (`live::Need::OwnList`), so a row read for one
+account is never what another's query is answered from. Two instances for
+ONE account exist only where a browser has no shared worker (each tab then
+hosts its own, `frame.ts:362`) and beside a terminal session, whose kept
+tables are a file of its own (`rust/clpsi/src/driver.rs:3793`), apart from
+the browser's: a change made in one is shown by the other when it next
+reads the row (a list opened, or its own next change), not at once.
+
+`tests/own_list.rs` holds all of the above, with a hashed issuer the host
+spells, one it does not, and a readable one.
+
 ## Who may call what
 
 Every method answers one class of caller (`src/callers.rs`: the table
@@ -57,7 +185,7 @@ failure `not-the-caller`, and nothing is read, written or asked.
 
 | class | the stamps | methods |
 |---|---|---|
-| `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided |
+| `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided; what the person makes of their own list (`name_token`, `move_token`, `move_issuer`, `group_by_issuer`, `fold_issuer`) |
 | `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
 | `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of, read with the sender as the key; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
@@ -136,7 +264,8 @@ Commands: `send`,
 `set_token_state`, `accept_token`; the issuer's `create`, `create_with`,
 `create_named`, `set_issuer_name`, `create_proxied`, `allow_holder`,
 `deny_holder`, `forget_holder`, `mint`, `take`, `freeze`, `set_proxies`,
-`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_icon`,
+`give_up_proxy`, `cancel_token`, `sweep`, `set_flag`, `set_history`,
+`set_icon`,
 `remove_icon`; on this device `watch`, `allow`, `revoke`. For other apps'
 plugins: `balances_of_user` and `request_permission` (each decided by the user
 IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
@@ -308,7 +437,7 @@ SAYS is answered here, so that no view computes a word. Pure functions in
 | `figures(fuel, page)` | the list of the user's tokens, each with the same three figures (yours, held for you, held by you) under their labels, and what waits to be claimed of a token not accepted |
 | `accounts(token, page)` | the user's accounts in groups (their own: each balance, then its sub-accounts; then keeper by keeper), each with `shown` (texts, actions) and its fixed route `/token/<id>/<trustee>/<type>[/<tag>]` |
 | `waiting_rows(page, from_now_on)` | the transfers that wait, with their words and actions |
-| `activity(token, address, fuel_use, page)` | movements as sentences, of every token or one, of everything or one account, with or without the user's own fuel use |
+| `activity(token, address, page)` | movements as sentences, of every token or one, of everything or one account; nothing else is left out (a movement of the user's fuel is a row as any other) |
 | `form(draft)` | what a command asks: fields (label, unit, value, placeholder, problem, choices, `fixed`), note, caution, problem, the button's words, `ready`; for a draft a link fixed, what is asked (`asks`) and the word of the button that does not do it (`decline`) |
 | `place(draft)` | does it: the form's refusal, or the existing command of that kind; a `Receipt` with `text` |
 | `amount_typed(text, token)` | an amount as typed: ".1" is "0.1", a comma only groups thousands; THE one refusal |
@@ -395,6 +524,10 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   service's own action.
 - The native tests (`tests/wallet.rs`) cover what was there before; the
   rest is covered against a node by `rust/clpsi/tests/wallet_test.py`.
+- The person's own list (`tokenList`): the terminal view does not draw it
+  yet; it lists the tokens with their three figures (`figures`), in the
+  order of their numbers, under their unique names, and `home()` still
+  counts them for it.
 
 ## Every action of the service, and where it is
 
@@ -427,6 +560,7 @@ them; most are `transfer` between two addresses.
 | `setOrder` | `set_order` (place or withdraw one's standing order: a row's draft `order`); `set_up_escrow` (a trustee opens an escrow before it is funded) | a token's screen, on a row, by the key the screen says (the order); setting an escrow up: the page only | (not yet in `wallet_test.py`) |
 | `transfer` between any two addresses, as the rule allows | `transfer` (a row's draft `between`: withdraw, take back, deposit, add fuel) | a token's screen, on a row, by the key the screen says | (not yet in `wallet_test.py`) |
 | `setTokenConf` | `set_flag` (`unrecallable`, `unfreezable`, `uncancellable`: `setTokenConf(token, the setting's bit: 1, 2 or 4)`; none is ever turned off) | Issuer `f`; `:flag` | C4 |
+| `setHistory` | `set_history` (the record of every transfer of a token whose issuer sees all, on or off); `create_with` and `create_named` turn it on in the creating action (settings 24) | (the page's Issue screen: "Keep a record from now on") | C4 (written, not yet run) |
 | `setIcon`, `removeIcon` | `set_icon` (with the Files app's plugin), `remove_icon` | Issuer `i`, `x` | C4, C5 |
 | `createNamed`, `setName` | `create_named`, `set_issuer_name` | `:create <name> <places> <most>`; (the page's Issue screen) | (not checked for this file) |
 | `accept` | `accept_token`; `accept` of a first payment sends it first, in the same transaction | token details | (not yet in `wallet_test.py`) |

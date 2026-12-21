@@ -1,0 +1,10 @@
+# The btc pools of the days `$from` to `$to`: those that took a payment.
+query ($from: Int!, $to: Int!) {
+    days(from: $from, to: $to) {
+        day
+        btc
+        psi
+        price
+        priceTiny
+    }
+}

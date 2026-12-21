@@ -27,8 +27,8 @@
 //      is not 32 bytes, a record that is missing, is not base64, is too
 //      short or does not open (AES-GCM refuses a wrong key, a changed byte
 //      and a record moved to another name), a user that is not the one the
-//      caller expects, a token that is not text of a token's form or names
-//      another account. Never a partial answer (a user without a token) and
+//      caller expects, a token that is not text of a token's form, names
+//      another account or has expired. Never a partial answer (a user without a token) and
 //      never a remembered one: every call reads everything again.
 //   3. ONE STATEMENT OF THE FORMAT: the constants below, each naming the
 //      file and the item it mirrors (by name: line numbers rot). Each of
@@ -54,6 +54,8 @@
 // localStorage. With the node as the source rule 1's "no request to the
 // node" becomes "one kind of request, the read": the reader still mints no
 // device, writes no row and sets no cookie itself.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNumber, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { type RecordSource, type Row, localRows } from "./hostdb-rows";
 
 // ---------------------------------------------------------------------
@@ -123,8 +125,16 @@ export const TAG_BYTES = 16;
 
 /** A token's form: three base64url parts. Its middle part is JSON whose `sub` is the account (RTransact's login token). */
 const TOKEN_FORM = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 10 of a-z, 0-9 and single hyphens inside). */
-export const ACCOUNT_FORM = /^(?=.{1,10}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const EXPIRY_MARGIN_SECS = 30;
+/**
+ * A token's `exp` in its ONE form: a JSON number, whole seconds. The node writes the token with psio's `to_ijson`
+ * (libraries/psibase/common/include/psibase/jwt.hpp `encodeJWT`; RTransact's LoginTokenData.exp is a 64-bit integer),
+ * which writes an integer JavaScript holds exactly as a bare number, and seconds since the epoch always are one. Text
+ * of digits is not an `exp`: no second form is read.
+ */
+const expOf = (exp: unknown): number | undefined => (typeof exp === "number" && Number.isSafeInteger(exp) ? exp : undefined);
+/** An account's name as the chain writes one (`account_number_from_str`, rust/psibase_names/src/account_number.rs: 1 to 24 of a-z, 0-9 and single hyphens inside). */
+export const ACCOUNT_FORM = accountNamePattern;
 
 // ---------------------------------------------------------------------
 
@@ -152,6 +162,7 @@ export type ReaderEnv = {
     userAgent: string;
     /** This document's cookie text, where there is a document: where the client key is on WebKit. Only read. */
     cookie?: () => string;
+    now?: () => number;
 };
 
 export type Identity = { user: string; token: string };
@@ -371,18 +382,34 @@ export const readRows = async (env: ReaderEnv, plain: (source: RecordSource) => 
     return got.neverWritten ? { ok: false, why: got.why, neverWritten: true } : no(got.why);
 };
 
+/**
+ * Is a token's subject the account `user`? The node writes the subject as the text of the account's NUMBER
+ * (RTransact's LoginTokenData.sub is an AccountNumber). For a name whose number holds no spelling that text is
+ * "#" and 13 characters, not the name the person is entered as, so the two are compared as numbers, by the coder
+ * the host packs transactions with. A subaccount of the user, a text that is no account and a subject that is not
+ * text are each another account's.
+ */
+const namesAccount = (subject: unknown, user: string): boolean => {
+    if (typeof subject !== "string") return false;
+    const number = accountNumber(user);
+    return number !== 0n && accountNumberFromString(subject) === number;
+};
+
 /** The token in a `query_tokens` record's plaintext, if it is a token whose subject is `user`; or why not. */
-export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"]): { token: string } | { why: string } => {
+export const tokenOf = (bytes: Uint8Array, user: string, utf8: Store["utf8"], now: number): { token: string } | { why: string } => {
     const token = utf8(bytes);
     if (token === undefined || !TOKEN_FORM.test(token)) return { why: "the record of the token is not a token" };
-    let subject: unknown;
+    let claims: { sub?: unknown; exp?: unknown } | undefined;
     try {
         const body = fromBase64Url(token.split(".")[1]);
-        subject = JSON.parse((body && utf8(body)) ?? "")?.sub;
+        claims = JSON.parse((body && utf8(body)) ?? "");
     } catch {
         return { why: "the token cannot be read" };
     }
-    if (subject !== user) return { why: "the token is another account's" };
+    if (!namesAccount(claims?.sub, user)) return { why: "the token is another account's" };
+    const exp = expOf(claims?.exp);
+    if (exp === undefined) return { why: "the token has no readable exp" };
+    if (exp - EXPIRY_MARGIN_SECS <= now / 1000) return { why: "the token has expired" };
     return { token };
 };
 
@@ -441,7 +468,7 @@ export const readIdentity = async (app: string, expectedUser: string, chain: str
 
         const tokenBytes = await open(tokenName, tokenRow.sealed);
         if (!tokenBytes) return no("the record of the token does not open");
-        const token = tokenOf(tokenBytes, user, utf8);
+        const token = tokenOf(tokenBytes, user, utf8, (env.now ?? Date.now)());
         if ("why" in token) return no(token.why);
 
         return { ok: true, identity: { user, token: token.token } };

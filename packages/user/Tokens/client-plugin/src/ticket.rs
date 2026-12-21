@@ -83,7 +83,7 @@ pub fn claimable<'a>(
     let mut out = Claimable::default();
     let mut totals: Vec<(api::TokenInfo, u64)> = Vec::new();
     for w in waiting {
-        if w.debitor != user || w.frozen || (token != 0 && w.token != token) {
+        if !api::same_account(&w.debitor, &user) || w.frozen || (token != 0 && w.token != token) {
             continue;
         }
         let Some(info) = accepted(w.token) else {
@@ -1206,10 +1206,15 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             let rows = !draft.from.trustee.is_empty() || !draft.to.trustee.is_empty();
             let most = if rows {
                 // From rows: both ends are given; only the amount is asked.
+                // (WHOSE AN ADDRESS IS, IS SAID BY NUMBER: a row's address
+                // holds its accounts as the text of their numbers, which
+                // for a hashed account is `#...` and never `ctx.user`, the
+                // name signed in with: `api::same_account`,
+                // gofractally/psibase#2718.)
                 let place = |address: &api::Address, b: &Build| {
                     if address.is_own() {
                         "your balance".to_string()
-                    } else if address.trustee == ctx.user {
+                    } else if api::same_account(&address.trustee, &ctx.user) {
                         match address.tag_name(&ctx.user) {
                             Some(name) => format!("your account \"{name}\""),
                             None => format!("your account with the tag {}", address.tag),
@@ -1222,7 +1227,9 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 form.note = format!("From {from} to {to}.");
                 if draft.from == draft.to {
                     form.problem = "From an account to itself is no movement.".to_string();
-                } else if draft.from.beneficiary != ctx.user || draft.to.beneficiary != ctx.user {
+                } else if !api::same_account(&draft.from.beneficiary, &ctx.user)
+                    || !api::same_account(&draft.to.beneficiary, &ctx.user)
+                {
                     form.problem =
                         "Both accounts must be yours: to pay somebody, send.".to_string();
                 }
@@ -1319,8 +1326,12 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
             // user's balance. What is asked is how much, and a memo.
             let me = ctx.user.as_str();
             let (from, to, which) = (&draft.from, &draft.to, draft.option.as_str());
-            let party = |a: &api::Address| !a.is_own() && (a.trustee == me || a.beneficiary == me);
-            let mine = |a: &api::Address| a.is_own() && a.trustee == me;
+            let party = |a: &api::Address| {
+                !a.is_own()
+                    && (api::same_account(&a.trustee, &me)
+                        || api::same_account(&a.beneficiary, &me))
+            };
+            let mine = |a: &api::Address| a.is_own() && api::same_account(&a.trustee, &me);
             let deposit = matches!(which, api::between::DEPOSIT | api::between::FUEL);
             let known =
                 deposit || matches!(which, api::between::WITHDRAW | api::between::TAKE_BACK);
@@ -1333,10 +1344,10 @@ pub fn form(draft: &Draft, ctx: &Context) -> Form {
                 form.problem = "This is done from a row of a token's balances.".to_string();
             }
             let place = |a: &api::Address, b: &Build| {
-                if a.trustee == me {
+                if api::same_account(&a.trustee, &me) {
                     format!(
                         "what you hold for {}",
-                        if a.beneficiary == me {
+                        if api::same_account(&a.beneficiary, &me) {
                             "yourself".to_string()
                         } else {
                             b.names.at(&a.beneficiary)

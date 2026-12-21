@@ -23,6 +23,12 @@ use quote::quote;
 use std::str::FromStr;
 use syn::{parse_quote, AttrStyle, Attribute, Item, ItemMod, ReturnType};
 
+/// A raw Rust identifier like `r#type` names the RPC method `type`, as in PSIO.
+fn method_name(ident: &syn::Ident) -> String {
+    use syn::ext::IdentExt;
+    ident.unraw().to_string()
+}
+
 /// `method_number` is the coder that gives an action its method number.
 pub fn service_macro_impl(
     attr: TokenStream,
@@ -113,12 +119,19 @@ fn process_mod(
         tables = Some(quote! { #name })
     }
 
+    // What the module declares mirrors names on chain: actions, events and
+    // their arguments are spelled as the chain has them, in camelCase where
+    // it has them so. The argument records and the proxy made from them
+    // (`#[psio::interface]`) are items of this module too, beside the trait
+    // they come from, so the allow is the module's.
+    impl_mod.attrs.push(parse_quote! {#[allow(non_snake_case)]});
+
     let mod_name = &impl_mod.ident;
 
     let mut pre_action_info: PreAction = PreAction::default();
 
     let mut psio_event_reexports = Vec::new();
-    let mut psio_action_idents = None;
+    let psio_action_idents;
     if let Some((_, items)) = &mut impl_mod.content {
         let mut action_fns: Vec<usize> = Vec::new();
         let mut non_action_fns: Vec<usize> = Vec::new();
@@ -181,7 +194,7 @@ fn process_mod(
                     invoke_struct_args,
                 );
                 let name = &f.sig.ident;
-                let name_str = name.to_string();
+                let name_str = method_name(name);
                 let output = match &f.sig.output {
                     ReturnType::Default => quote! {()},
                     ReturnType::Type(_, t) => quote! {#t},
@@ -484,6 +497,7 @@ fn process_mod(
                 type Database = #database_wrapper;
                 type UiEvents = #ui_events;
                 const SERVICE: #psibase_mod::AccountNumber = Self::#constant;
+                const SERVICE_NAME: &'static str = #service_account;
                 #query_sdl
             }
         });

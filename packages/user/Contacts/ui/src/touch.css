@@ -1,0 +1,21 @@
+/* A FINGER'S SIZE: on a phone (a narrow window, or a pointer that is a finger) everything that is pressed or typed
+   into is 44 by 44 at the least. The shared buttons, fields and menu rows are made for a mouse (32 to 36 high). */
+@media (max-width: 700px), (pointer: coarse) {
+    button,
+    a[data-slot="button"],
+    input,
+    [role="menuitem"] {
+        min-height: 44px;
+    }
+    button,
+    a[data-slot="button"] {
+        min-width: 44px;
+    }
+    /* (The sheet's close mark: its picture stays as small, in the middle of what is pressed.) */
+    [data-slot="dialog-close"] {
+        top: 0.25rem;
+        right: 0.25rem;
+        display: grid;
+        place-items: center;
+    }
+}

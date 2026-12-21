@@ -4,8 +4,10 @@
 // What is kept here is public: account names and the sequence values their
 // keys were derived with. The active private keys are in the vault's key
 // store; owner keys are nowhere.
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { takeUpArrivals } from "../arrived-list";
-import { DOCK_APP } from "../host/origin";
+import { DOCK_APP, SUPERVISOR_APP } from "../host/origin";
+import { forgetSignedOut } from "../left-list";
 import { markSigned } from "../signed-mark";
 import { p256 } from "@noble/curves/p256";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -177,16 +179,39 @@ export const withSignedOut = (device: DeviceAccounts, name: string, out: boolean
     }),
 });
 
-/** `name` signed out of the dock (true), or was logged in to again with its passkey (false). Nothing if it is not on this browser. */
+/**
+ * Whether two texts name ONE ACCOUNT, by its number: a name that is stored hashed is written two ways (its spelling,
+ * and the text of its number), and what was noted of an account elsewhere may be in the other one than this
+ * browser's record. What names no account (the empty name of an app that was left) is nobody, and equals nothing.
+ */
+export const sameAccount = (a: unknown, b: unknown): boolean => {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const number = accountNumberFromString(a);
+    return number !== 0n && number === accountNumberFromString(b);
+};
+
+/**
+ * `name` signed out of the dock (true), or was logged in to again with its passkey (false). The record's part: nothing
+ * if the account is not on this browser. AND LOGGED IN TO AGAIN, IT IS NO LONGER NOTED AS SIGNED OUT, whatever the
+ * record said of it (a page that was open before the sign-out, kept apart from the frame that did it, never took
+ * the note up and has no mark to remove): ../left-list.ts `forgetSignedOut` says what an older note would do.
+ */
 export const markSignedOut = (name: string, out: boolean) => {
+    if (!out) forgetSignedOut(name);
     const device = loadDevice();
-    const entry = device.accounts.find((a) => a.name === name);
+    const entry = device.accounts.find((a) => sameAccount(a.name, name));
     if (!entry || !!entry.signedOut === out) return;
-    saveDevice(withSignedOut(device, name, out));
+    saveDevice(withSignedOut(device, entry.name, out));
 };
 
 /** Whether this browser's record marks `name` as signed out of the dock: its passkey is the way back. False where it is not listed. */
 export const signedOutHere = (name: string): boolean => loadDevice().accounts.some((a) => a.name === name && a.signedOut === true);
+
+/** The accounts this browser's record marks as signed out of the dock. */
+export const signedOutAccounts = (): string[] =>
+    loadDevice()
+        .accounts.filter((a) => a.signedOut === true)
+        .map((a) => a.name);
 
 /** Notes which passkey opened `name` here. Nothing if the account is not on this browser. */
 export const noteCredential = (name: string, credentialId: string) => {
@@ -323,6 +348,16 @@ export const accountFor = (app: string): string | undefined => {
     const choice = choiceFor(app);
     if (choice !== undefined || !ENTERED_AS_CURRENT_USER.has(app)) return choice;
     return signedInAs();
+};
+
+/**
+ * The apps this browser's record says are entered as `account`: for the dock's sign-out, which is the person's and
+ * leaves each of them (host/sign-out.ts; ../left-list.ts `takeUpLeft`). None for no account.
+ */
+export const appsEnteredAs = (account: string): string[] => {
+    const apps = loadDevice().apps ?? {};
+    // (By the account's number, `sameAccount`: the note may spell it the other way than the record does.)
+    return Object.keys(apps).filter((app) => sameAccount(apps[app], account));
 };
 
 export const rememberChoice = (app: string, account: string | undefined) => {
@@ -537,6 +572,20 @@ export const connectedAccounts = async (app: string): Promise<string[]> => {
 };
 export const logoutFor = (app: string) =>
     callPlugin(loginAdmin("logoutFor", app));
+/**
+ * Who this page's key store has THIS HOST entered as (the supervisor's own: the account a page here brought to the
+ * browser last, `adoptFromVault("supervisor", ...)`); nobody: undefined. READ FROM THE KEY STORE'S OWN RECORD, without
+ * the plugins (host/session-reader.ts): a page that starts does not load them to hear that nobody is. Rejects where
+ * the record gives no answer, which is not "nobody".
+ */
+export const enteredHereAs = async (): Promise<string | undefined> => {
+    const [{ readSession }, { browserEnv }] = await Promise.all([import("../host/session-reader"), import("../host/token-reader")]);
+    const chain = await fetch("/common/chainid", { credentials: "same-origin" });
+    if (!chain.ok) throw new Error(`the chain id could not be read (${chain.status})`);
+    const read = await readSession(SUPERVISOR_APP, (await chain.json()) as string, browserEnv());
+    if (!read.ok) throw new Error(`who this host is entered as could not be read: ${read.why}`);
+    return read.session.user ?? undefined;
+};
 export const forgetAccount = (account: string) =>
     callPlugin(loginAdmin("forgetAccount", account));
 

@@ -30,32 +30,42 @@ def H(chain, purpose, *fields):
 def u64(v):
     return struct.pack("<Q", v)
 
-# ---- account name -> number (psibase::AccountNumber, NameEncoder<u64,10>{36})
-MAX_LEN = 10
-TAIL = [(1, 0)]  # (withSep, withoutSep)
-for _i in range(1, MAX_LEN):
-    without = 36 * TAIL[_i - 1][0]
-    TAIL.append((TAIL[_i - 1][1] + without + 1, without))
-
-def char_index(ch):
-    if ch == "-": return 0
-    if "0" <= ch <= "9": return ord(ch) - 48 + 1
-    if "a" <= ch <= "z": return ord(ch) - 97 + 11
-    return -1
+# ---- account name -> number (psibase::AccountNumber: doc/src/specifications/data-formats/account-numbers.md)
+# A name of 1..24 characters of a-z, 0-9 and single inner hyphens is coded by a first-order arithmetic coder over
+# the 798-byte model (rust/psibase_names/src/account-model.bin) into 55 bits, above the subaccount's byte (0 here).
+# A name whose code does not fit is the XXH64 of its spelling; none of the names here is one, and this refuses it.
+import os, re
+from itertools import accumulate
+_MODEL = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "rust", "psibase_names", "src", "account-model.bin"), "rb").read()
+assert len(_MODEL) == 798
+SYMBOLS = "\0eaorintsldhmcuygbpkw-f12v0j3z9x47856q"
+ROWS = [list(accumulate((1 << e for byte in _MODEL[o:o + 19] for e in (byte & 15, byte >> 4)), initial=0)) for o in range(0, 798, 21)]
+for _o, _row in zip(range(0, 798, 21), ROWS): assert _row[-1] == _MODEL[_o + 19] + 256 * _MODEL[_o + 20]
+NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+HALF, QUARTER, MASK = 1 << 31, 1 << 30, (1 << 32) - 1
 
 def account_number(name):
-    result, maxlen, allows_sep, allows_end = 0, MAX_LEN, False, True
-    for ch in name:
-        idx = char_index(ch)
-        if maxlen == 0 or idx < 0 or (idx == 0 and not allows_sep): return 0
-        if allows_end: result += 1
-        if idx != 0:
-            result += (idx - 1) * TAIL[maxlen - 1][0]
-            if allows_sep: result += TAIL[maxlen - 1][1]
-        allows_end = allows_sep = idx != 0
-        maxlen -= 1
-    if not allows_end: return 0
-    return result << 8
+    if len(name) > 24 or not NAME.fullmatch(name): return 0
+    low, high, row, bits, deferred = 0, MASK, ROWS[0], "", 0
+    for ch in name + "\0":
+        symbol = SYMBOLS.index(ch)
+        width = high - low + 1
+        low, high = low + width * row[symbol] // row[-1], low + width * row[symbol + 1] // row[-1] - 1
+        row = ROWS[symbol]
+        while True:
+            if (low ^ high) < HALF:
+                bits += "1" + "0" * deferred if low >= HALF else "0" + "1" * deferred
+                deferred = 0
+            elif QUARTER <= low and high < 3 * QUARTER:
+                deferred += 1
+                low -= QUARTER
+                high -= QUARTER
+            else:
+                break
+            if len(bits) + deferred > 53: raise ValueError(name + ": its number is a hash (XXH64), which this script does not make")
+            low, high = (low * 2) & MASK, (high * 2 + 1) & MASK
+    bits += "1" + "0" * (deferred + 1) if low >= QUARTER else "0" + "1" * (deferred + 1)
+    return int(bits.ljust(55, "0"), 2) << 8
 
 # ---- curves (short Weierstrass y^2 = x^3 + a x + b over F_p)
 CURVES = {

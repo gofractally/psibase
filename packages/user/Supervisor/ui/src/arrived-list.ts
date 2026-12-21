@@ -29,12 +29,15 @@
 // then never the arrival. Without that, a person whose first page of the
 // network was an invite's link had their new account forgotten by the first
 // sign-in page they came to, the one that was to give the app its keys.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { markSigned } from "./signed-mark";
 
 const secure = window.location.protocol === "https:";
 const NAME = secure ? "__Host-ARRIVED" : "ARRIVED";
 const attributes = `Path=/; SameSite=Strict${secure ? "; Secure" : ""}`;
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+/** The account that arrived is an account; the app it arrived at is an app (a letter first), as the arriving frame holds the two (arrive.ts). */
+const ACCOUNT = accountNamePattern;
+const APP = appNamePattern;
 const MOST = 3;
 const DEVICE_KEY = "psibase.accounts.v1";
 const SESSION_KEY = "psibase.guest-session.v1";
@@ -87,7 +90,7 @@ const read = (): Arrival[] => {
         if (!value) return [];
         const list = JSON.parse(unb64(value)) as Arrival[];
         return Array.isArray(list)
-            ? list.filter((a) => a && ACCOUNT.test(a.app) && ACCOUNT.test(a.account) && typeof a.credentialId === "string" && /^[A-Za-z0-9_-]{0,200}$/.test(a.credentialId))
+            ? list.filter((a) => a && APP.test(a.app) && ACCOUNT.test(a.account) && typeof a.credentialId === "string" && /^[A-Za-z0-9_-]{0,200}$/.test(a.credentialId))
             : [];
     } catch {
         return [];
@@ -104,7 +107,7 @@ const write = (list: Arrival[]) => {
 
 /** For the arriving frame: `arrival.account` was made on the way into `arrival.app`, and is entered there. */
 export const noteArrival = (arrival: Arrival): void => {
-    if (!ACCOUNT.test(arrival.app) || !ACCOUNT.test(arrival.account)) return;
+    if (!APP.test(arrival.app) || !ACCOUNT.test(arrival.account)) return;
     write([...read().filter((a) => !(a.app === arrival.app && a.account === arrival.account)), arrival].slice(-MOST));
 };
 

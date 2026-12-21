@@ -6,6 +6,7 @@
 // NOT BUILT, and said by name (NOT_BUILT): `vault-holds` (the vault has no "do you hold this key" question), and
 // the push itself of `push-pre-approved` (its bounds are checked first; then it refuses, until the host can pack
 // and send a transaction with no claim).
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 /** The import's name, as a plugin's component names it. */
 export const ROLES_HOST = "supervisor:roles/host";
@@ -51,7 +52,8 @@ export interface Working {
     link: string | undefined;
 }
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+/** A sender is an account, by the tree's one rule for its name (packages/shared-ui/lib/account-form.ts): it may begin with a digit. */
+const ACCOUNT = accountNamePattern;
 const METHOD = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 export const MAX_HEADLINE = 60;
 /** A headline as the host passes it on: plain text, one line, bounded. */

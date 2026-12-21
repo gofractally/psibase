@@ -1,0 +1,4 @@
+{
+  user
+  readers(first: 100) { edges { node { app allowed } } }
+}

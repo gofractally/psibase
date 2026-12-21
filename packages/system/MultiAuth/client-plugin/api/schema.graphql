@@ -1,0 +1,132 @@
+scalar UInt64
+
+type Query {
+  """
+  The shared accounts the signed-in person is a member of, by name:
+  each with its members, how many approvals it needs and its open
+  proposals with who approved. It fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  shared: [Group!]
+  """
+  The invites of shared accounts to the signed-in person
+  and not accepted yet, by the account's name: who invited, the
+  members that have accepted and the approvals it needs. The person
+  is a member of none of them. It fails with `not-signed-in` if
+  nobody is signed in.
+  """
+  invites: [Invite!]
+  """
+  The names of the shared accounts the signed-in person is making
+  here that the chain has not yet said. Empty if nobody is signed in.
+  """
+  creating: [String!]!
+}
+
+"A shared account the signed-in person is a member of."
+type Group {
+  "The shared account's name."
+  account: String!
+  "Its members that are accounts, each once."
+  people: [Person!]!
+  "How many of its members are keys."
+  keys: Int!
+  "How many approvals a send needs."
+  needed: Int!
+  "How many approvals a change of who controls it needs."
+  control: Int!
+  "Anybody may see its members."
+  public: Boolean!
+  "Its open proposals, oldest first."
+  waiting: [Waiting!]!
+  "Who it has invited and has not accepted, by name."
+  invited: [Invited!]!
+}
+
+"A member of a shared account that is an account."
+type Person {
+  "The member's account name."
+  account: String!
+  "What the member may do: 1 view, 2 propose, 3 approve."
+  level: Int!
+}
+
+"A proposal of a shared account that is open."
+type Waiting {
+  "The proposal's number: what `approve` names."
+  id: UInt64!
+  "The account that made it."
+  proposer: String!
+  "The proposer's own words; empty if none."
+  reason: String!
+  "When it can no longer be approved, in seconds since 1970."
+  expires: Int!
+  """
+  It changes who controls the account: it needs the account's
+  `control` approvals instead of its `needed`.
+  """
+  control: Boolean!
+  "The members that approved it, in the order they did."
+  approved: [String!]!
+  "The members that rejected it, in the order they did."
+  rejected: [String!]!
+  "How many approvals it needs."
+  needed: Int!
+  "The signed-in person may approve and has not."
+  yours: Boolean!
+  "The signed-in person approved it here and the chain has not yet said so."
+  pending: Boolean!
+  "What it would send, in order."
+  sends: [Sends!]!
+  "It has the approvals it needs and waits to be sent."
+  ready: Boolean!
+  """
+  The signed-in person may send it: it is ready, and they may
+  propose or approve.
+  """
+  sendable: Boolean!
+}
+
+"One action a proposal would send."
+type Sends {
+  "The service the action is for."
+  service: String!
+  "The action's name."
+  method: String!
+}
+
+"""
+Somebody a shared account has invited, who has not
+accepted: no member yet.
+"""
+type Invited {
+  "The account name of who was invited."
+  account: String!
+  "What they may do once they accept: 1 view, 2 propose, 3 approve."
+  level: Int!
+  "Who invited."
+  by: String!
+}
+
+"""
+An invite of a shared account to the signed-in person, who is
+no member until they accept.
+"""
+type Invite {
+  "The shared account's name: what `accept` and `decline` name."
+  account: String!
+  "Who invited."
+  by: String!
+  "What the person may do once they accept: 1 view, 2 propose, 3 approve."
+  level: Int!
+  "The members that have accepted, each once."
+  people: [Person!]!
+  "How many approvals a send needs now."
+  needed: Int!
+  "How many it was asked to need once enough have accepted."
+  wanted: Int!
+  "The person accepted here and the chain has not yet said so."
+  accepting: Boolean!
+  "The person declined here and the chain has not yet said so."
+  declining: Boolean!
+}

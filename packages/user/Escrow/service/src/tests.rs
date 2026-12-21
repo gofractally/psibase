@@ -502,35 +502,48 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
         .get()?;
     chain.finish_block();
 
-    // The seller reads the token service's history of the ticket's rows (it is their beneficiary).
+    // The seller reads its own history of the token from the token service
+    // (which takes no filter) and keeps the movements into the ticket's
+    // rows, of which it is the beneficiary.
     let login = chain.login(bob, tokens::Wrapper::SERVICE)?;
     let mut steps = Vec::new();
     let mut all = 0;
     for kind in [KIND_HELD, KIND_RELEASED] {
         let query = format!(
-            "query {{ history(user: \"bob\", tokenId: {}, trustee: \"escrow\", kind: {kind}, tag: \"{t1}\", last: 50) {{ edges {{ node {{ a b c d fromKind toKind amount memo data by }} }} }} }}",
+            "query {{ history(user: \"bob\", tokenId: {}, last: 50) {{ edges {{ node {{ seq transfer {{ from to amount memo data by }} }} }} }} }}",
             d.token
         );
         let reply: serde_json::Value =
             chain.graphql_auth(tokens::Wrapper::SERVICE, &query, &login)?;
         assert!(reply.get("errors").is_none(), "{reply}");
-        for edge in reply["data"]["history"]["edges"].as_array().unwrap() {
-            let node = &edge["node"];
+        // (The token service answers a page newest first: read here in
+        // the order things happened.)
+        for edge in reply["data"]["history"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+        {
+            let node = &edge["node"]["transfer"];
             // Each movement out of HELD is listed under both rows: count it once, where the funds arrive.
-            if node["toKind"].as_u64() != Some(u64::from(kind)) || node["c"] != "escrow" {
+            if node["to"]["kind"].as_u64() != Some(u64::from(kind))
+                || node["to"]["trustee"] != "escrow"
+                || node["to"]["beneficiary"] != "bob"
+                || node["to"]["tag"].as_str() != Some(t1.to_string().as_str())
+            {
                 continue;
             }
             all += 1;
-            let account = |f: &str| {
-                AccountNumber::from_exact(node[f].as_str().unwrap())
+            let account = |name: &serde_json::Value| {
+                AccountNumber::from_exact(name.as_str().unwrap())
                     .unwrap()
                     .value
             };
-            let addr = |t: &str, b: &str, k: &str| {
+            let addr = |side: &str| {
                 escrow_core::Addr::tagged(
-                    account(t),
-                    account(b),
-                    node[k].as_u64().unwrap() as u8,
+                    account(&node[side]["trustee"]),
+                    account(&node[side]["beneficiary"]),
+                    node[side]["kind"].as_u64().unwrap() as u8,
                     1,
                 )
             };
@@ -544,9 +557,9 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
                 .collect();
             if let Some(found) = envelope::step_of(
                 ESCROW.value,
-                account("by"),
-                &addr("a", "b", "fromKind"),
-                &addr("c", "d", "toKind"),
+                account(&node["by"]),
+                &addr("from"),
+                &addr("to"),
                 &data,
             ) {
                 steps.push((
@@ -578,6 +591,63 @@ fn the_stored_history_of_a_ticket_is_one_transfer_per_funded_step_with_its_envel
     assert_eq!(steps[1].4, vec![1, 2, 3]);
     // The HELD row opened on the escrow's terms: nobody but the escrow withdrew from it.
     assert_eq!(TERMS_HELD, 1);
+    Ok(())
+}
+
+/// A TICKET'S HISTORY IS IN THE ORDER THINGS HAPPENED, across the two
+/// places it is kept: the steps that moved funds are transfers of the
+/// token service's log, in the order of their numbers, and the steps that
+/// moved nothing are the escrow's own stored events, each carrying a
+/// number of the same sequence. Opened (a transfer), disputed (an event),
+/// a settlement proposed (an event), resolved (two transfers), collected
+/// (a transfer): the lines come in exactly that order, and their places
+/// only grow.
+#[psibase::test_case(packages("Tokens", "Escrow"))]
+fn a_tickets_history_is_in_the_order_things_happened_across_transfers_and_steps(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let d = setup(&chain)?;
+    let (alice, bob, carol) = (d.buyer, d.seller, d.agent);
+    let e = |who| Wrapper::push_from(&chain, who);
+    assert_eq!(d.open(T1, 1000, 0), None);
+    let t1 = d.id(T1);
+    e(bob).dispute(t1, memo("not as agreed"), vec![]).get()?;
+    e(alice)
+        .propose(t1, 200.into(), 800.into(), memo("how about"), vec![])
+        .get()?;
+    e(carol)
+        .resolve(t1, 300.into(), 700.into(), memo("split"), vec![])
+        .get()?;
+    assert_eq!(d.collect(bob, T1), 300);
+    chain.finish_block();
+
+    let history = answer(&chain, Some(alice), &history_query(t1));
+    let steps: Vec<String> = lines(&history).into_iter().map(|line| line.0).collect();
+    // (The opening is two transfers: the buyer's funds into the funding
+    // row, which is no step, and the escrow's pull of them, which is.)
+    let from_open = steps.iter().position(|step| step == "open").unwrap();
+    assert_eq!(
+        steps[from_open..],
+        ["open", "dispute", "propose", "resolve", "resolve", "-"],
+        "{history}"
+    );
+    assert!(
+        steps[..from_open].iter().all(|step| step == "-"),
+        "{steps:?}"
+    );
+    // Each line's place is a number of the chain's sequence, and they
+    // only grow: its high half is the time of its block.
+    let places: Vec<u64> = history["history"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["rowid"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "{places:?}"
+    );
+    assert!(places.iter().all(|place| place >> 32 != 0), "{places:?}");
     Ok(())
 }
 

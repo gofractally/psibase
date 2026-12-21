@@ -629,6 +629,31 @@ namespace psibase::net
          PSIBASE_LOG(peers().logger(peer), debug)
              << "Received message: to " << msg.destination.str() << ": "
              << this->message_to_string(msg.data);
+         // What the envelope carries may be held to a block that this
+         // node holds because it is dated ahead of the node's clock
+         // (blocknet, blockAheadBound). Then the envelope waits behind
+         // the block, whoever it is for: this node cannot verify the
+         // message without the block, and a relay does not carry on what
+         // it cannot verify. It is received here again when the block
+         // has been taken. (Nothing is looked into while no block is
+         // held.)
+         if constexpr (requires { consensus().holds_blocks(); })
+         {
+            if (consensus().holds_blocks())
+            {
+               bool held = false;
+               this->handle_message(msg.data,
+                                    [&, this](const auto& carried)
+                                    {
+                                       if (consensus().waits_for_held_block(peer, carried))
+                                          held = consensus().hold_message(
+                                              peer, carried, [this, peer, msg]() mutable
+                                              { recv(peer, std::move(msg)); });
+                                    });
+               if (held)
+                  return;
+            }
+         }
          if (msg.destination == consensus().producer_name())
          {
             recv(peer, std::move(msg.data));

@@ -92,17 +92,16 @@ const signUp = async (name) => {
 /** The frame the dock made for `app`. */
 const appFrame = (app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${originOf(app)}/`) && !f.url().includes("/approve.html"));
 
-/** Brings `app` to the front as a person does: the network's panel in the bar (its list of every app if it is not among the favourites). */
+/** Brings `app` to the front as a person does: its row among the open apps in the network's panel; an app that is not open, by the panel's "Home" and its icon on the home screen. */
 const bringForward = async (app) => {
     await page.click("#net");
     await sleep(250);
-    let entry = page.locator(`#panel-net [data-open="${app}"]:visible`);
-    if (!(await visible(entry))) {
-        await page.locator('#panel-net [data-do="net-all"]:visible').first().click();
-        await sleep(200);
-        entry = page.locator(`#panel-net [data-open="${app}"]:visible`);
+    const entry = page.locator(`#panel-net [data-open="${app}"]:visible`);
+    if (await visible(entry)) await entry.first().click();
+    else {
+        await page.locator('#panel-net [data-do="desktop"]:visible').first().click();
+        await page.locator(`#track .slot[data-key="${app}"] .launch`).click({ timeout: T });
     }
-    await entry.first().click();
     const end = Date.now() + T;
     while (!appFrame(app)) {
         if (Date.now() > end) throw new Error(`the dock made no frame for ${app}`);

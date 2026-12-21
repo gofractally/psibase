@@ -17,6 +17,7 @@
 mod across;
 mod appkeys;
 mod apps;
+mod background;
 mod brokerd;
 
 mod config;
@@ -35,6 +36,7 @@ mod reflect;
 mod refusal;
 mod screen;
 mod signin;
+mod told;
 mod tui;
 mod vaultd;
 mod views;
@@ -187,6 +189,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<OutsideCommand>,
     },
+    /// Background transactions: the apps that asked to send with no press from you, and your switch for each on this network
+    Background {
+        #[command(subcommand)]
+        command: Option<BackgroundCommand>,
+    },
     /// Forget who is signed in
     Logout {
         /// On another network this terminal is signed in on: its address
@@ -322,6 +329,22 @@ enum OutsideCommand {
         host: String,
         #[arg(long)]
         via: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackgroundCommand {
+    /// Show the apps that asked, whether it is on for each, and what each said it is for (the default)
+    List,
+    /// Switch it on for an app that asked: it sends its own transactions with no press from you, while it is open, and you are told of each
+    On {
+        /// The app
+        app: String,
+    },
+    /// Take that back: the app sends only what you ask it for
+    Off {
+        /// The app
+        app: String,
     },
 }
 
@@ -552,7 +575,11 @@ struct Context_ {
 }
 
 fn context(options: &NodeOptions) -> Result<Context_> {
-    let home = Home::locate()?;
+    context_in(Home::locate()?, options)
+}
+
+/// [`context`], on the home `home`.
+fn context_in(home: Home, options: &NodeOptions) -> Result<Context_> {
     let mut session = Session::load(&home);
     // Another node than the one signed in to: nobody is signed in there.
     if options.api.is_some() && options.api != session.api {
@@ -571,11 +598,22 @@ fn context(options: &NodeOptions) -> Result<Context_> {
         .api
         .clone()
         .ok_or_else(|| anyhow!("which node? `clpsi -a https://<node>` once: this home has no network yet, and the first is remembered"))?;
+    let args = apps::NodeArgs {
+        api,
+        proxy: session.proxy.clone(),
+        ca: session.ca.clone(),
+        local: options.local,
+        token: session.token.clone(),
+    };
     // The first network this home is used with is remembered (with how it
     // is reached), so that `clpsi` alone works afterwards. A home that has
     // a network keeps it: another `-a` is for that run only, until somebody
-    // signs in there.
+    // signs in there. ONLY WHAT MAKES A NODE IS REMEMBERED: an address
+    // clpsi refuses (or an authority it cannot read) would be the home's
+    // network from then on, and every `clpsi` after it refused in the same
+    // words, whatever it was asked.
     if Session::load(&home).api.is_none() {
+        args.node()?;
         session.save(&home)?;
     }
     let mut dev = HashMap::new();
@@ -585,13 +623,6 @@ fn context(options: &NodeOptions) -> Result<Context_> {
             .ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
         dev.insert(service.to_string(), PathBuf::from(dir));
     }
-    let args = apps::NodeArgs {
-        api,
-        proxy: session.proxy.clone(),
-        ca: session.ca.clone(),
-        local: options.local,
-        token: session.token.clone(),
-    };
     Ok(Context_ {
         home,
         session,
@@ -895,6 +926,18 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Command::Background { command } => {
+            let home = Home::locate()?;
+            let session = Session::load(&home);
+            let (Some(chain), Some(user)) = (&session.chain, &session.user) else {
+                bail!("sign in first: the switches are an account's on a network")
+            };
+            let switches = background::Switches::of(&home, chain, user);
+            for line in background_command(&switches, command, driver::now_ms())? {
+                println!("{line}");
+            }
+            Ok(())
+        }
         Command::Logout {
             network: Some(network),
         } if Session::load(&Home::locate()?)
@@ -972,6 +1015,8 @@ async fn run(cli: Cli) -> Result<()> {
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
             said_applied(&context, &driver);
+            // (One sent in the background that the network has not answered: said, not waited for.)
+            driver.run_ended();
             println!("{result}");
             Ok(())
         }
@@ -981,7 +1026,9 @@ async fn run(cli: Cli) -> Result<()> {
             driver.terminal(0).unattended = Some(Unattended { approve: yes });
             driver.terminal(0).kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
-            reflect::session(&mut driver, &plugin).await
+            let result = reflect::session(&mut driver, &plugin).await;
+            driver.run_ended();
+            result
         }
         Command::Broker { command } => {
             let mut context = context(&cli.node)?;
@@ -1169,6 +1216,7 @@ async fn run(cli: Cli) -> Result<()> {
                 driver.terminal(0).kept = own_kept(&context.home);
                 let result = reflect::command(&mut driver, &plugin, line).await;
                 said_applied(&context, &driver);
+                driver.run_ended();
                 return result;
             }
             let args = OpenArgs {
@@ -1184,6 +1232,58 @@ async fn run(cli: Cli) -> Result<()> {
     }
 }
 
+/// `clpsi background [list | on <app> | off <app>]` on one account's
+/// switches on one network: what it prints. The setting is named as it is
+/// everywhere a person reads it ([`background::NAME`]).
+///   - with nothing, or `list`: the name, then each app that ASKED, whether
+///     it is on for it, and under it the app's own words for why, as text
+///     and as the app's;
+///   - `on`, `off`: the switch of an app that asked, and of no other (an app
+///     asks with its reason, from its own open view; the person is asked
+///     there the first time). The reason it gave stays as it gave it. `on`
+///     says what the question says of it: that it may use the person's
+///     fuel, and that they are told each time the app acts.
+fn background_command(
+    switches: &background::Switches,
+    command: Option<BackgroundCommand>,
+    now_ms: u64,
+) -> Result<Vec<String>> {
+    let (app, on) = match command {
+        None | Some(BackgroundCommand::List) => {
+            let rows = switches.list();
+            if rows.is_empty() {
+                return Ok(vec![format!("{}: no app has asked", background::NAME)]);
+            }
+            return Ok(std::iter::once(format!("{}:", background::NAME))
+                .chain(rows.iter().flat_map(|row| {
+                    [
+                        format!("  {}: {}", row.app, if row.on { "on" } else { "off" }),
+                        format!("      {} says: {}", row.app, row.reason),
+                    ]
+                }))
+                .collect());
+        }
+        Some(BackgroundCommand::On { app }) => (app, true),
+        Some(BackgroundCommand::Off { app }) => (app, false),
+    };
+    if switches.get(&app).is_none() {
+        bail!(
+            "{app} has not asked for background transactions: open it, and it asks when it needs to"
+        );
+    }
+    switches.set(&app, on, None, now_ms)?;
+    Ok(vec![if on {
+        format!(
+            "{}: on for {app}. {} {}",
+            background::NAME,
+            background::MAY_USE_FUEL,
+            background::TOLD_EACH_TIME
+        )
+    } else {
+        format!("{}: off for {app}.", background::NAME)
+    }])
+}
+
 /// Signs in: the node gives a token for a signed `loginSys`; remembered.
 /// Returns the network's id.
 async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
@@ -1192,9 +1292,35 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
     Ok(session.chain.unwrap_or_default())
 }
 
+/// The account a sign-in is for, from what was typed: an account's NAME,
+/// and nothing else. A number's text (`#...`) names the same account to
+/// the node, which signs it in; but what was typed is what this terminal
+/// keeps as the user (the session's, the broker's, the folder of what the
+/// user allowed), so that account would be two users here: the name's and
+/// the number's. A number's text is told what it is and what to type
+/// instead; any other text is only refused.
+fn signs_in_as(account: &str) -> Result<psibase::AccountNumber> {
+    account
+        .parse::<psibase::AccountName>()
+        .map(|name| name.number())
+        .map_err(|_| {
+            let a_number =
+                account.starts_with('#') && psibase::AccountNumber::from_exact(account).is_ok();
+            match a_number {
+                true => anyhow!("not an account name: {account} ({A_NUMBERS_TEXT})"),
+                false => anyhow!("not an account name: {account}"),
+            }
+        })
+}
+
+/// What a sign-in says of a text that is an account's number.
+const A_NUMBERS_TEXT: &str = "that is an account's number: sign in with its name";
+
 /// The sign-in itself: the context's session is the signed-in one
 /// afterwards, and is returned; it is saved nowhere.
 async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<Session> {
+    // Before the vault or the node is asked anything.
+    let user = signs_in_as(account)?;
     let vault = VaultClient::new(&context.home);
     vault
         .public_key(key)
@@ -1209,8 +1335,6 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
             &format!("The passphrase of the key `{key}`: "),
         )?;
     }
-    let user = psibase::AccountNumber::from_exact(account)
-        .map_err(|_| anyhow!("not an account name: {account}"))?;
     context.args.token = None;
     let node = context.args.node()?;
     let chain = node
@@ -1258,6 +1382,9 @@ async fn sign_in_beside(
     key: &str,
     network: &str,
 ) -> Result<String> {
+    // Before this home's vault is asked for the key (and so before the
+    // advice to import one under the name that was typed).
+    signs_in_as(account)?;
     if let Some(why) = networks::fault(network) {
         bail!("`{network}`: {why}");
     }
@@ -1649,7 +1776,9 @@ fn test_sign_in(
         machine,
         account: account.to_string(),
     };
-    let listener = handoff::Listener::start(port, &offer.nonce)?;
+    let (hand, deliveries) = std::sync::mpsc::channel();
+    let hand = move |delivery| hand.send(delivery).is_ok();
+    let listener = handoff::Listener::start(port, &offer.nonce, hand)?;
     println!(
         "{}",
         serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) })
@@ -1658,10 +1787,7 @@ fn test_sign_in(
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(300);
-    let Ok(delivery) = listener
-        .deliveries
-        .recv_timeout(std::time::Duration::from_secs(wait))
-    else {
+    let Ok(delivery) = deliveries.recv_timeout(std::time::Duration::from_secs(wait)) else {
         println!(
             "{}",
             serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" })
@@ -1728,8 +1854,10 @@ fn test_sign_in(
             );
         }
     }
-    // The tab is answered before the listener goes.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The tab is answered before the listener goes: its thread says when
+    // the tab's page is written, and that is waited for (with a limit, for
+    // a thread that never says so), not a time in which it probably was.
+    handoff::answered_within(&delivery.answered, handoff::ANSWERED_WAIT);
     Ok(())
 }
 
@@ -1950,6 +2078,274 @@ mod tests {
             panic!()
         };
         assert_eq!(name.as_deref(), Some("-k_1"));
+    }
+
+    #[test]
+    fn clpsi_background_shows_the_apps_that_asked_and_switches_only_those() {
+        // (A home of this test's own, removed when the test ends, however it ends.)
+        struct OwnDir(PathBuf);
+        impl Drop for OwnDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-background-command-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _own = OwnDir(dir.clone());
+        let switches = background::Switches::of(&Home(dir), "c0ffee", "alice7");
+        // What the words typed after `clpsi` print, or are refused with, at the time `now_ms`.
+        let typed = |words: &[&str], now_ms: u64| {
+            let all: Vec<&str> = ["clpsi"].iter().chain(words).copied().collect();
+            let Some(Command::Background { command }) = Cli::try_parse_from(all)
+                .map_err(|error| error.to_string())?
+                .command
+            else {
+                panic!("not `clpsi background`");
+            };
+            background_command(&switches, command, now_ms).map_err(|error| error.to_string())
+        };
+        // (The setting is named as it is everywhere a person reads it.)
+        let none = vec!["Background transactions: no app has asked".to_string()];
+        assert_eq!(typed(&["background"], 1), Ok(none.clone()));
+        assert_eq!(typed(&["background", "list"], 1), Ok(none));
+        // An app that never asked is not switched by the command, on or off.
+        for word in ["on", "off"] {
+            assert_eq!(
+                typed(&["background", word, "exchange1"], 5),
+                Err("exchange1 has not asked for background transactions: open it, and it asks when it needs to".to_string())
+            );
+        }
+        // It asked, and the person said "Not now" (the question's answer is kept so): the command turns
+        // it on, and off again. Its reason is shown as the app gave it, as the app's, under whether it is on.
+        // Switched on, the command says what the question says of it: the fuel, and that each one is told.
+        switches
+            .set(
+                "exchange1",
+                false,
+                Some("Cancel your orders <b>when</b> they expire"),
+                1,
+            )
+            .unwrap();
+        switches
+            .set("chat2", true, Some("Send what you wrote"), 1)
+            .unwrap();
+        assert_eq!(
+            typed(&["background", "on", "exchange1"], 5),
+            Ok(vec![
+                "Background transactions: on for exchange1. These may use your fuel. You will be notified each time it acts.".to_string()
+            ])
+        );
+        assert_eq!(
+            typed(&["background"], 6),
+            Ok(vec![
+                "Background transactions:".to_string(),
+                "  chat2: on".to_string(),
+                "      chat2 says: Send what you wrote".to_string(),
+                "  exchange1: on".to_string(),
+                "      exchange1 says: Cancel your orders <b>when</b> they expire".to_string(),
+            ])
+        );
+        assert_eq!(
+            switches.get("exchange1").map(|row| (row.on, row.at)),
+            Some((true, 5))
+        );
+        assert_eq!(
+            typed(&["background", "off", "exchange1"], 7),
+            Ok(vec![
+                "Background transactions: off for exchange1.".to_string()
+            ])
+        );
+        assert_eq!(
+            typed(&["background", "list"], 8).unwrap()[3..],
+            [
+                "  exchange1: off",
+                "      exchange1 says: Cancel your orders <b>when</b> they expire",
+            ]
+        );
+        assert_eq!(
+            switches.get("chat2").map(|row| (row.on, row.at)),
+            Some((true, 1)),
+            "the other app's switch is as it was"
+        );
+    }
+
+    /// A context on a home of the test's own with nothing in it: no vault
+    /// process runs for it (a test's program starts none), and the node's
+    /// address is one nothing listens on.
+    fn a_new_home(name: &str) -> (Context_, crate::driver::tests::OwnHome) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-main-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = "https://localhost:1".to_string();
+        let context = Context_ {
+            home: Home(dir.clone()),
+            session: Session {
+                api: Some(api.clone()),
+                ..Session::default()
+            },
+            args: apps::NodeArgs {
+                api,
+                proxy: None,
+                ca: None,
+                local: false,
+                token: None,
+            },
+            dev: HashMap::new(),
+            at_least: 0,
+            floor_file: None,
+        };
+        (context, crate::driver::tests::OwnHome(dir))
+    }
+
+    /// What a person reads who signs in with tkbznonku's number's text.
+    const NUMBER_REFUSED: &str =
+        "not an account name: #lahl5g6q6hxia (that is an account's number: sign in with its name)";
+
+    /// At both doors a number's text is told what it is and what to type;
+    /// a text that is neither a name nor a number is only refused.
+    #[tokio::test]
+    async fn a_numbers_text_is_told_to_sign_in_with_the_name_and_no_other_text_is() {
+        let (mut context, _home) = a_new_home("number-said");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        // (The last: a `#` text that is no account's number.)
+        for (text, said) in [
+            ("#lahl5g6q6hxia", NUMBER_REFUSED),
+            ("No Such Name!", "not an account name: No Such Name!"),
+            ("", "not an account name: "),
+            ("#lahl5g6q6hxi", "not an account name: #lahl5g6q6hxi"),
+        ] {
+            let at_login = sign_in_to(&mut context, text, "k1").await.unwrap_err();
+            assert_eq!(format!("{at_login:#}"), said, "login {text:?}");
+            let beside = sign_in_beside(
+                &options,
+                &context.home,
+                &context.session,
+                text,
+                "k1",
+                "closed.localhost:1",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(format!("{beside:#}"), said, "login --network {text:?}");
+        }
+    }
+
+    /// What a home holds, by name.
+    fn held_by(home: &Home) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&home.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// On a new home, `clpsi login tkbznonku --key k1 --api
+    /// https://127.0.0.1:1` is refused (a node's address is a domain name),
+    /// and the home has no network afterwards.
+    #[test]
+    fn a_new_homes_first_address_is_remembered_only_if_it_makes_a_node() {
+        let (context, _home) = a_new_home("first-address");
+        let home = context.home;
+        let with = |api: &str| {
+            Cli::try_parse_from(["clpsi", "--api", api, "whoami"])
+                .unwrap_or_else(|e| panic!("{e}"))
+                .node
+        };
+        let refused = context_in(home.clone(), &with("https://127.0.0.1:1"))
+            .err()
+            .expect("an IP address is taken for a node's");
+        assert_eq!(
+            format!("{refused:#}"),
+            "the node's address must be a domain name (apps are its subdomains): https://127.0.0.1:1/"
+        );
+        assert_eq!(
+            Session::load(&home).api,
+            None,
+            "the refused address is the home's network"
+        );
+        assert_eq!(held_by(&home), [""; 0], "something was kept");
+        // An address that makes a node is the home's network from its
+        // first use on,
+        let first = context_in(home.clone(), &with("https://localhost:1"))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(first.args.api, "https://localhost:1");
+        assert_eq!(
+            Session::load(&home).api.as_deref(),
+            Some("https://localhost:1")
+        );
+        // and stays it: another is for that run only (a refused one too).
+        let other = context_in(home.clone(), &with("https://other.localhost:1"))
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        assert_eq!(other.args.api, "https://other.localhost:1");
+        let _ = context_in(home.clone(), &with("https://127.0.0.1:1"));
+        assert_eq!(
+            Session::load(&home).api.as_deref(),
+            Some("https://localhost:1")
+        );
+    }
+
+    /// `clpsi login <account>` (and the sign-in screen's last step, which
+    /// ends in the same function): tkbznonku is the account whose number's
+    /// text is #lahl5g6q6hxia.
+    #[tokio::test]
+    async fn a_sign_in_is_for_an_accounts_name_and_a_numbers_text_is_refused_before_the_vault_is_asked(
+    ) {
+        let (mut context, _home) = a_new_home("login-name");
+        for (text, said) in [
+            ("#lahl5g6q6hxia", NUMBER_REFUSED),
+            ("", "not an account name: "),
+        ] {
+            let refused = sign_in_to(&mut context, text, "k1").await.unwrap_err();
+            assert_eq!(format!("{refused:#}"), said, "{text:?}");
+        }
+        // The account's name gets past that, to the vault (which a test's
+        // program does not have): what was refused above is the text, and
+        // it was refused before the key was asked for.
+        let named = sign_in_to(&mut context, "tkbznonku", "k1")
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{named:#}").starts_with("`clpsi key import <file> --name=k1` first"),
+            "{named:#}"
+        );
+        assert!(context.session.user.is_none(), "somebody is signed in");
+        assert_eq!(held_by(&context.home), [""; 0], "something was kept");
+    }
+
+    /// `clpsi login <account> --network <address>`.
+    #[tokio::test]
+    async fn a_sign_in_on_another_network_is_for_an_accounts_name_too() {
+        let (context, _home) = a_new_home("beside-name");
+        let options = Cli::try_parse_from(["clpsi", "whoami"])
+            .unwrap_or_else(|e| panic!("{e}"))
+            .node;
+        let network = "closed.localhost:1";
+        let beside = |account: &'static str| {
+            sign_in_beside(
+                &options,
+                &context.home,
+                &context.session,
+                account,
+                "k1",
+                network,
+            )
+        };
+        let refused = beside("#lahl5g6q6hxia").await.unwrap_err();
+        assert_eq!(format!("{refused:#}"), NUMBER_REFUSED);
+        // The account's name gets past that, to this home's vault, which
+        // holds no key: the advice that follows names a key that can be
+        // imported.
+        let named = beside("tkbznonku").await.unwrap_err();
+        assert_eq!(
+            format!("{named:#}"),
+            networks::no_key_here("tkbznonku", "k1", network)
+        );
+        assert_eq!(held_by(&context.home), [""; 0], "something was kept");
     }
 }
 
