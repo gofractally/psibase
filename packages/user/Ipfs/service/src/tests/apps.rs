@@ -629,7 +629,15 @@ fn the_ids_of_places_are_answered_in_order_and_a_folders_id_follows_what_is_unde
     assert_ne!(after[0], outside[0]);
     assert_eq!(after[3], outside[3], "kept/index did not change");
     assert_eq!(after[4], outside[4], "drafts did not change");
-    // Back to the first content: the first id of `kept` again.
+    // Back to the first content: the first id of `kept` again. (Nothing
+    // named the first content once the letter was the second: the store
+    // released it, and a path is set only to what is stored. It is put
+    // again, as an app's write puts it, and is the same content: the same id.)
+    assert!(
+        refused(a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string()))
+            .contains("that is not stored")
+    );
+    assert_eq!(store(&chain, alice, b"first text"), first);
     a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string())
         .get()?;
     chain.finish_block();
