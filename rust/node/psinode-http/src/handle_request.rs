@@ -306,6 +306,17 @@ impl HttpConfig {
                 json.extend_from_slice(threads.perf_json().as_bytes());
                 json.push(b'}');
             }
+            // Not in the C++: what became of the UI events that carry the
+            // notify mark (`marked.rs`). Absent on a node that keeps no UI
+            // events.
+            if let Some(hub) = node.system.ui_events.borrow().as_ref() {
+                let handoff = node.marked_handoff();
+                let stats = crate::marked::MarkedStats::of(hub, handoff.as_deref());
+                json.pop();
+                json.extend_from_slice(b",\"marked\":");
+                json.extend_from_slice(stats.json().as_bytes());
+                json.push(b'}');
+            }
             json
         }));
         // The usage totals per kind (C++ `write_om_usage`); the C++ node's
