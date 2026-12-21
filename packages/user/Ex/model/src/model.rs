@@ -1846,6 +1846,11 @@ impl Run {
         let Some(g) = back(o.side, o.limit, f) else {
             return no("bad price");
         };
+        // Stage 2, part 1 (d): far from the slow average an order's price must be on a
+        // coarser grid (the tested model's first refusal of an order).
+        if !self.on_grid2(mk, g) {
+            return no("not on the grid at this distance from the average");
+        }
         let (bp, base, quote) = {
             let m = &self.m.markets[&mk];
             (m.bp, m.base, m.quote)

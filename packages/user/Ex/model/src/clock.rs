@@ -150,6 +150,45 @@ pub fn slow_at(x: u64, y: u64) -> i64 {
     lq(x, y) << 16
 }
 
+/// THE GRID (part 1 (d); the tested model's `grid_bits` and `grid_ok`, with the numbers of
+/// its `Params::r4()`). An order's price has at most [`GRID_BITS`] significant binary
+/// digits. Within [`GRID_NEAR_PPM`] of the slow average all of them may be used; one fewer
+/// for each doubling of the distance beyond; never under [`GRID_LEAST_BITS`].
+pub const GRID_BITS: u32 = 10;
+pub const GRID_NEAR_PPM: u64 = 10_000;
+pub const GRID_LEAST_BITS: u32 = 4;
+
+/// The slow average as a price with 48 binary places (the tested `ref_price_q48`).
+pub fn slow_price_q48(slow: i64) -> u128 {
+    let (m, whole) = exp2_q32((slow >> 16) as i128);
+    let sh = 14 - whole;
+    if sh >= 0 {
+        m >> (sh.min(100) as u32)
+    } else {
+        m << ((-sh).min(60) as u32)
+    }
+}
+
+/// The significant bits an order's price may have at `price` while the average is `slow`.
+pub fn grid_bits(price: crate::math::Price, slow: i64) -> u32 {
+    use crate::wide::w;
+    // Both with 64 binary places: the price exactly, the average as the tested model reads it.
+    let (p, s) = (price.scaled(), w(slow_price_q48(slow).max(1)).shl(16));
+    let diff = if p > s { p.sub(s) } else { s.sub(p) };
+    let (far, near) = (diff.mul(w(crate::math::PPM)), s.mul(w(GRID_NEAR_PPM)));
+    let mut c = 0;
+    while c < GRID_BITS && far > near.shl(c) {
+        c += 1;
+    }
+    (GRID_BITS - c).max(GRID_LEAST_BITS)
+}
+
+/// Whether a price that may have `bits` significant bits is on the grid: its ten-bit
+/// mantissa ends in `GRID_BITS - bits` zeros.
+pub fn on_grid(price: crate::math::Price, bits: u32) -> bool {
+    price.m as u32 % (1 << (GRID_BITS - bits.min(GRID_BITS))) == 0
+}
+
 /// C2: the average after a gap of `dt` seconds in which the pool stood at
 /// `(x, y)`.
 pub fn slow_after(slow: i64, x: u64, y: u64, window: u32, dt: u32) -> i64 {

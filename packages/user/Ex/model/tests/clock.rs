@@ -311,3 +311,29 @@ fn the_surcharge_grows_by_bands_to_its_cap() {
     assert_eq!((sell.bands[1], sell.stop), ((1_001_250_715, 1_189), None));
     assert_eq!(Schedule::flat(1_000).at(7), (1_000, None));
 }
+
+/// Part 1 (d): THE GRID. Within 1% of the average a price may use all ten bits of its
+/// mantissa; one fewer for each doubling of the distance; never under four.
+#[test]
+fn the_grid_is_coarser_far_from_the_average() {
+    use ex_model::clock::{grid_bits, on_grid, slow_price_q48};
+    use ex_model::math::Price;
+    let slow = slow_at(1_000_000_000, 100_000_000_000);
+    // The average as a price with 48 binary places: 100, to the port's last places.
+    let s = slow_price_q48(slow);
+    assert!(s.abs_diff(100 << 48) < 1 << 26, "{s}");
+    let at = |m: u16, x: i8| grid_bits(Price { m, x }, slow);
+    // m / 8: 100.125 (0.125% away), 101.5, 103, 105.5, 110, 120.
+    assert_eq!(
+        [801, 812, 824, 844, 880, 960].map(|m| at(m, -3)),
+        [10, 9, 8, 7, 6, 5]
+    );
+    // 140 and 400: never under four.
+    assert_eq!([at(560, -2), at(800, -1)], [4, 4]);
+    // Under the average the distance is a part of the average too: 94.5 and 50.
+    assert_eq!([at(756, -3), at(800, -4)], [7, 4]);
+    // On the grid: the mantissa's last 10 - bits bits are zero.
+    let on = |m: u16, bits| on_grid(Price { m, x: -3 }, bits);
+    assert!(on(801, 10) && !on(801, 9));
+    assert!(!on(844, 7) && on(844, 8) && on(848, 7));
+}

@@ -124,6 +124,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(proportion_entries());
     out.extend(margins());
     out.extend(surcharge());
+    out.extend(grid());
     out
 }
 
@@ -512,7 +513,7 @@ fn clock_and_band() -> Vec<(String, Value)> {
             .usual()
             .step("bob", enter(1, 400_000_000, 0, 0))
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
-            .step("carol", limit(2, BUY, 100_000_000, p(900)))
+            .step("carol", limit(2, BUY, 100_000_000, p(896)))
             .done(),
     );
 
@@ -527,6 +528,31 @@ fn clock_and_band() -> Vec<(String, Value)> {
 }
 
 // ----- part 1 (c): the surcharge by bands, its pot, event 9 -------------------------------
+
+/// Part 1 (d): the grid far from the slow average.
+fn grid() -> Vec<(String, Value)> {
+    vec![
+        s2("grid-far", &["9b"], "Part 1 (d), THE GRID FAR FROM THE AVERAGE (the tested model's). An order's price has a ten-bit mantissa. Within 1% of the slow average it may use all ten bits; one fewer for each doubling of the distance (over 1%: nine, over 2%: eight, over 4%: seven, over 8%: six, over 16%: five), never under four. A price that may have b bits has a mantissa whose last 10 - b bits are zero. The average is 100. (1) Carol's ask at 100.125 (mantissa 801, odd) rests: 0.125% away. (2) Her ask at 105.5 (844) is refused: 5.5% away a price may have seven bits, and 844 is not a multiple of 8. (3) At 106 (848) it rests. (4) Dave's bid at 94.5 (756), 5.5% under, is refused; (5) so is his limit order at that price, which could trade first: the price is asked before anything else is done with the order; (6) at 94 (752) his bid rests.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 1_000_000, p(801)))
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .step("carol", post(1, SELL, 1_000_000, p(848)))
+            .step("dave", post(1, BUY, 1_000_000, p(756)))
+            .step("dave", limit(1, BUY, 1_000_000, p(756)))
+            .step("dave", post(1, BUY, 1_000_000, p(752)))
+            .done(),
+        s2("grid-from-the-average", &["9b", "C2"], "Part 1 (d), the grid's distance is measured from the SLOW AVERAGE, not from the pool. (1) Bob's buy takes the pool's price to 104.12 in one block; the average is still 100. (2) Carol's ask at 105.5 is 1.3% from the pool but 5.5% from the average: refused.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 20_000_000, ANY_BUY, 0))
+            .same()
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .done(),
+        s2("grid-closed", &["9b"], "Part 1 (d), the grid belongs to bit 2: in a market whose protections are closed an ask at 105.5 rests as in stage 1.", 0)
+            .usual()
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .done(),
+    ]
+}
 
 fn surcharge() -> Vec<(String, Value)> {
     let mut out = vec![];
