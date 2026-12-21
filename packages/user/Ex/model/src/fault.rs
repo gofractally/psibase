@@ -147,6 +147,8 @@ faults! {
     BandsFromPool = "surcharge", "the surcharge's bands measured from the pool's own price instead of the average";
     SurchargePotLeftOut = "surcharge", "a leaver is paid nothing of the surcharge pot";
     SurchargeEventNotSent = "surcharge", "event 9 is not sent when the surcharge pot moved";
+    HandOverByPrice = "surcharge", "a take's pool leg is left for an order by the price alone, whatever its band charges";
+    EnterHandOverByPrice = "surcharge", "an entry's conversion is left for an order by the price alone, whatever its band charges";
     ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
     EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
     BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";

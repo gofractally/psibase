@@ -1341,25 +1341,33 @@ impl Run {
             if level.is_none() && !pool_beats_limit {
                 break;
             }
+            // Stage 2, the surcharge's bands over the reserve of the token handed in: the
+            // rate of the band the pool stands in, and where that band ends.
+            let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
             // The hand-over (point 6, 4): with a level ahead the pool is
             // taken only while its reserve stands above the level's limit
-            // on the kept product; otherwise the level comes first.
+            // on the kept product; otherwise the level comes first. Stage 2: the limit
+            // knows the fee (the tested `v_lim_fee`): where the band's rate is over the
+            // market's fee, which is all a level's fill pays, the level comes earlier.
+            // PLANTED (HandOverByPrice): as if the pool leg paid the market's fee.
+            let over = if f.has(Fault::HandOverByPrice) {
+                ppm as u64
+            } else {
+                rate
+            };
             let pool_beats_level = level.is_none_or(|(key, _)| {
                 let p = Price::from_rank(key.2);
                 if buy {
-                    buy_room(x, k, p, f) > 0
+                    buy_room_at(x, k, p, ppm, over, f) > 0
                 } else {
-                    sell_room(x, y, k, p, f) > 0
+                    sell_room_at(x, y, k, p, ppm, over, f) > 0
                 }
             });
             if pool_beats_level {
                 let mut bounds = vec![Bound::Ratio(limit)];
                 if let Some((key, _)) = level {
-                    bounds.push(Bound::Price(Price::from_rank(key.2)));
+                    bounds.push(Bound::PriceAt(Price::from_rank(key.2), ppm, over));
                 }
-                // Stage 2, the surcharge's bands over the reserve of the token handed in: the
-                // rate of the band the pool stands in, and where that band ends.
-                let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
                 if buy {
                     // The leg as rule 9 and the limit bound it; `cut`: the limit did.
                     let all = buy_pool_leg(x, y, k, l.left, &bounds, f, |_, dy| band.buy(y, dy));
@@ -2131,10 +2139,6 @@ impl Run {
                     continue;
                 }
             }
-            let bounds: Vec<Bound> = level
-                .iter()
-                .map(|(k, _)| Bound::Price(Price::from_rank(k.2)))
-                .collect();
             let mut made = false;
             // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
             // band the pool stands in and ends at that band's end (`edge`); the round after
@@ -2142,6 +2146,17 @@ impl Run {
             let (rate, end) = self
                 .schedule2(mk, sell, ppm)
                 .at(if sell { m.x } else { m.y });
+            // The hand-over knows the fee, as a take's does.
+            // PLANTED (EnterHandOverByPrice): as if the pool leg paid the market's fee.
+            let over = if f.has(Fault::EnterHandOverByPrice) {
+                ppm as u64
+            } else {
+                rate
+            };
+            let bounds: Vec<Bound> = level
+                .iter()
+                .map(|(k, _)| Bound::PriceAt(Price::from_rank(k.2), ppm, over))
+                .collect();
             let fee_at = |d: u64| fee(d, rate as u32, f);
             let own = |fe: u64| {
                 if rate <= ppm as u64 {
