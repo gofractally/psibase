@@ -52,8 +52,9 @@ impl Default for MarginParams {
     /// actions-2.md P, the column "Default".
     fn default() -> MarginParams {
         MarginParams {
-            // Run 4 (the coordinator's (ii)): 2.5% a block. It was 50,000.
-            speed_ppm: 25_000,
+            // The tested 50,000: the pool stops where its price is e^0.05 times the slow
+            // average (5.127% over for a buy, 4.877% under for a sell).
+            speed_ppm: 50_000,
             slow_window: 600,
             exit_rate_ppm: 50_000,
             exit_day: 86_400,

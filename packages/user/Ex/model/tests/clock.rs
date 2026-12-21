@@ -5,7 +5,8 @@
 
 mod common;
 use ex_model::clock::{
-    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, ref_reserves, slow_after, slow_at,
+    decay, ema, exp2_int, exp2_q32, log2_q32, pow_q64, rate, schedule, slow_after, slow_at, stops,
+    surcharge, Schedule,
 };
 
 struct Digest(u64);
@@ -233,24 +234,106 @@ fn the_average_of_the_usual_pool_and_its_steps() {
     );
 }
 
-/// The reference reserves (C2): the pool's product at the average's price.
-/// Typed: at its own average the usual pool's are (999,999,999,
-/// 99,999,999,995), not (X, Y): the logarithm and the power round down.
-/// At an average 5% under a pool at 105 they are sqrt(K / 100), sqrt(K * 100).
+/// 9b's limit in the tested form, on the tested model's own figures (its vectors
+/// `tested-limit-buy` and `tested-limit-sell`, step 0; CONTRACT-NOTES.md, 19 Dec 23:57, B):
+/// the first pool of the tested streams, 1,000,000,000 base and 150,000,000,000 quote, at
+/// its own average and the tested 50,000. A sell's pool leg stops with 1,025,313,763 base
+/// in the pool, a buy's with 153,797,064,531 quote. Twice as far (BandTwice's reading), and
+/// at 0 the reserves at the average's own price (the logarithm and the power round down).
 #[test]
-fn the_reference_reserves_are_the_product_at_the_average() {
+fn the_limit_is_the_tested_reserve() {
+    let (x, y) = (1_000_000_000u64, 150_000_000_000u64);
+    let k = x as u128 * y as u128;
+    assert_eq!(
+        stops(k, slow_at(x, y), 50_000),
+        [1_025_313_763, 153_797_064_531]
+    );
+    assert_eq!(
+        stops(k, slow_at(x, y), 100_000),
+        [1_051_268_313, 157_690_247_062]
+    );
+    assert_eq!(stops(k, slow_at(x, y), 0), [999_999_999, 149_999_999_994]);
+    // The usual pool of this model's vectors, 1,000,000,000 base and 100,000,000,000 quote.
     let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
     assert_eq!(
-        ref_reserves(x, y, slow_at(x, y)),
-        [999_999_999, 99_999_999_995]
+        stops(x as u128 * y as u128, slow_at(x, y), 50_000),
+        [1_025_313_763, 102_531_376_354]
     );
-    let [rb, rq] = ref_reserves(x, 105_000_000_000, slow_at(x, y));
-    let k = x as f64 * 105_000_000_000.0;
-    assert!(
-        (rb as f64 - (k / 100.0).sqrt()).abs() < 4.0
-            && (rq as f64 - (k * 100.0).sqrt()).abs() < 400.0,
-        "({rb}, {rq})"
+}
+
+/// THE SURCHARGE AND THE BANDS, figure for figure (the judge holds the same functions to the
+/// tested model's own schedule on its own pool, average and deviation).
+#[test]
+fn the_surcharge_grows_by_bands_to_its_cap() {
+    let by = |outer| surcharge(1_000, outer, 30_000);
+    assert_eq!(
+        [1, 4, 5, 6, 7, 8, 12, 16, 20, 23, 24, 200].map(by),
+        [0, 0, 189, 414, 681, 1_000, 3_000, 7_000, 15_000, 25_908, 30_000, 30_000]
     );
-    // Never more than the product they stand for.
-    assert!(rb as u128 * rq as u128 <= x as u128 * 105_000_000_000);
+    // Fee and surcharge together, under the cap; a cap under the fee is the rate.
+    assert_eq!(
+        [
+            rate(1_000, 4, 30_000),
+            rate(1_000, 8, 30_000),
+            rate(1_000, 24, 30_000),
+            rate(3_000, 1, 2_000),
+            rate(400_000, 9, 900_000)
+        ],
+        [1_000, 2_000, 30_000, 2_000, 500_000]
+    );
+    // The usual pool at its average, one deviation at its floor (2,500 * 6,196), a buy.
+    let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+    let k = x as u128 * y as u128;
+    let sc = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 50_000), false);
+    // No surcharge within one deviation of the average (0.125% of the reserve); the cap is
+    // reached 5.75 deviations out, 0.72% of the reserve; the stop lies beyond.
+    assert_eq!(
+        (
+            sc.bands.len(),
+            sc.bands[1],
+            sc.bands[2],
+            sc.bands[20],
+            sc.stop
+        ),
+        (
+            21,
+            (100_125_071_528, 1_189),
+            (100_156_363_845, 1_414),
+            (100_721_300_879, 30_000),
+            Some(102_531_376_354)
+        )
+    );
+    assert_eq!(sc.at(sc.bands[1].0 - 1), (1_000, Some(sc.bands[1].0)));
+    assert_eq!(sc.at(sc.bands[1].0), (sc.bands[1].1, Some(sc.bands[2].0)));
+    assert_eq!(sc.at(u64::MAX), (30_000, None));
+    // A sell: the same bands over the base reserve.
+    let sell = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 0), true);
+    assert_eq!((sell.bands[1], sell.stop), ((1_001_250_715, 1_189), None));
+    assert_eq!(Schedule::flat(1_000).at(7), (1_000, None));
+}
+
+/// Part 1 (d): THE GRID. Within 1% of the average a price may use all ten bits of its
+/// mantissa; one fewer for each doubling of the distance; never under four.
+#[test]
+fn the_grid_is_coarser_far_from_the_average() {
+    use ex_model::clock::{grid_bits, on_grid, slow_price_q48};
+    use ex_model::math::Price;
+    let slow = slow_at(1_000_000_000, 100_000_000_000);
+    // The average as a price with 48 binary places: 100, to the port's last places.
+    let s = slow_price_q48(slow);
+    assert!(s.abs_diff(100 << 48) < 1 << 26, "{s}");
+    let at = |m: u16, x: i8| grid_bits(Price { m, x }, slow);
+    // m / 8: 100.125 (0.125% away), 101.5, 103, 105.5, 110, 120.
+    assert_eq!(
+        [801, 812, 824, 844, 880, 960].map(|m| at(m, -3)),
+        [10, 9, 8, 7, 6, 5]
+    );
+    // 140 and 400: never under four.
+    assert_eq!([at(560, -2), at(800, -1)], [4, 4]);
+    // Under the average the distance is a part of the average too: 94.5 and 50.
+    assert_eq!([at(756, -3), at(800, -4)], [7, 4]);
+    // On the grid: the mantissa's last 10 - bits bits are zero.
+    let on = |m: u16, bits| on_grid(Price { m, x: -3 }, bits);
+    assert!(on(801, 10) && !on(801, 9));
+    assert!(!on(844, 7) && on(844, 8) && on(848, 7));
 }

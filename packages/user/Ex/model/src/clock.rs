@@ -150,6 +150,45 @@ pub fn slow_at(x: u64, y: u64) -> i64 {
     lq(x, y) << 16
 }
 
+/// THE GRID (part 1 (d); the tested model's `grid_bits` and `grid_ok`, with the numbers of
+/// its `Params::r4()`). An order's price has at most [`GRID_BITS`] significant binary
+/// digits. Within [`GRID_NEAR_PPM`] of the slow average all of them may be used; one fewer
+/// for each doubling of the distance beyond; never under [`GRID_LEAST_BITS`].
+pub const GRID_BITS: u32 = 10;
+pub const GRID_NEAR_PPM: u64 = 10_000;
+pub const GRID_LEAST_BITS: u32 = 4;
+
+/// The slow average as a price with 48 binary places (the tested `ref_price_q48`).
+pub fn slow_price_q48(slow: i64) -> u128 {
+    let (m, whole) = exp2_q32((slow >> 16) as i128);
+    let sh = 14 - whole;
+    if sh >= 0 {
+        m >> (sh.min(100) as u32)
+    } else {
+        m << ((-sh).min(60) as u32)
+    }
+}
+
+/// The significant bits an order's price may have at `price` while the average is `slow`.
+pub fn grid_bits(price: crate::math::Price, slow: i64) -> u32 {
+    use crate::wide::w;
+    // Both with 64 binary places: the price exactly, the average as the tested model reads it.
+    let (p, s) = (price.scaled(), w(slow_price_q48(slow).max(1)).shl(16));
+    let diff = if p > s { p.sub(s) } else { s.sub(p) };
+    let (far, near) = (diff.mul(w(crate::math::PPM)), s.mul(w(GRID_NEAR_PPM)));
+    let mut c = 0;
+    while c < GRID_BITS && far > near.shl(c) {
+        c += 1;
+    }
+    (GRID_BITS - c).max(GRID_LEAST_BITS)
+}
+
+/// Whether a price that may have `bits` significant bits is on the grid: its ten-bit
+/// mantissa ends in `GRID_BITS - bits` zeros.
+pub fn on_grid(price: crate::math::Price, bits: u32) -> bool {
+    price.m as u32 % (1 << (GRID_BITS - bits.min(GRID_BITS))) == 0
+}
+
 /// C2: the average after a gap of `dt` seconds in which the pool stood at
 /// `(x, y)`.
 pub fn slow_after(slow: i64, x: u64, y: u64, window: u32, dt: u32) -> i64 {
@@ -250,70 +289,180 @@ impl Deviation {
     }
 }
 
-/// C2: THE REFERENCE RESERVES `[base, quote]` of a pool `(x, y)` whose
-/// average is `slow`: the reserves a pool of the same product would hold at
-/// the reference price (`r4.rs` `ref_reserve`). An amount is a u64, so that
-/// is `exp2_int`'s `max` (the paper model's amounts ended at 2^40).
-pub fn ref_reserves(x: u64, y: u64, slow: i64) -> [u64; 2] {
-    let lk = log2_q32(x as u128 * y as u128) as i128;
+/// 9b, THE LIMIT, in the tested form (the tested model's `r4_schedule`,
+/// r4.rs:334-336 and :346-349): `[base, quote]`, the pool's reserve of the
+/// token HANDED IN at which the pool stops: its base reserve for a sell, its
+/// quote reserve for a buy. Each is the reserve a pool of the kept product `k`
+/// holds where its price stands `speed` millionths, as a natural logarithm,
+/// past the slow average: a buy can lift the price to e^(speed / 10^6) times
+/// the average, a sell can lower it to e^(-speed / 10^6) times. Both powers
+/// round down. An amount is a u64, so that is `exp2_int`'s `max` (the tested
+/// model's amounts end at 2^40).
+pub fn stops(k: u128, slow: i64, speed: u32) -> [u64; 2] {
+    let lk = log2_q32(k) as i128;
     let s = (slow >> 16) as i128;
+    let dd = speed as i128 * LQ_PER_PPM as i128;
     let max = u64::MAX as u128;
     [
-        exp2_int((lk - s) >> 1, max) as u64,
-        exp2_int((lk + s) >> 1, max) as u64,
+        exp2_int((lk - s + dd) >> 1, max) as u64,
+        exp2_int((lk + s + dd) >> 1, max) as u64,
     ]
 }
 
-/// 9b: what bounds a pool leg beside rule 9's own bounds. `rr`: the
-/// reference reserves, read from the pool as it stands before the leg
-/// (none: the bit BAND is closed, or `speed_ppm` is 0).
+/// THE SURCHARGE'S BANDS (the tested model's `DirFee`, dirfee.rs:176-216, with the numbers of
+/// `Params::r4()`): four bands to one deviation; no surcharge through the fourth band; from
+/// the fifth it doubles with every deviation further out.
+pub const BANDS_PER_DEVIATION: u64 = 4;
+pub const SURCHARGE_FROM: u64 = 4;
+pub const GROWTH_MILLI: u64 = 1_000;
+
+/// The surcharge of a band whose outer edge lies `outer` bands from the average, in ppm (the
+/// tested `DirFee::surcharge`, its unit the market's fee): `fee * (2^((outer - 4) / 4) - 1)`,
+/// the power in Q32 and the product rounded down, at most `cap`.
+pub fn surcharge(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
+    if outer <= SURCHARGE_FROM {
+        return 0;
+    }
+    let e = ((GROWTH_MILLI as u128 * (outer - SURCHARGE_FROM) as u128) << 32)
+        / (1_000 * BANDS_PER_DEVIATION as u128);
+    if e >> 32 >= 24 {
+        return cap_ppm as u64;
+    }
+    let (m, whole) = exp2_q32(e as i128);
+    // 2^e in Q32.
+    let f = m >> (30 - whole as u32);
+    ((fee_ppm as u128 * (f - (1 << 32))) >> 32).min(cap_ppm as u128) as u64
+}
+
+/// What a pool leg pays in a band, in ppm of what it hands the pool (the tested
+/// `DirFee::rate`): the market's fee and the band's surcharge TOGETHER, at most `cap`, at most
+/// 500,000.
+pub fn rate(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
+    (fee_ppm as u64 + surcharge(fee_ppm, outer, cap_ppm))
+        .min(cap_ppm as u64)
+        .min(500_000)
+}
+
+/// What a pool leg pays over the pool's reserve of the token HANDED IN (the tested `Sched`,
+/// dirfee.rs:234-270): `bands`, each the reserve at which it begins and its rate in ppm,
+/// ascending, the first at 0; `stop`, the reserve at which the pool stops ([`stops`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    pub bands: Vec<(u64, u64)>,
+    pub stop: Option<u64>,
+}
+
+impl Schedule {
+    /// One rate at every reserve and no stop: the protections closed.
+    pub fn flat(fee_ppm: u32) -> Schedule {
+        Schedule {
+            bands: vec![(0, fee_ppm as u64)],
+            stop: None,
+        }
+    }
+
+    /// The rate at the reserve `u`, and where its band ends (a band begins AT its reserve).
+    pub fn at(&self, u: u64) -> (u64, Option<u64>) {
+        let i = self.bands.partition_point(|b| b.0 <= u) - 1;
+        (self.bands[i].1, self.bands.get(i + 1).map(|b| b.0))
+    }
+
+    fn push(&mut self, start: u64, rate: u64) {
+        let last = self.bands.last_mut().unwrap();
+        if rate == last.1 {
+            return;
+        }
+        if start <= last.0 {
+            // A band of no width.
+            last.1 = rate;
+        } else {
+            self.bands.push((start, rate));
+        }
+    }
+}
+
+/// THE SCHEDULE of a pool of kept product `k` for the token handed in (`base_in`: a sell hands
+/// in base, a buy quote), the tested model's `r4_schedule` (r4.rs:329-349): toward the average
+/// and up to it the market's fee; band `j` beyond it begins where the reserve is
+/// `exp2_int((e0 + j * one / 4) >> 1)` and pays `rate(fee, j + 1, cap)`, `one` being one
+/// deviation ([`Deviation::one`]); the list ends with the first band at the cap. `speed` over
+/// 0: the stop of [`stops`].
+pub fn schedule(
+    k: u128,
+    slow: i64,
+    one: u64,
+    (fee_ppm, cap_ppm, speed): (u32, u32, u32),
+    base_in: bool,
+) -> Schedule {
+    let lk = log2_q32(k) as i128;
+    let s = (slow >> 16) as i128;
+    let e0 = if base_in { lk - s } else { lk + s };
+    let max = u64::MAX as u128;
+    let mut sc = Schedule::flat(fee_ppm);
+    for j in 0..4096i128 {
+        let r = rate(fee_ppm, j as u64 + 1, cap_ppm);
+        let u = exp2_int(
+            (e0 + j * one as i128 / BANDS_PER_DEVIATION as i128) >> 1,
+            max,
+        ) as u64;
+        sc.push(u, r);
+        if r >= (cap_ppm as u64).min(500_000) || u == u64::MAX {
+            break;
+        }
+    }
+    if speed > 0 {
+        let dd = speed as i128 * LQ_PER_PPM as i128;
+        sc.stop = Some(exp2_int((e0 + dd) >> 1, max) as u64);
+    }
+    sc
+}
+
+/// 9b: what bounds a pool leg beside rule 9's own bounds: `stop`, the two
+/// reserves of [`stops`] (none: the bit BAND is closed, or `speed_ppm` is 0).
+/// A pool leg never takes the reserve of the token handed in past its stop;
+/// with the reserve at or past it the pool trades nothing that way.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Band {
-    pub rr: Option<[u64; 2]>,
-    pub speed: u32,
+    pub stop: Option<[u64; 2]>,
 }
 
 impl Band {
-    pub const NONE: Band = Band { rr: None, speed: 0 };
+    pub const NONE: Band = Band { stop: None };
 
     /// Whether it can cut a leg at all.
     pub fn bounds(&self) -> bool {
-        self.rr.is_some()
+        self.stop.is_some()
     }
 
-    /// After a BUY leg of `dx` base for `dy` quote:
-    /// `(Y + dy) * RR[base] * PPM <= (X - dx) * RR[quote] * (PPM + speed)`.
-    pub fn buy(&self, x: u64, y: u64, dx: u64, dy: u128) -> bool {
-        let Some([rb, rq]) = self.rr else { return true };
-        w(y as u128 + dy).mul(w(rb)).mul(w(PPM))
-            <= w(x - dx).mul(w(rq)).mul(w(PPM + self.speed as u64))
+    /// After a BUY leg that pays `dy` quote into a pool holding `y`: the
+    /// quote reserve is at most its stop.
+    pub fn buy(&self, y: u64, dy: u128) -> bool {
+        self.stop.is_none_or(|s| y as u128 + dy <= s[1] as u128)
     }
 
-    /// After a SELL leg of `dx` base for `dy` quote:
-    /// `(Y - dy) * RR[base] * PPM >= (X + dx) * RR[quote] * (PPM - speed)`.
+    /// After a SELL leg of `dx` base for `dy` quote into a pool `(x, y)`: the
+    /// base reserve is at most its stop.
     pub fn sell(&self, x: u64, y: u64, dx: u64, dy: u64) -> bool {
-        if dy > y {
-            return false;
-        }
-        let Some([rb, rq]) = self.rr else { return true };
-        w(y - dy).mul(w(rb)).mul(w(PPM))
-            >= w(x as u128 + dx as u128)
-                .mul(w(rq))
-                .mul(w(PPM.saturating_sub(self.speed as u64)))
+        dy <= y
+            && self
+                .stop
+                .is_none_or(|s| x as u128 + dx as u128 <= s[0] as u128)
     }
 
-    /// Whether a grid price `m * 2^x` lies beyond the band on the side a
-    /// buy (an ask level) or a sell (a bid level) trades toward. Used only
-    /// by a planted fault: level legs are NOT bounded by 9b.
-    pub fn beyond(&self, buy: bool, scaled: crate::wide::W) -> bool {
-        let Some([rb, rq]) = self.rr else {
+    /// Whether a grid price `m * 2^x` (times 2^64) lies beyond the price the
+    /// pool of product `k` has at its stop, on the side a buy (an ask level)
+    /// or a sell (a bid level) trades toward. Used only by a planted fault:
+    /// level legs are NOT bounded by 9b.
+    pub fn beyond(&self, buy: bool, scaled: crate::wide::W, k: u128) -> bool {
+        let Some([sb, sq]) = self.stop else {
             return false;
         };
-        let price = scaled.mul(w(rb)).mul(w(PPM));
         if buy {
-            price > w(rq).shl(64).mul(w(PPM + self.speed as u64))
+            // The price at the quote stop is stop^2 / k.
+            scaled.mul(w(k)) > w(sq).mul(w(sq)).shl(64)
         } else {
-            price < w(rq).shl(64).mul(w(PPM.saturating_sub(self.speed as u64)))
+            // The price at the base stop is k / stop^2.
+            scaled.mul(w(sb)).mul(w(sb)) < w(k).shl(64)
         }
     }
 }

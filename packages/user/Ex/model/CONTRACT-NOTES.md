@@ -8064,6 +8064,400 @@ deviation 27,582,938,241, the price 86 times over; the step check says so where 
 made) and `DeviationNotStepped` (the clock step leaves the three figures). Both are caught by
 the clock family's vectors and held by two hand tests with these figures.
 
-PINNED, NOTHING NEW. STILL TO BUILD OF PART 1: the limit in the tested form (the reserve at
-e^(speed / 10^6), `speedPpm` 50,000), the surcharge by bands with its pot and event 9, the
-hand-over that knows the fee, the grid. The judge's list of 23 steps is what they close.
+PINNED, NOTHING NEW. STILL TO BUILD OF PART 1 after this piece: (b) the limit in the tested
+form (BUILT: the section after this one), (c) the surcharge by bands with its pot, event 9 and
+the hand-over that knows the fee, (d) the grid. The judge's list of 23 steps is what they
+close.
+
+THE PLAN FOR (c) AND (d), FOR WHOEVER CONTINUES (written 17:01 with (b)'s commit; nothing of
+it is built). The shapes are final (A to G above): build INTO them; a shape that must change is
+told to the coordinator BEFORE the commit. No new rule: a hole is answered by the tested code.
+
+(c) THE SURCHARGE BY BANDS, ITS POT, EVENT 9, THE HAND-OVER THAT KNOWS THE FEE.
+- Where the tested model does it (`T/`, read only):
+  `model/r4.rs:329-349` `r4_schedule`: for the token handed in, `e0 = log2_q32(k) - (slow >>
+  16)` (base handed in) or `+` (quote handed in); band `j` begins where that token's reserve
+  is `exp2_int((e0 + j * sig / 4) >> 1, 2^40)`, `sig` = one deviation (`Deviation::one` here:
+  four bands a deviation); its rate is `rate(f, 1, j + 1)`; the list ends at the first band
+  whose rate is the cap; `stop` is (b)'s limit.
+  `dirfee.rs:199-216` `surcharge` and `rate`: nothing through the fourth band; from the fifth
+  `unit * (2^((outer - 4) / 4) - 1)` in Q32, rounded down, `unit` = the market's fee;
+  `rate = min(f + surcharge, surchargeCapPpm, 500,000)`: fee and surcharge TOGETHER under the
+  cap.
+  `model.rs:985-1047` `route_dir` with `split`: band by band; a whole band of room `cap`
+  (atoms handed in up to the band's end) costs `ceil(cap * rate / (10^6 - rate))` on top; the
+  last, partial band nets `floor(rem * (10^6 - rate) / 10^6)`; each leg ends at the nearest of
+  the band's end, the hand-over to the next level and the limit, with the reserve of the token
+  handed in EXACTLY there (as (b) ends a leg at the limit); of each band's fee
+  `floor(fee * f / rate)` is the fee pot's and the rest the surcharge's (`:1025-1027`); a
+  level fills at the market's fee, never with a surcharge; stopped with no level left: the
+  loop ends.
+  `model.rs:965-974` `v_lim_fee`: the hand-over to a level counts the band's rate:
+  `isqrt(muldiv(muldiv(k, p or 1/p), 10^6 - f, 10^6 - rate)) + 1`, at most the plain one.
+- Where it goes here: `src/model.rs`, the take loop (`while l.left > 0 && l.used < max`), its
+  two pool legs (the buy leg is the one that reads `band.buy`, the sell leg `band.sell`): the
+  band's end as one more bound beside the limit; `leg_fee` with the band's rate; the fee's
+  part to `fx`/`fy` and the rest to `Market2.surcharge` (`src/stage2.rs`); `TakeMore.surcharge`;
+  event 9 `SurchargeChanged` right after event 1 whenever the pot moved. `src/clock.rs` takes
+  the schedule beside `stops`. The pot COUNTS IN A SHARE'S WORTH with the fee pots (G):
+  `Market::totals()` (`src/model.rs`) is the one measure of rule 4's conversion and 4b's
+  figure; the exit queue's slice and its claim (`src/stage2.rs`), `exitPool`, and the step
+  check's pool-row equation (`src/check2.rs`; the atoms lie in the pool's token row). The
+  entry's conversion leg and a limit order's pool leg are pool legs like a take's: the same
+  schedule (the tested rule is per pool leg; the tested model has no one-sided entry).
+- Which pinned steps it closes: ALL 23 (the judge's `PINNED`). After (b) the pool, the
+  average, the base and the quote agree in 22 of them; 12 differ in the fee (the first line of
+  each of the five `tested-surcharge-*` streams; `tested-limit-buy` 0, 4, 10; `-sell` 0, 4, 8;
+  `-order-beyond` 1) and 11 only in the pots those fees left. The one that differs in amounts
+  is `tested-surcharge-ask-reached-early` step 1: the hand-over (there 2,628,644 base through
+  the pool and 171,356 from the order; here all 2,800,000 through the pool). The judge's
+  `finding_far_from_the_average_the_tested_model_adds_a_surcharge` and the fees in
+  `the_limit_cuts_a_take_at_the_same_atom_in_both` (3,800,866 here, 91,954,509 there) become
+  agreements; the reader must then compare the surcharge pot too.
+- What to plant (each red in a vector of its family and in the judge): the surcharge booked
+  to the fee pot; a band charged the rate of the band before it; the cap applied to the
+  surcharge alone; the bands measured from the pool's price instead of the average; the
+  hand-over by price alone; the pot left out of a share's worth; event 9 not sent.
+- To redo with it: rule 4c's bound in `proportion-enter-band-edge` (its note and `most` say
+  the fee of the trade in between adds no more than `feePpm`: with a surcharge it is
+  `surchargeCapPpm`, and the pot is in the row), and `tests/hand2.rs`
+  `the_figure_rises_by_the_band_and_the_fee_in_a_block`.
+
+(d) THE GRID.
+- Where the tested model does it: `model/r4.rs:211-233` `grid_bits` and `grid_ok`, called by
+  its `post`; `params.rs` `Params::r4()`: `grid_n` 10, `grid_d0_ppm` 10,000, `grid_kmin` 4; the
+  distance is measured from the slow average's price (`ref_price_q48`). Take the place of the
+  check among `post`'s refusals from that function's own order.
+- Where it goes here: `src/model.rs`, `placeLimit`'s price checks (where `bad price` and
+  `would cross` are refused), under bit 2. The refusal's words (the coordinator's, 20 Dec):
+  "not on the grid at this distance from the average". The three numbers are not among the
+  eight declared parameters: as constants they change no shape; as parameters they are a
+  shape change (appended after the part 2 builder's), to be asked before the commit.
+- Which pinned steps it closes: none of the 23. It turns the judge's
+  `finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there` into an agreement
+  (an ask at 631/4, 5.2% over the average: refused there, rests here; at 632/4 taken by both).
+- What to plant: the distance measured from the pool's price; one bit too many far out; the
+  grid asked of a price near the average too. A vector: an ask off the grid refused, the next
+  price on it accepted, the same price accepted near the average.
+
+## 20 Dec, 17:01: PART 1, SECOND PIECE: the limit in the tested form
+
+WHAT IT IS, IN A TRADER'S WORDS. The pool will not be traded further from its slow average
+than a set distance in one go. At the default the price stops 5.127% over the average for a
+buyer and 4.877% under it for a seller; as the average follows the pool, the stop moves on. A
+take the stop cuts is filled as far as it goes and says so (`stopped` 3); at the stop a take
+that way is `nothing done`; the other way always trades. Orders in the book are not bounded.
+
+WHAT THIS PIECE BUILDS
+- `src/clock.rs` `stops(k, slow, speed)`: the tested `r4_schedule`'s `stop` for both tokens:
+  with `lk = log2_q32(k)` of the market's KEPT product, `s = slow >> 16` and
+  `d = speed * 6,196`: the base reserve stops at `exp2_int((lk - s + d) >> 1)`, the quote
+  reserve at `exp2_int((lk + s + d) >> 1)`. It REPLACES rule 9b's straight band (a price
+  within `speed` ppm of the reference reserves' price) and the reference reserves themselves.
+- `speedPpm` defaults to the tested 50,000 (it was 25,000).
+- A pool leg ends with the reserve of the token handed in at or under its stop. A leg the stop
+  cuts ends with that reserve EXACTLY at the stop, as the tested model's does: a cut buy gets
+  the base that `ceil(k / stop)` leaves and pays `stop - Y`, not the cost of those base atoms.
+- I14 (the step check) is now in reserves, read with the product the leg itself began with
+  (an exit queue's slice in the same action's clock step sets the product before the legs).
+- The clock's query answers `sellLimit` and `buyLimit` (0 when the limit is off) in place of
+  `referenceReserves { base quote }` (agreed with the coordinator before the commit; nothing
+  but `vectors/README.md` read the old name: the plugin, its mock, the terminal view and the
+  stress suite do not).
+
+FIGURES (the usual pool of the vectors, 1,000,000,000 base and 100,000,000,000 quote, at its
+average): the stops are 1,025,313,763 base and 102,531,376,354 quote. The largest buy under the
+stop is 24,688,797 base for 2,531,376,337 quote (one base atom more would cost 2,531,376,442);
+a buy the stop cuts gets the same 24,688,797 and pays 2,531,376,354. A sell stops after
+25,313,763 base, for 2,468,879,665 quote. (Vector `band-edge`; `tests/hand2.rs`
+`a_pool_leg_ends_at_the_band_to_the_atom` works them out again.)
+
+COMPARED WITH THE TESTED MODEL
+- `tests/clock.rs` `the_limit_is_the_tested_reserve`: on the tested model's first pool
+  (1,000,000,000 and 150,000,000,000) `stops` gives its two figures, 1,025,313,763 and
+  153,797,064,531.
+- The judge, `the_limit_is_the_tested_models_on_its_own_pool_and_average`: `stops` fed the
+  tested model's own kept product and slow average after each of the 33 steps of the eight
+  streams that read the protections gives the two reserves at which its schedules stop. With
+  50,001 for the speed (the slip) it fails at the first step (1,025,314,276 against
+  1,025,313,763).
+- The judge, `the_limit_cuts_a_take_at_the_same_atom_in_both`: a buy of 30,000,000 is cut to
+  24,688,797 base for 3,797,064,531 quote in both, a sell of 40,000,000 to 25,313,763 base for
+  3,703,319,497 quote in both. The fees differ (3,800,866 here, 91,954,509 there: the
+  surcharge, piece (c)).
+- The pinned list: still 23 steps, and now of one kind. In all 18 steps of the three
+  `tested-limit-*` streams the pool, the average, the base, the quote and the part through the
+  pool are the same in both (before this piece the pools stood apart from the first cut on).
+  What is left is the surcharge: 12 steps differ in the fee, 11 only in the pots it left, one
+  of the 12 (`tested-surcharge-ask-reached-early`) also in the hand-over. All of it is (c).
+
+PINNED, EACH WITH ITS REASON
+1. A take is asked in BASE atoms here; the tested model's in the atoms handed in. So a buy
+   the stop does not cut pays the cost of its base atoms and may leave the quote reserve some
+   atoms under the stop (17 in `band-edge`); one more base atom costs more than that room:
+   `nothing done`. Stage 1's shape, not changed by this part.
+2. The conversion leg of a one-sided `enterPool` is bounded by the stop and pays for its
+   atoms (it is not topped up to the stop). The tested model has no one-sided entry.
+3. `speedPpm` 0 switches the limit off for the market, as rule 9b and table P had it.
+   (CORRECTED 17:14: this is the tested model's own switch too, `r4_schedule` sets a stop only
+   while `speed_ppm > 0`; the line first said the tested model had none. Not a departure.)
+4. Rule 4c's bound for a caller stays `(10^6 + speedPpm) / (10^6 - speedPpm)`: the two stops
+   are a ratio of e^(2 * speedPpm / 10^6) apart, which is under it for every speed (1.10517
+   under 1.10526 at 50,000). Vector `proportion-enter-band-edge`, with new figures.
+5. `tests/fuzz2.rs`, the fourth kind of stream: `exit queue busy` must be reached at least
+   once (it was five times; the streams moved with the limit and reach it twice).
+
+PLANTED: `LimitLegByBase` (a cut buy pays for its base atoms alone: 7 vectors fail, 5 of the
+band's family; the hand test finds the quote reserve at 102,531,376,337; the judge finds
+3,797,064,505 quote for 3,797,064,531). `BandTwice` and `RefFromPool` as before, now on the
+stops.
+
+## 20 Dec, 17:14: PART 1, (c) FIRST PIECE: the bands' arithmetic, held to the tested model's
+
+ORDER OF (c)'s PIECES: (1) this one, the arithmetic alone, nothing calls it yet; (2) a pool
+leg pays by the bands, with the surcharge's pot, event 9 and the pot in a share's worth, in
+ONE piece (the pot cannot be filled before a leg pays a surcharge, and an empty pot cannot be
+tested red; once filled it must be counted, or the pool's row holds atoms no rule owns);
+(3) the hand-over that knows the fee.
+
+WHAT IT BUILDS (`src/clock.rs`): `surcharge(fee, outer, cap)`, `rate(fee, outer, cap)` and
+`schedule(k, slow, one deviation, (fee, cap, speed), base handed in)` with `Schedule { bands,
+stop }` and its `at(reserve)`: the tested `DirFee::surcharge` and `rate`, `Sched` and
+`r4_schedule`, line for line, with the numbers of `Params::r4()` as constants (four bands a
+deviation, surcharge from the fifth band, doubling each deviation) and the market's fee as
+the unit.
+
+FIGURES (fee 1,000 ppm, cap 30,000): the surcharge of bands 1 to 4 is 0; of bands 5, 6, 7, 8:
+189, 414, 681, 1,000; of 12, 16, 20: 3,000, 7,000, 15,000; of 23: 25,908; from 24 on the cap.
+The usual pool at its average with one deviation at its floor (0.25%): a buy pays the fee
+alone until the quote reserve is 100,125,071,528 (one deviation out), then 1,189 ppm, 1,414
+from 100,156,363,845, ... and 30,000 from 100,721,300,879 (5.75 deviations out, the price
+1.45% over the average); the stop is at 102,531,376,354. 21 bands.
+
+COMPARED WITH THE TESTED MODEL (the judge,
+`the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation`): `schedule` fed the
+tested model's kept product, slow average and deviation after each of the 33 steps of the
+eight streams gives its schedule for both tokens, band for band (21 bands each at the first
+step). With the cap at 30,001 or the fee at 1,001 (the slips) it fails at the first step.
+
+A CONSEQUENCE OF THE TESTED ARITHMETIC, NOT A RULING: a leg pays `min(fee + surcharge, cap,
+500,000)`. A market's fee may be up to 100,000 ppm and the cap is a parameter (default
+30,000): where the cap is UNDER the market's fee, a leg away from the average pays the cap,
+less than the fee, and a leg toward it the fee. The tested model never runs a fee over its
+cap. A condition tying the two would be a new rule; none is made here.
+
+## 20 Dec, 17:42: PART 1, (c) SECOND PIECE: a pool leg pays by the bands; the surcharge's pot
+
+WHAT IT BUILDS. Under bit 2 every pool leg pays the rate of the band it is in.
+`stage2.rs schedule2` gives a leg its bands (`clock::schedule` on the market's kept product,
+its slow average, one deviation and its fee; flat at the market's fee where bit 2 is closed
+or the leg goes toward the average). `model.rs legs()` asks it once a round: a leg ends where
+its band ends, exactly as it ends at the limit (the reserve of the token handed in is exactly
+the band's end; a buy's last leg of a band may then hand quote in for no base atom, the cost
+of standing exactly on the tested model's line), and the next round goes on at the next
+band's rate. A leg pays `ceil(part * rate / (1,000,000 - rate))` on top; of it
+`floor(that * feePpm / rate)` is the market's and goes to the fee pot (all of it where the
+rate is not over the fee), the rest to the SURCHARGE POT: `Market.sx`, `Market.sy`, atoms in
+the pool's token row beside the reserve and the fee pot. A level's fill pays the market's fee
+alone, as before.
+
+THE DECLARED SHAPES, as declared (16:29), now live: a take's `fee` is all the taker pays on
+top and `surcharge` the part of it that went to the pot; event 9 `surchargeChanged [market,
+base, quote]` follows event 1 in every action whose pot moved (a take, a limit order's pool
+leg, an entry, an exit, a slice of the queue); the query `surchargePot`. Nothing declared
+changed.
+
+THE POT IN A SHARE'S WORTH (declared at 16:29: "counted in a share's worth with the fee
+pots"): every rule that reads or moves a fee pot for a share does the same to the surcharge
+pot, each pot rounded by itself: `inProportion`'s answer and an entry's price (up), what a
+leaver is paid at once and what a slice puts aside for the queue (down), I1's row equation
+(reserve + fee pot + surcharge pot + what is put aside), the check that a share's worth never
+falls (now also the surcharge pot per share), and I12 for the slices. The dust of gone
+generations still goes to the fee pot alone.
+
+WHO ELSE PAYS BY BANDS: the conversion of a one-sided entry and a limit order's pool leg are
+pool legs like a take's. Their answers have `fee` alone (the surcharge is in it); event 9
+tells the pot.
+
+FIGURES (the `surcharge-*` vectors, the usual pool 1,000,000,000 base and 100,000,000,000
+quote, fee 1,000 ppm, cap 30,000, one deviation at its floor):
+- a buy of 4,000,000 base pays 401,606,426 quote and 841,448 on top: 402,446 fee and 439,002
+  surcharge, through the fee's own stretch and nine bands; 100,000 more in the block pay
+  52,391 on top of 10,081,495, of it 42,258 surcharge; a sell back pays the fee alone;
+- a sell of 4,000,000 base pays 8,341 base on top, of it 4,333 surcharge;
+- a buy as far as the limit (24,688,797 base through the pool, an ask of 2,000,000 on the
+  way): 61,505,212 on top of 2,733,376,354, of it 58,710,335 surcharge;
+- with 13,228,906 in the pot, 1,010,101 new shares pay 13,363 for their part of it, and a
+  leaver with 500,000,000 of 1,001,010,101 shares is paid 6,614,453 of 13,242,269;
+- a slice of 347,222 shares takes the pot from 13,228,906 to 13,224,313.
+`tests/hand2.rs a_pool_leg_pays_the_rate_of_each_band_it_crosses` does the buy's and the
+sell's arithmetic by hand from the bands, and holds each planted fault's figure.
+
+COMPARED WITH THE TESTED MODEL (the judge). Its sides now carry the fee pots and the
+surcharge pots apart, and a take's surcharge. Of the ten further streams,
+`tested-surcharge-buy`, `tested-surcharge-sell`, `tested-limit-buy`, `tested-limit-sell`,
+`tested-ask-filled-whole` and `tested-bid-filled-whole` agree at EVERY step: the answer, the
+fee, the surcharge in it, every balance, the pool, both kinds of pot, the average. The steps
+that differ fell from 23 to 7, in four streams, and every one of them is the hand-over, the
+next piece: `tested-surcharge-ask-reached-early` (the tested model leaves the pool for the
+order earlier: 2,628,644 base through the pool and 171,356 from the order; here still all
+2,800,000 through the pool), and `tested-surcharge-ask-whole`, `-bid-whole` and
+`tested-limit-order-beyond`, where both take the same order whole and the same base and
+quote through the pool, but cut the pool's travel at another reserve, so one band's fee is
+rounded up in two other parts: one atom of fee or surcharge (1,163,032 here, 1,163,031
+there; surcharge 3,580 and 3,581; 88,065,498 and 88,065,499), which the later steps of the
+last stream only carry in the pot. They stay pinned, word for word, until the hand-over
+knows the fee.
+
+PINNED DEPARTURES, each with its reason:
+1. THE POT IS PAID OUT WITH THE SHARES. The tested model books the surcharge to a pot of its
+   own and never pays it out; it has no entry or exit that reads it. Here the atoms are in
+   the pool's row, so some rule must own them: the declared shape (16:29) gives them to the
+   shares, like the fee pot. The judge's streams have no entry or exit after a surcharge, so
+   nothing of it is compared there; the `surcharge-pot-*` vectors and I1, I12 hold it.
+2. AN ENTRY'S CONVERSION AND A LIMIT ORDER'S POOL LEG PAY BY BANDS. The tested model has one
+   routing for every pool leg (`route_dir`); here they are three callers of the same legs.
+   No `surcharge` field in their answers: none was declared.
+3. RULE 4c's BOUND, restated: the most an entry in proportion can be asked for is bounded
+   with `surchargeCapPpm / (1,000,000 - surchargeCapPpm)` where the market's fee stood
+   (`proportion-enter-band-edge`).
+4. THE TIMELESS PAIR (`timeless-2`) sets `surchargeCapPpm` to the market's fee: a surcharge
+   is priced from the clock's figures, so with the default cap the two runs differ by
+   design.
+5. THE FEE OVER THE CAP, exactly as tested, no condition tying the two: vector
+   `surcharge-fee-over-cap` (fee 50,000 ppm, cap 30,000) shows the play: a buy of 1,000,000
+   base away from the average pays 3,095,880 on top of 100,100,101 quote (the cap, all of it
+   to the fee pot), a sell of 500,000 toward it pays 26,316 base (the fee). With "a trade
+   never pays less than the market's fee" the buy would pay 5,268,427. The question is with
+   the owner; that one vector and `clock::rate` change with his answer.
+
+FAULTS (family `surcharge`), each caught by a `surcharge-*` vector and held by hand:
+`SurchargeToFeePot` (all of it in the fee pot: 841,448 and 0), `BandRateOfBandBefore`,
+`CapOnSurchargeAlone` (the cap on the surcharge alone: more than 58,710,335 at the limit),
+`BandsFromPool` (bands measured from the pool itself: no surcharge ever), `SurchargePotLeftOut`
+(a leaver paid nothing of the pot: it stays 13,242,269), `SurchargeEventNotSent`.
+
+READERS OF `Market` THAT HAD TO CHANGE (it gained `sx`, `sy`): the client plugin's preview
+(`client-plugin/src/preview.rs`) and the service's chain tests (`tests/src/proportion.rs`, two
+places) build a stage 1 market by hand; each now says `sx: 0, sy: 0`. The plugin, its mock,
+the terminal view and the stress suite were built and run at this piece; the service's chain
+tests were changed by reading and NOT built here.
+
+NEXT: (c) third piece, the hand-over that knows the fee (the tested `v_lim_fee`): a pool leg
+goes on only while the pool's price with its band's rate beats the next order's with the
+market's fee. It closes the seven pinned steps. Then (d), the grid.
+
+## 20 Dec, 17:58: PART 1, (c) THIRD PIECE: the hand-over that knows the fee; no stream differs
+
+WHAT IT BUILDS. An order's fill pays the market's fee alone; a pool leg pays its band's
+rate. So where the band charges more, the pool is left for the order EARLIER: once the
+pool's price with its band's rate is no better than the order's price with the market's fee.
+`math.rs base_limit_at` and `quote_limit_at` are the tested `v_lim_fee`, line for line:
+before an ask at `p` the pool is left at the base reserve
+`isqrt(floor(floor(K / p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`, before a bid
+at the quote reserve `isqrt(floor(floor(K * p) * (1,000,000 - feePpm) / (1,000,000 - rate)))
++ 1`; never under the hand-over by the price alone (stage 1's), and exactly that one where
+the rate is not over the fee, so stage 1 and every market with bit 2 closed are unchanged.
+`Bound::PriceAt(price, fee, rate)` carries it into `buy_pool_leg` and `sell_pool_leg`. The
+rate is that of the band the pool stands in when the leg begins; a leg that ends at its
+band's end is followed by a round that asks again with the next band's rate. Two callers: a
+take's and a limit order's legs (`legs()`), and the conversion of a one-sided entry.
+
+FIGURES (the usual pool, K = 10^20, fee 1,000 ppm, an ask of 2,000,000 at 101):
+- by the price alone the pool would be left at the base reserve 995,037,191; where its band
+  charges 4,000 ppm it is left at 996,534,614 = isqrt(floor(990,099,009,900,990,099 *
+  999,000 / 996,000)) + 1;
+- `surcharge-hand-over`: a buy of 4,500,000 takes 3,465,386 from the pool and 1,034,614
+  from the ask; by the price alone all 4,500,000 would go through the pool, at up to 8,000
+  ppm;
+- `surcharge-hand-over-bid`: a bid at 99: the limit is the quote reserve 99,648,478,549, the
+  pool buys 3,527,615 base and the bid 972,385;
+- `surcharge-enter-hand-over`: an entry of 1,000,000,000 quote converts through the pool to
+  the same reserve 996,534,614, then takes 1,499,988 from the ask.
+`tests/hand2.rs the_pool_is_left_for_an_order_where_its_band_charges_more` does the
+arithmetic and holds both plants.
+
+COMPARED WITH THE TESTED MODEL: NO STEP OF ANY STREAM DIFFERS. The judge's table of pinned
+steps (23 before the bands, 7 after them) is EMPTY: at every step of the ten further
+streams the answer, the fee, the surcharge in it, every balance, the pool, the fee pots, the
+surcharge pots and the average are the tested model's. `tested-surcharge-ask-reached-early`
+now takes 2,628,644 base through the pool and 171,356 from the order, as there; the one
+atom of fee or surcharge in the three other streams is gone with the hand-over's place.
+`the_hand_over_that_knows_the_fee_is_the_tested_models` plants the hand-over by the price
+alone and finds that stream different again at its take. What the judge still holds as
+FINDINGS, each a test of its own: the grid far from the average (part 1 (d), next), the
+least take, several makers at one price.
+
+FIGURES THAT MOVED BY THE HAND-OVER'S PLACE: `surcharge-cap`'s buy pays 61,505,211 on top
+(61,505,212 in the piece before): the ask on its way is taken at another reserve, so one
+band's fee is rounded up in two other parts.
+
+FAULTS (family `surcharge`): `HandOverByPrice` (a take's pool leg left for an order by the
+price alone), `EnterHandOverByPrice` (an entry's conversion likewise).
+
+PINNED: nothing new. The entry's conversion follows the take's rule (departure 2 of the
+piece before: one routing for every pool leg, as the tested model has).
+
+NOT TOUCHED, AND WHY: whether a resting order "crosses the pool" (TS A2: `bid_crosses_pool`,
+`ask_crosses_pool`) is still asked by the price alone. The tested model has no such
+question (its limit orders route, then rest), so there is no tested line to follow, and no
+rule is made here.
+
+NEXT: (d) the grid (the tested `grid_bits` and `grid_ok`): far from the average an order's
+price must be on a coarser grid; the refusal comes in `placeLimit` under bit 2. It turns the
+judge's grid finding into an agreement.
+
+## 20 Dec, 18:07: PART 1, (d): the grid far from the average
+
+WHAT IT BUILDS (the tested `grid_bits` and `grid_ok`, with the numbers of `Params::r4()` as
+constants in `src/clock.rs`: 10 bits, 1%, never under 4). An order's price has a ten-bit
+mantissa. Within 1% of the slow average it may use all ten bits; one fewer for each doubling
+of the distance (over 1%: nine; 2%: eight; 4%: seven; 8%: six; 16%: five; 32%: four), never
+under four. A price that may have b bits is on the grid when its mantissa's last 10 - b bits
+are zero. The distance is `|price - average|` as a part of the AVERAGE, the average read as
+the tested model reads it (`slow_price_q48`, its `ref_price_q48`). Under bit 2 `placeLimit`
+asks it of the price the order would rest at, right after `bad price` and before anything
+else (the tested model's `post` asks it first), for a posted order and for a limit order
+alike, and refuses: `not on the grid at this distance from the average` (the coordinator's
+words, 20 Dec). Checked when an order is placed; an order that rests stays where it is when
+the average moves away. The three numbers are constants: no declared shape changes; the
+refusal's text is new in `placeLimit`'s list.
+
+FIGURES (the average at 100): an ask at 100.125 (mantissa 801) rests; at 105.5 (844), 5.5%
+away, seven bits: refused, 844 is not a multiple of 8; at 106 (848) it rests; a bid at 94.5
+(756) is refused, at 94 (752) it rests. After a buy that takes the pool to 104.12 in one
+block the ask at 105.5 is still refused: 1.3% from the pool, 5.5% from the average. With
+bit 2 closed it rests. `tests/clock.rs the_grid_is_coarser_far_from_the_average` holds the
+bits at 0.125%, 1.5%, 3%, 5.5%, 10%, 20%, 40%, 300%, and under the average.
+
+COMPARED WITH THE TESTED MODEL: the judge's finding 13 is an AGREEMENT now
+(`far_from_the_average_an_order_must_be_on_a_coarser_grid_in_both`): from the tested
+model's own pool an ask at 631/4 and one at 636/4 are refused by both, at 632/4 it rests in
+both; with one bit too many planted here 636/4 rests here. The ten further streams still
+agree at every step.
+
+A CONSEQUENCE, NOT A RULING: the price is asked of every `placeLimit`, also of a limit order
+whose remainder would be returned and never rest (the tested `post` asks first, whatever
+follows). `band-enter-and-order`'s limit order far over the market had its price at 112.5
+(mantissa 900: six bits there, not a multiple of 16) and was refused; the vector now says
+112 (896) and its figures are what they were. So someone who uses a limit order as a
+capped market order far from the average must round the cap to the grid there. Whether
+such an order should rather be taken with its price moved to the grid (the tested model
+has a `grid_snap`, the nearest price on the grid going away from the market, but its `post`
+does not use it) is the owner's to say; nothing is built from it.
+
+NOT PORTED, AND WHY: the tested model's price table spans sixteen octaves (`tick_ok`);
+this model keeps stage 1's range of prices. Its `grid_symmetric` is false in `Params::r4()`
+and is not built.
+
+FAULTS (family `grid`), each caught by a `grid-*` vector and held by hand in
+`tests/hand2.rs an_order_off_the_coarser_grid_is_refused`: `GridFromPool` (the distance
+from the pool's price), `GridOneBitMore`, `GridNearToo` (the last bit refused beside the
+average too).
+
+PART 1 IS WHOLE WITH THIS: (a) the declared shapes and the deviation, (b) the limit, (c) the
+surcharge by bands with its pot, event 9 and the hand-over that knows the fee, (d) the
+grid. What the judge still holds apart from agreements, each a test named `finding_...`:
+several makers at one price are paid the rounding differently; a newcomer pays for the fee
+pot here; a leaver holds one base atom more here after the last collect. And the departures
+pinned in the sections above.

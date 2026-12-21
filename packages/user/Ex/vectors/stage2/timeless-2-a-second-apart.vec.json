@@ -2,8 +2,8 @@
   "v": 1,
   "name": "timeless-2-a-second-apart",
   "rules": ["T0", "C1", "C2", "9", "4", "6", "7", "8", "19"],
-  "note": "timeless-2: the same sixteen steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with the band and the queue open, where nobody is leaving. Results, refusals, transfers and every event but C1's own (8) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the band whether the average has followed the pool (five years) or not (a second).",
-  "config": { "max_levels": 32, "min_take": "10000", "open": 34 },
+  "note": "timeless-2: the same sixteen steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with the band and the queue open, where nobody is leaving. Results, refusals, transfers and every event but C1's own (8) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the limit whether the average has followed the pool (five years) or not (a second). The surcharge is priced from the clock's average and deviation, so with it the two would differ by C1's own doing: `surchargeCapPpm` is set to the market's fee here, which leaves no surcharge.",
+  "config": { "max_levels": 32, "min_take": "10000", "open": 34, "params": { "surchargeCapPpm": 1000 } },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
     { "id": 2, "precision": 4, "listable": true }
@@ -42,7 +42,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 1000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -551,12 +551,26 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 1013, "slow": "1870074676666743", "variance": "0", "sample": "28535145055", "sum": "3224429528284", "deviation": "15490000", "referenceReserves": { "base": "1000505088", "quote": "100049378049" } }
-            }
+            "config": { "defaults": { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 1000, "deviationFloorPpm": 2500 } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm } } }",
+        "answer": {
+          "public": {
+            "market": { "params": { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 1000, "deviationFloorPpm": 2500 } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
+        "answer": {
+          "public": {
+            "market": { "clock": { "time": 1013, "slow": "1870074676666743", "variance": "0", "sample": "28535145055", "sum": "3224429528284", "deviation": "15490000", "sellLimit": "1025831637", "buyLimit": "102582004351" } }
           }
         }
       },

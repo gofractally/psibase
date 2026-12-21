@@ -280,7 +280,7 @@ The same driver exports any run as vectors for a chain driver to replay
 **20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
 holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
 21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
-`events-2`, `bounds`, `proportion-enter`: 41 files. Gone with their rules, and readable at commit
+`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`: 54 files. Gone with their rules, and readable at commit
 46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
 `cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
 `due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files
@@ -294,8 +294,17 @@ three are the deviation's stored figures; the clock's query also answers `deviat
 computed); `surchargeChanged` (event 9, right after `poolChanged` in an action's order) is
 `[market, base, quote]`, the surcharge pot, which also has its query `surchargePot`; `openChanged`
 is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of `fee` booked to
-the surcharge pot; nothing fills the pot until the surcharge of part 1 is built);
-everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
+the surcharge pot). Since part 1 (c) a pool leg far from the slow average pays by bands (the
+`surcharge` files): `fee` is all the taker pays on top, `surcharge` the part of it that is not the
+market's; `enterPool`'s and `placeLimit`'s `fee` include what their pool legs paid in the same way
+and have no field for the part, event 9 says the pot. The surcharge pot's atoms are in the pool's
+token row with the reserve and the fee pot, and a share's worth counts all three: `quoteEnter`,
+an entry, an exit and a slice of the exit queue read or move a part of each, each rounded by
+itself. The hand-over between the pool and an order knows the fee (the `surcharge-hand-over`
+files): an order's fill pays the market's fee alone, so where the pool's band charges more the
+order is taken earlier, before the pool's price reaches the order's. Far from the slow average
+an order's price must be on a coarser grid (the `grid` files): `placeLimit` refuses
+`not on the grid at this distance from the average`. Everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
 and lending come back in the tested shape (exchange-rules-r4.md), part by part, with their own
 files. The owner's rule for leaving a pool stays as it is: gradual, 5% of the shares a day, pro
 rata, cancellable, new money nets first.
@@ -334,7 +343,7 @@ sub-stage is built, then what is not built.
   only that the step was refused.
 - **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
   `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
-- **Final queries** gain `config { open built }`, `market.clock { time slow referenceReserves }`,
+- **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,
   `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
   `claimable`, and `params` when they are not the defaults. Not in the files:
   `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.

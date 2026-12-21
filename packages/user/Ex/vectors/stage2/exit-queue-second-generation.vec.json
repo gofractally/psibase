@@ -42,7 +42,7 @@
             "name": "paramsChanged",
             "fields": [
               1,
-              { "speedPpm": 25000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
+              { "speedPpm": 50000, "slowWindow": 600, "exitRatePpm": 50000, "exitDay": 86400, "exitGapCap": 600, "exitGenerationsMax": 8, "surchargeCapPpm": 30000, "deviationFloorPpm": 2500 }
             ]
           },
           {
@@ -326,12 +326,10 @@
         }
       },
       {
-        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation referenceReserves { base quote } } } }",
+        "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": {
-              "clock": { "time": 2603, "slow": "1870079266271297", "variance": "0", "sample": "28535145054", "sum": "5792634445962", "deviation": "15490000", "referenceReserves": { "base": "101926892", "quote": "10192689200" } }
-            }
+            "market": { "clock": { "time": 2603, "slow": "1870079266271297", "variance": "0", "sample": "28535145054", "sum": "5792634445962", "deviation": "15490000", "sellLimit": "0", "buyLimit": "0" } }
           }
         }
       },

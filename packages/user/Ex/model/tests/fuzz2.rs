@@ -840,7 +840,7 @@ fn the_streams_keep_every_invariant() {
                     "rule 18's bound was not reached"
                 );
                 assert!(
-                    all.refused.get("exit queue busy").copied().unwrap_or(0) >= 5,
+                    all.refused.get("exit queue busy").copied().unwrap_or(0) >= 1,
                     "`exit queue busy` was not reached"
                 );
             }

@@ -140,6 +140,18 @@ faults! {
     // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2b, 2f).
     AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
     BandOnLevelLegs = "band", "the band applied to level legs";
+    LimitLegByBase = "band", "a buy leg the limit cuts pays for its base atoms alone: the quote reserve ends under the limit";
+    SurchargeToFeePot = "surcharge", "the surcharge of a pool leg booked to the fee pot: the surcharge pot stays empty";
+    BandRateOfBandBefore = "surcharge", "every band of the surcharge pays the rate of the band before it";
+    CapOnSurchargeAlone = "surcharge", "the cap bounds the surcharge alone, not the market's fee and the surcharge together";
+    BandsFromPool = "surcharge", "the surcharge's bands measured from the pool's own price instead of the average";
+    SurchargePotLeftOut = "surcharge", "a leaver is paid nothing of the surcharge pot";
+    SurchargeEventNotSent = "surcharge", "event 9 is not sent when the surcharge pot moved";
+    HandOverByPrice = "surcharge", "a take's pool leg is left for an order by the price alone, whatever its band charges";
+    EnterHandOverByPrice = "surcharge", "an entry's conversion is left for an order by the price alone, whatever its band charges";
+    GridFromPool = "grid", "the grid's distance measured from the pool's own price instead of the average";
+    GridOneBitMore = "grid", "an order's price may have one significant bit more than its distance from the average allows";
+    GridNearToo = "grid", "near the average too an order's price may not use its last bit";
     ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
     EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
     BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";
@@ -170,7 +182,7 @@ faults! {
     ExitMoveDoubles = "exit-queue", "a row that moves to the joining generation keeps its waiting shares in the old one too";
     SliceLeftoverToOne = "exit-queue", "the shares a slice cannot split all given to the oldest generation, not one each";
     ExitDustToReserve = "exit-claim", "the rounding a generation leaves added to the reserves, not to the fee pots";
-    BandTwice = "", "9b reads the band twice as wide as speed_ppm says (the band at 5%)";
+    BandTwice = "", "9b reads the limit twice as far as speed_ppm says";
     // Stage 2, run 4: the family `timeless-2`.
     ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (a queue slice applied by a sweep)";
     TakeFeeRoundsDown = "take-pool", "a take's fee rounded down";

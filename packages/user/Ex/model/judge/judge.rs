@@ -80,7 +80,7 @@
 //! every step at which the two differ is pinned with the figures of both. That list is what
 //! the stage 2 rebuild has to close.
 
-use ex_model::clock::Deviation;
+use ex_model::clock::{self, Deviation};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::model::{Action, Answer, OrderInput};
@@ -511,7 +511,7 @@ impl Both {
         same("the take's base", r.base, amount)?;
         if t.surcharge > 0 || t.stopped > 0 {
             return Err(format!(
-                "the tested model adds to the fee or stops: surcharge {}, left unfilled {}; here neither, our fee {}",
+                "the tested model adds to the fee or stops: surcharge {}, left unfilled {}; this comparison reads neither, our fee {}",
                 t.surcharge, t.stopped, r.fee
             ));
         }
@@ -1003,15 +1003,15 @@ fn stops(stream: &[Op], line: &str, fault: Fault) {
 }
 
 #[test]
-fn finding_far_from_the_average_the_tested_model_adds_a_surcharge() {
+fn the_plain_comparison_declines_a_take_with_a_surcharge() {
     stops(
         &[Op::Buy(TAKER, 4_000_000)],
-        "step 0 (Buy(2, 4000000)): the tested model adds to the fee or stops: surcharge 658501, left unfilled 0; here neither, our fee 603013",
+        "step 0 (Buy(2, 4000000)): the tested model adds to the fee or stops: surcharge 658501, left unfilled 0; this comparison reads neither, our fee 1262171",
         Fault::TakeFeeRoundsDown,
     );
     stops(
         &[Op::Sell(TAKER, 4_000_000)],
-        "step 0 (Sell(2, 4000000)): the tested model adds to the fee or stops: surcharge 4333, left unfilled 0; here neither, our fee 4005",
+        "step 0 (Sell(2, 4000000)): the tested model adds to the fee or stops: surcharge 4333, left unfilled 0; this comparison reads neither, our fee 8341",
         Fault::TakeFeeNotTaken,
     );
 }
@@ -2284,23 +2284,36 @@ struct Side {
     /// What each person's balances moved by, base and quote.
     moved: Vec<[i128; 2]>,
     pool: [u128; 2],
-    /// All that is kept of fees: the fee pots here; the fee pots and the surcharge pots there.
+    /// The fee pots, base and quote.
     pots: [u128; 2],
+    /// The surcharge pots, base and quote.
+    surcharge: [u128; 2],
     /// The slow average, where the protections are read.
     slow: Option<i64>,
 }
 
 impl Side {
-    /// The same answer and the same holdings; the words of a refusal are each model's own.
+    /// The same answer and the same holdings; the words of a refusal are each model's own,
+    /// those of a take (the part of its fee that is surcharge) must be the same.
     fn same(&self, other: &Side) -> bool {
-        (&self.answer, &self.moved, self.pool, self.pots, self.slow)
-            == (
-                &other.answer,
-                &other.moved,
-                other.pool,
-                other.pots,
-                other.slow,
-            )
+        let said = |s: &Side| (s.answer != "refused").then(|| s.words.clone());
+        (
+            &self.answer,
+            said(self),
+            &self.moved,
+            self.pool,
+            self.pots,
+            self.surcharge,
+            self.slow,
+        ) == (
+            &other.answer,
+            said(other),
+            &other.moved,
+            other.pool,
+            other.pots,
+            other.surcharge,
+            other.slow,
+        )
     }
 
     fn line(&self) -> String {
@@ -2315,7 +2328,7 @@ impl Side {
         let words = self.words.as_ref().map(|w| format!(" ({w})"));
         let slow = self.slow.map(|s| format!("; average {s}"));
         format!(
-            "{}{}; moved: {}; pool {} and {}; pots {} and {}{}",
+            "{}{}; moved: {}; pool {} and {}; fee pots {} and {}; surcharge pots {} and {}{}",
             self.answer,
             words.unwrap_or_default(),
             if moved.is_empty() {
@@ -2327,6 +2340,8 @@ impl Side {
             self.pool[1],
             self.pots[0],
             self.pots[1],
+            self.surcharge[0],
+            self.surcharge[1],
             slow.unwrap_or_default()
         )
     }
@@ -2413,8 +2428,16 @@ impl Ours {
                 }
                 let m = &self.m;
                 self.orders.retain(|o| m.orders.contains_key(&o.3));
+                let surcharge = took
+                    .as_ref()
+                    .ok()
+                    .and_then(|out| out.more.take)
+                    .map_or(0, |t| t.surcharge);
                 match took.map(|out| out.result) {
-                    Ok(Answer::Take(t)) => (take_answer(t.base, t.quote, t.fee, through), None),
+                    Ok(Answer::Take(t)) => (
+                        take_answer(t.base, t.quote, t.fee, through),
+                        (surcharge > 0).then(|| format!("{surcharge} of the fee is surcharge")),
+                    ),
                     Ok(other) => (format!("{other:?}"), None),
                     Err(e) => ("refused".into(), Some(e)),
                 }
@@ -2481,6 +2504,7 @@ impl Ours {
                 .collect(),
             pool: [m.x as u128, m.y as u128],
             pots: [m.fx as u128, m.fy as u128],
+            surcharge: [m.sx as u128, m.sy as u128],
             slow: self.wide.then(|| self.m.s2.markets[&MK].slow),
         }
     }
@@ -2528,9 +2552,7 @@ fn there(step: &Value, before: &Value) -> Side {
         };
         (answer.into(), None)
     };
-    let pot = |fee: &str, surcharge: &str| {
-        (figure(&t["pool"][fee]) + t["pool"].get(surcharge).map(figure).unwrap_or(0)) as u128
-    };
+    let pot = |name: &str| t["pool"].get(name).map(figure).unwrap_or(0) as u128;
     Side {
         answer,
         words,
@@ -2541,10 +2563,8 @@ fn there(step: &Value, before: &Value) -> Side {
             figure(&t["pool"]["base"]) as u128,
             figure(&t["pool"]["quote"]) as u128,
         ],
-        pots: [
-            pot("feeBase", "surchargeBase"),
-            pot("feeQuote", "surchargeQuote"),
-        ],
+        pots: [pot("feeBase"), pot("feeQuote")],
+        surcharge: [pot("surchargeBase"), pot("surchargeQuote")],
         slow: t.get("clock").map(|c| figure(&c["slow"]) as i64),
     }
 }
@@ -2575,94 +2595,23 @@ fn side_by_side(stream: &[Op], wide: bool, faults: Faults, speed: Option<u32>) -
     out
 }
 
-// WHICH KIND OF DIFFERENCE EACH STREAM SHOWS (the letters are those of CONTRACT-NOTES.md, "the
-// tested spot protections"; 1 to 4 those of "the tested spot arithmetic"):
-// - `tested-ask-filled-whole`: 1, 2 and 3 alone (the fee's base, the pool's rounding, the
-//   maker's atom), on a level taken whole.
-// - `tested-bid-filled-whole`: F. There the taker hands the order 300,012 base atoms for all
-//   of its quote. Here the order takes 300,011 and keeps one quote atom, which goes back to
-//   the maker; the base atom goes through the pool and the taker gets 148 quote atoms more.
-// - `tested-surcharge-buy`, `-sell`, `-ask-whole`, `-bid-whole`: C. The same base and quote
-//   through the same parts; here no surcharge.
-// - `tested-surcharge-ask-reached-early`: C, the hand-over. There 2,628,644 base atoms through
-//   the pool and 171,356 from the order; here all 2,800,000 through the pool.
-// - `tested-limit-buy`, `-sell`, `-order-beyond`: B. Here a buy stops after 12,270,403 base
-//   atoms and a sell after 12,739,366; there after 24,688,797 and 25,313,763. From there on
-//   the pools stand apart, and with them the average (A) and every later step.
-// A stream's first line holds a kind alone; the lines after it are the same kinds from pools
-// that already stand apart.
+// NO STREAM DIFFERS since part 1 (c), third piece (the hand-over that knows the fee): at every
+// step of the ten streams the answer, the fee, the surcharge in it, every balance, the pool,
+// the fee pots, the surcharge pots and the average are the tested model's. The table stays:
+// a difference that comes back is pinned here word for word, or closed.
 
 /// Each further stream and the steps at which this model differs from the tested one today.
 const PINNED: [(&str, &[&str]); 10] = [
-    // The first two agree at every step since stage 1's point 6.
     ("tested-ask-filled-whole", &[]),
-    (
-        "tested-bid-filled-whole",
-        &[],
-    ),
-    (
-        "tested-surcharge-buy",
-        &[
-            "step 0 Buy(2, 4000000) | here: 4000000 base for 602409639 quote, fee 603013, 4000000 of the base through the pool; moved: taker +4000000 base, taker -603012652 quote; pool 996000000 and 150602409639; pots 0 and 603013; average 2034731572592640 | there: 4000000 base for 602409639 quote, fee 1262171, 4000000 of the base through the pool (658501 of the fee is surcharge); moved: taker +4000000 base, taker -603671810 quote; pool 996000000 and 150602409639; pots 0 and 1262171; average 2034731572592640",
-        ],
-    ),
-    (
-        "tested-surcharge-sell",
-        &[
-            "step 0 Sell(2, 4000000) | here: 4000000 base for 597609561 quote, fee 4005, 4000000 of the base through the pool; moved: taker -4004005 base, taker +597609561 quote; pool 1004000000 and 149402390439; pots 4005 and 0; average 2034731572592640 | there: 4000000 base for 597609561 quote, fee 8341, 4000000 of the base through the pool (4333 of the fee is surcharge); moved: taker -4008341 base, taker +597609561 quote; pool 1004000000 and 149402390439; pots 8341 and 0; average 2034731572592640",
-        ],
-    ),
-    (
-        "tested-surcharge-ask-reached-early",
-        &[
-            "step 1 Buy(2, 2800000) | here: 2800000 base for 421179303 quote, fee 421601, 2800000 of the base through the pool; moved: taker +2800000 base, taker -421600904 quote; pool 997200000 and 150421179303; pots 0 and 421601; average 2034731572592640 | there: 2800000 base for 421210554 quote, fee 556703, 2628644 of the base through the pool (134937 of the fee is surcharge); moved: maker +25874756 quote, taker +2800000 base, taker -421767257 quote; pool 997371356 and 150395335798; pots 0 and 556703; average 2034731572592640",
-        ],
-    ),
-    (
-        "tested-surcharge-ask-whole",
-        &[
-            "step 1 Buy(2, 4100000) | here: 4100000 base for 617474263 quote, fee 618094, 3800000 of the base through the pool; moved: maker +45300000 quote, taker +4100000 base, taker -618092357 quote; pool 996200000 and 150572174263; pots 0 and 618094; average 2034731572592640 | there: 4100000 base for 617474263 quote, fee 1163031, 3800000 of the base through the pool (544396 of the fee is surcharge); moved: maker +45300000 quote, taker +4100000 base, taker -618637294 quote; pool 996200000 and 150572174263; pots 0 and 1163031; average 2034731572592640",
-        ],
-    ),
-    (
-        "tested-surcharge-bid-whole",
-        &[
-            "step 1 Sell(2, 4100000) | here: 4100000 base for 612542201 quote, fee 4106, 3799989 of the base through the pool; moved: maker +300011 base, taker -4104106 base, taker +612542201 quote; pool 1003799989 and 149432159438; pots 4106 and 0; average 2034731572592640 | there: 4100000 base for 612542201 quote, fee 7688, 3799989 of the base through the pool (3581 of the fee is surcharge); moved: maker +300011 base, taker -4107688 base, taker +612542201 quote; pool 1003799989 and 149432159438; pots 7688 and 0; average 2034731572592640",
-        ],
-    ),
-    (
-        "tested-limit-buy",
-        &[
-            "step 0 Buy(2, 30000000) | here: 12270403 base for 1863425431 quote, fee 1865291, 12270403 of the base through the pool; moved: taker +12270403 base, taker -1865290722 quote; pool 987729597 and 151863425431; pots 0 and 1865291; average 2034731572592640 | there: 24688797 base for 3797064531 quote, fee 91954509, 24688797 of the base through the pool (88065498 of the fee is surcharge); moved: taker +24688797 base, taker -3889019040 quote; pool 975311203 and 153797064531; pots 0 and 91954509; average 2034731572592640",
-            "step 1 Buy(4, 1000000) | here: refused (nothing done); moved: nothing; pool 987729597 and 151863425431; pots 0 and 1865291; average 2034731572592640 | there: refused (trade: nothing fills: the relay is at its speed limit and no order rests beyond it); moved: nothing; pool 975311203 and 153797064531; pots 0 and 91954509; average 2034731572592640",
-            "step 2 Sell(4, 1000000) | here: 1000000 base for 153594497 quote, fee 1002, 1000000 of the base through the pool; moved: other -1001002 base, other +153594497 quote; pool 988729597 and 151709830934; pots 1002 and 1865291; average 2034731572592640 | there: 1000000 base for 157528756 quote, fee 1002, 1000000 of the base through the pool; moved: other -1001002 base, other +157528756 quote; pool 976311203 and 153639535775; pots 1002 and 91954509; average 2034731572592640",
-            "step 4 Buy(4, 30000000) | here: 2065645 base for 317614374 quote, fee 317933, 2065645 of the base through the pool; moved: other +2065645 base, other -317932307 quote; pool 986663952 and 152027445308; pots 1002 and 2183224; average 2035608277115968 | there: 3224316 base for 509083518 quote, fee 15744852, 3224316 of the base through the pool (15220024 of the fee is surcharge); moved: other +3224316 base, other -524828370 quote; pool 973086887 and 154148619293; pots 1002 and 107699361; average 2036585929654912",
-            "step 6 Poke(4) | here: poked; moved: nothing; pool 986663952 and 152027445308; pots 1002 and 2183224; average 2041561804636335 | there: poked; moved: nothing; pool 973086887 and 154148619293; pots 1002 and 107699361; average 2048640572535774",
-            "step 7 Buy(2, 30000000) | here: 7206236 base for 1118522660 quote, fee 1119643, 7206236 of the base through the pool; moved: taker +7206236 base, taker -1119642303 quote; pool 979457716 and 153145967968; pots 1002 and 3302867; average 2041561804636335 | there: 14336482 base for 2305030496 quote, fee 2307338, 14336482 of the base through the pool; moved: taker +14336482 base, taker -2307337834 quote; pool 958750405 and 156453649789; pots 1002 and 110006699; average 2048640572535774",
-            "step 8 Sell(4, 5000000) | here: 5000000 base for 777818922 quote, fee 5006, 5000000 of the base through the pool; moved: other -5005006 base, other +777818922 quote; pool 984457716 and 152368149046; pots 6008 and 3302867; average 2041561804636335 | there: 5000000 base for 811691848 quote, fee 5006, 5000000 of the base through the pool; moved: other -5005006 base, other +811691848 quote; pool 963750405 and 155641957941; pots 6008 and 110006699; average 2048640572535774",
-            "step 10 Buy(2, 30000000) | here: 12062295 base for 1890084550 quote, fee 1891977, 12062295 of the base through the pool; moved: taker +12062295 base, taker -1891976527 quote; pool 972395421 and 154258233596; pots 6008 and 5194844; average 2047439064654139 | there: 23747941 base for 3932091967 quote, fee 4392395, 23747941 of the base through the pool (455911 of the fee is surcharge); moved: taker +23747941 base, taker -3936484362 quote; pool 940002464 and 159574049908; pots 6008 and 114399094; average 2064679435341374",
-        ],
-    ),
-    (
-        "tested-limit-sell",
-        &[
-            "step 0 Sell(2, 40000000) | here: 12739366 base for 1886867405 quote, fee 12753, 12739366 of the base through the pool; moved: taker -12752119 base, taker +1886867405 quote; pool 1012739366 and 148113132595; pots 12753 and 0; average 2034731572592640 | there: 25313763 base for 3703319497 quote, fee 613040, 25313763 of the base through the pool (587119 of the fee is surcharge); moved: taker -25926803 base, taker +3703319497 quote; pool 1025313763 and 146296680503; pots 613040 and 0; average 2034731572592640",
-            "step 1 Sell(4, 1000000) | here: refused (nothing done); moved: nothing; pool 1012739366 and 148113132595; pots 12753 and 0; average 2034731572592640 | there: refused (trade: nothing fills: the relay is at its speed limit and no order rests beyond it); moved: nothing; pool 1025313763 and 146296680503; pots 613040 and 0; average 2034731572592640",
-            "step 2 Buy(4, 1000000) | here: 1000000 base for 146394553 quote, fee 146542, 1000000 of the base through the pool; moved: other +1000000 base, other -146541095 quote; pool 1011739366 and 148259527148; pots 12753 and 146542; average 2034731572592640 | there: 1000000 base for 142824089 quote, fee 142968, 1000000 of the base through the pool; moved: other +1000000 base, other -142967057 quote; pool 1024313763 and 146439504592; pots 613040 and 142968; average 2034731572592640",
-            "step 4 Sell(2, 40000000) | here: 5664379 base for 825432534 quote, fee 5671, 5664379 of the base through the pool; moved: taker -5670050 base, taker +825432534 quote; pool 1017403745 and 147434094614; pots 18424 and 146542; average 2030999567860917 | there: 10743781 base for 1520025603 quote, fee 10947, 10743781 of the base through the pool (192 of the fee is surcharge); moved: taker -10754728 base, taker +1520025603 quote; pool 1035057544 and 144919478989; pots 623987 and 142968; average 2027049833318653",
-            "step 6 Poke(4) | here: poked; moved: nothing; pool 1017403745 and 147434094614; pots 18424 and 146542; average 2026951661762938 | there: poked; moved: nothing; pool 1035057544 and 144919478989; pots 623987 and 142968; average 2019056068911894",
-            "step 8 Sell(4, 40000000) | here: 12961031 base for 1854583848 quote, fee 12975, 12961031 of the base through the pool; moved: other -12974006 base, other +1854583848 quote; pool 1030364776 and 145579510766; pots 31399 and 146542; average 2020718485803030 | there: 26201104 base for 3577874581 quote, fee 46482, 26201104 of the base through the pool (20235 of the fee is surcharge); moved: other -26247586 base, other +3577874581 quote; pool 1061258648 and 141341604408; pots 670469 and 142968; average 2006746855475780",
-        ],
-    ),
-    (
-        "tested-limit-order-beyond",
-        &[
-            "step 1 Buy(2, 30000000) | here: 14270403 base for 2179425431 quote, fee 2181608, 12270403 of the base through the pool; moved: maker +316000000 quote, taker +14270403 base, taker -2181607039 quote; pool 987729597 and 151863425431; pots 0 and 2181608; average 2034731572592640 | there: 26688797 base for 4113064531 quote, fee 92270827, 24688797 of the base through the pool (88065499 of the fee is surcharge); moved: maker +316000000 quote, taker +26688797 base, taker -4205335358 quote; pool 975311203 and 153797064531; pots 0 and 92270827; average 2034731572592640",
-            "step 2 Ask(1, 640, 1000000) | here: rests; moved: maker -1000000 base; pool 987729597 and 151863425431; pots 0 and 2181608; average 2034731572592640 | there: rests; moved: maker -1000000 base; pool 975311203 and 153797064531; pots 0 and 92270827; average 2034731572592640",
-            "step 3 Buy(4, 500000) | here: 500000 base for 80000000 quote, fee 80081, 0 of the base through the pool; moved: maker +80000000 quote, other +500000 base, other -80080081 quote; pool 987729597 and 151863425431; pots 0 and 2261689; average 2034731572592640 | there: 500000 base for 80000000 quote, fee 80081, 0 of the base through the pool; moved: maker +80000000 quote, other +500000 base, other -80080081 quote; pool 975311203 and 153797064531; pots 0 and 92350908; average 2034731572592640",
-            "step 4 Buy(4, 2000000) | here: 500000 base for 80000000 quote, fee 80081, 0 of the base through the pool; moved: maker +80000000 quote, other +500000 base, other -80080081 quote; pool 987729597 and 151863425431; pots 0 and 2341770; average 2034731572592640 | there: 500000 base for 80000000 quote, fee 80081, 0 of the base through the pool; moved: maker +80000000 quote, other +500000 base, other -80080081 quote; pool 975311203 and 153797064531; pots 0 and 92430989; average 2034731572592640",
-        ],
-    ),
+    ("tested-bid-filled-whole", &[]),
+    ("tested-surcharge-buy", &[]),
+    ("tested-surcharge-sell", &[]),
+    ("tested-surcharge-ask-reached-early", &[]),
+    ("tested-surcharge-ask-whole", &[]),
+    ("tested-surcharge-bid-whole", &[]),
+    ("tested-limit-buy", &[]),
+    ("tested-limit-sell", &[]),
+    ("tested-limit-order-beyond", &[]),
 ];
 
 #[test]
@@ -2697,6 +2646,35 @@ fn the_further_streams_differ_from_the_tested_model_where_pinned() {
     }
 }
 
+/// THE HAND-OVER KNOWS THE FEE, as the tested model's does: with the hand-over by the price
+/// alone planted here, the stream made for it differs again, at its take: here all of it
+/// through the pool, there the order reached early.
+#[test]
+fn the_hand_over_that_knows_the_fee_is_the_tested_models() {
+    let streams = further_streams();
+    let (_, _, _, stream, wide) = streams
+        .iter()
+        .find(|s| s.0 == "tested-surcharge-ask-reached-early")
+        .expect("the stream");
+    assert!(side_by_side(stream, *wide, Faults::NONE, None).is_empty());
+    let planted = side_by_side(stream, *wide, Faults::one(Fault::HandOverByPrice), None);
+    assert_eq!(planted.len(), 1);
+    let (here, there) = planted[0].split_once(" | there: ").expect("both sides");
+    assert!(
+        here.starts_with(
+            "step 1 Buy(2, 2800000) | here: 2800000 base for 421179303 quote, fee 592405, \
+             2800000 of the base through the pool"
+        ),
+        "{here}"
+    );
+    assert!(
+        there.starts_with(
+            "2800000 base for 421210554 quote, fee 556703, 2628644 of the base through the pool"
+        ),
+        "{there}"
+    );
+}
+
 /// The answers of both to one step from the first pool: ours with `speed` (see `Ours::new`).
 fn both_answers(op: Op, faults: Faults, speed: Option<u32>) -> (String, String) {
     let here = Ours::new(faults, true, speed).step(op).answer;
@@ -2705,32 +2683,129 @@ fn both_answers(op: Op, faults: Faults, speed: Option<u32>) -> (String, String) 
     (here, there(&v["steps"][1], &v["steps"][0]["tested"]).answer)
 }
 
+/// THE LIMIT is the tested model's since part 1 (b): a buy and a sell the limit cuts end at
+/// the same atom in both, the same base for the same quote; and since part 1 (c) for the
+/// same fee, every band's surcharge in it.
 #[test]
-fn finding_at_the_same_number_the_limit_still_stands_elsewhere_here() {
-    // Our `speed_ppm` set to the tested 50,000: a straight 5% of the price here, e^0.05 on
-    // the reserve there (5.127% up, 4.877% down).
+fn the_limit_cuts_a_take_at_the_same_atom_in_both() {
     let buy = Op::Buy(TAKER, 30_000_000);
     let sell = Op::Sell(TAKER, 40_000_000);
     assert_eq!(
-        both_answers(buy, Faults::NONE, Some(50_000)),
+        both_answers(buy, Faults::NONE, None),
         (
-            take_answer(24_099_927, 3_704_261_482, 3_707_970, 24_099_927),
+            take_answer(24_688_797, 3_797_064_531, 91_954_509, 24_688_797),
             take_answer(24_688_797, 3_797_064_531, 91_954_509, 24_688_797)
         )
     );
     assert_eq!(
-        both_answers(sell, Faults::NONE, Some(50_000)),
+        both_answers(sell, Faults::NONE, None),
         (
-            take_answer(25_978_351, 3_798_084_673, 26_005, 25_978_351),
+            take_answer(25_313_763, 3_703_319_497, 613_040, 25_313_763),
             take_answer(25_313_763, 3_703_319_497, 613_040, 25_313_763)
         )
     );
+    // PLANTED: the limit twice as far; a cut buy paying for its base atoms alone (the quote
+    // reserve then ends under the tested model's).
     for op in [buy, sell] {
         assert_ne!(
-            both_answers(op, Faults::one(Fault::BandTwice), Some(50_000)),
-            both_answers(op, Faults::NONE, Some(50_000))
+            both_answers(op, Faults::one(Fault::BandTwice), None).0,
+            both_answers(op, Faults::NONE, None).0
         );
     }
+    assert_eq!(
+        both_answers(buy, Faults::one(Fault::LimitLegByBase), None).0,
+        take_answer(24_688_797, 3_797_064_505, 91_954_508, 24_688_797)
+    );
+}
+
+/// THE LIMIT against the tested model's own: this model's `stops`, fed the tested model's kept
+/// product and slow average after every step of every stream that reads the protections, must
+/// give the two reserves at which the tested model's schedules stop.
+/// `speed`: the tested 50,000; any other number is the slip, and the comparison must fail.
+fn limits_against_the_tested(speed: u32) -> Result<usize, String> {
+    let mut compared = 0;
+    for (name, _, _, stream, wide) in further_streams() {
+        if !wide {
+            continue;
+        }
+        let mut r = Reader::new(None, true);
+        for (i, op) in stream.iter().enumerate() {
+            r.step(*op).map_err(|e| format!("{name}, step {i}: {e}"))?;
+            let tested = [tm::BASE, tm::QUOTE].map(|k| r.t.schedule(k).stop.unwrap_or(0));
+            let here = clock::stops(r.t.k, r.t.avg.slow, speed);
+            if here != tested {
+                return Err(format!(
+                    "{name}, step {i} ({op:?}): the pool stops here at {here:?}, tested {tested:?}"
+                ));
+            }
+            compared += 1;
+        }
+    }
+    Ok(compared)
+}
+
+/// THE BANDS against the tested model's own: this model's `schedule`, fed the tested model's
+/// kept product, slow average and deviation after every step of every stream that reads the
+/// protections, must give the tested model's schedule for both tokens, band for band.
+/// `fee`, `cap`: the tested 1,000 and 30,000; any other number is the slip.
+fn bands_against_the_tested(fee: u32, cap: u32) -> Result<usize, String> {
+    let mut compared = 0;
+    for (name, _, _, stream, wide) in further_streams() {
+        if !wide {
+            continue;
+        }
+        let mut r = Reader::new(None, true);
+        for (i, op) in stream.iter().enumerate() {
+            r.step(*op).map_err(|e| format!("{name}, step {i}: {e}"))?;
+            for (token, base_in) in [(tm::BASE, true), (tm::QUOTE, false)] {
+                let tested = r.t.schedule(token).bands;
+                let here = clock::schedule(
+                    r.t.k,
+                    r.t.avg.slow,
+                    r.t.sigma_q32(),
+                    (fee, cap, 50_000),
+                    base_in,
+                )
+                .bands;
+                if here != tested {
+                    let at = (0..here.len().max(tested.len()))
+                        .find(|n| here.get(*n) != tested.get(*n))
+                        .unwrap();
+                    return Err(format!(
+                        "{name}, step {i} ({op:?}), token {token} handed in: band {at} here {:?} of {}, tested {:?} of {}",
+                        here.get(at),
+                        here.len(),
+                        tested.get(at),
+                        tested.len()
+                    ));
+                }
+            }
+            compared += 1;
+        }
+    }
+    Ok(compared)
+}
+
+#[test]
+fn the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation() {
+    assert_eq!(bands_against_the_tested(1_000, 30_000), Ok(33));
+    assert_eq!(
+        bands_against_the_tested(1_000, 30_001),
+        Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 20 here Some((1007213008, 30001)) of 21, tested Some((1007213008, 30000)) of 21".to_string())
+    );
+    assert_eq!(
+        bands_against_the_tested(1_001, 30_000),
+        Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 0 here Some((0, 1001)) of 21, tested Some((0, 1000)) of 21".to_string())
+    );
+}
+
+#[test]
+fn the_limit_is_the_tested_models_on_its_own_pool_and_average() {
+    assert_eq!(limits_against_the_tested(50_000), Ok(33));
+    assert_eq!(
+        limits_against_the_tested(50_001),
+        Err("tested-surcharge-buy, step 0 (Buy(2, 4000000)): the pool stops here at [1025314276, 153797141425], tested [1025313763, 153797064531]".to_string())
+    );
 }
 
 /// THE LEAST TAKE is the same in both since stage 1's point 6: a take that hands over under
@@ -2757,33 +2832,33 @@ fn a_take_handing_under_ten_thousand_atoms_is_refused_by_both() {
     );
 }
 
+/// THE GRID FAR FROM THE AVERAGE is the tested model's since part 1 (d): an ask at 631/4,
+/// 5.2% over the average, may have seven significant bits and is refused by both; at 632/4
+/// it rests in both. 636/4 has eight: refused by both, and with one bit too many planted
+/// here it rests here.
 #[test]
-fn finding_far_from_the_average_an_order_must_be_on_a_coarser_grid_there() {
-    // An ask at 631/4, 5.2% over the average. There: refused; one step on, at 632/4, taken.
+fn far_from_the_average_an_order_must_be_on_a_coarser_grid_in_both() {
     let far = |m| tested_vector("x", "", &[], &[Op::Ask(MAKER, m, 300_000)], None, true);
-    let e = far(631).expect_err("it rests there");
-    assert!(
-        e.contains("post: the price is not on the grid at this distance from the average"),
-        "refused, but as: {e}"
-    );
+    for m in [631, 636] {
+        let e = far(m).expect_err("it rests there");
+        assert!(
+            e.contains("post: the price is not on the grid at this distance from the average"),
+            "refused, but as: {e}"
+        );
+    }
     far(632).expect("an order on the grid");
-    // Here it rests, and a buy that goes past our limit takes it.
-    let here = |faults| {
-        let mut ours = Ours::new(faults, true, None);
-        let rests = ours.step(Op::Ask(MAKER, 631, 300_000)).answer;
-        (rests, ours.step(Op::Buy(TAKER, 30_000_000)).answer)
+    let here = |m, faults| {
+        let side = Ours::new(faults, true, None).step(Op::Ask(MAKER, m, 300_000));
+        (side.answer, side.words)
     };
-    assert_eq!(
-        here(Faults::NONE),
-        (
-            "rests".to_string(),
-            take_answer(12_570_403, 1_910_750_431, 1_912_664, 12_270_403)
-        )
+    let refused = (
+        "refused".to_string(),
+        Some("not on the grid at this distance from the average".to_string()),
     );
-    assert_ne!(
-        here(Faults::one(Fault::TakeSkipsLevels)),
-        here(Faults::NONE)
-    );
+    assert_eq!(here(631, Faults::NONE), refused);
+    assert_eq!(here(636, Faults::NONE), refused);
+    assert_eq!(here(632, Faults::NONE).0, "rests");
+    assert_eq!(here(636, Faults::one(Fault::GridOneBitMore)).0, "rests");
 }
 
 /// THE DEVIATION'S ARITHMETIC IS THE TESTED MODEL'S. This model's `Deviation` is fed the
