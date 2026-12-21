@@ -578,7 +578,10 @@ pub mod tables {
     /// AN APP WHOSE EVENTS ARE TOLD HERE, AND ITS SERVER. Whether the
     /// server words notices at all (its published schema declares
     /// `noticeFor`), as it was last looked up, for which server and
-    /// when: a server without the action is never asked.
+    /// when: a server without the action is never asked. IT IS LOOKED UP
+    /// WHEN THE APP IS ASKED, in the timer's call that asks it and under
+    /// the app's own time, at most once an hour for an app; the node's
+    /// hand-over of a block reads this row and no schema.
     ///
     /// And what asking it took. The time a question may take is counted
     /// before it is put, with `died` set, as of a server that never
@@ -617,6 +620,9 @@ pub mod tables {
         pub server: AccountNumber,
         pub words: bool,
         pub checked: u64,
+        /// When a call of the timer was last spent on it: of the apps
+        /// that wait, the one asked longest ago is asked next.
+        pub asked: u64,
     }
 
     /// THE QUESTION THAT IS OPEN: the app whose server is being asked,
@@ -781,8 +787,10 @@ pub mod service {
     const RECHECK_MS: u64 = wire::HOUR_MS;
     /// The chain's service that keeps the schema each service published.
     const PACKAGES: AccountNumber = account!("packages");
-    /// What replaces an app's limit when its answers are back: this
-    /// service's own work in a timer's call has a minute.
+    /// This service's own work in a call the node bounds by nothing (a
+    /// timer's, the hand-over of a block) has a minute: set first thing
+    /// in each, and what replaces an app's limit when its answers are
+    /// back.
     const OWN_WORK_US: u64 = 60_000_000;
     /// The row of [`Reader`] that counts all apps together.
     const ALL_APPS: AccountNumber = AccountNumber::new(0);
@@ -1106,15 +1114,20 @@ pub mod service {
     /// such app.) A server that published no schema is one that does
     /// not. A chain that has no package service has no schemas, and
     /// nobody is asked: its row is read, and the service is not called
-    /// where it is not there, so that looking ends no hand-over.
+    /// where it is not there.
+    ///
+    /// THIS CALLS THE CHAIN'S PACKAGE SERVICE AND UNPACKS A WHOLE SCHEMA,
+    /// which the server's account wrote: it may take long, and it may
+    /// die. So it is called from `onAsk` only, for the one app of that
+    /// call, after the question was written down as open and under the
+    /// app's own limit: a read that dies or is ended at that limit ends
+    /// that call, is counted as that app's dead call, and harms no other
+    /// app and no hand-over.
     fn server_words(server: AccountNumber) -> bool {
         let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let code: Option<CodeRow> = kv_get(&db, &code_key(PACKAGES)).ok().flatten();
         if !code.is_some_and(|row| row.codeHash != Checksum256::default()) {
             return false;
-        }
-        subjective_tx! {
-            figures(now_ms(), |figures| figures.schema_reads += 1);
         }
         let answer = psibase::native::call_or_abort(
             crate::Wrapper::SERVICE,
@@ -1129,38 +1142,47 @@ pub mod service {
             .is_some_and(|schema| schema.actions.contains_key("noticeFor"))
     }
 
-    /// Whether the server `app` registered words notices: looked up when
-    /// the app has another server than the one that was looked up, or
-    /// an hour after, and kept in the app's row meanwhile. (So a server
-    /// that gains the action is asked within the hour.) Not inside a
-    /// subjective transaction.
-    fn wording(app: AccountNumber, server: AccountNumber, now: u64) -> bool {
-        let mine = asking_of(app);
+    /// What an app's row says of the server the app names now.
+    enum Lookup {
+        /// Looked up within the hour, for this server: whether it words
+        /// notices.
+        Says(bool),
+        /// Never looked up, or longer ago than an hour (or by a clock
+        /// that has gone back since): it is looked up when the app is
+        /// next asked. (So a server that gains the action is asked
+        /// within the hour.)
+        Due,
+        /// Looked up within the hour FOR ANOTHER SERVER than the app
+        /// names now.
+        Other,
+    }
+
+    fn looked_up(mine: &Reader, server: AccountNumber, now: u64) -> Lookup {
         let fresh = mine.checked != 0
-            && mine.server == server
             && now >= mine.checked
             && now < mine.checked.saturating_add(RECHECK_MS);
-        if fresh {
-            return mine.words;
+        match (fresh, mine.server == server) {
+            (false, _) => Lookup::Due,
+            (true, true) => Lookup::Says(mine.words),
+            (true, false) => Lookup::Other,
         }
-        let words = server_words(server);
-        subjective_tx! {
-            let table = ReaderTable::new();
-            let mut row = table.get_index_pk().get(&app).unwrap_or_default();
-            row.app = app;
-            row.server = server;
-            row.words = words;
-            row.checked = now;
-            table.put(&row).unwrap();
-        }
-        words
     }
 
     /// THE SERVER THAT IS ASKED HOW `app`'S EVENTS READ: the server the
-    /// app registered, if its schema declares `noticeFor`; unless the
-    /// app's server died when it was asked within the last hour, or the
-    /// app's answers, or all apps', have used the hour's share of the
-    /// node's time. Not inside a subjective transaction.
+    /// app registered, unless the app's row says that its schema
+    /// declares no `noticeFor`; unless the app's server died when it was
+    /// asked within the last hour, or the app's answers, or all apps',
+    /// have used the hour's share of the node's time.
+    ///
+    /// DECIDED FROM THE APP'S ROW ALONE: NO SCHEMA IS READ HERE (this is
+    /// called in the node's hand-over of a block). A server that was
+    /// never looked up, or longer ago than an hour, is taken as one that
+    /// is asked: the call that asks it looks it up first. AN APP THAT
+    /// NAMES ANOTHER SERVER THAN THE ONE THAT WAS LOOKED UP WITHIN THE
+    /// HOUR IS NOT ASKED, and nothing is read for it: its notices name
+    /// the app until the hour is over. (So naming another server buys no
+    /// read: there is at most one an hour for an app, whatever it does.)
+    /// Not inside a subjective transaction.
     fn asked_of(app: AccountNumber) -> Option<AccountNumber> {
         if !chain_booted() {
             return None;
@@ -1175,7 +1197,22 @@ pub mod service {
                 .used()
                 .at(now)
                 .may_ask(limits.ask_all_hour_ms);
-        (!died && may && wording(app, server, now)).then_some(server)
+        let words = match looked_up(&mine, server, now) {
+            Lookup::Says(words) => words,
+            Lookup::Due => true,
+            Lookup::Other => false,
+        };
+        (!died && may && words).then_some(server)
+    }
+
+    /// THIS SERVICE'S OWN WORK HAS A LIMIT IN THE CALLS THE NODE BOUNDS
+    /// BY NOTHING (a timer's call, and the hand-over of a block, which
+    /// the node makes as it makes a timer's): set first thing, so that
+    /// nothing here runs without one.
+    fn own_limit() {
+        let us = (clock(CLOCK_USED) / 1000).saturating_add(OWN_WORK_US);
+        let us = i64::try_from(us).unwrap_or(i64::MAX).min(i64::MAX / 1000);
+        psibase::native::set_max_cpu_time(MicroSeconds::from_ticks(us));
     }
 
     /// A CALL THAT ENDED IN AN APP'S SERVER, found by the next call of
@@ -2770,10 +2807,16 @@ pub mod service {
                 "blocked": blocked(app),
                 "reader": reader.map(|server| server.to_string()),
                 // Whether that server words notices at all (its schema
-                // declares `noticeFor`); whether it is asked how the
-                // app's events read now; and what the app's answers, and
-                // all apps', have of the node's time this hour.
-                "words": reader.is_some_and(|server| wording(app, server, now)),
+                // declares `noticeFor`), AS IT WAS LOOKED UP: null where
+                // it was not, within the hour, for the server the app
+                // names now (a reading reads no schema); whether it is
+                // asked how the app's events read now; and what the
+                // app's answers, and all apps', have of the node's time
+                // this hour.
+                "words": reader.and_then(|server| match looked_up(&asking_of(app), server, now) {
+                    Lookup::Says(words) => Some(words),
+                    _ => None,
+                }),
                 "asked": asked_of(app).is_some(),
                 "usedMs": asking_of(app).used().at(now_ms()).used_us / 1000,
                 "allUsedMs": asking_of(ALL_APPS).used().at(now_ms()).used_us / 1000,
@@ -2967,6 +3010,7 @@ pub mod service {
         if get_sender() != AccountNumber::new(0) {
             abort_message("Only the node hands marked events to x-notify");
         }
+        own_limit();
         let now = now_ms();
         right_dead_call(now);
         let config = config();
@@ -2978,6 +3022,8 @@ pub mod service {
         let mut asking_apps: Vec<AccountNumber> = Vec::new();
         let mut asking_notices = 0usize;
         let mut times: Vec<u64> = Vec::new();
+        // Whether each app of this block is asked: decided once a block.
+        let mut decided: Vec<(AccountNumber, bool)> = Vec::new();
         if config.off {
             // (The row that asked for this is taken away.)
             subjective_tx! { set_outlet(); }
@@ -3033,9 +3079,18 @@ pub mod service {
             if !told {
                 continue;
             }
-            // Whether the app's server is asked how it reads. (Not for
-            // more data than is kept for it to read back.)
-            let ask_by = match event.data.len() <= wire::DATA_MAX && asked_of(app).is_some() {
+            // Whether the app's server is asked how it reads: FROM THE
+            // APP'S ROW, NO SCHEMA IS READ IN A HAND-OVER (`asked_of`).
+            // (Not for more data than is kept for it to read back.)
+            let asked = match decided.iter().find(|(of, _)| *of == app) {
+                Some((_, asked)) => *asked,
+                None => {
+                    let asked = asked_of(app).is_some();
+                    decided.push((app, asked));
+                    asked
+                }
+            };
+            let ask_by = match event.data.len() <= wire::DATA_MAX && asked {
                 true => now + u64::from(limits.ask_s) * 1000,
                 false => 0,
             };
@@ -3206,22 +3261,34 @@ pub mod service {
 
     /// AN APP IS ASKED HOW WHAT WAITS READS, by the timer and in no
     /// request of a device or call of the node: A SERVER WHOSE CODE DIES
-    /// ENDS THIS CALL AND NOTHING ELSE. ONE APP A CALL: the app of the
-    /// oldest notice that waits for words and can be asked. So an app
+    /// ENDS THIS CALL AND NOTHING ELSE. ONE APP A CALL: of the apps whose
+    /// notices wait for words and that can be asked, THE ONE ASKED
+    /// LONGEST AGO (so an app that is slow, or has many notices, is not
+    /// asked call after call before another is asked once). An app
     /// whose code dies ends the call that asked it and keeps no other
     /// app's words back: the next call asks the next app. Its row says
     /// that it died before it is asked, so no later call asks it; what
     /// waited for its words is told without them.
+    ///
+    /// THE SERVER'S SCHEMA IS READ HERE AND NOWHERE ELSE, where the
+    /// app's row does not say whether the server words notices
+    /// (`server_words`): after the question is written down as open and
+    /// under the app's limit, as the server's own code is run.
     #[action]
     fn onAsk(_id: u64) {
         if get_sender() != X_TIMER {
             abort_message("Wrong sender");
         }
+        own_limit();
         let now = now_ms();
         right_dead_call(now);
+        // THE NOTICES THAT CAN STILL BE ASKED ABOUT, the oldest first. A
+        // notice whose time to be asked about is up is asked about no
+        // more (its device is woken with what there is, `consider`): it
+        // is not among them, so no app's old notices fill a call.
         let waiting: Vec<Notice> = NoticeTable::read()
             .get_index_by_ask()
-            .range((1u64, 0u64, 0u64)..)
+            .range((now.saturating_add(1), 0u64, 0u64)..)
             .take(ASK_AT_ONCE)
             .collect();
         if waiting.is_empty() {
@@ -3246,35 +3313,36 @@ pub mod service {
                 }
             }
         };
-        // The app that is asked, and its server; the apps nobody can be
-        // asked for any more (what waits for their words waits no
-        // longer); and those that the next calls ask. Each question
-        // once: an event reads one way for an account, whichever of its
-        // devices a notice is for.
-        let mut chosen: Option<(AccountNumber, AccountNumber)> = None;
-        let mut nobody: Vec<AccountNumber> = Vec::new();
-        let mut next: Vec<AccountNumber> = Vec::new();
+        // The apps of what waits, each once: those nobody can be asked
+        // for any more (what waits for their words waits no longer), and
+        // of the others the one that was asked longest ago, with its
+        // server (the first of them where several were asked at the same
+        // time, or never). The rest are the next calls'.
+        let mut apps: Vec<(AccountNumber, Option<AccountNumber>)> = Vec::new();
+        for notice in &waiting {
+            if !apps.iter().any(|(app, _)| *app == notice.app) {
+                apps.push((notice.app, asked_of(notice.app)));
+            }
+        }
+        let chosen: Option<(AccountNumber, AccountNumber)> = apps
+            .iter()
+            .filter_map(|(app, server)| server.map(|server| (*app, server)))
+            .min_by_key(|(app, _)| asking_of(*app).asked);
+        // Each question once: an event reads one way for an account,
+        // whichever of its devices a notice is for.
         let mut questions: Vec<(AccountNumber, String, u64, Vec<u8>)> = Vec::new();
         for notice in &waiting {
-            let app = notice.app;
-            if next.contains(&app) {
+            let nobody = apps
+                .iter()
+                .any(|(app, server)| *app == notice.app && server.is_none());
+            let mine = chosen.is_some_and(|(app, _)| app == notice.app);
+            if !nobody && !mine {
                 continue;
-            }
-            let mine = chosen.is_some_and(|(of, _)| of == app);
-            if !mine && !nobody.contains(&app) {
-                match (asked_of(app), chosen) {
-                    (None, _) => nobody.push(app),
-                    (Some(server), None) => chosen = Some((app, server)),
-                    (Some(_), Some(_)) => {
-                        next.push(app);
-                        continue;
-                    }
-                }
             }
             let Some(device) = DeviceTable::read().get_index_pk().get(&notice.device) else {
                 continue;
             };
-            if nobody.contains(&app) {
+            if nobody {
                 answered(device.account, &notice.id, None);
             } else if !questions
                 .iter()
@@ -3303,12 +3371,16 @@ pub mod service {
                 psibase::native::set_max_cpu_time(MicroSeconds::from_ticks(us));
             };
             let share = u64::from(limits.ask_ms) * 1000;
+            // Whether the server's schema is read first: the app's row
+            // does not say whether it words notices.
+            let read = !matches!(looked_up(&asking_of(app), server, now), Lookup::Says(_));
             // THE TIME IS COUNTED BEFORE IT IS USED, as of a server that
             // takes all it has and never comes back (which ends this
             // call here), for the app and for all apps, and the question
             // is written down as open; both are righted when the answers
             // are back, and by the next call if they never are
-            // (`right_dead_call`).
+            // (`right_dead_call`). The read of a schema is counted
+            // before it is made, too.
             subjective_tx! {
                 let table = ReaderTable::new();
                 for (of, died) in [(app, now), (ALL_APPS, 0)] {
@@ -3316,6 +3388,7 @@ pub mod service {
                     let used = row.used().at(now).with(share);
                     row.app = of;
                     row.died = died;
+                    row.asked = now;
                     row.hour = used.hour;
                     row.used_us = used.used_us;
                     table.put(&row).unwrap();
@@ -3325,29 +3398,65 @@ pub mod service {
                     since_us: clock(1) / 1000,
                     share_us: share,
                 }).unwrap();
-                figures(now, |figures| figures.asked += 1);
+                figures(now, |figures| {
+                    figures.asked += 1;
+                    figures.schema_reads += u64::from(read);
+                });
             }
             let before = used_us();
             limit_at(before.saturating_add(share));
-            for (account, id, kind, data) in &questions {
-                let said: Option<crate::NoticeText> = ask(
-                    server,
-                    method!("noticeFor"),
-                    psio::to_pssz(&(*account, *kind, data.clone())),
-                );
-                answered(*account, id, words_of(said));
-                // NO FURTHER QUESTION ONCE HALF ITS TIME IS USED: an app
-                // that answers is not ended for the number of its
-                // events. What is left waits for the next call.
-                if used_us().saturating_sub(before) >= share / 2 {
-                    break;
+            // (What the schema says is kept at once: if the server's
+            // code then dies, it is not read again when the hour of
+            // that is over.)
+            let words = !read || {
+                let words = server_words(server);
+                subjective_tx! {
+                    let table = ReaderTable::new();
+                    let mut row = table.get_index_pk().get(&app).unwrap_or_default();
+                    row.app = app;
+                    row.server = server;
+                    row.words = words;
+                    row.checked = now;
+                    table.put(&row).unwrap();
+                }
+                words
+            };
+            let mut said: Vec<Option<crate::NoticeText>> = Vec::new();
+            if words {
+                for (account, _, kind, data) in &questions {
+                    said.push(ask(
+                        server,
+                        method!("noticeFor"),
+                        psio::to_pssz(&(*account, *kind, data.clone())),
+                    ));
+                    // NO FURTHER QUESTION ONCE HALF ITS TIME IS USED: an
+                    // app that answers is not ended for the number of
+                    // its events. What is left waits for the next call.
+                    if used_us().saturating_sub(before) >= share / 2 {
+                        break;
+                    }
                 }
             }
             let took = used_us().saturating_sub(before).min(share);
-            // (This service's own work after: a limit once set can only
-            // be replaced, so it is replaced, as soon as the answers are
-            // back, by one that work does not come to.)
+            // THIS SERVICE'S OWN WORK AFTER IS NOT THE APP'S: a limit
+            // once set can only be replaced, so it is replaced, as soon
+            // as the answers are back, by this service's own; and only
+            // then are the answers written. (A server that does not
+            // word notices after all was asked nothing: what waited for
+            // it waits no longer.)
             limit_at(used_us().saturating_add(OWN_WORK_US));
+            match words {
+                true => {
+                    for ((account, id, ..), said) in questions.iter().zip(said) {
+                        answered(*account, id, words_of(said));
+                    }
+                }
+                false => {
+                    for (account, id, ..) in &questions {
+                        answered(*account, id, None);
+                    }
+                }
+            }
             subjective_tx! {
                 let table = ReaderTable::new();
                 for of in [app, ALL_APPS] {
@@ -3369,6 +3478,7 @@ pub mod service {
         if get_sender() != X_TIMER {
             abort_message("Wrong sender");
         }
+        own_limit();
         let now = now_ms();
         right_dead_call(now);
         subjective_tx! {

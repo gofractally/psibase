@@ -1938,9 +1938,11 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
         &secret,
         NTF,
     );
+    // (Its server's schema is looked up when the app is first asked: a
+    // reading says what was looked up, and looks nothing up.)
     let app = operator(&chain, "GET", "/apps?app=ntf-app", None);
     assert_eq!(app["reader"], "ntf-app");
-    assert_eq!(app["words"], true);
+    assert_eq!(app["words"], Value::Null);
     assert_eq!(app["asked"], true);
     let exactly = vec![b'y'; wire::DATA_MAX];
     let over = vec![b'x'; wire::DATA_MAX + 1];
@@ -2468,10 +2470,14 @@ fn app_of(chain: &Chain, app: AccountNumber) -> Value {
 // ---- an app that has no words ---------------------------------------------------
 
 /// AN APP WHOSE SERVER HAS NO `noticeFor` IS NEVER ASKED: every app of
-/// today has a server and no such action. Nothing waits for it, no call
-/// of the timer is spent on it and dies of it, and none of the node's
-/// time is counted for it. Whether a server has the action is what the
-/// schema it published says.
+/// today has a server and no such action. Whether a server has the
+/// action is what the schema it published says, and that is looked up
+/// once an hour at most, by the timer's call that would ask the app, the
+/// first time an event of the app is told: until that call (which the
+/// hand-over arranges for at once) the notice waits, as for an app that
+/// is asked. From then on nothing waits for the app, no call of the
+/// timer is spent on it, and no call ever dies of it. THE HAND-OVER OF A
+/// BLOCK READS NO SCHEMA.
 #[psibase::test_case(packages("Tokens", "XNotifyTest"))]
 fn a_server_without_the_action_is_never_asked(
     mut chain: psibase::Chain,
@@ -2485,8 +2491,11 @@ fn a_server_without_the_action_is_never_asked(
         &secret,
         WALLET,
     );
-    // (Somebody answers HTTP for it.)
-    assert!(app_of(&chain, WALLET)["reader"].is_string());
+    // (Somebody answers HTTP for it; nothing was looked up yet, and the
+    // operator's reading looks nothing up.)
+    let app = app_of(&chain, WALLET);
+    assert!(app["reader"].is_string());
+    assert_eq!(app["words"], Value::Null, "{app}");
     let transfer = event(WALLET, 0, &[ALICE], b"transfer 7");
     let trace = hand_as(
         &chain,
@@ -2496,19 +2505,23 @@ fn a_server_without_the_action_is_never_asked(
         vec![transfer.clone()],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert_eq!(app_of(&chain, WALLET)["words"], Value::Null);
+    assert_eq!(figures(&chain)["schemaReads"], 0);
+    // The timer's call that would ask it looks its server up, asks
+    // nothing, lets the notice go, and looks at its device.
+    let turn = ask_once(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
     assert!(
         !asking(&chain),
         "a notice waits for the words of a server that has no noticeFor"
     );
-    let turn = ask_once(&chain);
-    assert!(turn.error.is_none(), "{:?}", turn.error);
     let app = app_of(&chain, WALLET);
-    assert_eq!(app["usedMs"], 0, "{app}");
-    assert_eq!(app["allUsedMs"], 0, "{app}");
     assert_eq!(app["asked"], false, "{app}");
     assert_eq!(app["words"], false, "{app}");
-    let look = look_once(&chain);
-    assert!(look.error.is_none(), "{:?}", look.error);
+    // (What the look-up took of the node's time is the app's: far less
+    // than a call's share.)
+    assert!(app["usedMs"].as_u64().unwrap() < 250, "{app}");
+    assert_eq!(app["usedMs"], app["allUsedMs"], "{app}");
     assert_eq!(sent(&chain).len(), 1);
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 1);
@@ -2516,11 +2529,31 @@ fn a_server_without_the_action_is_never_asked(
     assert_eq!(given[0]["title"], WALLET.to_string().as_str());
     assert_eq!(given[0]["text"], "New activity");
     let day = figures(&chain);
-    assert_eq!(day["asked"], 0, "{day}");
+    assert_eq!(day["schemaReads"], 1, "{day}");
+    assert_eq!(day["asked"], 1, "{day}");
     assert_eq!(day["askDied"], 0, "{day}");
-    // The app whose server has it is asked.
+    // FROM THEN ON NOTHING WAITS FOR IT, and no call is spent on it.
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        101,
+        now(&chain),
+        vec![event(WALLET, 0, &[ALICE], b"transfer 8")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(
+        !asking(&chain),
+        "a notice waits for the words of a server that has no noticeFor"
+    );
+    let turn = ask_once(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
+    let day = figures(&chain);
+    assert_eq!(day["schemaReads"], 1, "{day}");
+    assert_eq!(day["asked"], 1, "{day}");
+    assert_eq!(day["askDied"], 0, "{day}");
+    // The app whose server has it is asked: looked up when it is.
     let app = app_of(&chain, NTF);
-    assert_eq!(app["words"], true, "{app}");
+    assert_eq!(app["words"], Value::Null, "{app}");
     assert_eq!(app["asked"], true, "{app}");
     Ok(())
 }
@@ -3974,5 +4007,254 @@ fn only_a_request_of_somebody_that_is_no_reading_arranges_a_look(
             .any(|look| look.as_u64().unwrap() + 1_000 > at && look.as_u64().unwrap() <= at),
         "{all:?} at {at}"
     );
+    Ok(())
+}
+
+/// NO SCHEMA IS READ IN THE HAND-OVER OF A BLOCK. Whether a server words
+/// notices is read from the chain's package service when the app is
+/// asked, in the timer's call that asks that one app and under that app's
+/// own time. Here the package service dies whenever it is asked (its code
+/// is replaced by code that has no such action): no hand-over dies of it,
+/// every app's notices of the block are kept, the read ends the one call
+/// that asks each app and is counted as that app's dead call, the notices
+/// go with their apps' names, and nothing is read again within the hour.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn a_schema_is_read_when_its_app_is_asked_and_a_read_that_dies_ends_that_call(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::setcode::Wrapper as SetCode;
+
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "nowHour": 100 } })),
+    );
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        NTF,
+    );
+    turn_on(&chain, &people.alice, &device, WALLET, true);
+    // The package service's code is the test app's from here on: it has
+    // no `getSchema`, and a call of it dies.
+    let packages = account!("packages");
+    let row: CodeRow = chain
+        .kv_get(DbId::Native, &code_key(NTF))
+        .unwrap()
+        .expect("the test app has code");
+    let code: CodeByHashRow = chain
+        .kv_get(
+            DbId::Native,
+            &code_by_hash_key(&row.codeHash, row.vmType, row.vmVersion),
+        )
+        .unwrap()
+        .expect("the test app's code is kept");
+    SetCode::push_from(&chain, packages)
+        .setCode(packages, 0, 0, code.code.clone().into())
+        .get()?;
+    chain.start_block();
+
+    let both = |n: u8| {
+        vec![
+            event(NTF, 0, &[ALICE], &[b'p', b'a', b'i', b'd', b' ', b'0' + n]),
+            event(WALLET, 0, &[ALICE], &[b't', n]),
+        ]
+    };
+    let trace = hand_as(&chain, AccountNumber::new(0), 100, now(&chain), both(1));
+    assert!(
+        trace.error.is_none(),
+        "the hand-over of a block died of the read of an app's schema: {:?}",
+        trace.error
+    );
+    let day = figures(&chain);
+    assert_eq!(day["kept"], 2, "{day}");
+    assert_eq!(day["schemaReads"], 0, "{day}");
+    assert!(asking(&chain));
+    // The timer's calls: one app a call. Each app's read dies in the
+    // call that asks it; the call after finds that out and tells its
+    // notice without words.
+    let mut died = 0;
+    for _ in 0..5 {
+        died += usize::from(ask_once(&chain).error.is_some());
+    }
+    assert_eq!(died, 2);
+    assert!(!asking(&chain));
+    look_once(&chain);
+    assert_eq!(sent(&chain).len(), 1);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 2, "{given:?}");
+    for (one, app) in given.iter().zip([NTF, WALLET]) {
+        assert_eq!(one["title"], app.to_string().as_str());
+        assert_eq!(one["text"], "New activity");
+    }
+    let day = figures(&chain);
+    assert_eq!(day["schemaReads"], 2, "{day}");
+    assert_eq!(day["asked"], 2, "{day}");
+    assert_eq!(day["askDied"], 2, "{day}");
+    // Within the hour neither is looked up again: nothing waits for
+    // either, and no call dies.
+    let trace = hand_as(&chain, AccountNumber::new(0), 101, now(&chain), both(2));
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    assert!(!asking(&chain));
+    let turn = ask_once(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
+    let day = figures(&chain);
+    assert_eq!(day["schemaReads"], 2, "{day}");
+    assert_eq!(day["askDied"], 2, "{day}");
+    assert_eq!(day["kept"], 4, "{day}");
+    Ok(())
+}
+
+/// AN APP THAT REGISTERS ANOTHER SERVER BUYS NO READ OF A SCHEMA: a
+/// server's schema is read at most once an hour for an app, whatever
+/// server the app names meanwhile. An app that names another server in
+/// each of six blocks: one read. While the server it names is not the
+/// one that was looked up, the app is not asked and its notice names the
+/// app; while it is, the app is asked as before.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn an_app_that_changes_its_server_each_block_buys_no_read_of_a_schema(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::http_server::Wrapper as HttpServer;
+
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "oneByOne": 20, "nowHour": 100 } })),
+    );
+    let flips = account!("flips");
+    chain.new_account(flips).unwrap();
+    chain.start_block();
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        flips,
+    );
+    let mut titles: Vec<String> = Vec::new();
+    for block in 0..6u32 {
+        // The test app's server (it words notices), then the app itself
+        // (it published no schema), and so on.
+        let server = if block % 2 == 0 { NTF } else { flips };
+        HttpServer::push_from(&chain, flips)
+            .registerServer(server)
+            .get()?;
+        chain.start_block();
+        let trace = hand_as(
+            &chain,
+            AccountNumber::new(0),
+            100 + block,
+            now(&chain),
+            vec![event(
+                flips,
+                0,
+                &[ALICE],
+                format!("paid {block}").as_bytes(),
+            )],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+        ask_apps(&chain);
+        look_once(&chain);
+        let given = notices(&pending(&chain, &device, &secret));
+        assert_eq!(given.len(), 1, "{given:?}");
+        titles.push(given[0]["title"].as_str().unwrap().to_string());
+    }
+    let reads = figures(&chain)["schemaReads"].as_u64().unwrap();
+    assert_eq!(
+        reads, 1,
+        "an app that named another server in each of 6 blocks had a schema read so many times"
+    );
+    assert_eq!(
+        titles,
+        ["Paid 0", "flips", "Paid 2", "flips", "Paid 4", "flips"]
+    );
+    Ok(())
+}
+
+/// OF THE APPS WHOSE NOTICES WAIT FOR WORDS, THE ONE ASKED LONGEST AGO IS
+/// ASKED NEXT: one app a call, and an app that was just asked is not
+/// asked again before another that waits is asked once, whichever of
+/// their notices is the older.
+#[psibase::test_case(packages("Tokens", "XNotifyTest"))]
+fn of_the_apps_that_wait_the_one_asked_longest_ago_is_asked_next(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::http_server::Wrapper as HttpServer;
+
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "oneByOne": 20, "nowHour": 100 } })),
+    );
+    // A second app whose server is the test app's too.
+    let second = account!("second");
+    chain.new_account(second).unwrap();
+    HttpServer::push_from(&chain, second)
+        .registerServer(NTF)
+        .get()?;
+    chain.start_block();
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        NTF,
+    );
+    turn_on(&chain, &people.alice, &device, second, true);
+    let hand_only = |chain: &Chain, block: u32, events: Vec<MarkedEvent>| {
+        let trace = hand_as(chain, AccountNumber::new(0), block, now(chain), events);
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+    };
+    let turn = |chain: &Chain| {
+        let turn = ask_once(chain);
+        assert!(turn.error.is_none(), "{:?}", turn.error);
+    };
+    // The test app is asked, and has nothing more that waits.
+    hand_only(&chain, 100, vec![event(NTF, 0, &[ALICE], b"paid 1")]);
+    turn(&chain);
+    assert!(!asking(&chain));
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    // Both have a notice that waits, the test app's the older in line.
+    hand_only(
+        &chain,
+        101,
+        vec![
+            event(NTF, 0, &[ALICE], b"paid 2"),
+            event(second, 0, &[ALICE], b"paid 3"),
+        ],
+    );
+    let waits = |chain: &Chain| -> Vec<String> {
+        test(chain)["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|notice| notice["askBy"].as_u64() != Some(0))
+            .map(|notice| notice["app"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(waits(&chain), ["ntf-app", "second"]);
+    // One call: the app that was never asked, not the one just asked.
+    turn(&chain);
+    assert_eq!(waits(&chain), ["ntf-app"]);
+    turn(&chain);
+    assert!(!asking(&chain));
+    let given = notices(&pending(&chain, &device, &secret));
+    let titles: Vec<&str> = given
+        .iter()
+        .map(|one| one["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Paid 2", "Paid 3"]);
     Ok(())
 }
