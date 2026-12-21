@@ -41,7 +41,7 @@ import { isDockSignedRequest } from "./host/signed-dock";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
-import { DOCK_APP, ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
+import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { browserEnv, readIdentity } from "./host/token-reader";
 import { signedButApart, takesUp } from "./signed-mark";
 
@@ -145,62 +145,12 @@ const host = createClientPluginHost(
             }
             return (await legacySupervisor()).hostIdentity(origin);
         },
-        submit: async (origin, user, transaction, told) => {
-            // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
-            // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
-            // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
-            // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
-            const from = serviceFromOrigin(origin);
-            const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
-            // (An auth service of an account on the stack acts for the person: signed as ever, and nobody is asked.)
-            const app = told === null ? undefined : carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
-            const { whereItGoes } = await import("./host/acting");
-            let dockSays: boolean | undefined;
-            let said: import("./host/roles-submit").RoleSubmitted | undefined;
-            let callAnswer: typeof import("./host/roles-submit").callAnswer | undefined;
-            if (app) {
-                const dock = carried ? origin : window.location.ancestorOrigins[1];
-                const { submitInRole, whyNotHanded } = await import("./host/roles-submit");
-                callAnswer = (await import("./host/roles-submit")).callAnswer;
-                const no = whyNotHanded(transaction);
-                const answer = await submitInRole(
-                    {
-                        post: (message) => window.top?.postMessage(message, dock),
-                        hear: (heard) => {
-                            const on = (event: MessageEvent) => {
-                                if (event.source === window.top && event.origin === dock) heard(event.data);
-                            };
-                            window.addEventListener("message", on);
-                            return () => window.removeEventListener("message", on);
-                        },
-                        timer: (then, ms) => {
-                            const t = setTimeout(then, ms);
-                            return () => clearTimeout(t);
-                        },
-                    },
-                    app,
-                    user,
-                    // (What may not be handed over is not: the dock is asked with nothing, and refuses it in words.)
-                    no || !told ? [] : transaction.actions.slice(transaction.fuel),
-                    told || undefined,
-                );
-                dockSays = answer.answered ? answer.role : undefined;
-                said = answer;
-                if (answer.role && no) throw new Error(`Nothing was sent: ${no}`);
-            }
-            // WHAT A PLUGIN MADE AS A ROLE NEVER REACHES THE VAULT WITH THE PERSON'S KEY (host/acting.ts).
-            // (`false`: where the dock is silent this frame signs as it did; `frameSubmit` of host/roles-submit.ts does not.)
-            const goes = whereItGoes(!!told, dockSays, false);
-            if (goes === "nothing") throw new Error(told ? "Nothing was sent: this was made for an account you act as, and the dock did not take it" : "Nothing was sent: you are acting as another account now. Load the page again");
-            if (goes === "dock") {
-                // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`.)
-                const answer = callAnswer ? callAnswer(said) : { sent: false as const, message: "Nothing was sent" };
-                if (!answer.sent) throw new Error(answer.message);
-                // (No block of this frame's: the transaction that went out is the dock's, as the person.)
-                return { block: 0, floor: 0 };
-            }
-            return (await legacySupervisor()).hostSubmit(origin, user, transaction);
-        },
+        // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here; and where this frame is that of
+        // an app's page UNDER THE DOCK the person's key signs only on the dock's word that no role is in use (a dock
+        // that does not answer: nothing is sent). The one function both frames give: host/roles-submit.ts
+        // `frameSubmit`, which says who is asked and when. (It is loaded when the first transaction comes, and the
+        // legacy path only where the transaction is signed here.)
+        submit: async (origin, user, transaction, told) => (await import("./host/roles-submit")).frameSubmit(legacySupervisor)(origin, user, transaction, told),
         // A send in a role, unwound by the dock (supervisor.ts `rolesWrap`, `rolesSend`): calls of the legacy kind.
         rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
         rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),

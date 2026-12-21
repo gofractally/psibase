@@ -64,7 +64,7 @@ vi.mock("./client-key", async (original) => ({ ...(await original<typeof import(
 
 // THE HOST OF CLIENT PLUGINS is a stand-in that keeps what the frame's entry file gave it: `given.legacy.submit` is
 // that file's own `submit`. And every legacy supervisor an entry file makes is kept, so that its plugins can be played.
-const given = vi.hoisted(() => ({ legacy: [] as unknown[], supervisors: [] as unknown[] }));
+const given = vi.hoisted(() => ({ legacy: [] as unknown[], supervisors: [] as unknown[], started: 0, start: undefined as undefined | (() => unknown) }));
 vi.mock("./host/frame", () => ({
     createClientPluginHost: (legacy: unknown) => {
         given.legacy.push(legacy);
@@ -83,6 +83,15 @@ vi.mock("./supervisor", async (original) => {
         },
     };
 });
+
+// THE HOST-ONLY FRAME loads the legacy supervisor only when it first needs it (host-entry.ts `legacySupervisor`):
+// what it is given then is this test's, and each time it is started is counted.
+vi.mock("./legacy-start", () => ({
+    startLegacySupervisor: async () => {
+        given.started++;
+        return given.start!();
+    },
+}));
 
 const NETWORK = "psibase.localhost:8080";
 const SUPERVISOR = `http://supervisor.${NETWORK}`;
@@ -200,6 +209,8 @@ const played = (supervisor: Supervisor) => {
     return { calls, pushed };
 };
 
+const OLDER = "the older frame (main.ts)";
+const HOST_ONLY = "the host-only frame (host-entry.ts)";
 /** One of the supervisor's frames, loaded: the `submit` its entry file gave the host, and what its legacy supervisor's plugins saw. */
 type Frame = { submit: Legacy["submit"]; calls: Call[]; pushed: Uint8Array[] };
 const frames: Record<string, Frame> = {};
@@ -220,6 +231,22 @@ const loadOlderFrame = async (): Promise<Frame> => {
     hears({ type: CLIENT_PLUGIN_REQUEST, channel: "c", action: "open" }, PAGE, page.window);
     await vi.waitFor(() => expect(given.legacy.length).toBe(before.legacy + 1));
     return { submit: (given.legacy[before.legacy] as Legacy).submit, ...seen };
+};
+
+/**
+ * THE HOST-ONLY FRAME (host-entry.ts), loaded as it is. It makes its host of client plugins when it loads, and loads
+ * the legacy supervisor only where a transaction is signed here.
+ */
+const loadHostOnlyFrame = async (): Promise<Frame> => {
+    placed("under the dock");
+    const before = given.legacy.length;
+    const { Supervisor: LegacySupervisor } = await import("./supervisor");
+    const supervisor = new LegacySupervisor();
+    const seen = played(supervisor);
+    given.start = () => supervisor;
+    await import("./host-entry");
+    expect(given.legacy.length).toBe(before + 1);
+    return { submit: (given.legacy[before] as Legacy).submit, ...seen };
 };
 
 /** The page's app's own actions, as the host hands a plugin's transaction over. */
@@ -260,7 +287,8 @@ let timer: { mockRestore(): void } | undefined;
 beforeAll(async () => {
     (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(`${SUPERVISOR}/`);
     Object.defineProperty(window, "origin", { configurable: true, value: SUPERVISOR });
-    frames["the older frame (main.ts)"] = await loadOlderFrame();
+    frames[OLDER] = await loadOlderFrame();
+    frames[HOST_ONLY] = await loadHostOnlyFrame();
 });
 beforeEach(() => {
     vault.request.mockReset();
@@ -291,8 +319,21 @@ describe("the names of this file", () => {
     });
 });
 
-describe.each(["the older frame (main.ts)"])("%s: a client plugin's transaction of the page's own app", (which) => {
+describe.each([OLDER, HOST_ONLY])("%s: a client plugin's transaction of the page's own app", (which) => {
     const frame = () => frames[which];
+
+    // (The first case of the host-only frame: nothing was signed by it yet.)
+    it.runIf(which === HOST_ONLY)("THE LEGACY PATH IS NOT LOADED for a transaction that is not signed here: under the dock in a role the frame asks the dock, refuses, and starts no legacy supervisor", async () => {
+        placed("under the dock");
+        dockSays.answers = A_ROLE;
+        expect(await ended(frame().submit(PAGE, READABLE, own()))).toEqual({ refused: "Nothing was sent: you are acting as another account now. Load the page again", sent: false });
+        expect(given.started).toBe(0);
+        // (Where it is signed, it is started: once.)
+        entered.user = READABLE;
+        dockSays.answers = NO_ROLE;
+        expect(await ended(frame().submit(PAGE, READABLE, own()))).toEqual({ receipt: { block: 0, floor: 0 } });
+        expect(given.started).toBe(1);
+    });
 
     describe.each(PEOPLE)("signed in under %s", (_kind, person) => {
         beforeEach(() => void (entered.user = person));

@@ -33,12 +33,14 @@ describe("a client plugin's transaction while a role is in use", () => {
         expect(await p).toMatchObject({ role: false });
         expect(t.listening()).toBe(false);
     });
-    it("no answer from the dock in time: signed as before", async () => {
+    it("no answer from the dock in time: said as NOT ANSWERED, never as 'no role' (under the dock nothing is then sent: `frameSubmit`), and the frame stops listening", async () => {
         const t = doors();
         const p = submitInRole(t.d, "wallet", "alice", ACTIONS);
         expect(t.timers[0].ms).toBe(ROLE_ASK_MS);
         t.timers[0].then();
         expect(await p).toEqual({ role: false, answered: false });
+        // (A dock that answers after the time is up is not heard: the question is over.)
+        expect(t.listening()).toBe(false);
     });
     it("a role: waits for the end, and the dock's later 'no role' does not make this frame sign", async () => {
         const t = doors();

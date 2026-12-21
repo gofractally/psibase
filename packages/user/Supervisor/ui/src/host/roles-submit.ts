@@ -151,8 +151,8 @@ const doorsTo = (dock: string): RoleDoors => ({
 //
 // UNDER THE DOCK THE PERSON'S KEY SIGNS FOR A PAGE'S PLUGIN ONLY ON THE DOCK'S WORD THAT NO ROLE IS IN USE
 // (gofractally/psibase#2935). A role: nothing is signed, and the page's call fails in words. No answer in time
-// (`ROLE_ASK_MS`): NOTHING IS SENT either, and a later answer changes nothing (the question is over). The older frame
-// signed there without asking; the host-only frame signed where the dock was silent.
+// (`ROLE_ASK_MS`): NOTHING IS SENT either, and a later answer changes nothing (the question is over). (Until this
+// rule the older frame signed there without asking, and the host-only frame signed where the dock was silent.)
 
 /** What a page's call fails with where the dock shows a role and the page's plugin was told the person. */
 export const ACTING_NOW = "Nothing was sent: you are acting as another account now. Load the page again";
