@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -29,6 +29,8 @@
 //     has a ring, as it opens and after another part is pressed;
 //   - "coin": A COIN SHOWS ONE FACE: the front before it is turned over and the back after (the pointer over it, a
 //     press on a token), by what is visible and by what is painted at the coin's corner;
+//   - "orders": IN OPEN ORDERS A FIGURE AND ITS TOKEN ARE ONE LINE TOO (what is left, what a press collects, the
+//     loan under a margin order), with short and with long names, the table no wider than its pane;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -387,6 +389,41 @@ for (const engine of ENGINES) {
             const still = await page.evaluate((s) => { const c = getComputedStyle(document.querySelector(`${s} .face`)); return { property: c.transitionProperty, delay: c.transitionDelay, duration: c.transitionDuration }; }, COIN); // prettier-ignore
             ok(still.property === "none" || (parseFloat(still.delay) === 0 && parseFloat(still.duration) === 0), "with less motion asked for, a coin's face waits before it changes", still);
             await page.close();
+        }
+        // ---- "orders": IN OPEN ORDERS A FIGURE AND ITS TOKEN ARE ONE LINE TOO: what is left of an order, what a press
+        // collects ("Collect" may stand over its amount: the amount is not broken from its token), the loan under an
+        // order of the Margin account. With short and with long names; the table no wider than its pane. (The premise,
+        // on a wide page: an order with something to collect is there.)
+        if (part("orders") && !keptOnly) {
+            for (const [state, query] of [["short names", "atab=orders"], ["long names", "tokens=long&atab=orders"], ["a margin order that waits", "margin=waiting&atab=orders"]]) {
+                const page = await fresh(query, { tab: "account" });
+                await page.waitForSelector("#acct tr[data-mark]");
+                await page.evaluate(() => document.fonts.ready.then(() => true));
+                const read = await page.evaluate(() => {
+                    const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
+                    const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                    const mid = (b) => (b.top + b.bottom) / 2;
+                    const split = [], out = [];
+                    let amounts = 0;
+                    for (const tok of pane.querySelectorAll("table .tok")) {
+                        const t = tok.getBoundingClientRect();
+                        if (!t.width) continue;
+                        let before = tok.previousSibling;
+                        while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
+                        if (!before) continue;
+                        amounts++;
+                        const f = boxes(before), says = before.textContent + " " + tok.textContent;
+                        if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(says);
+                        else if (t.right > edge.right + 0.5 || f[0].left < edge.left - 0.5) out.push(says);
+                    }
+                    const tables = [...pane.querySelectorAll("table")].map((t) => Math.ceil(t.getBoundingClientRect().width));
+                    return { split, out, amounts, collect: [...pane.querySelectorAll("[data-collect]")].filter((b) => b.getBoundingClientRect().width > 0 && b.querySelector(".tok")).length, tables, pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
+                });
+                ok(read.amounts > 2 && read.split.length === 0, `Open orders, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
+                ok(read.out.length === 0 && read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `Open orders, ${state}: an amount is outside the pane, or the table is wider than it`, { out: read.out.slice(0, 4), tables: read.tables, pane: read.pane, scrolls: read.scrolls });
+                if (!narrow && state !== "a margin order that waits") ok(read.collect > 0, `Open orders, ${state}: the walk's premise, an order with something to collect`, read);
+                await page.close();
+            }
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
