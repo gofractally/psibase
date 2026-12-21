@@ -2,7 +2,7 @@
 // (exchange-design.md section 1.10, its integer procedure), what shares are
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
-import type { Level, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio } from "../hooks";
+import type { Level, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -171,6 +171,37 @@ export function carried(points: PoolPoint[], interval: number, until: number, mo
 /** What `shares` of the pool are, in both tokens (rounded down). */
 export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
     pool.shares > 0n ? { base: (pool.base * shares) / pool.shares, quote: (pool.quote * shares) / pool.shares } : NOTHING;
+/**
+ * A NEW MARKET OF TWO TOKENS A POOL ALREADY PRICES: nobody has to time the market, the one amount follows from the
+ * other. (1) Shares of a market's pool against one of that pool's two tokens: a share is worth twice its part of
+ * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). (2) The two tokens of a market there
+ * is (a market of the same two at another fee is a market of its own): that pool's price; of several, the pool that
+ * holds the most of the token priced in. `toQuote`, `toBase`: the other amount, ROUNDED DOWN to its own token's
+ * atoms, so the pair never asks more than was typed. `one`: which of the two the price line counts one of (the
+ * shares; without shares the token). Null: no pool prices this pair, and nothing is filled.
+ */
+export type PairFill = { market: Market; one: "base" | "quote"; toQuote: (base: Quantity) => Quantity; toBase: (quote: Quantity) => Quantity };
+export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): PairFill | null {
+    for (const m of markets) {
+        const side = (t: TokenId) => (t === m.base.id ? "base" : t === m.quote.id ? "quote" : null);
+        const of = base === m.share_token ? side(quote) : quote === m.share_token ? side(base) : null;
+        if (!of || m.pool.shares <= 0n || m.pool[of] <= 0n) continue;
+        const worth = (shares: Quantity) => 2n * sharesWorth(m.pool, shares)[of], sharesFor = (amount: Quantity) => (amount * m.pool.shares) / (2n * m.pool[of]); // prettier-ignore
+        return base === m.share_token ? { market: m, one: "base", toQuote: worth, toBase: sharesFor } : { market: m, one: "quote", toQuote: sharesFor, toBase: worth };
+    }
+    let best: PairFill | null = null, most = 0n; // prettier-ignore
+    for (const m of markets) {
+        const same = m.base.id === base && m.quote.id === quote, turned = m.base.id === quote && m.quote.id === base; // prettier-ignore
+        if ((!same && !turned) || m.pool.base <= 0n || m.pool.quote <= 0n) continue;
+        // (as the new market has them: the reserve of its Token, and of what it is priced in)
+        const B = same ? m.pool.base : m.pool.quote, Q = same ? m.pool.quote : m.pool.base; // prettier-ignore
+        if (Q <= most) continue;
+        most = Q;
+        best = { market: m, one: "base", toQuote: (x) => (x * Q) / B, toBase: (y) => (y * B) / Q };
+    }
+    return best;
+}
+
 /** All that is in the pool, in one token: both sides are worth the same, so twice either. */
 export const poolSize = (pool: Pair, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
 

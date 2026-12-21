@@ -13,9 +13,10 @@
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, Level, Live, MarginBalance, MarginMarket, MarginQuote, Market, MarketId, Mode, Order, OrderExtra,
     OrderInput, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, RatePoint, Ratio, Receipt, Scheme,
-    Session, Settings, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
+    Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Unread,
 } from "./hooks"; // prettier-ignore
+import { isShortName } from "./lib/names";
 import { fixed, priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
@@ -80,6 +81,7 @@ type Spec = { base: TokenId; quote: TokenId; price: number; vol: number; size: n
 /** A market as the service keeps it: reserves X, Y; the fee pot FX, FY beside them; shares T; the product K its pool keeps (X * Y when it was made and after each entry and exit). */
 type M = {
     id: MarketId; base: TokenId; quote: TokenId; fee: Ppm; share: TokenId; X: bigint; Y: bigint; FX: bigint; FY: bigint; T: bigint; K: bigint;
+    /** The short names its maker gave its two tokens; null: none. */ names: ShortNames | null;
     spec: Spec; bids: Lv[]; asks: Lv[]; trades: Trade[]; candles: Map<number, Candle[]>; points: Map<number, PoolPoint[]>;
     /** Fees taken since the pool's open points were last made. */ taken: Pair; borrowed: Pair; utilisation: { base: Ppm; quote: Ppm }; rate: { base: Ppm; quote: Ppm }; edge: MarginMarket["edge"];
 }; // prettier-ignore
@@ -96,6 +98,23 @@ export const pace = (tick: string | null): number => {
     const ms = tick === null || tick.trim() === "" ? NaN : Number(tick);
     return Number.isFinite(ms) ? Math.max(200, Math.floor(ms)) : 1000;
 };
+
+const picture = (svg: string): string => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${svg}</svg>`)}`;
+/** A sample coin: a disc and a mark on it, as a picture's address. */
+const coin = (fill: string, mark: string): string => picture(`<circle cx="16" cy="16" r="16" fill="${fill}"/>${mark}`);
+/** A sample issuer's picture: a block and the issuer's letters on it. */
+const issuer = (fill: string, letters: string): string =>
+    picture(`<rect width="32" height="32" rx="7" fill="${fill}"/><text x="16" y="21.500" text-anchor="middle" font-family="system-ui,sans-serif" font-size="13" font-weight="700" fill="#fff">${letters}</text>`);
+const DOLLAR = '<path d="M16 6v20M21 11.5c-1-2-3-2.800-5-2.800-2.800 0-5 1.500-5 3.800 0 5 10 2.500 10 7.500 0 2.300-2.200 3.800-5 3.800-2.200 0-4.200-1-5.200-3" fill="none" stroke="#fff" stroke-width="2.400" stroke-linecap="round"/>';
+const COINS = {
+    psi: coin("#2456d6", '<path d="M9 9v5a7 7 0 0 0 14 0V9M16 7v18" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round"/>'),
+    usd: coin("#1f9d55", DOLLAR),
+    // (the look-alike's: the same mark on a green a shade apart, with a ring)
+    usd2: coin("#23a05b", DOLLAR + '<circle cx="16" cy="16" r="14" fill="none" stroke="#fff" stroke-width="1"/>'),
+    btc: coin("#f7931a", '<path d="M12 8v16M12 9h6a3.500 3.500 0 0 1 0 7h-6M12 16h7a4 4 0 0 1 0 8h-7M15 6v3M19 6v3M15 23v3M19 23v3" fill="none" stroke="#fff" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/>'),
+    sav: coin("#0f6e6e", '<path d="M8 22l5-7 4 4 7-10" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/>'),
+};
+const ISSUERS = { mybank: issuer("#14532d", "MB"), mybanc: issuer("#7c2d12", "MC"), bridge: issuer("#1e3a8a", "BA"), ice: issuer("#334155", "IE") };
 
 export function makeDummy(options: DummyOptions = {}): Dummy {
     const show = options.show ?? "";
@@ -116,16 +135,31 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     };
 
     // ------------------------------------------------------------ tokens
+    // THE SAMPLE TOKENS are as tokens are: a handle of an issuer and a name, no capitals, of any length the token
+    // service allows (Tokens core/src/name.rs: an issuer's text of at most 28 characters, a dot, a name of at most 18:
+    // 47 at the longest). This stands in for the WALLET, whose answer for a token says, each apart: the person's own
+    // label, the name its issuer gave it, its coin and its issuer's picture.
+    type Said = { issuer_name?: string; own_name?: string; coin?: string; issuer_coin?: string };
+    const token = (id: TokenId, handle: string, precision: number, said: Said = {}): TokenInfo =>
+        ({ id, name: handle, precision, listable: true, own_name: said.own_name ?? null, issuer_name: said.issuer_name ?? null, coin: said.coin ?? null, issuer_coin: said.issuer_coin ?? null }); // prettier-ignore
+    /** A pool's shares are a token of their own, which the wallet knows by its issuer and its number: the page names it by its market. */
+    const shareToken = (id: TokenId, precision: number): TokenInfo => ({ id, name: `ex.#${id}`, precision, listable: true });
     const tokens: TokenInfo[] = [
-        { id: 1, name: "PSI", precision: 4, listable: true },
-        { id: 2, name: "USD", precision: 4, listable: true },
-        { id: 3, name: "BTC", precision: 8, listable: true },
-        { id: 4, name: "ETH", precision: 8, listable: true },
-        // a pool's shares are a token of their own, unnamed (builder default B7): the page names it by its market
-        { id: 5, name: null, precision: 8, listable: true },
-        { id: 6, name: null, precision: 8, listable: true },
-        { id: 7, name: null, precision: 4, listable: true },
-        { id: 8, name: null, precision: 8, listable: true },
+        token(1, "psi", 4, { coin: COINS.psi }), // the handle alone: no issuer, no name but the handle
+        token(2, "mybank.usd", 4, { issuer_name: "US Dollar", coin: COINS.usd, issuer_coin: ISSUERS.mybank }),
+        token(3, "bridge-a.btc-main", 8, { issuer_name: "Bitcoin", coin: COINS.btc, issuer_coin: ISSUERS.bridge }),
+        token(4, "etherfund.eth", 8, { issuer_name: "Ether", own_name: "My ether" }), // the person's own label; no picture of either
+        shareToken(5, 8),
+        shareToken(6, 8),
+        shareToken(7, 4),
+        shareToken(8, 8),
+        // A LOOK-ALIKE of token 2: another issuer's token of the same name and nearly the same coin.
+        token(9, "mybanc.usd", 4, { issuer_name: "US Dollar", coin: COINS.usd2, issuer_coin: ISSUERS.mybanc }),
+        // the longest handles there can be
+        token(10, "intercontinentalexchange+255.usd-savings-2027-a", 4, { issuer_name: "Savings Dollar 2027", coin: COINS.sav, issuer_coin: ISSUERS.ice }),
+        token(11, "bridge-a-custody-trust.btc-main-settled", 8),
+        shareToken(12, 8),
+        shareToken(13, 4),
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     const unit = (id: TokenId) => 10 ** tok(id).precision;
@@ -133,7 +167,19 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         1: { base: 3, quote: 2, price: 64000, vol: 0.0016, size: 0.6 },
         2: { base: 4, quote: 2, price: 3200, vol: 0.0022, size: 9 },
         3: { base: 1, quote: 2, price: 0.25, vol: 0.003, size: 60000 },
-        4: { base: 5, quote: 2, price: 128000, vol: 0.0012, size: 0.25 }, // a market whose base is the BTC/USD pool's share token
+        4: { base: 5, quote: 2, price: 128000, vol: 0.0012, size: 0.25 }, // a market whose base is the first market's pool's share token
+        5: { base: 11, quote: 10, price: 64100, vol: 0.0014, size: 0.4 }, // between the two longest handles
+        6: { base: 9, quote: 2, price: 1.0002, vol: 0.0004, size: 9000 }, // the look-alike against what it looks like
+    };
+    // THE SHORT NAMES the maker of each sample market gave its two tokens. The look-alike's maker called both "USD":
+    // what tells the two apart is their coins, and their handles where the page writes them whole.
+    const NAMES: Record<number, ShortNames> = {
+        1: { base: "BTC", quote: "USD" },
+        2: { base: "ETH", quote: "USD" },
+        3: { base: "PSI", quote: "USD" },
+        4: { base: "BTCUSD", quote: "USD" },
+        5: { base: "BTCS", quote: "USD27" },
+        6: { base: "USD", quote: "USD" },
     };
     type Pr = { base: TokenId; quote: TokenId };
     const scale = (s: Pr) => unit(s.quote) / unit(s.base);
@@ -190,16 +236,20 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
     // -------------------------------------------------------- the state
     const markets = new Map<MarketId, M>();
-    const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId): M => ({
-        id, base: s.base, quote: s.quote, fee, share, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
+    const newMarket = (id: MarketId, s: Spec, fee: Ppm, X: bigint, Y: bigint, share: TokenId, names: ShortNames | null): M => ({
+        id, base: s.base, quote: s.quote, fee, share, names, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
-    for (const id of [1, 2, 3, 4]) {
+    for (const id of [1, 2, 3, 4, 5, 6]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
-        const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), 4 + id);
+        const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
+        // (the two markets of the long and the look-alike handles draw from a seed of their own: what the others are is as it was)
+        const save = seed;
+        if (id > 4) seed = 7000 + id;
         m.bids = levels(id, "BUY", 48);
         m.asks = levels(id, "SELL", 48);
         m.trades = makeTrades(id, 30);
+        if (id > 4) seed = save;
         markets.set(id, m);
     }
     // (A network with no market yet: none of these is on it. One made there is.)
@@ -210,8 +260,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const poolOf = (token: TokenId) => [...markets.values()].find((m) => m.share === token);
 
     let user: string | null = show === "signedout" ? null : "alice42";
-    const spot = new Map<TokenId, bigint>([[2, 250_000_000n], [3, 75_000_000n], [4, 400_000_000n], [1, 120_000_000n], [5, 1_200_000_000n]]); // prettier-ignore
-    const wallet = new Map<TokenId, bigint>([[1, 500_000_000n], [2, 820_000_000n], [3, 25_000_000n]]); // prettier-ignore
+    const spot = new Map<TokenId, bigint>([[2, 250_000_000n], [3, 75_000_000n], [4, 400_000_000n], [1, 120_000_000n], [5, 1_200_000_000n], [11, 30_000_000n]]); // prettier-ignore
+    const wallet = new Map<TokenId, bigint>([[1, 500_000_000n], [2, 820_000_000n], [3, 25_000_000n], [9, 640_000_000n], [10, 90_000_000n]]); // prettier-ignore
     const margin = new Map<TokenId, bigint>(stage2 ? [[2, 80_000_000n]] : []);
     const borrowed = new Map<TokenId, bigint>();
     const MARGIN_MARKET = 1; // in this simulation the Margin account belongs to one market
@@ -490,7 +540,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     // ----------------------------------------------------- candles, pool
     function series(m: M, iv: number): Candle[] {
         let rows = m.candles.get(iv);
-        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 4 ? 120 : 0)));
+        if (!rows) m.candles.set(iv, (rows = makeCandles(m.id, iv, m.id <= 6 ? 120 : 0)));
         return rows;
     }
     /** A trade goes into the newest candle of each interval, as the plugin's picture folds a trade it is told of. */
@@ -547,7 +597,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // today's candle (from 00:00 UTC), and the last price before it
         const day = days[0]?.start === today ? days[0] : null, before = day ? days[1] : days[0]; // prettier-ignore
         return {
-            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, side_pool_of: sidePoolOf(m),
+            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, base_short: m.names?.base ?? null, quote_short: m.names?.quote ?? null, side_pool_of: sidePoolOf(m),
             pool: { base: m.X, quote: m.Y, fee_base: m.FX, fee_quote: m.FY, shares: m.T }, best_bid: m.bids[0]?.price ?? null, best_ask: m.asks[0]?.price ?? null,
             last, prev_close: before?.close ?? null, day: day ? { ...day } : null,
         }; // prettier-ignore
@@ -856,8 +906,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(wallet, token, amount);
             log("WITHDRAW", { token, amount, incoming: false });
         }, "BALANCES"), // prettier-ignore
-        create_market: (base, quote, baseAmount, quoteAmount, fee) => send(delay, () => {
+        create_market: (base, quote, baseAmount, quoteAmount, fee, names) => send(delay, () => {
             if (base === quote) return "same token";
+            if (names && !(isShortName(names.base) && isShortName(names.quote))) return "bad short name";
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
             if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
@@ -873,10 +924,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 log("DEPOSIT", { token: id, amount, incoming: true });
             }
             const id = Math.max(...markets.keys()) + 1, share = Math.max(...tokens.map((t) => t.id)) + 1; // prettier-ignore
-            tokens.push({ id: share, name: null, precision: tok(base).precision, listable: true });
+            tokens.push(shareToken(share, tok(base).precision));
             const spec: Spec = { base, quote, price: N(quoteAmount) / unit(quote) / (N(baseAmount) / unit(base)), vol: 0.002, size: N(baseAmount) / unit(base) / 400 };
             SPEC[id] = spec;
-            markets.set(id, newMarket(id, spec, fee, baseAmount, quoteAmount, share));
+            markets.set(id, newMarket(id, spec, fee, baseAmount, quoteAmount, share, names ? { ...names } : null));
             add(spot, base, -baseAmount);
             add(spot, quote, -quoteAmount);
             add(spot, share, baseAmount);
@@ -992,7 +1043,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
-        features: open<Features>([], () => ({ stage2 })),
+        features: open<Features>([], () => ({ stage2, short_names: true })),
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.

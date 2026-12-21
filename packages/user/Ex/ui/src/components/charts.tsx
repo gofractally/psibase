@@ -10,7 +10,8 @@ import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from ".
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
-import { prices } from "../view";
+import { prices, tokenLabel, usePage } from "../view";
+import { Tok } from "./token";
 
 const R = 74; // the price axis at the right
 const tickText = (t: number, iv: number) => (iv >= 86400 ? dayText(t) : timeText(t));
@@ -147,6 +148,7 @@ export function DepthChart(props: {
     preview?: number | null;
 }) {
     const { market, book, zoom, edge, marked, preview } = props; // prettier-ignore
+    const { markets } = usePage();
     const px = prices(market);
     const bids = useMemo(() => book.filter((l) => l.side === "BUY"), [book]);
     const asks = useMemo(() => book.filter((l) => l.side === "SELL"), [book]);
@@ -188,13 +190,13 @@ export function DepthChart(props: {
                 const h = hp === null ? null : atPrice(hp);
                 const mo = marked?.order.market === market.id ? marked.order : null;
                 const mp = mo ? px.num(mo.price) : 0;
-                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + (mo.side === "SELL" ? market.base.name : market.quote.name) : "";
+                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + tokenLabel(mo.side === "SELL" ? market.base : market.quote, markets, market) : "";
                 const mw = moText.length * 6.6 + 16;
                 return [
                             <>
                                 <span className="key" id="k-pool"><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="var(--pool)" strokeWidth="2" strokeDasharray="6 4" /></svg>Pool{h && <> <b>{trim(h.pool, 4)}</b></>}</span>
                                 <span className="key" id="k-orders"><svg width="22" height="10"><line x1="1" x2="11" y1="5" y2="5" stroke="var(--up)" strokeWidth="2" /><line x1="11" x2="21" y1="5" y2="5" stroke="var(--down)" strokeWidth="2" /></svg>Orders{h && <> <b>{trim(h.orders, 4)}</b></>}</span>
-                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} {market.base.name ?? "shares"}</b></span><span className="faint">{px.text(hp)}</span></>}
+                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} <Tok t={market.base} m={market} /></b></span><span className="faint">{px.text(hp)}</span></>}
                             </>
                         , // prettier-ignore
                         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
@@ -277,7 +279,7 @@ export const sideTotal = (levels: Level[]) => levels.reduce((t, l) => t + levelB
 // ------------------------------------------------------------------- pool
 /** Three panels, one time axis: the pool's size, the fees taken, the value of one share. */
 export function PoolChart({ market, points, interval, now, inBase, readInto }: { market: Market; points: PoolPoint[]; interval: number; now: number; inBase: boolean; readInto: HTMLElement | null }) {
-    const px = prices(market), unitName = (inBase ? market.base.name : market.quote.name) ?? "shares"; // prettier-ignore
+    const px = prices(market), unitName = <Tok t={inBase ? market.base : market.quote} m={market} />; // prettier-ignore
     return (
         <Plot label="Pool chart" readInto={readInto}>
             {(W, H, at) => {

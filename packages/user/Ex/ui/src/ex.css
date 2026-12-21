@@ -341,3 +341,83 @@ td.wrap{white-space:normal}
   #acct.poolpane>#poolread{height:auto;white-space:normal;padding:8px 12px 0}
   #acct.poolpane>#poolchart{height:250px} #acct.poolpane>#poolchart.none{height:auto}
 }
+/* ONE WAY A TOKEN IS SHOWN (components/token.tsx). SHORT, nearly everywhere: its coin and its short name on one line; a
+   name too long for its place is cut with "…" and never widens the place nor takes a second line (the whole of it
+   is the title, and shows at a press). FULL (the market's strip, a list a token is picked from): coin, name, and the
+   handle whole under it; a long handle breaks inside its own box. */
+.tok{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle;text-align:left;white-space:nowrap;text-transform:none}
+.tok .nm{min-width:0;max-width:var(--tokw,14ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* an amount and the token it is of, in a line of more than one: never on two lines */
+.of{white-space:nowrap}
+.tok.full{gap:.5em;white-space:normal}
+.tok.full .nh{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.tok.full .nm{max-width:100%;font-weight:600}
+.tok .hd{min-width:0;overflow-wrap:break-word;white-space:normal}
+.tok.full .hd{font-size:max(11px,.8em);font-weight:400;color:var(--ink2)}
+.tok.full .hd.alone{font-size:inherit;font-weight:600;color:inherit}
+.tok.full>.coin{--coin:1.9em}
+/* the whole of a token, at a press on it: beside it, over the page, until the next press */
+.tok .whole{position:fixed;z-index:60;display:grid;gap:2px;max-width:min(340px,calc(100vw - 16px));padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:var(--shadow);font-size:13px;font-weight:400;line-height:1.3;color:var(--ink);white-space:normal;text-align:left}
+.tok .whole b{font-weight:600}
+.tok .whole .hd{color:var(--ink2);overflow-wrap:anywhere}
+span.tok>span.whole>*{text-align:left}
+/* THE COIN, and its other side: its issuer's picture. It turns over under the pointer, and at a press on its token. */
+.coin{--coin:1.25em;display:inline-block;position:relative;flex:none;width:var(--coin);height:var(--coin);vertical-align:-.25em;font-style:normal}
+.coin .faces{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .3s}
+.coin .face{position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:50%;object-fit:cover;backface-visibility:hidden;-webkit-backface-visibility:hidden}
+.coin .face.back{border-radius:24%;transform:rotateY(180deg)}
+.coin.turns:hover .faces,.tok.turned .coin.turns .faces{transform:rotateY(180deg)}
+.coin i.face{background:hsl(var(--hue) 55% 42%)}
+.coin i.face.back{background:hsl(var(--hue) 28% 30%)}
+.coin i.face::before{content:attr(data-l);position:absolute;inset:0;display:grid;place-items:center;color:#fff;font:700 calc(var(--coin)*.58)/1 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;text-transform:none}
+.coin.two>.coin{position:absolute;inset:0;width:100%;height:100%;vertical-align:0;clip-path:inset(0 52% 0 0)}
+.coin.two>.coin+.coin{clip-path:inset(0 0 0 52%)}
+@media (prefers-reduced-motion:reduce){.coin .faces{transition:none}}
+.pair{display:inline-flex;align-items:center;gap:.25em;min-width:0;max-width:100%;vertical-align:middle;white-space:nowrap}
+.pair.full{flex-wrap:wrap;gap:.2em .6em}
+.pair .sl{color:var(--ink3)}
+#pair .tok.full .hd{font-size:12px}
+/* a unit after a field's number leaves the number its room */
+.inp em{flex:none;max-width:50%;min-width:0}
+/* the sheets: the reason the button is off stands in the message line, calm; what a press was answered with, as before */
+dialog #dmsg.why{color:var(--ink2)}
+dialog h3 .tok,dialog h3 .pair{font-weight:600}
+/* THE NEW MARKET'S SHEET: a row a token (what it is, what it is called for short in the market, how much of it), then
+   what funds the market, as figures */
+dialog.wide{width:min(480px,calc(100vw - 24px))}
+.mkrow{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 10px;margin:12px 12px 0;align-items:stretch}
+.mkrow.named{grid-template-columns:minmax(0,1fr) 7.5em}
+.mkrow .lbl{font-size:12px;color:var(--ink2)}
+.mkrow .chosen{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:46px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--field);text-align:left;min-width:0}
+.mkrow .chosen[aria-expanded=true]{border-color:var(--accent)}
+.mkrow .chosen:disabled{background:none;cursor:default}
+.mkrow .chosen .car{flex:none;width:0;height:0;border:5px solid transparent;border-top-color:var(--ink2);margin-top:5px}
+.mkrow .inp{min-width:0}
+.mkrow .short{padding:0 10px}
+.mkrow .short input{text-align:left;padding:0;font-weight:600}
+.mkrow .fill{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:2px 12px;min-width:0}
+.mkrow .fill .amt{flex:1 1 170px}
+.mkrow .avail{display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
+.mkrow .avail>div{display:flex;align-items:center;gap:8px;min-width:0}
+.mkrow .avail span{color:var(--ink2)}
+.mkrow .avail .mini{min-width:44px;padding:0 0 0 4px;text-align:right}
+.tokens{grid-column:1/-1;display:grid;max-height:min(290px,46vh);overflow-y:auto;border:1px solid var(--line);border-radius:8px}
+.tokens>button{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;padding:6px 10px;text-align:left;border-bottom:1px solid var(--line2)}
+.tokens>button:last-child{border-bottom:0}
+.tokens>button:hover,.tokens>button[aria-selected=true]{background:var(--chip)}
+.tokens .has{flex:none;font-size:13px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.tokens>button[data-v=other]{color:var(--accent);font-weight:550}
+#m-funds>div{display:grid;grid-template-columns:104px minmax(0,1fr);justify-content:normal;align-items:baseline}
+#m-funds b{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:2px 5px;min-width:0;text-align:right;font-weight:600}
+#m-funds .tok{--tokw:26ch}
+/* the account tables show a coin with every token: closer columns, and a coin a little smaller, keep a row inside its panel */
+#acct td,#acct th{padding-left:4px;padding-right:4px} #acct th:first-child,#acct td:first-child{padding-left:12px} #acct td.act{padding-right:4px}
+#acct td .coin{--coin:1.1em} #acct td .tok{gap:.2em} #acct td .pair{gap:.15em} #acct td .mini.when{padding-left:4px;padding-right:4px}
+/* THE COLUMN THAT NAMES A ROW'S TOKEN OR ITS MARKET (td.tk) takes the room the other columns leave, up to its share of
+   the table, and never more: a name too long for it is cut with "…" there, and the row stays inside its panel. A name
+   in another column of these tables has the width of a short name; a wider window gives it more. */
+#acct td.tk{max-width:0;width:23%;overflow:hidden;white-space:normal} #acct td.tk.most{width:45%}
+@media (max-width:700px){ #acct td.tk,#acct td.tk.most{width:100%} }
+#acct td.tk .tok,#acct td.tk .pair{max-width:100%}
+#acct td .tok{--tokw:clamp(4.6em,calc((100vw - 1280px)*.25 + 4.6em),9em)}
+#acct td.tk .tok{--tokw:none}
