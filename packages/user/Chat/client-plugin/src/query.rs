@@ -146,10 +146,10 @@ impl Root {
         }
     }
 
-    /// Whether a seed is open here and is the signed-in account's: what
-    /// is held is that account's.
+    /// Whether a seed is open here. It is the signed-in account's then:
+    /// another's is dropped when this one signs in.
     fn open() -> bool {
-        with(|core| core.open())
+        with(|core| core.identity.is_some())
     }
 
     /// One page of the list `request`, from the order.
@@ -202,7 +202,8 @@ impl Root {
     /// Who is signed in, and how the account's chat identity stands on
     /// this device and on the chain. Answered also before the seed is open.
     fn status(&self) -> Status {
-        let (mine, mut status) = with(|core| (core.open(), crate::status_of(core, &self.user)));
+        let (mine, mut status) =
+            with(|core| (core.identity.is_some(), crate::status_of(core, &self.user)));
         // (The seed that is open is the account's: all of it is in memory.)
         if mine {
             return status;

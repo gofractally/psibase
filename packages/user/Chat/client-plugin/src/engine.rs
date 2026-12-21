@@ -280,14 +280,6 @@ impl Core {
     pub fn anothers(&self) -> bool {
         self.owned.is_some_and(|owner| owner != self.me)
     }
-
-    /// A seed is open here, and it is the signed-in account's: what is
-    /// held is that account's. (Another's is dropped when this one signs
-    /// in, [`drop_anothers`]; whose it was stays, so that alone does not
-    /// say that a seed is open.)
-    pub fn open(&self) -> bool {
-        self.identity.is_some() && !self.anothers()
-    }
 }
 
 /// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
@@ -2679,17 +2671,7 @@ async fn chain_pin(account: Account, version: u32) -> Result<Option<PinnedKey>> 
 /// - a `welcome`: verified as the answer to this account's own knock, the
 ///   chain's row is pinned and what was held for that account is released;
 /// - an `intro`: with the direct carrier.
-///
-/// `own`: the seed that is open here is not another account's
-/// ([`mine`]). Where it is, this account is as on a device with no seed
-/// open: a knock at it is noted, and nothing else is taken or answered.
-pub async fn peer_in(
-    own: bool,
-    me: Account,
-    from: Account,
-    instance: &str,
-    bytes: &[u8],
-) -> Result<()> {
+pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -> Result<()> {
     let (message, id) = match schema::open(Carrier::Peer, bytes) {
         Ok(opened) => opened,
         Err(refused) => {
@@ -2700,9 +2682,6 @@ pub async fn peer_in(
             return Ok(());
         }
     };
-    if !own && !matches!(message, ChatWire::Knock(_)) {
-        return Ok(());
-    }
     match message {
         ChatWire::Knock(knock) => {
             let Some(sender) = chain_pin(from, knock.knock.from_version).await? else {
@@ -2723,7 +2702,7 @@ pub async fn peer_in(
             let ready = with(|core| {
                 core.identity
                     .clone()
-                    .filter(|_| own && core.me == me && core.my_version() > 0)
+                    .filter(|_| core.me == me && core.my_version() > 0)
                     .map(|identity| (identity, core.my_version()))
             });
             if let (Some((identity, version)), Some(id)) = (ready, id) {

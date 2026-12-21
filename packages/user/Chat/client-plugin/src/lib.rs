@@ -127,11 +127,10 @@ fn not_built<T>() -> Result<T> {
 }
 
 /// The status as memory has it (the device's id only where the seed is
-/// open). Where the seed that is open is ANOTHER account's than the one
-/// signed in, nothing is known of this one but who it is and how
-/// introductions travel: the call `status` and the query's say that.
+/// open). An account that signed in over another's seed is as on a device
+/// where none was opened: that seed was dropped at its sign-in.
 pub(crate) fn status_of(core: &engine::Core, user: &str) -> api::Status {
-    let status = api::Status {
+    api::Status {
         user: user.to_string(),
         unlocked: core.identity.is_some(),
         published: core.published(),
@@ -144,15 +143,7 @@ pub(crate) fn status_of(core: &engine::Core, user: &str) -> api::Status {
         },
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
-    };
-    if core.anothers() {
-        return api::Status {
-            user: status.user,
-            introducer: status.introducer,
-            ..Default::default()
-        };
     }
-    status
 }
 
 async fn status_now() -> Result<api::Status> {
@@ -725,10 +716,9 @@ impl ApiHandler for Chat {
             card.lines.push("Sign in to send messages".to_string());
             return Ok(card);
         }
-        // (Another account's seed is open: this account's card is a locked device's.)
         let (unlocked, unread, requests) = with(|core| {
             (
-                core.identity.is_some() && !core.anothers(),
+                core.identity.is_some(),
                 core.convs
                     .values()
                     .filter(|row| !row.request)
@@ -1619,9 +1609,7 @@ impl ApiHandler for Chat {
     }
     async fn peer_in(&self, from: String, instance: String, bytes: Vec<u8>) -> Result<()> {
         let user = me()?;
-        // (Where another account's seed is open, a knock at this account is noted and no more.)
-        let own = mine().is_ok();
-        engine::peer_in(own, account(&user)?, account(&from)?, &instance, &bytes).await
+        engine::peer_in(account(&user)?, account(&from)?, &instance, &bytes).await
     }
     async fn knocks(&self) -> Result<Vec<String>> {
         me()?;
