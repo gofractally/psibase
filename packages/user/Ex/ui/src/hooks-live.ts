@@ -174,7 +174,7 @@ export const hooks: H.ExHooks = {
         say();
         return preferences.subscribe(say);
     },
-    features: fixed<H.Features>({ stage2: false, margin: true }),
+    features: fixed<H.Features>({ stage2: false, margin: true, margin_level: true }),
     now: () => Math.floor(Date.now() / 1000),
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),

@@ -19,7 +19,7 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 const cases = fixture as unknown as Record<string, { data: Record<string, unknown> }>;
 /** The plugin's answer `name`, as the live hooks hand it on. */
 const said = <T,>(name: string, field: string, ids = false) => shape(cases[name].data[field], ids) as T;
-const LIVE: Features = { stage2: false, margin: true };
+const LIVE: Features = { stage2: false, margin: true, margin_level: true };
 const APPLIED: Receipt = { state: "APPLIED", id: "1", refused: null };
 
 let root: Root | null = null;
@@ -46,6 +46,8 @@ const market = { ...said<Market[]>("markets", "markets")[0] };
 const side = said<MarginMarket>("margin-market", "marginMarket");
 const position = said<Position[]>("positions", "positions")[0], owes = position.owes!; // prettier-ignore
 const orders = said<Order[]>("orders-margin", "orders", true);
+/** A margin level as the page writes one: the plugin's millionths, cut to two places (1,600,000: 1.60x). */
+const times = (ppm: number) => (Math.floor(ppm / 1e4) / 100).toFixed(2) + "x";
 /** An amount of the base (1) or the quote (2) token as the page writes one. */
 const coin = (atoms: bigint, token: number) => `${about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2)} ${token === 1 ? "issuer.#1" : "issuer.#2"}`;
 
@@ -88,8 +90,10 @@ describe("a position, on a network", () => {
         expect([text(".pos [data-borrowed] [data-day]"), text(".pos [data-borrowed] [data-yr]")]).toEqual([`${about(units(owes.interest_day, 4), 4)} issuer.#1 a day`, `${(owes.rate_ppm / 1e4).toFixed(2)}% a year`]);
         // THE PLUGIN DOES NOT KNOW the forced-cover price (null): no Liq. price, and no dash or zero in its place.
         expect([owes.at, document.querySelector(".pos [data-liq]"), /Liq\. price|—/.test(text(".pos .pgrid") ?? "")]).toEqual([null, null, false]);
-        // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: profit and loss, a level figure, stops.
-        expect([document.querySelector(".pos [data-pl]"), document.querySelector(".pos .lvl"), document.querySelector(".pos [data-stops]"), document.querySelector(".pos [data-sl]"), /Profit|Stop|Take profit/.test(text(".pos") ?? "")]).toEqual([null, null, null, null, false]);
+        // THE MARGIN LEVEL is the plugin's figure, read (never a sum of the page's), and its bar is full well before it.
+        expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width, owes.level > 2_000_000]).toEqual([times(owes.level), "100%", true]);
+        // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: profit and loss, stops.
+        expect([document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]"), document.querySelector(".pos [data-sl]"), /Profit|Stop|Take profit/.test(text(".pos") ?? "")]).toEqual([null, null, null, false]);
         // (its waiting order: what a cancel would repay now, the plugin's figure, written with ≈)
         expect([text(".pos .pwait [data-back]"), text(".pos [data-waiting]")]).toEqual(["≈ " + coin(orders[0].cancel_repays!, 1), "1 waiting order"]);
         expect((document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled).toBe(!owes.holds);
@@ -98,11 +102,15 @@ describe("a position, on a network", () => {
     it("that the collateral no longer carries is said so, and nothing can be taken out; one whose forced-cover price the plugin knows has it drawn, and the same a day on", async () => {
         const at = { base: 100_000n, quote: 2_500_000n }, later = { base: 100_000n, quote: 2_400_000n }; // prettier-ignore
         // (and a day's interest that no sum of the page's gives: the figure is the plugin's, read)
-        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n } };
+        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, level: 1_180_000 } };
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
-        expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin levelUnder 1.25x", true, "Take out: 1.25x needed"]);
+        expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Take out: 1.25x needed"]);
+        expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
         expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] [data-day]")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 in a day", "0.012 issuer.#1 a day"]);
+        // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
     });
 });
 
@@ -115,8 +123,10 @@ describe("the margin order form, on a network", () => {
         expect([text("#l-borrow"), text("#borrows [data-owed]"), text("#borrows [data-yr]"), text("#owedafter [data-owed]"), text("#owedafter [data-day]")]).toEqual([
             "Borrows now", coin(rests.borrows, 1), `${(side.base!.rate_ppm / 1e4).toFixed(2)}% a year`, "≈ " + coin(rests.owes_after, 1), `${about(units(rests.interest_day_after, 4), 4)} issuer.#1 a day`,
         ]); // prettier-ignore
-        // (no level figure and no forced-cover price after: the plugin says neither)
-        expect([document.querySelector("#r-after"), document.querySelector("#r-liq"), document.querySelector("#mliqnow"), document.querySelector("#mlevel")]).toEqual([null, null, null, null]);
+        // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
+        // figures; and no forced-cover price, which the plugin does not say)
+        expect([text("#mlevel b"), text("#mafter b"), document.querySelector("#r-liq"), document.querySelector("#mliqnow")]).toEqual([times(owes.level), times(rests.level_after!), null, null]);
+        expect(rests.level_after).not.toBe(owes.level);
         expect([(document.querySelector("#go") as HTMLButtonElement).disabled, text("#go")]).toEqual([false, "Sell issuer.#1"]);
         await press("#go");
         await settle();
@@ -199,7 +209,8 @@ describe("a move, on a network", () => {
         let calls = await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
         await type("#mv-amt", "40");
         await settle();
-        expect([text("#mv-repays"), text("#mv-owed"), text("#mv-max"), document.querySelector("#mv-after")]).toEqual([`≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), coin(5_000_000n, 1), null]);
+        expect([text("#mv-repays"), text("#mv-owed"), text("#mv-max"), text("#mv-after b")]).toEqual([`≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), coin(5_000_000n, 1), times(pays.level_after!)]);
+        expect(pays.level_after).not.toBe(owes.level);
         expect(asked).toEqual([1, 1, 400_000n, "MARGIN"]);
         await press("#ok");
         await settle();
@@ -242,7 +253,7 @@ describe("a move, on a network", () => {
 });
 
 describe("what the plugin has no answer for is not on a network's page", () => {
-    it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no profit and loss, no level figure, no stops of a position; the Positions tab is there", async () => {
+    it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no profit and loss, no stops of a position; the Positions tab is there", async () => {
         (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
         vi.resetModules();
         const { hooks } = await import("#hooks");
@@ -255,7 +266,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         const tabs = [...document.querySelectorAll("#atabs button")].map((b) => (b.textContent ?? "").replace(/\d+$/, ""));
         expect(tabs).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
         expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market"], "margin"]);
-        expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".lvl"), document.querySelector(".pos [data-stops]"), document.querySelector("#marginbox"), document.querySelector("#ratebox")]).toEqual([null, null, null, null, null, null, null]);
+        expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]"), document.querySelector("#marginbox"), document.querySelector("#ratebox")]).toEqual([null, null, null, null, null, null]);
         // THE STRIP IS THE ONE ROW IT IS IN SPOT (no margin figure, no rate in it); the two rates of borrowing now stand
         // among the Pool tab's figures, as the market's margin side says them, and nowhere on another chart tab.
         let rates: MarginMarket | null = null;

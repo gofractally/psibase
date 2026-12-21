@@ -363,6 +363,8 @@ describe("the margin side, as the plugin says it", () => {
         const owes = p.owes!;
         expect([typeof owes.amount, typeof owes.collateral, typeof owes.interest_day, owes.amount > owes.borrowed, owes.holds]).toEqual(["bigint", "bigint", "bigint", true, true]);
         expect([owes.at, owes.in_a_day, owes.due_at]).toEqual([null, null, null]);
+        // (the margin level is the plugin's own figure, millionths: over what a loan must have while it holds)
+        expect([typeof owes.level, owes.level > 1_250_000]).toEqual(["number", true]);
         expect(p.held).toEqual({ base: 1n, quote: BigInt((data("positions").positions as { held: { quote: number } }[])[0].held.quote) });
         // (an account that holds and owes nothing; one that only holds)
         expect(heard("positions-nothing", hooks.positions(1))).toEqual([{ market: 1, held: { base: 0n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, claimable: { base: 0n, quote: 0n }, owes: null }]);
@@ -389,6 +391,8 @@ describe("the margin side, as the plugin says it", () => {
         for (const name of ["quote-margin-rests", "quote-margin-takes", "quote-margin-repays", "quote-margin-clears", "quote-under-opening", "quote-off-grid", "quote-owes-other", "quote-too-small", "quote-not-open"]) expect(quote(name)).toEqual(said(data(name).quote));
         expect([quote("quote-margin-rests").margin!.borrows_now, quote("quote-margin-takes").margin!.borrows_now, quote("quote-margin-takes").margin!.borrows > 0n]).toEqual([true, false, true]);
         expect([quote("quote-margin-repays").margin!.repays, quote("quote-margin-clears").margin!.owes_token, quote("quote-margin-clears").margin!.owes_after]).toEqual([300_000n, null, 0n]);
+        // (the level after it is the plugin's figure; after an order that leaves nothing owed there is none)
+        expect([typeof quote("quote-margin-rests").margin!.level_after, quote("quote-margin-clears").margin!.level_after]).toEqual(["number", null]);
         const refused = (name: string) => { const q = quote(name); return [q.margin, q.refusal!.kind]; }; // prettier-ignore
         expect(["quote-under-opening", "quote-off-grid", "quote-owes-other", "quote-too-small", "quote-not-open"].map(refused)).toEqual([[null, "UNDER_OPENING"], [null, "OFF_GRID"], [null, "OWES_OTHER"], [null, "BORROW_TOO_SMALL"], [null, "NOT_OPEN"]]); // prettier-ignore
         const under = quote("quote-under-opening").refusal!, off = quote("quote-off-grid").refusal!; // prettier-ignore
@@ -461,7 +465,7 @@ describe("an intent", () => {
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
         // (on a network the margin screens are on; what the plugin has no answer for is off, each by its own flag)
-        expect(features).toEqual({ stage2: false, margin: true });
+        expect(features).toEqual({ stage2: false, margin: true, margin_level: true });
     });
 
     it("says the account it pays from: a market order of the margin account, and one of the exchange balance; a deposit straight into a market's margin account; each move by its own call", async () => {

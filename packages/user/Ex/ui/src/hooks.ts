@@ -301,7 +301,7 @@ export type Refusal = { kind: string; token: TokenId | null; more: Quantity | nu
  */
 export type MarginQuote = {
     uses: Quantity; borrows: Quantity; borrows_now: boolean; repays: Quantity; held_after: Pair; owes_token: TokenId | null; owes_after: Quantity;
-    collateral_after: Quantity; interest_day_after: Quantity; holds_after: boolean; at_after: Pair | null; in_a_day_after: Pair | null; level_after?: Ppm | null;
+    collateral_after: Quantity; interest_day_after: Quantity; holds_after: boolean; at_after: Pair | null; in_a_day_after: Pair | null; level_after: Ppm | null;
 }; // prettier-ignore
 export type PoolEntry = {
     shares: Quantity;
@@ -462,8 +462,8 @@ export type Settings = {
  * `forced_cover`: the forced cover's line in the history.
  * `profit`: a position's profit or loss (`Owes.profit`).
  * `order_most`: Max and the percent buttons of the margin form (`order_most`).
- * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`); without the flag, or
- * where the figure is absent, the page says only "Under 1.25x" where the collateral does not carry the loan.
+ * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`: the plugin's, on on a
+ * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.
  */
 export type Features = {
     stage2: boolean; margin?: boolean; lending?: boolean; pay_back?: boolean; order_loan?: boolean; margin_stops?: boolean; forced_cover?: boolean;
@@ -505,14 +505,18 @@ export type MarginMarket = { market: MarketId; open: boolean; open_margin_ppm: P
  * quote over base), and the same a day on; `due_at`: the time at which interest alone brings it. EACH NULL: NOT KNOWN
  * (nothing is drawn for it). `borrowed`: what was borrowed and is not paid back; `cost`: what that was traded for;
  * `entry`: the two as a price (null: either is 0).
- * NOT THE PLUGIN'S YET (the dummy hooks say them; absent: nothing is drawn): `level`, the collateral in millionths
- * of what is owed (`Features.margin_level`), and `near`, that the price is near the forced-cover price; `profit`,
- * what the position has won or lost at the price now, quote atoms, and of what it cost in millionths (`Features.profit`).
+ * `level`: THE MARGIN LEVEL, in millionths, rounded down (1,600,000: 1.60x). It is the service's own test, so the
+ * market's figure is exactly where the service refuses: the page never works a level out. 4,294,967,295 stands for
+ * itself and anything over. (A quote's `level_after` is against the pool before the order's own trade, a position's
+ * `level` against the pool the trade left: the two differ a little.)
+ * NOT THE PLUGIN'S YET (the dummy hooks say them; absent: nothing is drawn): `near`, that the price is near the
+ * forced-cover price; `profit`, what the position has won or lost at the price now, quote atoms, and of what it cost
+ * in millionths (`Features.profit`).
  */
 export type Owes = {
     token: TokenId; amount: Quantity; collateral_token: TokenId; collateral: Quantity; rate_ppm: Ppm; interest_day: Quantity;
     at: Pair | null; in_a_day: Pair | null; due_at: Time | null; holds: boolean; borrowed: Quantity; cost: Quantity; entry: Ratio | null; as_of: Time;
-    level?: Ppm | null; near?: boolean; profit?: { amount: bigint; ppm: number } | null;
+    level: Ppm; near?: boolean; profit?: { amount: bigint; ppm: number } | null;
 }; // prettier-ignore
 /**
  * The person's margin account of one market. `held`: its two balances, AS THE WALLET SAYS THEM (live; never a figure
@@ -526,7 +530,7 @@ export type Position = { market: MarketId; held: Pair; in_orders: Pair; claimabl
  * this token this move can move now; null: not known. `refused`: null, it would be accepted; else the exchange's text,
  * and `refusal` its kind and figures. `level_after` (`Features.margin_level`): as `Owes.level`.
  */
-export type MoveQuote = { repays: Quantity; held_after: Pair; owes_after: Quantity; holds_after: boolean; most: Quantity | null; refused: string | null; refusal: Refusal | null; level_after?: Ppm | null };
+export type MoveQuote = { repays: Quantity; held_after: Pair; owes_after: Quantity; holds_after: boolean; most: Quantity | null; refused: string | null; refusal: Refusal | null; level_after: Ppm | null };
 
 export interface MarginQueries {
     margin_market(market: MarketId): Live<MarginMarket | null>;

@@ -46,7 +46,9 @@ const NOTHING: Two = { base: 0n, quote: 0n };
 
 // ------------------------------------------------------------ words, figures
 /** A margin level for reading, never rounded up: 1.249 is not 1.25. */
-const times = (ppm: number) => (Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2) + "x";
+/** A margin level for reading (millionths: 1,600,000 is 1.60x). The plugin's largest figure stands for itself and anything over. */
+const LEVEL_MOST = 4_294_967_295;
+const times = (ppm: number) => (ppm >= LEVEL_MOST ? "over 4,294x" : (Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2) + "x");
 /** What a loan costs a day, for reading: two digits that say something (0.24; 12.35; 0.0000063), in the token's places. */
 const dayCost = (v: number, places: number): string => {
     if (!(v > 0)) return "0";

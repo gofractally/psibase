@@ -176,7 +176,7 @@ describe("a pool's shares in the margin screens", () => {
         const none = { base: 0n, quote: 0n };
         const positions: Position[] = [{
             market: named4.id, held: none, in_orders: none, claimable: none,
-            owes: { token: shares.id, amount: 400_000_000n, collateral_token: named4.quote.id, collateral: 0n, rate_ppm: 0, interest_day: 0n, at: null, in_a_day: null, due_at: null, holds: true, borrowed: 400_000_000n, cost: 0n, entry: null, as_of: 0 },
+            owes: { token: shares.id, amount: 400_000_000n, collateral_token: named4.quote.id, collateral: 0n, rate_ppm: 0, interest_day: 0n, at: null, in_a_day: null, due_at: null, holds: true, level: 2_000_000, borrowed: 400_000_000n, cost: 0n, entry: null, as_of: 0 },
         }]; // prettier-ignore
         const cover = { seq: 9n, time: 0, what: "FORCED_COVER", market: named4.id, side: "BUY", order: null, token: shares.id, amount: 25_000_000n, incoming: false, base: 25_000_000n, quote: 320_000_000n, fee: 320_000n, avg: null, memo: "", final: true } as unknown as Entry;
         const shown: Record<string, { says: (string | undefined)[]; text: string; drawn: number; halves: number }> = {};
