@@ -8347,6 +8347,66 @@ NEXT: (c) third piece, the hand-over that knows the fee (the tested `v_lim_fee`)
 goes on only while the pool's price with its band's rate beats the next order's with the
 market's fee. It closes the seven pinned steps. Then (d), the grid.
 
+## 20 Dec, 17:58: PART 1, (c) THIRD PIECE: the hand-over that knows the fee; no stream differs
+
+WHAT IT BUILDS. An order's fill pays the market's fee alone; a pool leg pays its band's
+rate. So where the band charges more, the pool is left for the order EARLIER: once the
+pool's price with its band's rate is no better than the order's price with the market's fee.
+`math.rs base_limit_at` and `quote_limit_at` are the tested `v_lim_fee`, line for line:
+before an ask at `p` the pool is left at the base reserve
+`isqrt(floor(floor(K / p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`, before a bid
+at the quote reserve `isqrt(floor(floor(K * p) * (1,000,000 - feePpm) / (1,000,000 - rate)))
++ 1`; never under the hand-over by the price alone (stage 1's), and exactly that one where
+the rate is not over the fee, so stage 1 and every market with bit 2 closed are unchanged.
+`Bound::PriceAt(price, fee, rate)` carries it into `buy_pool_leg` and `sell_pool_leg`. The
+rate is that of the band the pool stands in when the leg begins; a leg that ends at its
+band's end is followed by a round that asks again with the next band's rate. Two callers: a
+take's and a limit order's legs (`legs()`), and the conversion of a one-sided entry.
+
+FIGURES (the usual pool, K = 10^20, fee 1,000 ppm, an ask of 2,000,000 at 101):
+- by the price alone the pool would be left at the base reserve 995,037,191; where its band
+  charges 4,000 ppm it is left at 996,534,614 = isqrt(floor(990,099,009,900,990,099 *
+  999,000 / 996,000)) + 1;
+- `surcharge-hand-over`: a buy of 4,500,000 takes 3,465,386 from the pool and 1,034,614
+  from the ask; by the price alone all 4,500,000 would go through the pool, at up to 8,000
+  ppm;
+- `surcharge-hand-over-bid`: a bid at 99: the limit is the quote reserve 99,648,478,549, the
+  pool buys 3,527,615 base and the bid 972,385;
+- `surcharge-enter-hand-over`: an entry of 1,000,000,000 quote converts through the pool to
+  the same reserve 996,534,614, then takes 1,499,988 from the ask.
+`tests/hand2.rs the_pool_is_left_for_an_order_where_its_band_charges_more` does the
+arithmetic and holds both plants.
+
+COMPARED WITH THE TESTED MODEL: NO STEP OF ANY STREAM DIFFERS. The judge's table of pinned
+steps (23 before the bands, 7 after them) is EMPTY: at every step of the ten further
+streams the answer, the fee, the surcharge in it, every balance, the pool, the fee pots, the
+surcharge pots and the average are the tested model's. `tested-surcharge-ask-reached-early`
+now takes 2,628,644 base through the pool and 171,356 from the order, as there; the one
+atom of fee or surcharge in the three other streams is gone with the hand-over's place.
+`the_hand_over_that_knows_the_fee_is_the_tested_models` plants the hand-over by the price
+alone and finds that stream different again at its take. What the judge still holds as
+FINDINGS, each a test of its own: the grid far from the average (part 1 (d), next), the
+least take, several makers at one price.
+
+FIGURES THAT MOVED BY THE HAND-OVER'S PLACE: `surcharge-cap`'s buy pays 61,505,211 on top
+(61,505,212 in the piece before): the ask on its way is taken at another reserve, so one
+band's fee is rounded up in two other parts.
+
+FAULTS (family `surcharge`): `HandOverByPrice` (a take's pool leg left for an order by the
+price alone), `EnterHandOverByPrice` (an entry's conversion likewise).
+
+PINNED: nothing new. The entry's conversion follows the take's rule (departure 2 of the
+piece before: one routing for every pool leg, as the tested model has).
+
+NOT TOUCHED, AND WHY: whether a resting order "crosses the pool" (TS A2: `bid_crosses_pool`,
+`ask_crosses_pool`) is still asked by the price alone. The tested model has no such
+question (its limit orders route, then rest), so there is no tested line to follow, and no
+rule is made here.
+
+NEXT: (d) the grid (the tested `grid_bits` and `grid_ok`): far from the average an order's
+price must be on a coarser grid; the refusal comes in `placeLimit` under bit 2. It turns the
+judge's grid finding into an agreement.
+
 ## 20 Dec, 16:24: MARGIN PART 2: THE DECLARED SHAPES (positions, interest, the rate; only the shapes are built)
 
 AMENDED by the section of 20 Dec, 16:49 below: the ladder's span, the step row's `ratio`, and
@@ -8908,3 +8968,14 @@ it; with it:
   after buying 200,000 by market 9,939,438 with 2,028,481,657.
 The seven vectors of part 1's surcharge are written again too: their events 16 now list
 margin's fifteen parameters and `built` says 35; no figure of theirs moved.
+
+## 20 Dec, 18:12: PART 1 (cefd1f38d2) MERGED INTO MARGIN PART 2: the hand-over that knows the fee
+
+Part 1's third piece of (c) merged on top of 655fe55e78. One conflict, this file (both whole,
+part 1's first). Every vector written again by the merged model, none by hand. No figure of
+margin's plays moved by it. THE MARGIN STREAMS MOVED: with the new hand-over the six seeds
+are other streams, and none came to a due cover any more; the margin flavour's takes to the
+band's edge are now purchases three times in four (the price trends up, those who owe base
+come to their line), and one stream of the six ends by name again (seed 24, its step 909).
+The fault of two debts of one account (`MgOwesBoth`) is reported by the books' alarm or by
+the debt's units, whichever a stream meets first. The flavours before 4 are untouched.

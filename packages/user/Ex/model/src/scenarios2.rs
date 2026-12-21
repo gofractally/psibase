@@ -553,7 +553,7 @@ fn surcharge() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("surcharge-cap", &["9b", "9", "6", "I14"], "Part 1 (c), the surcharge to its cap, an order on the way, and a limit order's pool leg. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 40,000,000: the pool sells 24,688,797 base through every band (30,000 ppm, the cap, from the quote reserve 100,721,300,879 on) as far as the limit; carol's ask is filled on the way at the market's fee alone (an order's fill never pays a surcharge); 26,688,797 base in all for 2,733,376,354 quote and 61,505,212 on top, 58,710,335 of it surcharge; the rest of his amount is returned (`stopped` 3). (3) Dave's limit order sells 60,000,000 at 90 or better: its pool leg goes toward the average at the fee alone, then beyond it through the bands of the other side down to the lower limit: 49,959,842 base and 637,686 base on top, 587,094 of it surcharge (a limit order's answer has `fee` alone; event 9 says the pot); the remainder, which would cross, is returned.", BAND)
+        s2("surcharge-cap", &["9b", "9", "6", "I14"], "Part 1 (c), the surcharge to its cap, an order on the way, and a limit order's pool leg. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 40,000,000: the pool sells 24,688,797 base through every band (30,000 ppm, the cap, from the quote reserve 100,721,300,879 on) as far as the limit; carol's ask is filled on the way at the market's fee alone (an order's fill never pays a surcharge); 26,688,797 base in all for 2,733,376,354 quote and 61,505,211 on top, 58,710,335 of it surcharge; the rest of his amount is returned (`stopped` 3). (3) Dave's limit order sells 60,000,000 at 90 or better: its pool leg goes toward the average at the fee alone, then beyond it through the bands of the other side down to the lower limit: 49,959,842 base and 637,686 base on top, 587,094 of it surcharge (a limit order's answer has `fee` alone; event 9 says the pot); the remainder, which would cross, is returned.", BAND)
             .usual()
             .step("carol", post(1, SELL, 2_000_000, p(808)))
             .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
@@ -590,6 +590,27 @@ fn surcharge() -> Vec<(String, Value)> {
             .usual()
             .step("bob", enter(1, 0, 3_000_000_000, 0))
             .step("carol", enter(1, 30_000_000, 0, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-hand-over", &["9", "9b"], "Part 1 (c), THE HAND-OVER THAT KNOWS THE FEE (the tested model's). An order's fill pays the market's fee alone; where the pool's band charges more, the pool is left for the order earlier: once the pool's price with its band's rate is no better than the order's price with the market's fee. For an ask at `p` that is the base reserve `isqrt(floor(floor(K / p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`, never under the hand-over by the price alone. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 4,500,000: the pool sells 3,465,386 base, as far as the base reserve 996,534,614, where its band charges 4,000 ppm: isqrt(floor(990,099,009,900,990,099 * 999,000 / 996,000)) + 1. The other 1,034,614 come from carol's ask at 101 and the market's fee. By the price alone the pool would sell down to the reserve 995,037,191: all 4,500,000 through the pool, at up to 8,000 ppm, and carol not reached.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", take(1, BUY, 4_500_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-hand-over-bid", &["9", "9b"], "Part 1 (c), the hand-over that knows the fee, a sell before a bid: the quote reserve `isqrt(floor(floor(K * p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`. (1) Carol's bid for 2,000,000 at 99 rests. (2) Bob sells 4,500,000: the limit is the quote reserve 99,648,478,549 (the band charges 4,000 ppm), so the pool buys 3,527,615 base, up to the base reserve ceil(K / limit) = 1,003,527,615; the other 972,385 go to carol's bid at 99.", BAND)
+            .usual()
+            .step("carol", post(1, BUY, 2_000_000, p(792)))
+            .step("bob", take(1, SELL, 4_500_000, ANY_SELL, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-enter-hand-over", &["4", "9b"], "Part 1 (c), the conversion of a one-sided entry is handed over to an order by the same rule as a take. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob enters with 1,000,000,000 quote alone: the conversion buys 3,465,386 base from the pool, as far as the base reserve 996,534,614 (`surcharge-hand-over`'s figure), and the other 1,499,988 from carol's ask; 4,965,374 base go in with the quote left.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", enter(1, 0, 1_000_000_000, 0))
             .done(),
     );
     out.push(

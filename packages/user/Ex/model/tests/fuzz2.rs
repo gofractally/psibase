@@ -158,7 +158,7 @@ const WEIGHTS: [[u64; 19]; 5] = [
     [12, 22, 10, 3, 2, 1, 1, 8, 5, 3, 1, 0, 0, 2, 0, 0, 0, 0, 0],
     [4, 4, 4, 22, 20, 12, 10, 8, 3, 2, 1, 2, 1, 6, 0, 0, 0, 0, 0],
     [2, 1, 1, 5, 14, 9, 7, 10, 1, 1, 0, 18, 3, 1, 0, 0, 0, 0, 0],
-    [5, 0, 4, 2, 1, 1, 0, 5, 0, 6, 0, 0, 0, 1, 2, 9, 18, 8, 4],
+    [5, 2, 4, 2, 1, 1, 0, 5, 0, 6, 0, 0, 0, 1, 2, 9, 18, 8, 4],
 ];
 
 /// What `who` holds in its margin rows of a market (base, quote), and the
@@ -227,7 +227,13 @@ fn action(rng: &mut Rng, m: &Model, flavour: usize) -> (&'static str, Action) {
         }
         1 => {
             // To the band's edge: more than the band lets through, at any price.
-            let side = (rng.below(2)) as u8;
+            // (In the margin flavour three in four are purchases: the price trends
+            // up over the blocks, and those who owe base come to their line.)
+            let side = if flavour == 4 && rng.below(4) != 0 {
+                0
+            } else {
+                (rng.below(2)) as u8
+            };
             let amount = m
                 .markets
                 .get(&market)
@@ -1097,7 +1103,8 @@ fn the_margin_streams_find_each_planted_fault() {
         (Fault::MgRestCounted, "margin: custody"),
         (Fault::MgFiledAbove, "margin: custody"),
         (Fault::MgStepNotLeft, "margin: a step"),
-        (Fault::MgOwesBoth, "fault: margin books"),
+        // (Two debts of one account: the books' own alarm, or the debt's units, whichever a stream meets first.)
+        (Fault::MgOwesBoth, "fault: margin books|margin: debt"),
         (Fault::MgEarnedNotCounted, "4c"),
         (Fault::MgDebtEventLate, "live-2: debt"),
         (Fault::MgPositionEventSkipsMoves, "live-2: position"),
@@ -1110,7 +1117,7 @@ fn the_margin_streams_find_each_planted_fault() {
             found.unwrap_or_else(|| panic!("{fault:?}: 9,000 actions and no invariant failed"));
         println!("{fault:?}: {}", &text[..text.len().min(130)]);
         assert!(
-            text.starts_with(expected),
+            expected.split('|').any(|e| text.starts_with(e)),
             "{fault:?}: expected {expected}, got {text}"
         );
     }

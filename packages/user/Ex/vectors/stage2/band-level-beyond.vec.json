@@ -205,11 +205,11 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "40000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "29688797", "quote": "3061376354", "fee": "61833539", "levels": 1, "stopped": 3, "surcharge": "58710334" },
+        "result": { "base": "29688797", "quote": "3061376354", "fee": "61833540", "levels": 1, "stopped": 3, "surcharge": "58710336" },
         "transfers": [
           { "token": 1, "from": "ex.ex.19.4315743056", "to": "ex.bob.16.0", "amount": "5000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "m": 848, "x": -3, "o": "0", "b": "29688797", "q": "3061376354", "t": "17179869184" } },
           { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.22.1", "amount": "530000000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "29688797", "q": "3061376354", "t": "17179869184" } },
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "2593209893", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "29688797", "q": "3061376354", "f": "61833539", "t": "17179869184" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "2593209894", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "29688797", "q": "3061376354", "f": "61833540", "t": "17179869184" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "24688797", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "29688797", "q": "3061376354", "t": "17179869184" } }
         ],
         "events": [
@@ -219,11 +219,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "975311203", "102531376354", "1000000000", "0", "3123205", 1003]
+            "fields": [1, "975311203", "102531376354", "1000000000", "0", "3123204", 1003]
           },
           {
             "name": "surchargeChanged",
-            "fields": [1, "0", "58710334"]
+            "fields": [1, "0", "58710336"]
           },
           {
             "name": "levelChanged",
@@ -236,10 +236,10 @@
               0,
               "29688797",
               "3061376354",
-              "61833539",
+              "61833540",
               "24688797",
               1,
-              { "m": 3556769792, "x": -25 },
+              { "m": 3527471113, "x": -25 },
               1003,
               "17179869184"
             ]
@@ -254,7 +254,7 @@
       "args": { "market": 2, "mode": 0, "side": 1, "amount": "40000000", "worstPrice": { "quote": "1", "base": "18446744073709551615" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "30313763", "quote": "2938879665", "fee": "618104", "levels": 1, "stopped": 3, "surcharge": "587149" },
+        "result": { "base": "30313763", "quote": "2938879665", "fee": "618104", "levels": 1, "stopped": 3, "surcharge": "587150" },
         "transfers": [
           { "token": 2, "from": "ex.ex.19.8593933040", "to": "ex.bob.16.0", "amount": "470000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 2, "s": 1, "m": 752, "x": -3, "o": "0", "b": "30313763", "q": "2938879665", "t": "21474836480" } },
           { "token": 1, "from": "ex.bob.16.0", "to": "ex.ex.22.2", "amount": "5000000", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 2, "s": 1, "o": "0", "b": "30313763", "q": "2938879665", "t": "21474836480" } },
@@ -268,11 +268,11 @@
           },
           {
             "name": "poolChanged",
-            "fields": [2, "1025313763", "97531120335", "1000000000", "30955", "0", 1004]
+            "fields": [2, "1025313763", "97531120335", "1000000000", "30954", "0", 1004]
           },
           {
             "name": "surchargeChanged",
-            "fields": [2, "587149", "0"]
+            "fields": [2, "587150", "0"]
           },
           {
             "name": "levelChanged",
@@ -288,7 +288,7 @@
               "618104",
               "25313763",
               1,
-              { "m": 3154116608, "x": -25 },
+              { "m": 3191804756, "x": -25 },
               1004,
               "21474836480"
             ]
@@ -304,13 +304,13 @@
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 4, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "9999998756930", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999815669772", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9999815669771", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "9999995000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "9999530000000", "terms": 35 },
       { "address": "ex.ex.18.1", "token": 1, "amount": "975311203", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "102593209893", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "102593209894", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 1, "amount": "1025931867", "terms": 33 },
       { "address": "ex.ex.18.2", "token": 2, "amount": "97531120335", "terms": 33 },
       { "address": "ex.ex.22.1", "token": 2, "amount": "530000000", "terms": 33 },
@@ -321,7 +321,7 @@
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "975311203", "quote": "102531376354", "feeBase": "0", "feeQuote": "3123205", "shares": "1000000000", "product": "100000000000000000000" } }
+            "market": { "pool": { "base": "975311203", "quote": "102531376354", "feeBase": "0", "feeQuote": "3123204", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -329,7 +329,7 @@
         "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 3556769792, "x": -25 } }
+            "market": { "last": { "m": 3527471113, "x": -25 } }
           }
         }
       },
@@ -345,7 +345,7 @@
         "query": "public { market(id: 2) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "1025313763", "quote": "97531120335", "feeBase": "30955", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
+            "market": { "pool": { "base": "1025313763", "quote": "97531120335", "feeBase": "30954", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -353,7 +353,7 @@
         "query": "public { market(id: 2) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 3154116608, "x": -25 } }
+            "market": { "last": { "m": 3191804756, "x": -25 } }
           }
         }
       },
@@ -411,7 +411,7 @@
         "query": "public { market(id: 1) { surchargePot { base quote } } }",
         "answer": {
           "public": {
-            "market": { "surchargePot": { "base": "0", "quote": "58710334" } }
+            "market": { "surchargePot": { "base": "0", "quote": "58710336" } }
           }
         }
       },
@@ -443,7 +443,7 @@
         "query": "public { market(id: 2) { surchargePot { base quote } } }",
         "answer": {
           "public": {
-            "market": { "surchargePot": { "base": "587149", "quote": "0" } }
+            "market": { "surchargePot": { "base": "587150", "quote": "0" } }
           }
         }
       },

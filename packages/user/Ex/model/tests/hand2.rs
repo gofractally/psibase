@@ -1095,6 +1095,65 @@ fn a_pool_leg_pays_the_rate_of_each_band_it_crosses() {
     assert!(!said(Faults::one(Fault::SurchargeEventNotSent)));
 }
 
+/// Part 1 (c): THE HAND-OVER THAT KNOWS THE FEE, by hand. Before an ask at 101 the usual
+/// pool (K = 10^20) is left at the base reserve isqrt(floor(floor(K / 101) * 999,000 /
+/// (10^6 - rate))) + 1, where `rate` is what the pool's band charges there.
+#[test]
+fn the_pool_is_left_for_an_order_where_its_band_charges_more() {
+    use ex_model::clock::{schedule, slow_at};
+    let k = 100_000_000_000_000_000_000u128;
+    let q = k / 101;
+    assert_eq!(q, 990_099_009_900_990_099);
+    // `root`: the reserve is isqrt(v) + 1.
+    let root = |v: u128, l: u128| (l - 1) * (l - 1) <= v && v < l * l;
+    // By the price alone: 995,037,191. Where the band charges 4,000 ppm: 996,534,614.
+    assert!(root(q, 995_037_191));
+    assert!(root(q * 999_000 / 996_000, 996_534_614));
+    // The pool after the take (the vector's third step).
+    let at2 = |name: &str, f: Faults| at(name, 3, f).markets[&1].clone();
+    let m = at2("surcharge-hand-over", Faults::NONE);
+    assert_eq!((m.x, m.y), (996_534_614, 100_347_743_667));
+    // The band the pool stands in there does charge 4,000 ppm, and the quote reserve is
+    // what the kept product leaves beside that base reserve.
+    let slow = slow_at(1_000_000_000, 100_000_000_000);
+    let bands = schedule(k, slow, 15_490_000, (1_000, 30_000, 0), false);
+    assert_eq!(bands.at(m.y - 1).0, 4_000);
+    assert_eq!(k.div_ceil(996_534_614), 100_347_743_667);
+    // The rest of bob's 4,500,000 came from carol's ask.
+    let v = run("surcharge-hand-over");
+    assert_eq!(num(&result(&v, 2)["levels"]), 1);
+    // PLANTED (HandOverByPrice): all of it through the pool, carol not reached.
+    let m = at2("surcharge-hand-over", Faults::one(Fault::HandOverByPrice));
+    assert_eq!(m.x, 1_000_000_000 - 4_500_000);
+    // A sell before a bid at 99: the limit is the quote reserve isqrt(floor(K * 99 * 999,000
+    // / 996,000)) + 1 = 99,648,478,549; the leg hands base in up to the reserve
+    // ceil(K / limit) = 1,003,527,615, which leaves ceil(K / 1,003,527,615) quote.
+    assert!(root(k * 99 * 999_000 / 996_000, 99_648_478_549));
+    assert_eq!(k.div_ceil(99_648_478_549), 1_003_527_615);
+    assert_eq!(k.div_ceil(1_003_527_615), 99_648_478_533);
+    let m = at2("surcharge-hand-over-bid", Faults::NONE);
+    assert_eq!((m.x, m.y), (1_003_527_615, 99_648_478_533));
+    let m = at2(
+        "surcharge-hand-over-bid",
+        Faults::one(Fault::HandOverByPrice),
+    );
+    assert_eq!(m.x, 1_000_000_000 + 4_500_000);
+    // An entry's conversion is left for the order at the same reserve: the pool's base
+    // after the entry less what the entry paid in.
+    let entered = |f: Faults| {
+        let v = vector::write(&file("surcharge-enter-hand-over"), f).unwrap();
+        let r = result(&v, 2);
+        let m = at("surcharge-enter-hand-over", 3, f);
+        (
+            m.markets[&1].x - num(&r["paidIn"]["base"]) as u64,
+            num(&r["levels"]),
+        )
+    };
+    assert_eq!(entered(Faults::NONE), (996_534_614, 1));
+    // PLANTED (EnterHandOverByPrice): the pool goes on past it, at its bands' rates.
+    assert!(entered(Faults::one(Fault::EnterHandOverByPrice)).0 < 996_534_614);
+}
+
 /// The state by hand of the two tests below: `proportion-enter-clock` as carol's first entry
 /// finds it (alice waits with 50,000,000 shares, ten minutes are due), with the queue's count
 /// of retired shares put at the end of a u64. No play makes it (the count is under the
