@@ -2385,7 +2385,7 @@ fn history_and_requests_are_paged_both_ways_across_page_boundaries() {
     // What an entry says, for each of the two.
     assert_eq!(
         f.field(A, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
-        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": 0, "sent": S, "earned": 0, "memo": "private coffee note"}])
+        json!([{"id": "57", "kind": SHOWN_TO_YOU, "unit": 840, "peer": "bob", "amount": S, "from": null, "to": "bob", "received": S, "sent": S, "earned": 0, "memo": "private coffee note"}])
     );
     assert_eq!(
         f.field(B, "{ history(last: 1) { nodes { id kind unit peer amount from to received sent earned memo } } }", "history")["nodes"],
@@ -2454,7 +2454,15 @@ fn every_kind_of_entry_is_told_in_favor_words() {
         refer("return-five-1"),
     )]);
 
-    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".into(), 202 * S / 10)]);
+    // The one who recorded it reads THE FAVOR'S SIZE, as the one who showed
+    // it does: 20, not the 20.2 that was put on its side. Its record has
+    // both: the favor as what reached it, and what went on its side (the
+    // favor and what B kept). It kept nothing itself.
+    assert_eq!(f.told(A), [(SHOWN_TO_YOU, "carol".into(), 20 * S)]);
+    assert_eq!(
+        f.field(A, "{ history(first: 1) { nodes { kind peer from to received sent earned amount memo } } }", "history")["nodes"],
+        json!([{"kind": SHOWN_TO_YOU, "peer": "carol", "from": null, "to": "carol", "received": 20 * S, "sent": 202 * S / 10, "earned": 0, "amount": 20 * S, "memo": "private coffee note"}])
+    );
     assert_eq!(
         f.told(C),
         [

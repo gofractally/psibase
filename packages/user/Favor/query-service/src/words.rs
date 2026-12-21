@@ -81,7 +81,10 @@ pub struct Told {
     /// on (it has two: `from` and `to`).
     pub peer: Option<AccountNumber>,
     /// The size of the favor the entry is about: what was shown, passed
-    /// on, or returned.
+    /// on, or returned. The same for both whom a favor is about: the one
+    /// who recorded it reads the favor's size, not what was put on their
+    /// side (that is the receipt's `sent`: the favor and what those on the
+    /// way kept).
     pub amount: u64,
     /// What you kept of a favor you passed on.
     pub earned: u64,
@@ -92,7 +95,9 @@ pub struct Told {
 pub fn told(receipt: &Receipt) -> Told {
     let kind = Kind::of_number(receipt.kind);
     let (peer, amount) = match kind {
-        Kind::ShownToYou | Kind::InviteShownToYou => (receipt.outgoing, receipt.sent),
+        // The one a favor was shown to has its size as what reached
+        // them, and what was put on their side as what went on.
+        Kind::ShownToYou | Kind::InviteShownToYou => (receipt.outgoing, receipt.received),
         Kind::PassedOn => (None, receipt.sent),
         Kind::Other => (
             receipt.incoming.or(receipt.outgoing),
@@ -100,10 +105,13 @@ pub fn told(receipt: &Receipt) -> Told {
         ),
         _ => (receipt.incoming, receipt.received),
     };
-    let earned = if receipt.received > 0 && receipt.sent > 0 {
-        receipt.received.saturating_sub(receipt.sent)
-    } else {
-        0
+    // Only one a favor went by way of keeps a part of it. (The one who
+    // recorded it has both figures too, and kept nothing.)
+    let earned = match kind {
+        Kind::PassedOn | Kind::Other if receipt.received > 0 && receipt.sent > 0 => {
+            receipt.received.saturating_sub(receipt.sent)
+        }
+        _ => 0,
     };
     Told {
         kind,
@@ -255,21 +263,38 @@ mod tests {
     fn an_entry_names_the_other_person_and_the_favors_size() {
         let bob = Some(account!("bob"));
         // As `pay` writes them: the one who records, the one shown to, one in between.
+        // The one who records has the favor's size as what reached them
+        // and, as what went on, what was put on their side: the favor and
+        // what those on the way kept. The favor's size is the favor's, for
+        // both whom the record is about; nothing was kept BY the recorder.
         assert_eq!(
             told(&receipt(
                 Kind::ShownToYou,
                 None,
                 Some("bob"),
-                0,
+                100,
                 103,
                 "lunch"
             )),
             Told {
                 kind: Kind::ShownToYou,
                 peer: bob,
-                amount: 103,
+                amount: 100,
                 earned: 0
             }
+        );
+        // Nobody on the way kept anything: the two are the same.
+        assert_eq!(
+            told(&receipt(
+                Kind::ShownToYou,
+                None,
+                Some("bob"),
+                100,
+                100,
+                "lunch"
+            ))
+            .amount,
+            100
         );
         assert_eq!(
             told(&receipt(
@@ -328,7 +353,7 @@ mod tests {
                 Kind::InviteShownToYou,
                 None,
                 Some("bob"),
-                0,
+                200,
                 200,
                 ""
             )),
@@ -364,7 +389,7 @@ mod tests {
         // invite's entry, on either side.
         let words = "Invite: fuel and welcome gift";
         assert_eq!(
-            told(&receipt(Kind::ShownToYou, None, Some("bob"), 0, 7, words)).kind,
+            told(&receipt(Kind::ShownToYou, None, Some("bob"), 7, 7, words)).kind,
             Kind::ShownToYou
         );
         assert_eq!(

@@ -65,7 +65,7 @@ pub mod words {
     pub const NOT_A_QUOTE: &str = "That is not a quote. Ask for a fresh one.";
     pub const NO_SUCH_REQUEST: &str = "There is no such request.";
 
-    /// An amount of a unit, as a sentence says it: `1.50 USD`, `200 PSI`.
+    /// An amount of a unit, as a sentence says it: `1.50 USD`, `200.00 PSI`.
     pub fn said(amount: u64, unit: &UnitRow) -> String {
         format!(
             "{} {}",
@@ -74,8 +74,18 @@ pub mod words {
         )
     }
 
-    pub fn no_way(payee: &str) -> String {
-        format!("No way was found to record this favor now: there is not enough good will between you and @{payee}, directly or by way of others. Ask @{payee} to extend you good will, or try a smaller amount.")
+    /// A quote the service refused. THE SERVICE REFUSES IN ONE WAY
+    /// WHATEVER THE CAUSE (nobody is to find out by asking whether there
+    /// is a request, what a person's setting is, or what stands between
+    /// others), so the cause is not known here, and none is named as the
+    /// one: each sentence says what MAY be so. `against_a_request`: the
+    /// person gave a request's secret.
+    pub fn no_way(payee: &str, against_a_request: bool) -> String {
+        if against_a_request {
+            format!("No way was found to record this favor against that request now. The request may have been used, withdrawn or run out, or be for another amount or person; or there may not be enough good will between you and @{payee}, directly or by way of others. Ask @{payee}.")
+        } else {
+            format!("No way was found to record this favor now. There may not be enough good will between you and @{payee}, directly or by way of others, or @{payee} may take favors only against a request. Try a smaller amount, or ask @{payee} for a request.")
+        }
     }
     pub fn extended(peer: &str, amount: u64, unit: &UnitRow) -> String {
         if amount == 0 {
@@ -404,7 +414,7 @@ impl ApiHandler for Plugin {
                     .and_then(|(data, _)| answers::the_settings(&data))
                 {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
-                    _ => Err(Error::new(words::no_way(payee))),
+                    _ => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
                 }
             }
             Err(refused) => Err(refused),
@@ -629,18 +639,32 @@ mod tests {
         for row in units::UNITS {
             assert_eq!(unit(row.unit.0).unwrap(), row);
             // The largest amount of every unit is shown without loss:
-            // the digits, with the point taken out, are the amount.
+            // what is written reads back as the amount.
             for amount in [api::MAX_AMOUNT, api::MAX_AMOUNT - 1, 1] {
                 let text = api::shown(amount, row.places);
-                let digits: String = text.chars().filter(|c| *c != '.').collect();
-                let steps = digits.parse::<u64>().unwrap()
-                    * if text.contains('.') {
-                        1
-                    } else {
-                        10u64.pow(u32::from(row.places))
-                    };
-                assert_eq!(steps, amount, "{text} {}", row.letters);
+                assert_eq!(
+                    units::typed(&text, row.places),
+                    Some(amount),
+                    "{text} {}",
+                    row.letters
+                );
             }
+        }
+    }
+
+    /// The service refuses a quote in one way whatever the cause (a payer
+    /// is not to find out by asking whether there is a request, what a
+    /// person's setting is, or what stands between others): the plugin
+    /// does not know the cause, and so names none as the one.
+    #[test]
+    fn a_refused_quote_is_said_without_naming_a_cause_that_may_be_false() {
+        let plain = words::no_way("dan", false);
+        assert_eq!(plain, "No way was found to record this favor now. There may not be enough good will between you and @dan, directly or by way of others, or @dan may take favors only against a request. Try a smaller amount, or ask @dan for a request.");
+        let against = words::no_way("dan", true);
+        assert_eq!(against, "No way was found to record this favor against that request now. The request may have been used, withdrawn or run out, or be for another amount or person; or there may not be enough good will between you and @dan, directly or by way of others. Ask @dan.");
+        for said in [&plain, &against] {
+            assert!(!said.contains("there is not enough good will"), "{said}");
+            assert!(!said.contains("to extend you good will"), "{said}");
         }
     }
 
@@ -654,7 +678,7 @@ mod tests {
         );
         assert_eq!(
             words::extended("bob", 200 * 10_000, psi),
-            "You extend @bob good will of 200 PSI."
+            "You extend @bob good will of 200.00 PSI."
         );
         assert!(
             words::extended("bob", 0, psi).starts_with("Your good will to @bob in PSI has ended.")
@@ -665,7 +689,7 @@ mod tests {
         );
         assert_eq!(
             words::returned("bob", 100, hour),
-            "Recorded: @bob returned a favor of 1 HOUR."
+            "Recorded: @bob returned a favor of 1.00 HOUR."
         );
         assert_eq!(words::said(1, usd), "0.01 USD");
         assert_eq!(words::said(1, yen), "1 JPY");
