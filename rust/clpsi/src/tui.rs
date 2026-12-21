@@ -368,6 +368,8 @@ impl App {
         }
         self.front = Some(service.to_string());
         self.notice.clear();
+        // Its view was opened or came to the front: a person looks at it.
+        driver.view_front(self.seat, service);
         let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
         driver.tell_view(self.seat, service, "resize", psio::to_pssz(&(cols, rows)));
         self.settle(driver);
@@ -1793,6 +1795,32 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// AN APP THE PERSON OPENS OR BRINGS TO THE FRONT: a moment of that
+    /// app's ([`Driver::view_front`]). A subscription of its that is held
+    /// since one came to nothing is asked for then, where the wait is over;
+    /// inside the wait nothing is.
+    #[test]
+    fn an_app_brought_to_the_front_is_a_moment_of_that_app() {
+        use crate::driver::tests::{Live, LIST, MARKET};
+        let mut m = Live::made("tui-front");
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (100, 20),
+        );
+        app.open.push(MARKET.to_string());
+        m.refused();
+        m.pass(1000);
+        app.open(&mut m.driver, MARKET).unwrap();
+        assert!(m.sent().is_empty());
+        m.pass(1000);
+        app.open(&mut m.driver, MARKET).unwrap();
+        assert_eq!(m.sent(), [format!("ask 2 {LIST}")]);
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

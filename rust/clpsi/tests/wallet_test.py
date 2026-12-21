@@ -34,7 +34,7 @@ accounts whose keys are in clpsi's vault, and checks, through `clpsi call`,
       Permissions screens, a token made by its form, an icon from a file
   C6  clpsi as a shell: the home screen, apps live in the background, a
       notice on the frame, `clpsi apps`, switching account
-  C7  a query the node refuses: said, reads fail, asked again on a schedule
+  C7  a query the node refuses: said, reads fail, the next one held for the person's next moment
   C8  a running module that changed is started again
   C9  the landing page is an app (www): signed out, the network and its
       head ticking; signing in on the client's own screen (a key in the
@@ -1565,12 +1565,22 @@ def v2_key_types(alice):
 
 
 def c7_refused(alice):
-    print('C7: a query the node refuses is said, not waited on forever; it is asked again on the client\'s schedule')
+    print('C7: a query the node refuses is said, not waited on forever; the plugin\'s next one is held for the person\'s next moment in the app, and no timer asks for it')
     env = alice.env
+    HELD = 'tokens: its subscription is held until the person\'s next moment in it'
+    PASSED = 'tokens: its held subscription is passed on'
+
+    def nobody_acts(s, seconds, what):
+        """`seconds` with no command of the person's: the plugin says nothing new, and nothing held is asked for."""
+        passed = log_of(alice).count(PASSED)
+        quiet = s.line('wait synced %d' % seconds, timeout=seconds + 10)
+        check('error' in quiet and log_of(alice).count(PASSED) == passed, what)
+
     # The next two subscriptions of tokens are sent with a query its
     # service does not answer (a hook of clpsi's, for this).
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2')
     try:
+        held, passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         summary = s.call('summary')
@@ -1579,41 +1589,71 @@ def c7_refused(alice):
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:'), 'a read that needs the first answer fails, with the kind `refused`')
         check(time.time() - started < 20, 'at once, not after a timeout')
+        # THE PLUGIN ASKED AGAIN AT ONCE, AND THAT ONE IS HELD: no timer asks for it. The first wait is 2 s;
+        # five seconds on, with nobody acting, the node was not asked again.
+        check(log_of(alice).count(HELD) == held + 1 and log_of(alice).count(PASSED) == passed,
+              'the plugin\'s next subscription is held, once: no spin')
+        nobody_acts(s, 5, 'with nobody acting it is not asked for, though the wait (2 s) is long over: no timer')
+        # THE PERSON'S NEXT COMMAND IN THE APP is a moment: the one held is asked for with it. It is the second
+        # of the two the service refuses, so the plugin's next is held again, for twice as long (4 s).
+        s.call('summary')
+        end = time.time() + 20
+        while log_of(alice).count(HELD) < held + 2 and time.time() < end:
+            time.sleep(0.2)
+        check(log_of(alice).count(PASSED) == passed + 1 and log_of(alice).count(HELD) == held + 2,
+              'the person\'s next command passes it on, once; refused again, the next one is held again')
+        # (A command inside that wait asks nothing.)
+        s.call('summary')
+        check(log_of(alice).count(PASSED) == passed + 1, 'a command inside the wait (4 s) passes nothing on')
+        nobody_acts(s, 6, 'and with nobody acting nothing is asked for after it either')
+        s.call('summary')
         s.wait('synced', 60)
-        check(s.call('summary')['status'] == 'live' and balance_of(s) is not None,
-              'asked again, twice, until the node answered: live after %.0f s, and reads answer' % (time.time() - started))
-        check(time.time() - started >= 8, 'the second and third were held back (3 s, then 6 s): no spin')
+        check(s.call('summary')['status'] == 'live' and balance_of(s) is not None and log_of(alice).count(PASSED) == passed + 2,
+              'the next command after the wait passes it on: the node answered, live after %.0f s, and reads answer' % (time.time() - started))
         s.close()
     finally:
         alice.env = env
-    check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
     # An answer that cannot be READ (the service answers, and not what the plugin's query was compiled for: a
     # hook of clpsi's keeps the compiled reading for the broken query) comes to nothing in the same way: the
-    # plugin, which asks again at once, is held back on the same schedule.
-    held = log_of(alice).count('tokens: its subscription is asked for again in')
+    # plugin, which asks again at once, is held in the same way.
     alice.new_session()
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2:compiled')
     try:
+        held, passed = log_of(alice).count(HELD), log_of(alice).count(PASSED)
         s = alice.session()
         started = time.time()
         error = s.fails('balances', PAGE)
         check(error and error.startswith('refused:') and 'cannot be read' in error, 'an answer that cannot be read with the schema held: the read fails, kind `refused`: ' + (error or '')[:90])
+        check(log_of(alice).count(HELD) == held + 1 and log_of(alice).count(PASSED) == passed,
+              'the plugin asked again at once, and that one is held, once: an unreadable answer is not asked for again as fast as the plugin asks')
+        nobody_acts(s, 5, 'with nobody acting it is not asked for, though the wait (2 s) is long over')
+        s.call('summary')
+        end = time.time() + 20
+        while log_of(alice).count(HELD) < held + 2 and time.time() < end:
+            time.sleep(0.2)
+        check(log_of(alice).count(PASSED) == passed + 1 and log_of(alice).count(HELD) == held + 2,
+              'the person\'s next command passes it on, once; unreadable again, the next one is held again')
+        nobody_acts(s, 6, 'and nothing is asked for with nobody acting, the second wait (4 s) over')
+        s.call('summary')
         s.wait('synced', 60)
-        check(s.call('summary')['status'] == 'live', 'the plugin asked again until an answer could be read: live after %.0f s' % (time.time() - started))
-        check(time.time() - started >= 8 and log_of(alice).count('tokens: its subscription is asked for again in') >= held + 2,
-              'and was held back each time (3 s, then 6 s): an unreadable answer is not asked for again as fast as the plugin asks')
+        check(s.call('summary')['status'] == 'live' and log_of(alice).count(PASSED) == passed + 2,
+              'the next command after the wait passes it on, and an answer could be read: live after %.0f s' % (time.time() - started))
         s.close()
     finally:
         alice.env = env
+    # On a terminal: the wallet says that it cannot be read, and goes on saying so for as long as the person
+    # presses nothing (four seconds here: twice the wait); the next key in the wallet has it asked for.
     screen = None
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:1')
     try:
-        screen = alice.headless(n('until:cannot_be_read_now dump until:head_block until:PSI dump'), size='110x30')
+        screen = alice.headless(n('until:cannot_be_read_now dump wait:4000 dump 1 until:head_block until:PSI dump'), size='110x30')
     finally:
         alice.env = env
     parts = screen.split('----\n')
     check('cannot be read now: ' in parts[0] and 'The network did not answer the wallet' in parts[0], 'the terminal wallet says the wallet cannot be read, and why')
-    check(shows_net(parts[1]) and 'Live · head block' in parts[1], 'and shows it when the node answered')
+    check('cannot be read now: ' in parts[1] and 'Live · head block' not in parts[1],
+          'with no key pressed the wallet is not asked for again: four seconds on it still says that it cannot be read')
+    check(shows_net(parts[2]) and 'Live · head block' in parts[2], 'and shows it when the person pressed a key and the node answered')
 
 
 def c8_module_changed(alice):
