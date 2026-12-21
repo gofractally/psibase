@@ -618,7 +618,9 @@ const PAGE: [(&str, &str, &str); 23] = [
     ),
     (
         "rate-history",
-        include_str!("../../../ui/src/queries/rate-history.graphql"),
+        // (The text is kept here: the margin page asks through the plugin
+        // and has no file of this read.)
+        "query($market: Int!, $token: Int!, $interval: Int!, $last: Int, $before: Int) { rateHistory(market: $market, token: $token, interval: $interval, last: $last, before: $before) { start token ratePpm borrowed lendable } }",
         r#"{"market":1,"token":1,"interval":60}"#,
     ),
     (

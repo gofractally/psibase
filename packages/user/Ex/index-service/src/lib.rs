@@ -21,21 +21,21 @@
 //! | points | (market, interval, start) | the newest 1,440 of each of 6 intervals | 6 rows of 76 bytes: 456, likewise |
 //! | markets | market | 1 | 1 row, 111 bytes, in place |
 //! | people | account | (per account) 1 head row for an account that took, was paid, or entered or left a pool ([`person`]) | the SENDER's head where the record carries their line: 36 bytes (19 + 17) |
-//! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 117 bytes (21 + 96); a new row only for an account's first 148 lines |
+//! | lines | (account, slot) | (per account) its newest 148 lines, a row a line | ONE row, the sender's line: 87 bytes (21 + 66); a new row only for an account's first 148 lines |
 //!
-//! A trade: 16 rows written, 9,413 bytes (the taker's head and line row
-//! among them: 153), none of them new after the market's first trade but
+//! A trade: 16 rows written, 9,383 bytes (the taker's head and line row
+//! among them: 123), none of them new after the market's first trade but
 //! for the candle and the point of an interval that starts (160 bytes each
 //! interval, until its 1,440 are full) and for the taker's line (their
 //! head once; a line row for each of their first 148 lines). A pool change
 //! without a trade: 7 rows, 567 bytes (the points, the market); 9 rows,
-//! 720 bytes where it is an entry or an exit (the sender's head and line
+//! 690 bytes where it is an entry or an exit (the sender's head and line
 //! row with them). A record
-//! handed for the sender's line alone (proceeds paid to them): 3 rows, 264
+//! handed for the sender's line alone (proceeds paid to them): 3 rows, 234
 //! bytes (the market, the sender's head and line row).
 //! A market at its bounds holds its ring, 8,640 candles and 8,640 points:
-//! 1.39 MB, whatever is traded. A person holds 153 bytes at one line and
-//! 17,352 at 148, and never more. The record `ex` hands over is 91 bytes
+//! 1.39 MB, whatever is traded. A person holds 123 bytes at one line and
+//! 12,912 at 148, and never more. The record `ex` hands over is 91 bytes
 //! in the block (74 before it named its sender, their line and the order),
 //! and 109 where it says what was pooled (an entry, an exit).
 //!
@@ -244,6 +244,48 @@ pub mod tables {
             (self.account, self.slot)
         }
     }
+
+    /// THE MARGIN PART OF A LINE (`ex::index::Loan`), under the line's own
+    /// key. A ROW OF ITS OWN, because a line's row is as the first
+    /// installed package declared it and a chain that holds such rows
+    /// takes no other size of them (`Packages::setSchema`). Written only
+    /// with a line that has a margin part; `n` is that line's number. A
+    /// slot is used again every [`crate::person::LINES`] lines, and a line
+    /// without a margin part leaves the slot's old row here as it lies: the
+    /// row belongs to the line in its slot ONLY WHERE `n` IS THAT LINE'S
+    /// NUMBER. So nothing is ever removed, and an account holds at most
+    /// 148 of these rows. Written and read as [`PersonRow`] is.
+    #[table(name = "LoanTable", index = 6)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+    )]
+    pub struct LoanRow {
+        pub account: psibase::AccountNumber,
+        pub slot: u16,
+        /// The number of the line this row is of.
+        pub n: u64,
+        pub borrowed: u64,
+        pub repaid: u64,
+        pub interest: u64,
+        /// The token of the loan; 0: the action neither borrowed nor paid back.
+        pub token: u32,
+        /// `ex::index::TO_MARGIN`, `TO_SPOT`, `TO_WALLET`; 0: no move.
+        pub to: u8,
+    }
+    impl LoanRow {
+        #[primary_key]
+        fn pk(&self) -> (psibase::AccountNumber, u16) {
+            (self.account, self.slot)
+        }
+    }
 }
 
 /// Whether the price `a` is over `b`: by `x`, then `m` (list 14: a `Px`
@@ -437,7 +479,7 @@ pub mod service {
                 account: who,
                 written: 0,
             });
-            let mut line = match r.pooled {
+            let line = match r.pooled {
                 // An entry or an exit: what was pooled, and nothing of the
                 // trade an entry's conversion made (that is the tape's).
                 Some(pooled) => person::Line {
@@ -463,15 +505,23 @@ pub mod service {
                     quote: r.traded_quote,
                     fee: r.fee,
                     order: r.order,
-                    ..Default::default()
                 },
             };
-            // The line's margin part: there, its mode is MARGIN.
+            // The line's margin part: a row of its own, in the line's slot,
+            // with the line's number.
             if let Some(loan) = r.loan {
-                line.mode = 1;
-                (line.borrowed, line.repaid, line.interest) =
-                    (loan.borrowed, loan.repaid, loan.interest);
-                (line.loan_token, line.to) = (loan.token, loan.to);
+                LoanTable::new()
+                    .put(&LoanRow {
+                        account: who,
+                        slot: person::slot(head.written),
+                        n: head.written,
+                        borrowed: loan.borrowed,
+                        repaid: loan.repaid,
+                        interest: loan.interest,
+                        token: loan.token,
+                        to: loan.to,
+                    })
+                    .unwrap();
             }
             LineTable::new()
                 .put(&LineRow {

@@ -53,6 +53,8 @@ pub fn params_json(p: &crate::MarginParams) -> Value {
         "rateCeilingPpm": p.rateCeilingPpm,
         "rateInitialPpm": p.rateInitialPpm,
         "rateCatchupMax": p.rateCatchupMax,
+        "coverMin": p.coverMin,
+        "chaseWindow": p.chaseWindow,
     })
 }
 
@@ -200,6 +202,14 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         json!(e.step),
                         s(e.principal),
                         s(e.cost),
+                        {
+                            // The bytes are psio's `Uint256`; a figure of
+                            // more than 64 bits is not written here yet.
+                            let wide = psio::pssz::Uint256 { limb: e.ratio };
+                            assert_eq!(&data[data.len() - 32..], &psio::to_pssz(&wide)[..]);
+                            assert_eq!(e.ratio[1..], [0, 0, 0], "a wide ratio");
+                            s(e.ratio[0])
+                        },
                     ],
                 )
             }

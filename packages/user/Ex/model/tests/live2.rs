@@ -2,6 +2,8 @@
 //! (at the start, and again in the middle) and then ONLY events 8, 12, 14,
 //! 16 and 17 equals a fresh read after every step, and a person's exit
 //! (derivation 7) worked out from events 12 and 14 is the service's.
+//! The tape: the read `trades`, then events 3 and 13, equals a fresh read
+//! (a forced cover is a row of it).
 
 mod common;
 #[path = "common/picture2.rs"]
@@ -60,7 +62,7 @@ fn a_picture_kept_by_stage_2_events_equals_a_fresh_read_in_every_vector() {
     println!("events applied by number: {applied:?}; exits derived: {} in an open generation, {} in a closed one", derived[0], derived[1]);
     // Not a walk over vectors that send nothing: every event this build has
     // was applied, and exits were derived in both kinds of generation.
-    for number in [8u8, 12, 14, 16, 17] {
+    for number in [8u8, 12, 13, 14, 16, 17] {
         assert!(
             applied.get(&number).copied().unwrap_or(0) > 0,
             "no event {number} in any stage 2 vector"
@@ -79,6 +81,9 @@ fn the_picture_finds_a_fault_in_the_stage_2_events() {
             "queue generations",
         ),
         (Fault::ClockEventOnlyOnMove, "events-2-every-event", "clock"),
+        // The tape: a cover folded from event 13 is a row the read answers too.
+        (Fault::TpCoverNotKept, "play-long", "the tape of market 1"),
+        (Fault::TpCoverUnmarked, "play-short", "the tape of market 1"),
     ] {
         let trouble = play(&common::file(name), Faults::one(fault)).expect_err(name);
         assert!(trouble.contains(expected), "{fault:?}: {trouble}");

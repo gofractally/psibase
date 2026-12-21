@@ -51,12 +51,6 @@ pub const TERMS_MARGIN: u8 = 0x25;
 /// The books do not add up: the action fails by this name; nothing is repaired.
 pub const BOOKS: &str = "fault: margin books";
 
-/// A cover is due, and this service makes none (margin part 3 is not
-/// built here): the action is refused by this name. The word is the
-/// service's own: the model that makes covers has dropped it from its
-/// `text`, and this tree holds that model.
-pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
-
 /// A person's margin row of a market (one a token of the pair).
 pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
     Address {
@@ -253,6 +247,11 @@ pub fn cover_check<W: World>(w: &mut W, market: u32) -> R<()> {
     }
     Ok(())
 }
+
+/// UNTIL FORCED COVERS ARE BUILT (part 3): after the action a step is past
+/// its line and a cover would be made. The action is refused in the
+/// service's own words (the model makes the cover, and has no such text).
+pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
 
 /// The three moves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -561,7 +560,7 @@ impl<'a, W: World> Act<'a, W> {
             } else if took_out {
                 text::IN_USE
             } else {
-                COVER_DUE
+                text::PAST_LINE
             });
         };
         let stored = self.w.step(id, d, step);

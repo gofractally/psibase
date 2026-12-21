@@ -255,6 +255,8 @@ impl Run {
                     rateCeilingPpm: field("rateCeilingPpm"),
                     rateInitialPpm: field("rateInitialPpm"),
                     rateCatchupMax: field("rateCatchupMax"),
+                    coverMin: field("coverMin"),
+                    chaseWindow: field("chaseWindow"),
                 };
                 b.set_params(sender, arg(args, "market") as u32, params)
             }

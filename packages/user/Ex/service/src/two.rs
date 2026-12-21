@@ -65,10 +65,10 @@ impl MarginParams {
                 rate_initial_ppm: self.rateInitialPpm,
                 rate_catchup_max: self.rateCatchupMax,
             },
-            // Margin part 3 is not built here: the service keeps none of
-            // its figures, and the model's own stand in for them. Nothing
-            // this build calls reads them.
-            cover: ex_model::cover::CoverParams::default(),
+            cover: ex_model::cover::CoverParams {
+                cover_min: self.coverMin,
+                chase_window: self.chaseWindow,
+            },
         }
     }
     pub fn of(p: &model::MarginParams) -> MarginParams {
@@ -96,6 +96,8 @@ impl MarginParams {
             rateCeilingPpm: p.pos.rate_ceiling_ppm,
             rateInitialPpm: p.pos.rate_initial_ppm,
             rateCatchupMax: p.pos.rate_catchup_max,
+            coverMin: p.cover.cover_min,
+            chaseWindow: p.cover.chase_window,
         }
     }
     /// The build's own defaults: the model's.
