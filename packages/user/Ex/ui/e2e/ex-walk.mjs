@@ -1070,7 +1070,7 @@ try {
     // ---------------------------------------------------------------- B6: the pool (TWO enters while ONE's order waits for its time)
     let shares = 0n;
     // (What TWO pooled, in atoms of aurum and of argent: going in, the model's word of the entry; coming out, what came back.)
-    const pooled = { in: null, out: null };
+    const poolSeen = { in: null, out: null };
     await step(two, "B6 TWO enters the pool with 100 argent: shares appear", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
@@ -1088,7 +1088,7 @@ try {
         const { vector, said } = await figures([["two", exTwo]], "after entering the pool");
         shares = BigInt(vector.steps[steps.length - 1].expect.result.shares);
         const paidIn = vector.steps[steps.length - 1].expect.result.paidIn;
-        pooled.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
+        poolSeen.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
         check(shares > 0n && rowOf(vector, "two", MM + 2) === shares, `the model gives ${shares} shares`);
         await exTwo.atab("pool");
         await until("the pool tab says the shares", async () => atoms((await exTwo.text("#myshares")).split("·")[0], PB) === shares);
@@ -1138,7 +1138,7 @@ try {
         const back = pooled(out, called);
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
         if (!back || atoms(back[0], PB) !== came[0] || atoms(back[1], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK (the page calls the two tokens "${called.join('" and "')}"); what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
-        pooled.out = came;
+        poolSeen.out = came;
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
@@ -1191,7 +1191,7 @@ try {
     // shares (the argent given, less what was not used, part of it turned into aurum on the way), TWO's exit is what
     // came back, and ONE's is the people's market as it was made (a market made is its maker's entry).
     for (const [p, x, lines] of [
-        [two, exTwo, () => [["ENTER", "Enter pool", pooled.in], ["EXIT", "Exit pool", pooled.out]]],
+        [two, exTwo, () => [["ENTER", "Enter pool", poolSeen.in], ["EXIT", "Exit pool", poolSeen.out]]],
         [one, exOne, () => [["ENTER", "Enter pool", [gold("100"), silver("200")]]]],
     ]) {
         await step(p, `B7 History: ${p === two ? "the pool TWO entered and the pool TWO left are two lines, each" : "the market ONE made is a line of ONE's,"} with what was pooled of both tokens`, async () => {
