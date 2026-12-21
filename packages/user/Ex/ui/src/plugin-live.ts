@@ -16,7 +16,7 @@
 import { type ClientPlugin, type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
 import { type PqlArtifact, loadPrepared } from "../../../../../external/psio/js/src/pql-prepared";
-import type { Receipt } from "./hooks";
+import type { Receipt, Stamp } from "./hooks";
 import { pxRatio, shape } from "./lib/shape";
 
 /** A 64-bit amount as the plugin's methods take it: decimal text. */
@@ -72,12 +72,13 @@ export { pxRatio, shape };
  * events (false: "not live"). `failed`: the hook has something of its own to hand on where the answer does not
  * have it, WHATEVER failed (a field, the whole request, an answer that cannot be read), with the words of whoever
  * failed it; nothing here reads those words. Returns the stop.
+ * EVERY ANSWER IS HANDED ON WITH ITS STAMP: the block the plugin stamped it with, and `followed` as `live`.
  */
 export const watch = <Variables extends object, Data, T>(
     artifact: PqlArtifact,
     variables: Variables,
     pick: (data: Data, followed: boolean) => T | undefined,
-    onValue: (value: T) => void,
+    onValue: (value: T, stamp: Stamp) => void,
     nobody?: T,
     failed?: (why: string) => T,
 ): (() => void) => {
@@ -98,9 +99,10 @@ export const watch = <Variables extends object, Data, T>(
                     picked = undefined;
                     why = text(e);
                 }
-                if (picked !== undefined) onValue(picked);
-                else if (failed) onValue(failed(why));
-                else if (nobody !== undefined) onValue(nobody);
+                const stamp: Stamp = { block: item.block, live: item.followed };
+                if (picked !== undefined) onValue(picked, stamp);
+                else if (failed) onValue(failed(why), stamp);
+                else if (nobody !== undefined) onValue(nobody, stamp);
             },
             // (It is over: nothing arrives by itself any more. What was shown stays; the stamp says "not live".)
             () => undefined,
@@ -139,8 +141,9 @@ const text = (e: unknown) => (e instanceof Error ? e.message : typeof e === "obj
  */
 export const intent = <K extends keyof Methods & string>(method: K, args: Methods[K]["args"]): Promise<Receipt> =>
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
-        // (`more`: only where the plugin said it, which is after an applied `cancel_all`. `kind`: only of a refusal the plugin knows by kind.)
-        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}) }),
+        // (`more`: only where the plugin said it, which is after an applied `cancel_all`. `kind`: only of a refusal the plugin
+        // knows by kind. `block`: only where the plugin named the block the action was applied in.)
+        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}), ...(typeof r.block === "number" ? { block: r.block } : {}) }),
         // HOW THE WALLET'S QUESTION ENDED, where it ended with no answer, is not read here yet: the common library says
         // it from PR 2891 on (`undecidedHow(e)`), which this tree does not have. AT THE MERGE-UP the next line gets
         // `undecided: undecidedHow(e) ?? undefined` and this file the import; nothing else changes. Until then such an

@@ -160,9 +160,14 @@ export function App() {
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
             // to. The word at the foot of the page is those words and never the text as it came.
-            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)) {
+            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)) {
                 const r = await intent.catch((e: unknown) => brokeOff(e));
-                if ("state" in r && r.state === "APPLIED") return say(typeof done === "string" ? done : done(r)), null;
+                if ("state" in r && r.state === "APPLIED") {
+                    // (null: the caller's word waits for an answer of its own, and nothing is said now)
+                    const word = typeof done === "string" ? done : done(r);
+                    if (word !== null) say(word);
+                    return null;
+                }
                 const no = "state" in r ? said(r) : r;
                 say(no.text);
                 setFailed(no.raw);

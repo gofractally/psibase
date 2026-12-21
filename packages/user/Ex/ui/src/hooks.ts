@@ -361,8 +361,11 @@ export type Permission = { read: boolean; deposit: boolean };
  * orders of the person's are still open in that market after it. Absent: not said.
  * `undecided`: with a refusal that is the wallet's question ended with no answer, HOW it ended, where Home says it
  * (the page's words for each: `lib/failure.ts`). Absent: not said.
+ * `block`: of an APPLIED intent, THE BLOCK ITS ACTION WAS APPLIED IN, the same number live answers are stamped with
+ * (`Stamp.block`): no answer stamped before it shows what the action did, and the first stamped with it or later does.
+ * Null or absent: none is named (a refusal, an intent that sent nothing, a host that says none); it is never a guess.
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; /** Of a refusal the plugin knows by kind (`view.ts` words it); absent: `refused` is all that is said. */ kind?: string; undecided?: Undecided };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; /** Of a refusal the plugin knows by kind (`view.ts` words it); absent: `refused` is all that is said. */ kind?: string; undecided?: Undecided; block?: number | null };
 /** How the wallet's question ended with no answer: the person closed it; another was up; the person has blocked this app's questions; it could not be shown. */
 export type Undecided = "closed" | "busy" | "blocked" | "cannot-show";
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
@@ -391,8 +394,11 @@ export type Unread = { unread: string };
 export type HistoryState = { behind: boolean; failed: string | null };
 
 export type Stop_ = () => void;
-/** A live query: `handler` is answered now and again at every change. Returns the stop. */
-export type Live<T> = (handler: (value: T) => void) => Stop_;
+/**
+ * A live query: `handler` is answered now and again at every change. Returns the stop. `stamp`: what the answer
+ * carries (the block it is stamped with, and the plugin's word of its source); absent only where a stand-in says none.
+ */
+export type Live<T> = (handler: (value: T, stamp?: Stamp) => void) => Stop_;
 
 export interface PluginQueries {
     // ---- live, public picture ----

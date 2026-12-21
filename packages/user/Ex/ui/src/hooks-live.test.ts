@@ -492,6 +492,28 @@ describe("an intent", () => {
         expect(host.opened.length).toBe(0);
     });
 
+    it("the receipt hands on the block the plugin says the action was applied in, and names none where the plugin names none (absent, or null)", async () => {
+        const host = play();
+        host.answers.next = { state: "APPLIED", id: "8", refused: null, block: 4123 };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n, "MARGIN")).toStrictEqual({ state: "APPLIED", id: "8", refused: null, block: 4123 });
+        host.answers.next = { state: "APPLIED", id: "9", refused: null, block: null };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n, "MARGIN")).toStrictEqual({ state: "APPLIED", id: "9", refused: null });
+        host.answers.next = { state: "APPLIED", id: "10", refused: null };
+        expect(await hooks.take(1, "SELL", 5n, { quote: 1n, base: 1n }, 0n, "MARGIN")).toStrictEqual({ state: "APPLIED", id: "10", refused: null });
+    });
+
+    it("every answer of a live query is handed on with its stamp: the block the plugin stamped it with, and whether its source is live; the same account said again under another block is handed on again", () => {
+        const host = play();
+        const got: [number, H.Stamp | undefined][] = [];
+        const stop = hooks.positions(1)((rows, stamp) => void got.push([rows.length, stamp]));
+        const answer = bytes(cases.positions.answer);
+        host.opened[0].onItem({ block: 41, pending: false, followed: true, answer });
+        host.opened[0].onItem({ block: 42, pending: true, followed: true, answer });
+        host.opened[0].onItem({ block: 43, pending: false, followed: false, answer });
+        stop();
+        expect(got).toEqual([[1, { block: 41, live: true }], [1, { block: 42, live: true }], [1, { block: 43, live: false }]]);
+    });
+
     it("cancel_all's receipt hands on whether the plugin said orders are still open, and says nothing of it where the plugin did not", async () => {
         const host = play();
         host.answers.next = { state: "APPLIED", id: "8", refused: null, more: true };
