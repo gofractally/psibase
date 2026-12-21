@@ -253,7 +253,8 @@ const frames = new Map<string, HTMLIFrameElement>();
  * which is Settings and the home screen (`showDesktop`, the one way there: "Settings", "Home", the close of the app
  * in front, the page in front asking for Home); a step Back or Forward, wherever it leads (`popstate`). What the dock
  * does by itself at a change of role (it draws, takes the frames down, puts up the notice of a role that was left)
- * tells it nothing.
+ * tells it nothing. WHERE THE APP THAT COMES BACK HAS TO WAIT before it may be framed (`show`, its two waits), the
+ * keeper holds it, and the same rule says what comes out of the wait (`fronts.held`).
  */
 const fronts = roleFront({ active: () => active, at: (app) => desk.routes[app], frames });
 /**
@@ -785,20 +786,35 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     if (push) fronts.opened();
     // (A role was left unasked and the notice is not acknowledged: NO APP IS FRAMED meanwhile. It comes up on OK.)
     if (roleLeft) return void (roleLeft = { ...roleLeft, front: fronts.note({ app, at: path }) });
+    // (THROUGH HERE AGAIN AFTER ONE OF THE TWO WAITS BELOW, as it was asked for. BUT THE APP THAT COMES BACK AFTER A
+    // CHANGE OF ROLE, which the dock shows by itself (no new entry, nobody's asking), comes out of the wait by the one
+    // rule: not over what the person opened meanwhile, and not as the app that comes up on OK. `fronts.held`. WHAT
+    // THE PERSON ASKED FOR IS NOT HELD: a press and the page in front are not asked about here, and a step Back or
+    // Forward told the keeper first, so the keeper does not take it for the app coming back.)
+    const waits = (): (() => void) => {
+        const held = push || asker || how ? undefined : fronts.held(app, path);
+        return () => {
+            if (!held) return show(app, path, push, asker, how);
+            const back = held.back();
+            if (back) show(back.app, back.at, false);
+        };
+    };
     // (Whether it is the auth service of an account on the stack in use is not known until the frame has confirmed
     // the stack: shown through here again when it has.)
     if (!mayShow(app) && rolePath.length && !roleConfirmed) {
         const as = who;
         const before = rolePath;
-        return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && show(app, path, push, asker, how)));
+        const again = waits();
+        return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && again()));
     }
     // (Whether it is the account in use's own auth service is not known yet: asked of the accounts service first.)
     // (AN ARRIVAL WAITS FOR THE ANSWER: "could not be asked" is not "it is not this account's", and concludes nothing.)
     if (!mayShow(app) && !sessionAuth.known(inUse(who, rolePath))) {
         const as = who;
         const of = inUse(who, rolePath);
+        const again = waits();
         // (The role was left unasked meanwhile: the app asked for is the one that comes up on OK, `roleLeft`.)
-        return void readSessionAuth().then((is) => who === as && (roleLeft ? show(app, path, push, asker, how) : is && inUse(as, rolePath) === of && show(app, path, push, asker, how)));
+        return void readSessionAuth().then((is) => who === as && (roleLeft ? again() : is && inUse(as, rolePath) === of && again()));
     }
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was

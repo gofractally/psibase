@@ -57,7 +57,10 @@ export type FrontDock = {
 
 /** A note of what was in front, taken at a change of role. */
 export type Noted = {
-    /** ONCE THE ROLE IS TAKEN: what comes in front (`frontAfterRole`), by what the dock knows then. */
+    /**
+     * ONCE THE ROLE IS TAKEN: what comes in front (`frontAfterRole`), by what the dock knows then. The dock shows it
+     * at once; where it has to wait before it may frame that app, the keeper holds it (`held`).
+     */
     back(): FrontNote | undefined;
 };
 
@@ -69,12 +72,23 @@ export type RoleFront = {
      * for while the notice of a role that was left is up: it is the one that comes up on OK).
      */
     note(of?: FrontNote): Noted;
+    /**
+     * THE APP THAT COMES BACK HAS TO WAIT. The dock shows `app` at `at` by itself (nobody's asking, no new entry of
+     * the tab's history) and may not frame it yet: whether it may is asked first (main.ts `show`), and that takes a
+     * moment in which the person may open something. WHERE `app` IS THE APP A NOTE LAST SAID COMES IN FRONT (`back`),
+     * and the person opened nothing since it said so, the wait is part of that coming back: the app is noted here, at
+     * this place, and what comes out of the wait is what this note says then, by the one rule (nothing over what the
+     * person opened meanwhile). undefined: it is not an app coming back, and its wait is as any arrival's.
+     */
+    held(app: string, at: string | undefined): Noted | undefined;
 };
 
 export const roleFront = (dock: FrontDock): RoleFront => {
     /** How many things the person opened. A note stands while this is what it was when the note was taken. */
     let openings = 0;
-    return {
+    /** The app a note last said comes in front, and how many things the person had opened when it said so. */
+    let coming: { app: string; opened: number } | undefined;
+    const keeper: RoleFront = {
         opened() {
             openings += 1;
         },
@@ -82,7 +96,15 @@ export const roleFront = (dock: FrontDock): RoleFront => {
             const app = dock.active();
             const note = of ?? (app === undefined ? undefined : { app, at: dock.at(app) });
             const taken = openings;
-            return { back: () => frontAfterRole({ note, active: dock.active(), frames: dock.frames, opened: openings !== taken }) };
+            return {
+                back: () => {
+                    const front = frontAfterRole({ note, active: dock.active(), frames: dock.frames, opened: openings !== taken });
+                    coming = front && { app: front.app, opened: openings };
+                    return front;
+                },
+            };
         },
+        held: (app, at) => (coming?.app === app && coming.opened === openings ? keeper.note({ app, at }) : undefined),
     };
+    return keeper;
 };

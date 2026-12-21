@@ -59,6 +59,41 @@ describe("what a note holds, and what it asks once the role is taken", () => {
     });
 });
 
+describe("the app a note said comes in front has to wait, and what the keeper holds", () => {
+    /** A keeper whose note has just said that the ledger comes in front (it is in front, without a frame). */
+    const said = () => {
+        const frames = new Set<string>();
+        const fronts = roleFront({ active: () => LEDGER, at: () => AT, frames });
+        const noted = fronts.note();
+        return { fronts, frames, noted, says: noted.back() };
+    };
+    it("it is held, at the place the dock shows it at (not where the desk has it), and comes out there where nothing was opened", () => {
+        expect(said().fronts.held(LEDGER, PAGE)?.back()).toEqual({ app: LEDGER, at: PAGE });
+    });
+    it("another app, which no note said comes in front, is not held: its wait is as any arrival's", () => {
+        expect(said().fronts.held(NOTES, PAGE)).toBeUndefined();
+    });
+    it("the person opened something since the note said so (their own asking for that very app, a step Back to it): what waits now is not the app coming back", () => {
+        const { fronts } = said();
+        fronts.opened();
+        expect(fronts.held(LEDGER, AT)).toBeUndefined();
+    });
+    it("a later note said that nothing comes in front (the app has its frame by then): nothing is coming back, and it is not held", () => {
+        const { fronts, frames } = said();
+        frames.add(LEDGER);
+        fronts.note().back();
+        expect(fronts.held(LEDGER, AT)).toBeUndefined();
+    });
+    it("the person opened something before the role was taken, and the note still said the app comes (it is in front without a frame): held from when it said so", () => {
+        const frames = new Set<string>();
+        const fronts = roleFront({ active: () => LEDGER, at: () => AT, frames });
+        const noted = fronts.note();
+        fronts.opened();
+        noted.back();
+        expect(fronts.held(LEDGER, PAGE)?.back()).toEqual({ app: LEDGER, at: PAGE });
+    });
+});
+
 /**
  * A DOCK AROUND THE KEEPER, as main.ts is: the app in front, the frames that stand, where each app last was, and the
  * tab's history. `person`: what a person does, as main.ts does it (each tells the keeper, as there). `role`: what the
@@ -81,12 +116,32 @@ const dock = () => {
         entries = [...entries.slice(0, entry + 1), to];
         entry += 1;
     };
+    /** The notice of a role that was left, while it is up: the note of what comes up on OK (main.ts `roleLeft`). */
+    let notice: { front?: Noted } | undefined;
+    /** The apps the dock may not frame yet (whether it may is asked first: main.ts `show`, its two waits), and what waits for the answer. */
+    const asksFirst = new Set<string>();
+    const waiting: (() => void)[] = [];
+    const answered = () => {
+        asksFirst.clear();
+        for (const go of waiting.splice(0)) go();
+    };
     /**
      * main.ts `show`: the app is in front, its frame is made where it has none, and its page says its place, which
      * the entry of the tab's history then names. `pushed`: a new entry (counted as the person's opening, as there).
+     * While the notice is up no app is framed: it is noted. Where the dock must ask first, what was asked for waits,
+     * and the app the dock shows by itself is held by the keeper.
      */
-    const show = (app: string, path: string | undefined, pushed: boolean) => {
+    const show = (app: string, path: string | undefined, pushed: boolean): void => {
         if (pushed) fronts.opened();
+        if (notice) return void (notice = { front: fronts.note({ app, at: path }) });
+        if (asksFirst.has(app)) {
+            const held = pushed ? undefined : fronts.held(app, path);
+            return void waiting.push(() => {
+                if (!held) return show(app, path, pushed);
+                const back = held.back();
+                if (back) show(back.app, back.at, false);
+            });
+        }
         active = app;
         routes[app] = path ?? routes[app] ?? "/";
         const to = address(app, routes[app]);
@@ -99,16 +154,17 @@ const dock = () => {
     };
     /** main.ts `unloadAll`. */
     const unload = () => frames.clear();
-    /** The notice of a role that was left, while it is up: the note of what comes up on OK (main.ts `roleLeft`). */
-    let notice: { front?: Noted } | undefined;
     return {
         loaded,
         address: here,
+        /** Whether the dock may frame `app` is not known from here on, and is asked first; `answered`: it may, and what waited goes on. */
+        asksFirst: (app: string) => void asksFirst.add(app),
+        answered,
         /** What the stage shows: the app in front; else Settings where the dock's address says so; else the home screen. */
         front: () => active ?? (settingsAt(asked().pathname, asked().hash) ? "Settings" : "the home screen"),
         person: {
             /** A row or a tile of the dock's that opens an app. */
-            opens: (app: string, path?: string) => (notice ? void (fronts.opened(), (notice = { front: fronts.note({ app, at: path }) })) : show(app, path, true)),
+            opens: (app: string, path?: string) => show(app, path, true),
             /** "Settings", in the account's menu (main.ts `openSettingsPage`, whose `showDesktop` tells the keeper). */
             settings: () => {
                 fronts.opened();
@@ -174,6 +230,16 @@ const dock = () => {
                         if (back) show(back.app, back.at, false);
                     },
                 };
+            },
+            /**
+             * THE ROLE IS FOUND LEFT LATER, when it is confirmed again (main.ts `leftRole`): the app in front is
+             * noted, every frame is taken down, no app is in front, and what waited goes on under the notice.
+             */
+            left: () => {
+                notice = active ? { front: fronts.note() } : {};
+                unload();
+                active = undefined;
+                answered();
             },
         },
     };
@@ -307,5 +373,54 @@ describe("a rung of the stack is found gone when it is confirmed again, and the 
         d.loaded.length = 0;
         asked.rungGone();
         expect(what(d)).toEqual({ front: NOTES, address: address(NOTES, PAGE), loaded: [address(NOTES, PAGE)] });
+    });
+});
+
+describe("the app that comes back has to wait: whether the dock may frame it is asked first, and the answer takes a moment", () => {
+    /** The ledger in front; from here on the dock must ask before it frames it; the role changes and is taken: the ledger waits. */
+    const waits = () => {
+        const d = withLedger();
+        d.asksFirst(LEDGER);
+        d.role.changes().taken();
+        return d;
+    };
+    it("nothing opened while it waits: it comes back at its place when the answer is there", () => {
+        const d = waits();
+        d.answered();
+        expect(what(d)).toEqual({ front: LEDGER, address: address(LEDGER, AT), loaded: [address(LEDGER, AT)] });
+    });
+    it("Settings opened while it waits: Settings stays in front, the address stays Settings', and nothing is loaded", () => {
+        const d = waits();
+        d.person.settings();
+        d.answered();
+        expect(what(d)).toEqual({ front: "Settings", address: settingsAddress(), loaded: [] });
+    });
+    it("another app opened while it waits: that app stays in front, and the one that waited is not loaded", () => {
+        const d = waits();
+        d.person.opens(NOTES, PAGE);
+        d.answered();
+        expect(what(d)).toEqual({ front: NOTES, address: address(NOTES, PAGE), loaded: [address(NOTES, PAGE)] });
+    });
+    it("Settings opened while it waits, and the role is then found left: it is not the app that comes up on OK, and Settings stays", () => {
+        const d = waits();
+        d.person.settings();
+        d.role.left();
+        d.person.ok();
+        expect(what(d)).toEqual({ front: "Settings", address: settingsAddress(), loaded: [] });
+    });
+    it("nothing opened while it waits, and the role is then found left: on OK it comes back at its place", () => {
+        const d = waits();
+        d.role.left();
+        d.person.ok();
+        expect(what(d)).toEqual({ front: LEDGER, address: address(LEDGER, AT), loaded: [address(LEDGER, AT)] });
+    });
+    it("an app asked for at a place while the notice is up, and on OK the dock must ask first: it comes up at that place when the answer is there", () => {
+        const d = withLedger();
+        d.role.changes().refused();
+        d.person.opens(NOTES, PAGE);
+        d.asksFirst(NOTES);
+        d.person.ok();
+        d.answered();
+        expect({ front: d.front(), loaded: [...d.loaded] }).toEqual({ front: NOTES, loaded: [address(NOTES, PAGE)] });
     });
 });

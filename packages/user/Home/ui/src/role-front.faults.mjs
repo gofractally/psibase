@@ -11,8 +11,9 @@
 // when the run ends, however it ends. The files in `src` are never changed. A fault that leaves every test green is a
 // hole in the tests, and a test no fault turns red shows nothing: either is printed and the run fails.
 //
-// WHAT THIS CANNOT SHOW: that the dock's page tells the keeper what the person opened, and asks it at every change of
-// role (main.ts). No test here loads that page: it needs a browser, and a walk on a node presses it.
+// WHAT THIS CANNOT SHOW: that the dock's page tells the keeper what the person opened, asks it at every change of
+// role, and asks it to hold the app that comes back at each of its two waits (main.ts). No test here loads that page:
+// it needs a browser, and a walk on a node presses it.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -33,6 +34,8 @@ const NO_APP = "if (now.active === undefined) return stands;";
 const FRAMED = "    if (now.frames.has(now.active)) return undefined;\n";
 const LOADS = "return stands?.app === now.active ? stands : { app: now.active, at: undefined };";
 const TAKEN = "const taken = openings;";
+const HELD = "coming?.app === app && coming.opened === openings ? keeper.note({ app, at }) : undefined";
+const COMING = "coming = front && { app: front.app, opened: openings };";
 
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
 const FAULTS = [
@@ -56,6 +59,12 @@ const FAULTS = [
     ["the keeper says that no frame stands", "active: dock.active(), frames: dock.frames,", "active: dock.active(), frames: { has: () => false },"],
     ["the app asked for while the notice is up is not what is noted", "const note = of ?? (app === undefined ? undefined : { app, at: dock.at(app) });", "const note = app === undefined ? undefined : { app, at: dock.at(app) };"],
     ["the place is not noted", "{ app, at: dock.at(app) }", "{ app, at: undefined }"],
+    ["the app that comes back is never held where it has to wait: it comes out of the wait over whatever the person opened", HELD, "undefined"],
+    ["whatever app the dock shows by itself is held, once a note said that some app comes in front", HELD, "coming ? keeper.note({ app, at }) : undefined"],
+    ["the app is held though the person opened something since the note said it comes", HELD, "coming?.app === app ? keeper.note({ app, at }) : undefined"],
+    ["the app is held where it last was, not at the place the dock shows it at", HELD, "coming?.app === app && coming.opened === openings ? keeper.note({ app, at: dock.at(app) }) : undefined"],
+    ["an app is still coming back after a later note said that nothing comes in front", COMING, "coming = front ? { app: front.app, opened: openings } : coming;"],
+    ["what the person had opened is counted from when the note was taken, not from when it said the app comes", COMING, "coming = front && { app: front.app, opened: taken };"],
 ];
 
 mkdirSync(path.join(pkg, ".tmp"), { recursive: true });
