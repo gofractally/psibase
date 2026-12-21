@@ -80,6 +80,10 @@ pub const BORROWED: &str = "Borrowed";
 pub const BORROWED_FOR: &str = "Borrowed for order";
 pub const REPAID: &str = "Repaid";
 pub const INTEREST_IN_IT: &str = "of which interest";
+/// An order of the margin account (the line names it), or the orders one "Cancel all" cancelled, gave back
+/// what paid the loan and paid the person nothing: the line says what was paid back, and nothing of a payout.
+pub const REPAID_FROM: &str = "Repaid from order";
+pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
 /// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
@@ -90,11 +94,23 @@ pub const CANCELLED_ALL: &str = "Orders cancelled";
 pub const CANCELLED_MORE: &str = "Orders cancelled, more are still open";
 pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
 
+/// A PAYOUT THAT PAID THE PERSON NOTHING AND PAID A LOAN BACK (a margin order cancelled before it earned
+/// anything: what it gave back went to the loan): what was paid back, and the loan's token. Such a line is
+/// worded as the payment it was; none of it is a payout.
+fn repaid_alone(e: &HistoryRow) -> Option<(u64, u32)> {
+    // (Its amount is what it paid her, of whichever token: 0 is nothing of either.)
+    (e.what == "PAYOUT" && e.amount == 0).then_some((e.repaid?, e.loan_token?))
+}
+
 /// A line of the history, as the page says it.
 fn line_word(e: &HistoryRow) -> String {
     match (e.what.as_str(), e.side.as_deref(), e.order) {
         ("FILL", Some("SELL"), _) => SOLD.into(),
         ("FILL", _, _) => BOUGHT.into(),
+        ("PAYOUT", _, Some(order)) if repaid_alone(e).is_some() => {
+            format!("{REPAID_FROM} #{order}")
+        }
+        ("PAYOUT", _, None) if repaid_alone(e).is_some() => REPAID_FROM_ALL.into(),
         ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
         ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
         ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
@@ -658,24 +674,28 @@ fn side_word(side: &str) -> &'static str {
 impl Model {
     // -------------------------------------------------------------- names and prices
 
-    /// What a person calls a token. A pool's share token is named by its market.
+    /// What a person calls a token outside any market. A POOL'S SHARES ARE CALLED BY THEIR POOL, "BTC/USD
+    /// Pool": its two tokens as that market names them (the page's rule, `tokenShown` in ui/src/view.ts). The
+    /// name the token service has for such a token, an issuer and a number, says nothing to a person and is
+    /// written nowhere. Any other token: its name; one that has none, "Token 7".
     pub fn token_label(&self, token: &Token) -> String {
         self.label_of(token.id, token.name.as_deref(), 0)
     }
 
     fn label_of(&self, id: u32, name: Option<&str>, depth: u32) -> String {
-        if let Some(name) = name {
-            return name.to_string();
+        match (self.pool_of(id), name) {
+            (Some(of), _) if depth < 4 => format!("{} Pool", self.pair_at(of, depth + 1)),
+            // (Shares of a pool of shares of a pool ...: past the fourth the innermost is cut short.)
+            (Some(_), _) => "… Pool".into(),
+            (None, Some(name)) => name.to_string(),
+            (None, None) => format!("Token {id}"),
         }
-        match self
-            .markets
-            .iter()
-            .find(|m| m.share_token == id)
-            .filter(|_| depth < 4)
-        {
-            Some(of) => format!("{} Pool", self.pair_at(of, depth + 1)),
-            None => format!("Token {id}"),
-        }
+    }
+
+    /// The market whose pool's shares `token` is, among the markets the view holds: its list, which is the
+    /// first hundred by id. (Of a market past those nothing the view reads says whose shares its token is.)
+    fn pool_of(&self, token: u32) -> Option<&MarketRow> {
+        self.markets.iter().find(|m| m.share_token == token)
     }
 
     /// What a token is called IN A MARKET: the short name the market's creator gave it there; where none
@@ -1903,8 +1923,12 @@ pub fn lines(model: &Model) -> Vec<String> {
                 // a line of its own under the first; an entry paid it out of the exchange balance. Any other
                 // line: what it moved.)
                 let sign = if e.incoming { "+" } else { "−" };
-                let mut signed = match (e.what.as_str(), market) {
-                    ("PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
+                let paid_back = repaid_alone(e);
+                let mut signed = match (paid_back, e.what.as_str(), market) {
+                    // (All that the order gave back went to the loan: the line's amount is what was paid
+                    // back, of the loan's token, out of the account.)
+                    (Some((repaid, loan)), _, _) => vec![one("−", repaid, &model.token(loan))],
+                    (None, "PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
                         [(e.base, &m.base), (e.quote, &m.quote)]
                             .into_iter()
                             .filter_map(|(paid, token)| paid.map(|atoms| one(sign, atoms, token)))
@@ -1930,12 +1954,14 @@ pub fn lines(model: &Model) -> Vec<String> {
                 }
                 // A LINE OF THE MARGIN ACCOUNT says, each on a line of its own under it, what the action
                 // borrowed and paid back of the loan, and how much of what it paid was interest, in the loan's
-                // token. (A loan's own line has what was borrowed as its amount.)
+                // token. (A loan's own line has what was borrowed as its amount, and the line of a payment
+                // alone what was paid back.)
                 if let Some(loan) = e.loan_token.map(|id| model.token(id)) {
                     let borrowed = e.borrowed.filter(|_| e.what != "BORROW");
+                    let repaid = e.repaid.filter(|_| paid_back.is_none());
                     for (word, atoms) in [
                         (BORROWED, borrowed),
-                        (REPAID, e.repaid),
+                        (REPAID, repaid),
                         (INTEREST_IN_IT, e.interest),
                     ] {
                         if let Some(atoms) = atoms.filter(|atoms| *atoms > 0) {

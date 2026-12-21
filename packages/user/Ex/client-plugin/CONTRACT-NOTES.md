@@ -1743,9 +1743,21 @@ must compare at the same time, or allow that atom.
     its own with its amount in the loan's token: `Borrowed` (not under
     a BORROW line, whose own amount it is), `Repaid`, `of which
     interest`. A figure of 0 has no line.
-  - A cancelled margin order whose proceeds all went to the loan reads
-    `Order paid out #7` with no amount, then `Repaid` and `of which
-    interest` under it.
+  - AN ORDER THAT PAID THE PERSON NOTHING, all it gave back going to
+    the loan (a margin order cancelled before it earned anything), IS
+    NO PAYOUT AND IS NOT WORDED AS ONE: `Repaid from order #7`, its
+    amount what was paid back, in the loan's token, with `−`; under it
+    only `of which interest`. Of the orders one "cancel all" cancelled:
+    `Repaid from cancelled orders`. The terminal knows such a line as a
+    PAYOUT whose `amount` is 0 (nothing was paid of either token) that
+    says `repaid` and `loanToken`; the plugin's entry is unchanged, and
+    a page can tell it the same way. It is not worded "Order cancelled":
+    the line does not say whether a cancel or a claim made it (today
+    only a cancel can, a claim that would pay nothing being refused,
+    but that is the model's rule and not on the line).
+  - An order that paid the person something AND paid the loan back
+    stays `Order paid out #7` with what it paid, and `Repaid` and `of
+    which interest` under it.
   No word of how a position is kept is on that screen.
 
 ### 18.7 Tests
@@ -1834,15 +1846,22 @@ file compared back after each.
 - `cli-view/tests/screen.rs`,
   `the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_tokens_owed`
   (the whole table of a margin play, line for line, the figures the
-  chain's): red under each of 24 faults in the terminal's model: a
-  loan's line not worded, or not naming its order; each of the three
-  moves said as another; where a move went not read; a loan's line
-  saying its amount a second time under it; what was paid back and the
-  interest said as each other; the interest not said; what a trade
-  borrowed not said; the figures in the line's token and not the
-  loan's; a figure of 0 said; the loan's token, what was borrowed, what
-  was paid back or the interest not read from the answer; and each of
-  the seven words changed.
+  chain's: a move in, a short sale, two orders that borrow at their
+  posting, one cancelled having earned nothing, one cancelled partly
+  filled, two more ended by one "cancel all", two moves out): red
+  under each of 36 faults in the terminal's model: a loan's line not
+  worded, or not naming its order; each of the three moves said as
+  another; where a move went not read; a loan's line saying its amount
+  a second time under it; what was paid back and the interest said as
+  each other; the interest not said; what a trade borrowed not said;
+  the figures in the line's token and not the loan's; a figure of 0
+  said; the loan's token, what was borrowed, what was paid back or the
+  interest not read from the answer; each of the seven words changed;
+  and, for a payment alone: not told from a payout; a payout that paid
+  her said as one; one order's and the cancelled orders' still worded
+  a payout; its order not named; its amount said as coming in, as the
+  interest, in the line's token, or left empty; what was paid back
+  said a second time under it; each of its two words changed.
 - NOT RUN: the join against the real service (`tests/`: its reads of
   the new fields fail until the service's part 2 answers them); a
   node; a browser; the terminal in a real terminal host (its model and
@@ -1905,11 +1924,10 @@ each a capital letter or a digit.
   THAT MARKET: the list's pair and volume, the market's heading, price,
   volume and book, the order form and what it refuses ("Minimum 1
   BTC"), the pool, an open order's figures, a history line of that
-  market. A token the market gave no name is said as before (the
-  token's own name, then "Token 7"). A balance, a deposit and a
-  withdrawal are of no market: the token's own name, as before. A name
-  is a market's: the same token may be BTC in one market and XBT in
-  another, and each market's lines say its own. Test:
+  market. A token the market gave no name is said as it is outside any
+  market (below). A balance, a deposit and a withdrawal are of no
+  market. A name is a market's: the same token may be BTC in one
+  market and XBT in another, and each market's lines say its own. Test:
   `cli-view/tests/screen.rs`,
   `a_market_says_its_tokens_by_the_short_names_it_was_given_and_a_token_given_none_as_before`,
   red under each of 19 faults: the names not used; base and quote
@@ -1920,10 +1938,47 @@ each a capital letter or a digit.
   name; each of the three "Minimum" refusals so; the list's answer
   keeping no base name and the open market's no quote name; a balance
   said by a market's name.
-- SEEN AND LEFT (not ordered): a pool's share token is listed among the
-  balances by the name the token service gives it ("ex.#4"); the
-  terminal's "BTC/USD Pool" wording is reached only by a share token
-  that has no name.
+- A POOL'S SHARES ARE CALLED BY THEIR POOL (ordered 20 Dec; the
+  owner's rule for every view: a token is never shown by the token
+  service's word for it, an issuer and a number, "ex.#4"). Outside any
+  market the terminal calls a token (`label_of`): shares of a pool,
+  `BTC/USD Pool`, the pool's two tokens as THAT market names them (the
+  page's rule, `tokenShown` in `ui/src/view.ts`); any other token, its
+  name; one that has none, "Token 7". So in the balances, in the form
+  that deposits or withdraws them, in a deposit's or a withdrawal's
+  line of the history, and in a market made of them
+  (`BTC/USD Pool/issuer.#3`; where that market's maker named the
+  shares, that name). Shares of a pool of shares of a pool are named
+  through four pools; past them the innermost is cut short, `… Pool`,
+  and two such tokens can then read alike (the terminal has no second
+  line for a handle, as the page has).
+  - WHAT THE VIEW KNOWS IT FROM: its list of markets, each with its
+    `shareToken`. That list is `markets` with no `after`: the FIRST
+    HUNDRED by id.
+  - THE READ THAT IS MISSING, AND NOT ADDED: of a token of a market
+    PAST THOSE HUNDRED nothing the view reads says whose shares it is
+    (`TokenInfo` is `id name precision listable`; `sidePoolsOf` goes
+    the other way), so such a token would still be said by the name as
+    read. Either the terminal pages its list (it shows and reads one
+    page today), or the plugin says it of the token: a field on
+    `TokenInfo` naming the market whose shares it is, answered from
+    the markets the plugin holds by an index from share token to
+    market (one entry a market). Neither is built.
+  - NOT THE TERMINAL'S WORDS: where the wallet must ask the person
+    first, the terminal says the wallet's own sentence, which names the
+    token the wallet's way.
+  - Tests (`cli-view/tests/screen.rs`):
+    `a_pools_shares_are_called_by_their_pool_and_never_by_the_token_services_word_for_them`
+    and
+    `shares_of_pools_of_pools_are_named_through_four_pools_and_cut_short_past_them`,
+    red under each of 13 faults: the shares said by the name as read;
+    no pool found for a token; the pool's two tokens by their own names
+    and not the market's; the word "Pool" changed; the cut one pool
+    sooner, one later, and saying the name as read; shares a market
+    named still called by their pool there; a balance, the form, a
+    history line of no market, the order form and a market's heading
+    each by the name as read.
+  - NOT TESTED: a share token of a market past the first hundred.
 - THE MOCK passes the model's two names on in event 0, packed as the
   service declares them, and answers them in the market's read.
 - THE TEST (`tests/intents.rs`,
