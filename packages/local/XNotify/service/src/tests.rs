@@ -1385,11 +1385,12 @@ fn a_device_that_has_it_is_not_woken_for_it(
     pending(&chain, &device, &secret);
     pending(&chain, &phone, &[2u8; 32]);
 
-    // Said after, while the notice waits: it waits no longer. With the
-    // person's session and the device beside it, as the open dock says it.
+    // Said after, while the notice waits: it waits no longer. (The
+    // device says it, with its secret; a person's session with the
+    // device beside it says nothing here: no person is asked for.)
     let second = event(WALLET, 4, &[ALICE], b"second");
     hand(&chain, 102, vec![second.clone()]);
-    ok(ask(
+    let beside = ask(
         &chain,
         "POST",
         "/have",
@@ -1401,6 +1402,14 @@ fn a_device_that_has_it_is_not_woken_for_it(
                 format!("{device}.{}", wire::b64::encode(&secret)),
             ),
         ],
+    );
+    assert_eq!(refusal(&beside, 401), "unknown");
+    ok(ask(
+        &chain,
+        "POST",
+        "/have",
+        Some(json!({ "ids": [id_of(102, &second)] })),
+        &[as_device(&device, &secret)],
     ));
     later(&chain, &mut skew, 61_000);
     let wakes = sent(&chain);
@@ -1563,9 +1572,9 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
     let denied = |chain: &Chain| figures(chain)["denied"].as_u64().unwrap();
     let denied_before = denied(&chain);
     let failed_before = figures(&chain)["failed"].as_u64().unwrap();
+    // (The total of wake-ups charged to it: no hour's end changes that.)
     let usage = |chain: &Chain| {
-        let app = operator(chain, "GET", "/usage?account=alice", None)["apps"][0].clone();
-        (app["hour"].clone(), app["day"].clone(), app["sent"].clone())
+        operator(chain, "GET", "/usage?account=alice", None)["apps"][0]["sent"].clone()
     };
     let used_before = usage(&chain);
     operator(&chain, "POST", "/test", Some(json!({ "status": 403 })));
@@ -2766,9 +2775,11 @@ fn a_request_of_nobody_and_a_node_that_is_off_arrange_no_look(
 /// MANY. A look is arranged for when a notice must have gone by, with
 /// the two after it that it may need; it is for a whole second, so that
 /// what is asked for again is the same look; one that is over goes when
-/// the timer calls; and with as many arranged as there may be (256), a
-/// look that is sooner takes the place of the last, and one that is
-/// later than all is not arranged.
+/// the timer calls; and with as many arranged as there may be (256, by
+/// the count that is kept of them), a look that is sooner takes the place
+/// of the last, and one that is later than all is not arranged. THE
+/// DEVICE OF A LOOK THAT GAVE WAY IS FOUND ALL THE SAME: by the look that
+/// the next request of somebody arranges when its time has come.
 #[psibase::test_case(packages("Tokens"))]
 fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
     mut chain: psibase::Chain,
@@ -2879,6 +2890,32 @@ fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
     assert!(after.len() <= 256);
     assert!(after.contains(&second(soon)), "{soon}");
     assert!(!after.contains(&last));
+    // (The count that is kept is the rows'.)
+    assert_eq!(test(&chain)["looksCounted"], after.len());
+
+    // THE LOOK THAT GAVE WAY: its time comes, and no look is arranged for
+    // it. The next request of somebody that is no reading (here the
+    // operator's, which moves the clock and looks at nothing itself)
+    // arranges one for now, in the place of those that are over; the
+    // node's timer calls, and the device is woken for what waited.
+    let before = sent(&chain).len();
+    let at = now(&chain);
+    assert!(last > at);
+    moved(&chain, &mut skew, last - at + 1_000);
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    let rows = looks(&chain);
+    assert!(
+        rows.iter().any(|look| *look <= at && *look + 1_000 > at),
+        "{rows:?} at {at}"
+    );
+    assert!(rows.len() <= 256);
+    assert_eq!(state["looksCounted"], rows.len());
+    assert_eq!(sent(&chain).len(), before);
+    wait_ms(5);
+    let turn = timer_turn(&chain);
+    assert!(turn.error.is_none(), "{:?}", turn.error);
+    assert_eq!(sent(&chain).len(), before + 1);
     Ok(())
 }
 
@@ -3065,9 +3102,11 @@ fn the_doors_answer_the_page_they_are_for_and_no_app_s(
     );
     assert_eq!(reply.status, 403);
 
-    // "I HAVE IT" has a door of each: the device itself says it from
-    // Home, the person's session with the device beside it from the host
-    // page; and not the other way round.
+    // "I HAVE IT" IS THE DEVICE'S DOOR AND NOBODY ELSE'S: the device
+    // itself says it, from Home, with its secret in `Authorization`. From
+    // the host page it is refused whatever is sent (no person is asked
+    // for, so a person's session is no part of it), and a secret beside
+    // a session opens it from nowhere.
     let beside = || {
         vec![
             bearer(&people.alice),
@@ -3089,9 +3128,17 @@ fn the_doors_answer_the_page_they_are_for_and_no_app_s(
         .status
     };
     assert_eq!(have(vec![as_device(&device, &secret)], &home), 200);
-    assert_eq!(have(beside(), &supervisor), 200);
+    assert_eq!(have(beside(), &supervisor), 403);
     assert_eq!(have(vec![as_device(&device, &secret)], &supervisor), 403);
-    assert_eq!(have(beside(), &home), 403);
+    assert_eq!(have(beside(), &home), 401);
+    let reply = ask(&chain, "OPTIONS", "/have", None, &[supervisor.clone()]);
+    assert_eq!(reply.status, 403);
+    // (Nor the device's other doors: the secret beside a session is for
+    // the person's list of devices, to say which of them is this one.)
+    for door in ["/pending", "/opened"] {
+        let reply = ask(&chain, "POST", door, Some(json!({})), &beside());
+        assert_eq!(refusal(&reply, 401), "unknown", "{door}");
+    }
 
     // THE SECRET OPENS A DOOR ONLY FROM A HEADER: in the address or in
     // the body it opens nothing.
@@ -4256,5 +4303,150 @@ fn of_the_apps_that_wait_the_one_asked_longest_ago_is_asked_next(
         .map(|one| one["title"].as_str().unwrap())
         .collect();
     assert_eq!(titles, ["Paid 2", "Paid 3"]);
+    Ok(())
+}
+
+/// A NOTICE GOES AT MOST A SECOND AFTER ITS TIME: a look that is not for
+/// now is for the next whole second, and there is one for that second
+/// whatever is arranged for the second after it. A notice due in fifteen
+/// seconds, then one due about a second before it: each has the look of
+/// its own second.
+#[psibase::test_case(packages("Tokens"))]
+fn a_look_is_in_the_second_after_its_time_whatever_is_arranged_after_it(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    let second = |at: u64| at.div_ceil(1000) * 1000;
+    let hand_one = |chain: &Chain, number: u32, step: u8| -> u64 {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            number,
+            now(chain),
+            vec![event(ghost, step, &[ALICE], &number.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+        let state = test(chain);
+        let notices = state["notices"].as_array().unwrap();
+        notices.last().unwrap()["due"].as_u64().unwrap()
+    };
+    let first = hand_one(&chain, 100, 2);
+    later(&chain, &mut skew, 9_000);
+    let sooner = hand_one(&chain, 101, 1);
+    assert!(sooner < first && first - sooner < 1_500, "{sooner} {first}");
+    let state = test(&chain);
+    let arranged: Vec<u64> = state["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|at| at.as_u64().unwrap())
+        .collect();
+    for due in [first, sooner] {
+        assert!(
+            arranged.contains(&second(due)),
+            "no look in the second after {due}: {arranged:?}"
+        );
+    }
+    assert_eq!(state["looksCounted"], arranged.len());
+    Ok(())
+}
+
+/// WHAT ONE REQUEST CAN MAKE THE SERVICE ARRANGE IS BOUNDED, however many
+/// devices wait: it arranges for the soonest eight times (each with the
+/// two looks after it that it may need), and counts no row to do it.
+/// Twenty devices, each to be looked at at a time of its own: one
+/// request of somebody goes through arranging a look 24 times at most.
+#[psibase::test_case(packages("Tokens"))]
+fn a_request_arranges_for_the_soonest_few_times_however_many_wait(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "devices": 24 } })),
+    );
+    // Twenty devices of one account, each with an app of its own on
+    // (apps nobody answers for), and for each a notice that can wait a
+    // minute, a second after the one before.
+    let apps: Vec<AccountNumber> = (0..20u8)
+        .map(|n| {
+            format!("app{}", (b'a' + n) as char)
+                .parse::<AccountNumber>()
+                .unwrap()
+        })
+        .collect();
+    let mut devices: Vec<String> = Vec::new();
+    for (n, app) in apps.iter().enumerate() {
+        devices.push(register(
+            &chain,
+            &people.alice,
+            &format!("{FCM}alice-{n}"),
+            &secret,
+            *app,
+        ));
+    }
+    for (n, app) in apps.iter().enumerate() {
+        later(&chain, &mut skew, 1_000);
+        let trace = hand_as(
+            &chain,
+            AccountNumber::new(0),
+            100 + n as u32,
+            now(&chain),
+            vec![event(*app, 4, &[ALICE], b"can wait")],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+        looks_now(&chain);
+    }
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    let mut times: Vec<u64> = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["look"].as_u64().unwrap())
+        .collect();
+    times.sort();
+    times.dedup();
+    assert_eq!(times.len(), 20, "{times:?}");
+    assert!(times[0] > at, "{times:?} at {at}");
+    assert!(sent(&chain).is_empty());
+    assert_eq!(
+        state["looksCounted"],
+        state["looks"].as_array().unwrap().len()
+    );
+    // One request of somebody that is no reading.
+    let before = state["arranging"].as_u64().unwrap();
+    ok(ask(
+        &chain,
+        "POST",
+        "/have",
+        Some(json!({ "ids": [] })),
+        &[as_device(&devices[0], &secret)],
+    ));
+    let state = test(&chain);
+    let went = state["arranging"].as_u64().unwrap() - before;
+    assert!(
+        (1..=24).contains(&went),
+        "one request went through arranging a look {went} times, with 20 devices waiting"
+    );
+    assert_eq!(
+        state["looksCounted"],
+        state["looks"].as_array().unwrap().len()
+    );
     Ok(())
 }
