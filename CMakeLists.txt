@@ -1268,6 +1268,12 @@ cargo_psibase_package(
     DEPENDS ${Escrow_js_DEP}
 )
 
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/NameMarket.psi
+    PATH packages/user/NameMarket
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 # The bridge between chains that run psibase (gofractally/psibase#2449): the
 # `bridge` service and its queries, with its page (packages/user/Bridge/ui),
 # its client plugin and its terminal view as its site's files. In the
@@ -2625,7 +2631,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
-    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
+    Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow NameMarket AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2666,6 +2672,7 @@ install(
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/AppStore.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/NameMarket.psi
           ${SERVICE_DIR}/Mining.psi
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi

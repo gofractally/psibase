@@ -1,0 +1,10 @@
+package namemarket:plugin;
+
+world impl {
+    include transact:plugin/imports;
+    import tokens:plugin/transfer;
+    import nft:plugin/authorized;
+    import nft:plugin/user;
+
+    export user;
+}
