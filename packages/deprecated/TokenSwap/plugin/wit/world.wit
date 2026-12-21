@@ -40,8 +40,8 @@ interface swap {
     /// Arguments:
     ///   - `pools`: Ordered list of pool IDs (as strings) – must match `path.pools`
     ///   - `amount-in`: The exact input amount and token the user is sending
-    ///   - `min-return`: The minimum acceptable output amount (usually from `path.minimum-return`)
-    swap: func(pools: list<string>, amount-in: token-amount, min-return: string) -> result<_, error>;
+    ///   - `min-return`: Output token and minimum decimal amount from the quote
+    swap: func(pools: list<string>, amount-in: token-amount, min-return: token-amount) -> result<_, error>;
 
 
     /// Get the best swap path from one token to another, respecting slippage and hop limit.

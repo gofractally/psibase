@@ -288,9 +288,16 @@ pub mod Service {
     /// * `pools`       - Ordered list of pool IDs (liquidity token IDs) defining the swap route
     /// * `token_in`    - Token ID being sent by the caller
     /// * `amount_in`   - Exact input amount to swap
+    /// * `token_out`   - Required final token; defines the units of `min_return`
     /// * `min_return`  - Minimum acceptable output amount (reverts if result is lower)
     #[action]
-    fn swap(pools: Vec<TID>, token_in: TID, amount_in: Quantity, min_return: Quantity) {
+    fn swap(
+        pools: Vec<TID>,
+        token_in: TID,
+        amount_in: Quantity,
+        token_out: TID,
+        min_return: Quantity,
+    ) {
         unimplemented!()
     }
 

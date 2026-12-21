@@ -58,7 +58,10 @@ export const ConfirmSwapModal = ({
                 amount: z.string().parse(fromAmount),
                 tokenId: z.number().parse(fromTokenId),
             },
-            z.string().parse(minimumReturn),
+            {
+                amount: z.string().parse(minimumReturn),
+                tokenId: z.number().parse(toTokenId),
+            },
         ]);
         if (onSuccess) {
             onSuccess();

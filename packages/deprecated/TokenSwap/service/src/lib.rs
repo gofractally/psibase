@@ -159,9 +159,16 @@ pub mod service {
     /// * `pools`       - Ordered list of pool IDs (liquidity token IDs) defining the swap route
     /// * `token_in`    - Token ID being sent by the caller
     /// * `amount_in`   - Exact input amount to swap
+    /// * `token_out`   - Required final token; defines the units of `min_return`
     /// * `min_return`  - Minimum acceptable output amount (reverts if result is lower)
     #[action]
-    fn swap(pools: Vec<TID>, token_in: TID, amount_in: Quantity, min_return: Quantity) {
+    fn swap(
+        pools: Vec<TID>,
+        token_in: TID,
+        amount_in: Quantity,
+        token_out: TID,
+        min_return: Quantity,
+    ) {
         assert!(pools.len() > 0, "pools length must be at least 1");
         assert!(amount_in.value > 0, "amount in must be non-zero");
         assert!(min_return.value > 0, "min return must be non-zero");
@@ -188,6 +195,7 @@ pub mod service {
             current_amount = amount_out;
         }
 
+        assert_eq!(current_token, token_out, "unexpected swap output token");
         assert!(current_amount >= min_return, "does not meet minimum return");
         tokens_service.credit(
             current_token,

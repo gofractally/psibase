@@ -139,27 +139,31 @@ impl Swap for TokenSwapPlugin {
             to_return: u64_to_decimal(to_token, return_amount.value)?,
             minimum_return: u64_to_decimal(
                 to_token,
-                return_amount.value - tolerable_slippage_amount,
+                (return_amount.value - tolerable_slippage_amount).max(1),
             )?,
             pools: pool_ids,
             slippage: slippage_ppm,
         })
     }
 
-    fn swap(pools: Vec<String>, amount_in: TokenAmount, min_return: String) -> Result<(), Error> {
+    fn swap(pools: Vec<String>, amount_in: TokenAmount, min_return: TokenAmount) -> Result<(), Error> {
         assert_authed(FunctionName::swap)?;
         if pools.len() == 0 {
             return Err(ErrorType::InsufficientPools.into());
         }
 
+        // Parse using the output token's precision before queuing the input credit.
+        let token_out = min_return.token_id;
+        let min_return = reserve_amount_to_quantity(min_return)?;
+        let pools = pools.into_iter()
+            .map(|id| id.parse::<u32>().map_err(|_| ErrorType::InvalidFormat(id)))
+            .collect::<Result<Vec<_>, _>>()?;
         let packed_args = psio::to_pssz(&token_swap::action_structs::swap {
             token_in: amount_in.token_id,
             amount_in: credit_to_service(amount_in, "Swap start")?,
-            min_return: Decimal::from_str(&min_return).unwrap().quantity,
-            pools: pools
-                .into_iter()
-                .map(|pool_id| pool_id.parse::<u32>().unwrap())
-                .collect(),
+            token_out,
+            min_return,
+            pools,
         });
 
         add_action_to_transaction(<token_swap::action_structs::swap as psio::interface::Method>::NAME, &packed_args)

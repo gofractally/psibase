@@ -114,7 +114,7 @@ mod tests {
                 (output_token, (expected_output as i64)),
             ],
             || {
-                swap(&chain, sender, pools, input_token, input_amount, min_output);
+                swap(&chain, sender, pools, input_token, input_amount, output_token, min_output);
             },
         );
     }
@@ -190,10 +190,11 @@ mod tests {
         pools: Vec<u32>,
         token_in: TID,
         amount: u64,
+        token_out: TID,
         min_return: u64,
     ) {
         Wrapper::push_from(&chain, sender)
-            .swap(pools, token_in, amount.into(), min_return.into())
+            .swap(pools, token_in, amount.into(), token_out, min_return.into())
             .get()
             .unwrap()
     }
@@ -249,6 +250,21 @@ mod tests {
     }
 
     #[psibase::test_case(packages("TokenSwap"))]
+    fn swap_checks_the_output_asset(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        let alice = account!("alice");
+        setup_user(&chain, alice);
+        let (pool, _, a, b) = initialise_pool(&chain, alice, 100_000.into(), 100_000.into());
+        tokens_credit(&chain, a, alice, account!("token-swap"), 100.into());
+        let swap = |out| {
+            Wrapper::push_from(&chain, alice).swap(vec![pool], a, 100.into(), out, 99.into())
+        };
+        swap(a).match_error("unexpected swap output token")?;
+        // The rejected trade must leave both the credit and the reserves intact.
+        swap(b).get()?;
+        Ok(())
+    }
+
+    #[psibase::test_case(packages("TokenSwap"))]
     fn test_single_side_fee(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let alice = account!("alice");
         setup_user(&chain, alice);
@@ -265,7 +281,7 @@ mod tests {
             vec![(token_a, -100), (token_b, 49)],
             || {
                 Wrapper::push_from(&chain, alice)
-                    .swap(vec![pool_id], token_a, 100.into(), 49.into())
+                    .swap(vec![pool_id], token_a, 100.into(), token_b, 49.into())
                     .get()
                     .unwrap()
             },

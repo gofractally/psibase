@@ -251,7 +251,7 @@ impl VirtualServer for HomepagePlugin {
 }
 
 impl Swap for HomepagePlugin {
-    fn swap(pools: Vec<String>, amount_in: TokenAmount, min_return: String) -> Result<(), Error> {
+    fn swap(pools: Vec<String>, amount_in: TokenAmount, min_return: TokenAmount) -> Result<(), Error> {
         assert_caller_self();
         token_swap::plugin::swap::swap(&pools, &amount_in, &min_return)
     }

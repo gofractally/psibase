@@ -3,7 +3,6 @@ import { Account } from "@shared/lib/schemas/account";
 import { Authorized } from "./authorized-graphql-plugin";
 
 type TID = number;
-type Decimal = string;
 
 export type Pool = {
     id: number;
@@ -48,7 +47,7 @@ class Swap extends PluginInterface {
             [
                 pools: string[],
                 amountIn: TokenAmount,
-                minReturn: Decimal,
+                minReturn: TokenAmount,
             ]
         >("swap");
     }

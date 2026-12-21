@@ -80,7 +80,7 @@ interface swap {
     use host:types/types.{error};
     use token-swap:plugin/types.{path, tid, pool, token-amount};
 
-    swap: func(pools: list<string>, amount-in: token-amount, min-return: string) -> result<_, error>;
+    swap: func(pools: list<string>, amount-in: token-amount, min-return: token-amount) -> result<_, error>;
     quote: func(pools: option<list<pool>>, from-amount: token-amount, to-token: tid, slippage: u32, max-hops: u8) -> result<path, error>;
 }
 
