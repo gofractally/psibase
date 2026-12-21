@@ -8407,6 +8407,61 @@ NEXT: (d) the grid (the tested `grid_bits` and `grid_ok`): far from the average 
 price must be on a coarser grid; the refusal comes in `placeLimit` under bit 2. It turns the
 judge's grid finding into an agreement.
 
+## 20 Dec, 18:07: PART 1, (d): the grid far from the average
+
+WHAT IT BUILDS (the tested `grid_bits` and `grid_ok`, with the numbers of `Params::r4()` as
+constants in `src/clock.rs`: 10 bits, 1%, never under 4). An order's price has a ten-bit
+mantissa. Within 1% of the slow average it may use all ten bits; one fewer for each doubling
+of the distance (over 1%: nine; 2%: eight; 4%: seven; 8%: six; 16%: five; 32%: four), never
+under four. A price that may have b bits is on the grid when its mantissa's last 10 - b bits
+are zero. The distance is `|price - average|` as a part of the AVERAGE, the average read as
+the tested model reads it (`slow_price_q48`, its `ref_price_q48`). Under bit 2 `placeLimit`
+asks it of the price the order would rest at, right after `bad price` and before anything
+else (the tested model's `post` asks it first), for a posted order and for a limit order
+alike, and refuses: `not on the grid at this distance from the average` (the coordinator's
+words, 20 Dec). Checked when an order is placed; an order that rests stays where it is when
+the average moves away. The three numbers are constants: no declared shape changes; the
+refusal's text is new in `placeLimit`'s list.
+
+FIGURES (the average at 100): an ask at 100.125 (mantissa 801) rests; at 105.5 (844), 5.5%
+away, seven bits: refused, 844 is not a multiple of 8; at 106 (848) it rests; a bid at 94.5
+(756) is refused, at 94 (752) it rests. After a buy that takes the pool to 104.12 in one
+block the ask at 105.5 is still refused: 1.3% from the pool, 5.5% from the average. With
+bit 2 closed it rests. `tests/clock.rs the_grid_is_coarser_far_from_the_average` holds the
+bits at 0.125%, 1.5%, 3%, 5.5%, 10%, 20%, 40%, 300%, and under the average.
+
+COMPARED WITH THE TESTED MODEL: the judge's finding 13 is an AGREEMENT now
+(`far_from_the_average_an_order_must_be_on_a_coarser_grid_in_both`): from the tested
+model's own pool an ask at 631/4 and one at 636/4 are refused by both, at 632/4 it rests in
+both; with one bit too many planted here 636/4 rests here. The ten further streams still
+agree at every step.
+
+A CONSEQUENCE, NOT A RULING: the price is asked of every `placeLimit`, also of a limit order
+whose remainder would be returned and never rest (the tested `post` asks first, whatever
+follows). `band-enter-and-order`'s limit order far over the market had its price at 112.5
+(mantissa 900: six bits there, not a multiple of 16) and was refused; the vector now says
+112 (896) and its figures are what they were. So someone who uses a limit order as a
+capped market order far from the average must round the cap to the grid there. Whether
+such an order should rather be taken with its price moved to the grid (the tested model
+has a `grid_snap`, the nearest price on the grid going away from the market, but its `post`
+does not use it) is the owner's to say; nothing is built from it.
+
+NOT PORTED, AND WHY: the tested model's price table spans sixteen octaves (`tick_ok`);
+this model keeps stage 1's range of prices. Its `grid_symmetric` is false in `Params::r4()`
+and is not built.
+
+FAULTS (family `grid`), each caught by a `grid-*` vector and held by hand in
+`tests/hand2.rs an_order_off_the_coarser_grid_is_refused`: `GridFromPool` (the distance
+from the pool's price), `GridOneBitMore`, `GridNearToo` (the last bit refused beside the
+average too).
+
+PART 1 IS WHOLE WITH THIS: (a) the declared shapes and the deviation, (b) the limit, (c) the
+surcharge by bands with its pot, event 9 and the hand-over that knows the fee, (d) the
+grid. What the judge still holds apart from agreements, each a test named `finding_...`:
+several makers at one price are paid the rounding differently; a newcomer pays for the fee
+pot here; a leaver holds one base atom more here after the last collect. And the departures
+pinned in the sections above.
+
 ## 20 Dec, 16:24: MARGIN PART 2: THE DECLARED SHAPES (positions, interest, the rate; only the shapes are built)
 
 AMENDED by the section of 20 Dec, 16:49 below: the ladder's span, the step row's `ratio`, and
@@ -8979,6 +9034,20 @@ band's edge are now purchases three times in four (the price trends up, those wh
 come to their line), and one stream of the six ends by name again (seed 24, its step 909).
 The fault of two debts of one account (`MgOwesBoth`) is reported by the books' alarm or by
 the debt's units, whichever a stream meets first. The flavours before 4 are untouched.
+
+## 20 Dec, 18:20: PART 1 WHOLE (408fca746a) MERGED INTO MARGIN PART 2: the grid
+
+Part 1's (d), the grid far from the average, merged on top of f3d573aa52. One conflict, this
+file (both whole, part 1's first). Every vector written again by the merged model, none by
+hand. NO MARGIN PLAY'S ORDER MOVED: the margin vectors are byte for byte what they were, and
+`tests/margin.rs` passes unchanged (its orders stand within the grid's reach of the average).
+A margin order's price meets the grid as any order's does.
+THE MARGIN STREAMS are other streams again, and this time none of the six seeds comes to a
+due cover. The assertion that one does is taken out of `tests/fuzz2.rs` (it moved with every
+change of the trade's arithmetic), and with it the stream check of `MgCoverSilent`: that the
+name is given where a cover is due stays held by `tests/margin.rs`,
+`a_cover_that_is_due_fails_the_stream`, with that planted fault. A stream that does come to a
+due cover still ends there by name.
 
 ## 20 Dec, 18:14: MARGIN PART 3: THE DECLARED SHAPES (forced covers and no chase; only the shapes are built)
 

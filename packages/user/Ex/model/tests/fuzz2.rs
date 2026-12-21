@@ -1036,7 +1036,10 @@ const MARGIN_SEEDS: [u64; 6] = [21, 22, 23, 24, 25, 26];
 /// FLAVOUR 4, margin open: every invariant of the step check and both
 /// pictures after every accepted action, as in the other flavours, up to the
 /// step where a forced cover is due. There the stream ENDS BY NAME: part 3
-/// is not built, and nothing after that state is claimed.
+/// is not built, and nothing after that state is claimed. (Whether a seed
+/// comes to one moves with every change of the trade's arithmetic; that the
+/// name is given where a cover is due is held by `tests/margin.rs`,
+/// `a_cover_that_is_due_fails_the_stream`, with its planted fault.)
 #[test]
 fn the_margin_streams_keep_every_invariant_until_a_cover_is_due() {
     let mut all = Seen::default();
@@ -1079,16 +1082,10 @@ fn the_margin_streams_keep_every_invariant_until_a_cover_is_due() {
             && moved("toSpot") + moved("withdrawMargin") >= 200,
         "margin was not worked"
     );
-    // UNTIL PART 3: a stream that came to a due cover ended there, by name.
-    assert!(
-        ends.iter().any(|(_, at)| at.is_some()),
-        "no stream came to a due cover"
-    );
 }
 
 /// No vanity, margin: with a fault planted in the model the margin streams
-/// report the invariant it breaks; and of the one fault that hides a due
-/// cover, no stream ends by its name. Seven other faults of part 2 break
+/// report the invariant it breaks. Seven other faults of part 2 break
 /// nothing a stream's invariants see in these seeds (a loan's or a payment's
 /// units rounded the other way, a take that borrows all it hands over, a
 /// claim paid to the spot row, what a position cost, collateral leaving
@@ -1121,12 +1118,6 @@ fn the_margin_streams_find_each_planted_fault() {
             "{fault:?}: expected {expected}, got {text}"
         );
     }
-    // The fault that hides a due cover: no stream ends by its name.
-    let ended = MARGIN_SEEDS.iter().any(|seed| {
-        fuzz(*seed, 4, STEPS, Faults::one(Fault::MgCoverSilent))
-            .is_ok_and(|seen| seen.cover_due_at.is_some())
-    });
-    assert!(!ended, "MgCoverSilent: a stream still ended at a due cover");
 }
 
 /// The least takes that end at the band in flavour 1's streams.

@@ -189,7 +189,7 @@
       "sender": "carol",
       "action": "placeLimit",
       "args": {
-        "order": { "market": 2, "mode": 0, "side": 0, "amount": "100000000", "limit": { "quote": "900", "base": "8" }, "kind": 0 }
+        "order": { "market": 2, "mode": 0, "side": 0, "amount": "100000000", "limit": { "quote": "896", "base": "8" }, "kind": 0 }
       },
       "expect": {
         "refused": null,

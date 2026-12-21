@@ -1154,6 +1154,38 @@ fn the_pool_is_left_for_an_order_where_its_band_charges_more() {
     assert!(entered(Faults::one(Fault::EnterHandOverByPrice)).0 < 996_534_614);
 }
 
+/// Part 1 (d): the grid's refusals as the vectors hold them, and each plant's.
+#[test]
+fn an_order_off_the_coarser_grid_is_refused() {
+    let told = |name: &str, step: usize, f: Faults| {
+        let v = vector::write(&file(name), f).unwrap();
+        v["steps"][step]["expect"]["refused"]
+            .as_str()
+            .map(str::to_string)
+    };
+    let grid = Some("not on the grid at this distance from the average".to_string());
+    // 100.125 rests, 105.5 is refused, 106 rests; 94.5 is refused twice, 94 rests.
+    assert_eq!(
+        [1, 2, 3, 4, 5, 6].map(|i| told("grid-far", i, Faults::NONE)),
+        [None, grid.clone(), None, grid.clone(), grid.clone(), None]
+    );
+    // PLANTED (GridOneBitMore): 844 is a multiple of 4, and rests.
+    assert_eq!(
+        told("grid-far", 2, Faults::one(Fault::GridOneBitMore)),
+        None
+    );
+    // PLANTED (GridNearToo): 801 is odd, and is refused beside the average.
+    assert_eq!(told("grid-far", 1, Faults::one(Fault::GridNearToo)), grid);
+    // From the average, not from the pool (PLANTED: GridFromPool).
+    assert_eq!(told("grid-from-the-average", 2, Faults::NONE), grid);
+    assert_eq!(
+        told("grid-from-the-average", 2, Faults::one(Fault::GridFromPool)),
+        None
+    );
+    // With bit 2 closed there is no such grid.
+    assert_eq!(told("grid-closed", 1, Faults::NONE), None);
+}
+
 /// The state by hand of the two tests below: `proportion-enter-clock` as carol's first entry
 /// finds it (alice waits with 50,000,000 shares, ten minutes are due), with the queue's count
 /// of retired shares put at the end of a u64. No play makes it (the count is under the
