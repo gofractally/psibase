@@ -323,7 +323,10 @@ interface! {
         /// What was recorded for you, THE NEWEST FIRST: `first` are the
         /// newest, `after` a cursor goes on to older ones.
         fn history(page: Page) -> Connection<Entry>;
-        /// The requests you made, by hash.
+        /// Your requests that are still there (usable, or run out and
+        /// not withdrawn), by hash. One this device made has its `secret`
+        /// while it has not run out BY THE CHAIN'S TIME; the device's
+        /// clock has no part in it.
         fn requests(page: Page) -> Connection<Request>;
 
         // ---- recording a favor somebody showed you ----
@@ -365,8 +368,18 @@ interface! {
         /// Makes a request for `amount` of `unit` (0: any amount),
         /// good for `valid_seconds` (at most 30 days), for the account
         /// `from` or, where that is empty, for whoever holds the secret.
+        ///
+        /// The secret is kept on the device before the transaction is
+        /// sent. Where the call FAILS with `unknown-outcome` (no reply
+        /// came) or `instance-ended`, the request may have been made all
+        /// the same: the secret is still kept, and `requests` gives the
+        /// request with it if it is there. After any failure that says
+        /// nothing was applied (the chain refused, the person declined)
+        /// there is no request and no secret.
         fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
-        /// Revokes the request of this name (`Request::hash`).
+        /// Withdraws your request of this name (`Request::hash`), one that
+        /// can still be used or one that ran out: the chain deletes it. One
+        /// that is not there any more is refused.
         fn revoke_request(hash: [u8; 32]) -> Done;
     }
 }

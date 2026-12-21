@@ -3163,11 +3163,18 @@ fn the_client_plugins_queries_are_answered_and_read() {
     );
     assert!(!older.page_info.has_next_page && older.page_info.has_previous_page);
 
-    let requests = answers::requests_of(
-        &as_the_plugin(Some(A), answers::requests(&Page::first(10))).unwrap(),
-        0,
+    // The requests are asked for with the chain's own time in the same
+    // answer: what the plugin holds a kept secret's expiry against.
+    let listed = as_the_plugin(
+        Some(A),
+        answers::requests_at_the_chains_time(&Page::first(10)),
     )
     .unwrap();
+    assert_eq!(
+        i64::from(answers::the_settings(&listed).unwrap().server_time),
+        f.time()
+    );
+    let requests = answers::requests_of(&listed, 0).unwrap();
     assert_eq!(requests.edges.len(), 1);
     let request = &requests.edges[0].node;
     assert_eq!(

@@ -130,6 +130,13 @@ pub fn requests(page: &Page) -> String {
     paged("requests", page, REQUEST)
 }
 
+/// The requests and, IN THE SAME ANSWER, the chain's own time at the block
+/// they were read at ([`the_settings`]' `server_time`): what the expiry of
+/// a kept secret is held against. Never the device's clock.
+pub fn requests_at_the_chains_time(page: &Page) -> String {
+    format!("{} {}", requests(page), settings())
+}
+
 /// Bytes as a query's TEXT takes them: psio's own text form of bytes (hex
 /// digits, in quotes), which whoever compiles the text turns into the
 /// bytes. What the service is sent, and what it answers with, is bytes.

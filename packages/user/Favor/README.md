@@ -461,7 +461,8 @@ form the host gives a page bytes, never text of the plugin's making. A view
 that shows one to a person writes it as hex digits, and reads a secret a
 person pastes into its bytes before it calls. `amount` `0` is any amount;
 `from` empty is whoever holds the secret. `secret` is set only where this
-device made the request and it can still be used; the chain never has it.
+device made the request and it has not run out by the chain's time; the
+chain never has it (see "The kept secret: when it is erased").
 
 ### Recording a favor somebody showed you
 
@@ -533,6 +534,37 @@ except for `record_return`).
 
 The `text` of a `Done` is a sentence to show; the examples above show its
 kind, not its exact words.
+
+#### The kept secret: when it is erased
+
+The plugin keeps a request's secret on the device (the host's table
+`RequestSecret`: the name, the secret, and the request's expiry, which is
+the chain time the action was given). It is kept BEFORE the transaction is
+sent, since a request whose secret was lost could be used by nobody, and the
+person may take their time signing. So a kept secret whose request the chain
+does not list may be on its way; and a request that is gone from the list
+was used or withdrawn, which the list cannot tell apart from that. The
+secret is therefore erased by two things only:
+
+- this account's own `revoke_request` of it, when that is applied;
+- a chain answer's own time being past the kept expiry, whether or not the
+  chain lists the request: after that time it can be neither made nor used.
+  `requests` asks for `settings`' `serverTime` in the same query as the
+  list, and looks at every kept secret, not only the listed ones.
+
+NEVER THE DEVICE'S CLOCK, and never that the request is not listed. A used
+request's secret opens nothing and stays on the device until its expiry.
+
+When `create_request`'s transaction FAILS, the secret is erased only where
+the failure says nothing was applied: the chain refused (`chain`), the
+person declined (`declined`), nobody is signed in (`not-signed-in`), the
+account's key was replaced (`key-replaced`), there is no fuel
+(`out-of-fuel`), or the host could not send (`host`). After any other
+failure (`unknown-outcome`: no reply came; `instance-ended`; a kind this
+plugin does not know) the transaction may have applied all the same: the
+secret STAYS and the failure is passed on as it is. If the request is there
+after all, the next `requests` gives it with its secret; if it never
+appears, the secret goes when the chain's time is past its expiry.
 
 ### Signing in and events
 
