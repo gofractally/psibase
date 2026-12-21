@@ -168,7 +168,7 @@ export const hooks: H.ExHooks = {
         say();
         return preferences.subscribe(say);
     },
-    features: fixed<H.Features>({ stage2: false }),
+    features: fixed<H.Features>({ stage2: false, short_names: false }),
     now: () => Math.floor(Date.now() / 1000),
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),

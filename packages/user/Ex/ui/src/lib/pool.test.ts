@@ -1,8 +1,8 @@
 // Entering the pool (section 1.10), the pool's curve and the depth series, and a take's bounds.
 import { describe, expect, it } from "vitest";
 
-import type { Level, Pool, PoolPoint } from "../hooks";
-import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
+import type { Level, Market, Pool, PoolPoint } from "../hooks";
+import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
@@ -365,5 +365,45 @@ describe("the pool is priced from the product it keeps, and hands over to an ord
         const part = take(at, bid(44_926_648n), "SELL", 100_000n, gridRatio({ m: 599, x: -2 }), 32, 0);
         expect([part.base, part.quote]).toEqual([100_000n, 14_975_000n]);
         expect(part.book.map((l) => l.remaining)).toEqual([29_951_648n]);
+    });
+});
+
+describe("a new market of two tokens a pool already prices: the one amount follows from the other", () => {
+    const token = (id: number, precision: number) => ({ id, name: `t${id}`, precision, listable: true });
+    const market = (id: number, base: number, quote: number, share: number, reserves: { base: bigint; quote: bigint; shares: bigint }, fee = 1000): Market => ({
+        id, base: token(base, 8), quote: token(quote, 4), fee_ppm: fee, share_token: share, side_pool_of: null, pool: { ...reserves, fee_base: 999n, fee_quote: 999n },
+        best_bid: null, best_ask: null, last: null, prev_close: null, day: null,
+    }); // prettier-ignore
+    // 3 of token 3 and 1,000 of token 2 in the pool, 7 shares (token 5): nothing here divides evenly.
+    const M = market(1, 3, 2, 5, { base: 300_000_000n, quote: 10_000_000n, shares: 700_000_000n });
+
+    it("shares against a token of their pool: a share is worth twice its part of that side, as the Pool tab counts it, rounded down; the shares for an amount never ask more than it", () => {
+        const inQuote = pairFill(5, 2, [M])!, inBase = pairFill(5, 3, [M])!; // prettier-ignore
+        // one share: its part of the 1,000 is 142.8571(4…), of the 3 it is 0.42857142(8…): twice each, the last place cut
+        expect([inQuote.one, inQuote.toQuote(100_000_000n), inBase.toQuote(100_000_000n)]).toEqual(["base", 2_857_142n, 85_714_284n]);
+        // (that is arithmetic: the pair is locked to it, whichever way round the new market has the two)
+        expect([inQuote.lock, inBase.lock, pairFill(3, 5, [M])!.lock]).toEqual([true, true, true]);
+        expect(inQuote.toQuote(100_000_000n)).toBe(2n * sharesWorth(M.pool, 100_000_000n).quote);
+        // the other way: 285.7142 pays for no whole share (0.9999997 of one), and that many shares are worth no more than it
+        expect(inQuote.toBase(2_857_142n)).toBe(99_999_970n);
+        expect(inQuote.toQuote(inQuote.toBase(2_857_142n)) <= 2_857_142n).toBe(true);
+        expect(inBase.toBase(85_714_284n)).toBe(99_999_998n);
+    });
+    it("the shares may be what the market is priced in: the same worth, the other way round", () => {
+        const f = pairFill(3, 5, [M])!;
+        expect([f.one, f.toBase(100_000_000n), f.toQuote(85_714_284n)]).toEqual(["quote", 85_714_284n, 99_999_998n]);
+    });
+    it("the two tokens of a market there is: that pool's price, either way round; of two such markets the pool that holds more of the token priced in", () => {
+        const same = pairFill(3, 2, [M])!, turned = pairFill(2, 3, [M])!; // prettier-ignore
+        // 1 of token 3 is 333.3333(3…) of token 2; 1 of token 2 is 0.003 of token 3
+        expect([same.one, same.toQuote(100_000_000n), same.toBase(3_333_333n), turned.toQuote(10_000n), turned.toBase(300_000n)]).toEqual(["base", 3_333_333n, 99_999_990n, 300_000n, 10_000n]);
+        // (that is a proposal: a market of the same two tokens may start at a price of its maker's own)
+        expect([same.lock, turned.lock]).toEqual([false, false]);
+        const deeper = market(2, 3, 2, 6, { base: 300_000_000n, quote: 12_000_000n, shares: 1n }, 3000);
+        expect([pairFill(3, 2, [M, deeper])!.market.id, pairFill(3, 2, [deeper, M])!.market.id, pairFill(3, 2, [M, deeper])!.toQuote(100_000_000n)]).toEqual([2, 2, 4_000_000n]);
+    });
+    it("no pool prices the pair: nothing is filled (two tokens with no market; shares against a token that is not of their pool; a pool with nothing in it)", () => {
+        const empty = market(3, 8, 9, 10, { base: 0n, quote: 0n, shares: 0n });
+        expect([pairFill(3, 4, [M]), pairFill(5, 4, [M]), pairFill(4, 5, [M]), pairFill(10, 9, [empty]), pairFill(8, 9, [empty])]).toEqual([null, null, null, null, null]);
     });
 });

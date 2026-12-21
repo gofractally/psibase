@@ -22,7 +22,7 @@ import { type Page, PageContext, type Pending, type Sheet, words } from "./view"
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
-const NO_FEATURES: Features = { stage2: false };
+const NO_FEATURES: Features = { stage2: false, short_names: false };
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -107,6 +107,15 @@ export function App() {
         setMarketId(made.id);
         setWanted(null);
     }, [wanted, markets]);
+
+    // The address may ask for the New market sheet (`sheet=new`; `shares=<market>`: of that market's pool shares; `amount=`: the Token amount).
+    const wantSheet = useRef(asked.get("sheet") === "new");
+    useEffect(() => {
+        if (!wantSheet.current || !markets || !user) return;
+        wantSheet.current = false;
+        const of = markets.find((m) => m.id === Number(asked.get("shares"))), amount = asked.get("amount"); // prettier-ignore
+        setSheet({ kind: "new", ...(of ? { shares: { token: of.share_token, of: of.id } } : {}), ...(amount ? { amount } : {}) });
+    }, [markets, user]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {

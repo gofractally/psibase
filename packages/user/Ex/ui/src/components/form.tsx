@@ -12,6 +12,7 @@ import { quoteCeil, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { Tok } from "./token";
 
 type OrderType = "limit" | "market" | "stop";
 const MAX_ORDERS = 256;
@@ -46,7 +47,7 @@ export function OrderForm(props: {
 }) {
     const { market, book, mode } = props; // prettier-ignore
     const page = usePage(), { hooks, features, settings } = page, px = prices(market); // prettier-ignore
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
+    const base = tokenLabel(market.base, page.markets, market), quote = tokenLabel(market.quote, page.markets, market); // prettier-ignore
     const [side, setSide] = useState<Side>("BUY");
     const [type, setType] = useState<OrderType>("limit");
     const [price, setPrice] = useState("");
@@ -310,7 +311,7 @@ export function OrderForm(props: {
     };
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
-        if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id });
+        if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id, within: market.id });
         if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
         // (The button is off while it has a reason: no press comes here with one.)
         if (off !== null) return;
@@ -342,12 +343,12 @@ export function OrderForm(props: {
             {type !== "market" && (
                 <label className="fld" id="f-price">
                     <span id="l-price">{type === "stop" ? "Trigger price" : "Price"}</span>
-                    <div className="inp"><input id="price" inputMode="decimal" autoComplete="off" placeholder="0" value={price} onChange={(e) => typePrice(e.target.value)} /><em>{quote}</em></div>
+                    <div className="inp"><input id="price" inputMode="decimal" autoComplete="off" placeholder="0" value={price} onChange={(e) => typePrice(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className="fld">
                 <span>Amount</span>
-                <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em>{base}</em></div>
+                <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             <div className="pct">
                 {[25, 50, 75, 100].map((p) => <button key={p} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
@@ -355,7 +356,7 @@ export function OrderForm(props: {
             {type !== "stop" && (
                 <label className="fld" id="f-total">
                     <span>Total</span>
-                    <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em>{quote}</em></div>
+                    <div className="inp"><input id="total" inputMode="decimal" autoComplete="off" placeholder="0" value={total} onChange={(e) => typeTotal(e.target.value)} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             {type !== "stop" && (
@@ -401,7 +402,7 @@ export function OrderForm(props: {
                             <>
                                 <label className="fld" id="f-worst">
                                     <span>Worst price</span>
-                                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em>{quote}</em></div>
+                                    <div className="inp"><input id="worst" inputMode="decimal" autoComplete="off" placeholder="0" value={worstShown} onChange={(e) => { setWorst(clean(e.target.value, px.typed)); setWorstTyped(true); setMsg(""); }} /><em><Tok t={market.quote} m={market} /></em></div>
                                 </label>
                                 <label className="check" id="f-whole">
                                     <input id="whole" type="checkbox" checked={whole} onChange={(e) => { setWhole(e.target.checked); setMsg(""); }} />
@@ -419,10 +420,10 @@ export function OrderForm(props: {
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
-                <div><span>Available</span><b id="avail">{page.user ? (buy ? px.quote(have, px.qp) + " " + quote : px.base(have, px.bp) + " " + base) : "—"}</b></div>
+                <div><span>Available</span><b id="avail">{page.user ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (
-                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{parsed.shown}</b></div>
+                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>
                 )}
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}
@@ -430,7 +431,7 @@ export function OrderForm(props: {
                     <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
                 )}
                 {type !== "stop" && feeText && <div id="r-fee"><span id="l-fee">Fee {pct(market.fee_ppm)}</span><b id="fee">{feeText}</b></div>}
-                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} {base}</b></div>}
+                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
                 {mg && type !== "stop" && mq && (
                     <>
                         <div id="r-borrow"><span>Borrow</span><b id="borrow">{mq.borrowed !== null ? (buy ? px.quote(mq.borrowed, px.qp) + " " + quote : px.base(mq.borrowed, px.bp) + " " + base) : "—"}</b></div>
@@ -439,7 +440,7 @@ export function OrderForm(props: {
                     </>
                 )}
             </div>
-            <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? goText}</button>
+            <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status">{trade ? (msg === off ? "" : msg) : msg || (q && tooSmall(q)) || ""}</div>
         </section>

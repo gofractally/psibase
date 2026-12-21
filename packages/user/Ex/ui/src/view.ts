@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
-import { amount, fixed, gridNumber, priceDecimals, ratioNumber } from "./lib/num";
+import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -32,10 +32,10 @@ export type Page = {
 };
 /** The sheets: deposit and withdraw, transfer, the pool, a sale of shares, a new market, a lending order's edit. */
 export type Sheet =
-    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId }
+    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId; /** The market it was opened from: the token is called as that market calls it. Absent: as outside any market. */ within?: MarketId }
     | { kind: "transfer"; token: TokenId }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
-    | { kind: "new"; shares?: { token: TokenId; of: MarketId } }
+    | { kind: "new"; shares?: { token: TokenId; of: MarketId }; /** The Token amount the sheet opens with. */ amount?: string }
     | { kind: "edit" | "expiry"; order: OrderId };
 export const PageContext = createContext<Page | null>(null);
 export const usePage = (): Page => {
@@ -44,13 +44,59 @@ export const usePage = (): Page => {
     return page;
 };
 
-/** What a person calls a token. A pool's share token has no name of its own: it is named by its market. */
-export function tokenLabel(token: TokenInfo, markets: Market[], depth = 0): string {
-    if (token.name) return token.name;
+/**
+ * WHAT THE PAGE CALLS A TOKEN, the one rule of the page. `name`: THE SHORT NAME, which stands nearly everywhere: the
+ * person's own label if they gave one; else, in a market (`within`), the short name that market's maker gave the token
+ * there; else (a token outside any market) the name its issuer gave it; else its handle. `handle`: its true
+ * identifier as the wallet writes it, which the page writes whole only where it shows a token in full (the market's
+ * strip, a list a token is picked from). `coin`: its picture; null: a lettered disc (`letter`, `hue`). `back`,
+ * `backLetter`: its issuer's picture, the coin's other side, or the issuer's letter for a disc; both null: nothing is
+ * known of an issuer (the handle names none), and the coin has one side.
+ *
+ * A POOL'S SHARES are drawn as the two tokens of their pool, half a coin each (`halves`), and where no market's maker
+ * named them they are called by their pool: the wallet's own word for such a token (an issuer and a number) says
+ * nothing to a person and is written nowhere.
+ */
+export type Shown = { name: string; handle: string; coin: string | null; letter: string; hue: number; back: string | null; backLetter: string | null; halves: [TokenInfo, TokenInfo] | null };
+/** A market as far as its names go: its two tokens and the short names its maker gave them. */
+export type Within = Pick<Market, "base" | "quote" | "base_short" | "quote_short">;
+const letterOf = (text: string): string | null => (/[a-z0-9]/i.exec(text) ?? [null])[0];
+export function tokenShown(token: TokenInfo, markets: Market[], within?: Within | null, depth = 0): Shown {
     const of = depth < 4 ? markets.find((m) => m.share_token === token.id) : undefined;
-    return of ? `${tokenLabel(of.base, markets, depth + 1)}/${tokenLabel(of.quote, markets, depth + 1)} Pool` : `Token ${token.id}`;
+    const given = !within ? null : within.base.id === token.id ? within.base_short : within.quote.id === token.id ? within.quote_short : null;
+    const pool = (how: (t: TokenInfo, m: Market) => string, m: Market) => `${how(m.base, m)}/${how(m.quote, m)} Pool`;
+    const handle = of ? pool((t) => tokenShown(t, markets, null, depth + 1).handle, of) : (token.name ?? `Token ${token.id}`);
+    const name = token.own_name || given || (of ? pool((t, m) => tokenShown(t, markets, m, depth + 1).name, of) : token.issuer_name || handle);
+    // (a handle is its issuer's, a dot, the token's own name: the disc's letter is the first of the token's own, the other side's the issuer's)
+    const dot = handle.lastIndexOf(".");
+    return {
+        name, handle, coin: (!of && token.coin) || null, letter: letterOf(handle.slice(dot + 1)) ?? "#", hue: (token.id * 137) % 360,
+        back: (!of && token.issuer_coin) || null, backLetter: of || dot < 0 ? null : letterOf(handle.slice(0, dot)), halves: of ? [of.base, of.quote] : null,
+    }; // prettier-ignore
 }
-export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets)}/${tokenLabel(m.quote, markets)}`;
+/** A token in words alone (a line of text, a title): its short name. */
+export const tokenLabel = (token: TokenInfo, markets: Market[], within?: Within | null): string => tokenShown(token, markets, within).name;
+/** A market in words alone: its two tokens' short names. */
+export const pairName = (m: Market, markets: Market[]): string => `${tokenLabel(m.base, markets, m)}/${tokenLabel(m.quote, markets, m)}`;
+
+/**
+ * OF THE ROWS OF ONE LIST, THOSE THAT READ ALIKE: a row whose words (`reads`) are the words of another row of that
+ * list which is something else (`what`: what the row stands for). Those rows, and only those, are written with
+ * their handles small under their names, as the market's strip writes its two tokens: THE ONE RULE, which every list
+ * of tokens or of markets asks here and none answers for itself. (Two rows of the same thing are not told apart by a
+ * handle, which is the same for both: two markets of the same two tokens differ by their fee, which their rows say.)
+ */
+export function readAlike<T>(rows: readonly T[], reads: (row: T) => string, what: (row: T) => string | number): Set<T> {
+    const things = new Map<string, Set<string | number>>();
+    for (const row of rows) things.set(reads(row), (things.get(reads(row)) ?? new Set<string | number>()).add(what(row)));
+    return new Set(rows.filter((row) => things.get(reads(row))!.size > 1));
+}
+/** Of one list of tokens (named outside any market, as a list of balances names them), the ids of those that read alike. */
+export const tokensAlike = (tokens: TokenInfo[], markets: Market[]): Set<TokenId> =>
+    new Set([...readAlike(tokens, (t) => tokenLabel(t, markets), (t) => t.id)].map((t) => t.id));
+/** Of the list of the markets, the ids of those that read alike: a market reads as BOTH its tokens' names, and is its two tokens. */
+export const marketsAlike = (markets: Market[]): Set<MarketId> =>
+    new Set([...readAlike(markets, (m) => pairName(m, markets), (m) => `${m.base.id}/${m.quote.id}`)].map((m) => m.id));
 
 /**
  * A market's prices and amounts, for reading. AN AMOUNT IS WRITTEN WITH ITS OWN TOKEN'S PLACES (the two tokens of a
@@ -67,6 +113,8 @@ export function prices(m: Market) {
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
         text: (v: number) => fixed(v, d),
+        /** Where an order rests, from the plugin's own text of it: written as every price of the page is. */
+        rests: (shown: string) => priceText(shown, d),
         grid: (p: Price) => fixed(gridNumber(p, bp, qp), d),
         base: (q: Quantity, places = bp) => amount(q, bp, places),
         quote: (q: Quantity, places = qp) => amount(q, qp, places),

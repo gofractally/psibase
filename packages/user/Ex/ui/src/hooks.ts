@@ -79,7 +79,30 @@ export type Pair = { base: Quantity; quote: Quantity };
 /** Every live answer carries these. */
 export type Stamp = { block: number; live: boolean };
 
-export type TokenInfo = { id: TokenId; name: string | null; precision: number; listable: boolean };
+/**
+ * A TOKEN, AND WHAT THE WALLET SAYS OF IT TO THIS PERSON (the wallet's one answer for a token). `name`: THE HANDLE, the
+ * true identifier, as the wallet writes it and never changed by the page ("psi", "mybank.usd-savings", "ex.#5"); null:
+ * not read yet. `own_name`: this person's own label for it; `issuer_name`: the name its issuer gave it; `coin`: its
+ * picture, `issuer_coin`: its issuer's (the coin's other side), each an image's address. Null or absent: there is none
+ * (an own label not given; an issuer that named or drew nothing), and the page draws a lettered disc for a picture.
+ * (What the page calls a token is `view.ts` `tokenShown`, and nothing else.)
+ */
+export type TokenInfo = {
+    id: TokenId;
+    name: string | null;
+    precision: number;
+    listable: boolean;
+    own_name?: string | null;
+    issuer_name?: string | null;
+    coin?: string | null;
+    issuer_coin?: string | null;
+};
+/**
+ * A MARKET'S SHORT NAMES FOR ITS TWO TOKENS, given by the person who made the market: 1 to 8 capital letters and digits
+ * each (`shortName` in `view.ts` shapes what is typed). They are what the page calls the two tokens in that market
+ * unless the person has their own label for one.
+ */
+export type ShortNames = { base: string; quote: string };
 
 export type Pool = { base: Quantity; quote: Quantity; fee_base: Quantity; fee_quote: Quantity; shares: Quantity };
 export type Market = {
@@ -88,6 +111,12 @@ export type Market = {
     quote: TokenInfo;
     fee_ppm: Ppm;
     share_token: TokenId;
+    /**
+     * The short names its maker gave its two tokens (`ShortNames`). Null or absent: none were given. NOT IN THE SERVICE
+     * YET: the dummy hooks keep them; a market's row will need these two fields, set when the market is made.
+     */
+    base_short?: string | null;
+    quote_short?: string | null;
     side_pool_of: MarketId | null;
     pool: Pool;
     best_bid: Price | null;
@@ -334,8 +363,9 @@ export interface PluginIntents {
     /**
      * ONE transaction: the market, and before it what the exchange balance lacks of the two amounts, paid in from the
      * wallet (the person's own transfers, each approved in the wallet). Declined or refused: nothing has moved.
+     * `names`: the short names of the two tokens in this market; given only where `Features.short_names` is on.
      */
-    create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm): Promise<Receipt>;
+    create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm, names?: ShortNames): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
     /** Fills what fits inside the worst price now and returns the rest; nothing waits. `mode` absent: SPOT. */
     take(market: MarketId, side: Side, amount: Quantity, worst_price: RatioInput, at_least: Quantity, mode?: Mode): Promise<Receipt>;
@@ -376,11 +406,13 @@ export type Settings = {
 };
 /**
  * What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the
- * Stop order type with them. `margin` (with `stage2`; 2026-12-20, a mock-up over the dummy hooks): the margin order
- * form, the Positions tab and their sheets of components/margin.tsx, by the rules of lib/margin.ts. Without it
- * `stage2` draws the margin screens of the design before.
+ * Stop order type with them. `short_names`: a market keeps the short names its maker gives its two tokens (dummy data
+ * only until the service has the two fields): the New market sheet asks for them only then. `margin` (with `stage2`;
+ * 2026-12-20, a mock-up over the dummy hooks): the margin order form, the Positions tab and their sheets of
+ * components/margin.tsx, by the rules of lib/margin.ts. Without it `stage2` draws the margin screens of the design
+ * before.
  */
-export type Features = { stage2: boolean; margin?: boolean };
+export type Features = { stage2: boolean; short_names: boolean; margin?: boolean };
 
 export interface PageHooks {
     /** Who is signed in: Home says. */

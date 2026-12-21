@@ -6,11 +6,13 @@ import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
+import { timeAt, timeTicks } from "../lib/axis";
 import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
-import { prices } from "../view";
+import { prices, tokenLabel, usePage } from "../view";
+import { Tok } from "./token";
 
 const R = 74; // the price axis at the right
 const tickText = (t: number, iv: number) => (iv >= 86400 ? dayText(t) : timeText(t));
@@ -88,12 +90,12 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                 if (!rows.length) return [null, <Empty><ChartIcon />No trades yet</Empty>]; // prettier-ignore
                 const hi = Math.max(...rows.map((c) => px.ratio(c.high))), lo = Math.min(...rows.map((c) => px.ratio(c.low))), pad = (hi - lo) * 0.06 || hi * 0.01; // prettier-ignore
                 const y = (p: number) => top + ((hi + pad - p) / (hi - lo + 2 * pad)) * PH, xOf = (t: number) => ((t - t0) / interval) * slot + slot / 2; // prettier-ignore
-                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3), every = Math.ceil(n / (W < 500 ? 4 : 7)); // prettier-ignore
+                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3); // prettier-ignore
                 const hover = at === null ? null : (rows.find((c) => c.start === t0 + Math.round((at - slot / 2) / slot) * interval) ?? null);
                 const c = hover ?? rows[0], up = px.ratio(c.close) >= px.ratio(c.open); // prettier-ignore
                 const lp = px.last, ly = Math.min(Math.max(y(lp), top), top + PH); // prettier-ignore
-                const ticks: number[] = [];
-                for (let i = Math.ceil(every / 2); i < n; i += every) ticks.push(t0 + i * interval);
+                // (the times under the candles: never two over one another, however few candles there are: lib/axis.ts)
+                const ticks = timeTicks(n, slot, W < 500 ? 4 : 7);
                 return [
                             <>
                                 <span className="faint">{shortStamp(c.start)}</span> &nbsp;O <b>{px.text(px.ratio(c.open))}</b>H <b>{px.text(px.ratio(c.high))}</b>L <b>{px.text(px.ratio(c.low))}</b>C{" "}
@@ -105,7 +107,7 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                                 const p = lo - pad + ((hi - lo + 2 * pad) * i) / 4;
                                 return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} /><text x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text></g>; // prettier-ignore
                             })}
-                            {ticks.map((t) => <text key={t} x={xOf(t)} y={H - 5} textAnchor="middle">{tickText(t, interval)}</text>)} {/* prettier-ignore */}
+                            {ticks.map((i) => <text key={i} className="tm" x={timeAt(i, slot)} y={H - 5} textAnchor="middle">{tickText(t0 + i * interval, interval)}</text>)} {/* prettier-ignore */}
                             {rows.map((c) => {
                                 const o = px.ratio(c.open), cl = px.ratio(c.close), u = cl >= o, col = u ? "var(--up)" : "var(--down)", x = xOf(c.start); // prettier-ignore
                                 const vh = Math.max(1, (Number(c.base) / vmax) * VH);
@@ -147,6 +149,7 @@ export function DepthChart(props: {
     preview?: number | null;
 }) {
     const { market, book, zoom, edge, marked, preview } = props; // prettier-ignore
+    const { markets } = usePage();
     const px = prices(market);
     const bids = useMemo(() => book.filter((l) => l.side === "BUY"), [book]);
     const asks = useMemo(() => book.filter((l) => l.side === "SELL"), [book]);
@@ -188,13 +191,13 @@ export function DepthChart(props: {
                 const h = hp === null ? null : atPrice(hp);
                 const mo = marked?.order.market === market.id ? marked.order : null;
                 const mp = mo ? px.num(mo.price) : 0;
-                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + (mo.side === "SELL" ? market.base.name : market.quote.name) : "";
+                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + tokenLabel(mo.side === "SELL" ? market.base : market.quote, markets, market) : "";
                 const mw = moText.length * 6.6 + 16;
                 return [
                             <>
                                 <span className="key" id="k-pool"><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="var(--pool)" strokeWidth="2" strokeDasharray="6 4" /></svg>Pool{h && <> <b>{trim(h.pool, 4)}</b></>}</span>
                                 <span className="key" id="k-orders"><svg width="22" height="10"><line x1="1" x2="11" y1="5" y2="5" stroke="var(--up)" strokeWidth="2" /><line x1="11" x2="21" y1="5" y2="5" stroke="var(--down)" strokeWidth="2" /></svg>Orders{h && <> <b>{trim(h.orders, 4)}</b></>}</span>
-                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} {market.base.name ?? "shares"}</b></span><span className="faint">{px.text(hp)}</span></>}
+                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} <Tok t={market.base} m={market} /></b></span><span className="faint">{px.text(hp)}</span></>}
                             </>
                         , // prettier-ignore
                         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
@@ -277,7 +280,7 @@ export const sideTotal = (levels: Level[]) => levels.reduce((t, l) => t + levelB
 // ------------------------------------------------------------------- pool
 /** Three panels, one time axis: the pool's size, the fees taken, the value of one share. */
 export function PoolChart({ market, points, interval, now, inBase, readInto }: { market: Market; points: PoolPoint[]; interval: number; now: number; inBase: boolean; readInto: HTMLElement | null }) {
-    const px = prices(market), unitName = (inBase ? market.base.name : market.quote.name) ?? "shares"; // prettier-ignore
+    const px = prices(market), unitName = <Tok t={inBase ? market.base : market.quote} m={market} />; // prettier-ignore
     return (
         <Plot label="Pool chart" readInto={readInto}>
             {(W, H, at) => {

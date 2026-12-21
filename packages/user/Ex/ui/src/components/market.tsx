@@ -1,13 +1,14 @@
 // THE MARKET'S OWN PANELS: the strip with the market picker, the chart
 // panel, the order book, the trades, and Details (the one place where the
 // plumbing is said).
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow } from "../lib/use";
-import { pairName, prices, tokenLabel, usePage } from "../view";
+import { marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { Pair, Tok } from "./token";
 import { DepthChart, PoolChart, PriceChart, RateChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
@@ -17,30 +18,31 @@ export type ChartMode = "price" | "depth" | "rate" | "pool";
 export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
+    // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
+    const alike = marketsAlike(page.markets);
     // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
     const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
     const since = day?.start ?? clockNow - (clockNow % 86400);
     const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
     const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
     return (
         <section className="panel" id="strip">
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
-                <span id="pair">{pairName(market, page.markets)}</span>
+                <span id="pair"><Pair m={market} full /></span>
                 <span className="car" />
             </button>
             <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} {base}</b></div>
-            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} {punit ? base : quote}</b></div>
+            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} <Tok t={market.base} m={market} /></b></div>
+            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} <Tok t={punit ? market.base : market.quote} m={market} /></b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             {margin && marginMode && (
                 <>
                     <div className="stat" id="marginbox"><small>Margin</small><b>{((page.features.margin ? margin.creation_margin : margin.maintenance_margin) / 1000).toFixed(2)}</b></div>
-                    <div className="stat" id="ratebox"><small>Borrow rate</small><b>{pct(margin.rate.quote)} {quote} · {pct(margin.rate.base)} {base}</b></div>
+                    <div className="stat" id="ratebox"><small>Borrow rate</small><b>{pct(margin.rate.quote)} <Tok t={market.quote} m={market} /> · {pct(margin.rate.base)} <Tok t={market.base} m={market} /></b></div>
                 </>
             )}
             <div id="live">
@@ -59,7 +61,7 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                         const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b>{pairName(m, page.markets)}{of && <span className="sidetag">Side pool of {pairName(of, page.markets)}</span>}</b>
+                                <b><Pair m={m} full={alike.has(m.id)} />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
                                 <span>{p.text(p.last)}</span>
                                 <span className="dim">{pct(m.fee_ppm)}</span>
                             </button>
@@ -82,12 +84,11 @@ export function ChartPanel(props: {
     const page = usePage(), { hooks } = page; // prettier-ignore
     const [rtok, setRtok] = useState(0);
     const [read, setRead] = useState<HTMLElement | null>(null);
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const candles = useLive(`candles:${market.id}:${interval}`, mode === "price" ? () => hooks.candles(market.id, interval, 300, null) : null);
     const points = useLive(`pool:${market.id}:${interval}`, mode === "pool" ? () => hooks.pool_history(market.id, interval, 300, null) : null);
     const token = rtok ? market.base.id : market.quote.id;
     const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" && margin ? () => hooks.rate_history(market.id, token, interval, 300, null) : null);
-    const seg = (id: string, items: [string | number, string][], value: string | number, set: (v: never) => void) => (
+    const seg = (id: string, items: [string | number, ReactNode][], value: string | number, set: (v: never) => void) => (
         <div className="seg" id={id}>
             {items.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => set(v as never)}>{text}</button>)}
         </div>
@@ -98,8 +99,8 @@ export function ChartPanel(props: {
             <div className="phead">
                 {seg("mode", modes, mode, props.setMode)}
                 {mode !== "depth" && seg("ivals", INTERVALS, interval, props.setInterval)}
-                {mode === "pool" && seg("punit", [[0, quote], [1, base]], punit, props.setPunit)}
-                {mode === "rate" && seg("rtok", [[0, quote], [1, base]], rtok, setRtok)}
+                {mode === "pool" && seg("punit", [[0, <Tok t={market.quote} m={market} />], [1, <Tok t={market.base} m={market} />]], punit, props.setPunit)}
+                {mode === "rate" && seg("rtok", [[0, <Tok t={market.quote} m={market} />], [1, <Tok t={market.base} m={market} />]], rtok, setRtok)}
                 {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
@@ -117,7 +118,7 @@ export function ChartPanel(props: {
 
 // ------------------------------------------------------------------- book
 export function Book({ market, book, mine, onPick }: { market: Market; book: Level[]; mine: Order[]; onPick: (level: Level) => void }) {
-    const page = usePage(), px = prices(market), n = useNarrow() ? 6 : 7; // prettier-ignore
+    const px = prices(market), n = useNarrow() ? 6 : 7; // prettier-ignore
     const own = useMemo(() => new Set(mine.filter((o) => o.market === market.id && o.remaining > 0n).map((o) => `${o.side}:${o.price.m}:${o.price.x}`)), [mine, market.id]);
     const rows = (side: "BUY" | "SELL") => {
         let cum = 0;
@@ -142,7 +143,7 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
     return (
         <section className="panel" id="book">
             <div className="phead"><h2>Order book</h2></div>
-            <div className="cols"><span id="bk-p">Price {tokenLabel(market.quote, page.markets)}</span><span id="bk-a">Amount {tokenLabel(market.base, page.markets)}</span><span>Total</span></div>
+            <div className="cols"><span id="bk-p">Price <Tok t={market.quote} m={market} /></span><span id="bk-a">Amount <Tok t={market.base} m={market} /></span><span>Total</span></div>
             <div id="bookrows">
                 <div className="side asks" id="asks">{rows("SELL")}</div>
                 <div id="spread"><b>{px.text(px.last)}</b>{a && b && <small>Spread {px.text(sp)} · {((sp / px.last) * 100).toFixed(2)}%</small>}</div>
@@ -176,13 +177,14 @@ export function Trades({ market }: { market: Market }) {
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
 export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
+    const page = usePage();
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
         `market ${market.id}   base token ${market.base.id} (precision ${market.base.precision})   quote token ${market.quote.id} (precision ${market.quote.precision})   as of block ${stamp?.block ?? "?"}`,
         `best bid (m, x) = (${b ? b.m : 0}, ${b ? b.x : 0})   best ask (m, x) = (${a ? a.m : 0}, ${a ? a.x : 0})   price = m * 2^x quote units per base unit, 512 <= m <= 1023`,
         `pool reserves ${market.pool.base} base atoms, ${market.pool.quote} quote atoms; fees kept beside them ${market.pool.fee_base}, ${market.pool.fee_quote}; ${market.pool.shares} shares of token ${market.share_token}`,
         `fee ${market.fee_ppm} ppm, set when the market was made, paid on top in the token paid`,
-        `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${market.base.name ?? "share"} at the best ask`,
+        `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${tokenLabel(market.base, page.markets, market)} at the best ask`,
         `a market order fills what fits inside its worst price and one order's reach, and the rest is returned; ticked "All or nothing" it is refused unless it fills whole`,
         `an order with a time is cancelled by this app at that time, while this app is open on one of your devices; the exchange itself keeps an order until it is cancelled${timed ? ` (${timed} of your orders have a time)` : ""}`,
         `this page reads the client plugin: markets, book, trades, candles, pool_history, orders, stops, balances, history, quote, pool_entry, parse_price`,
