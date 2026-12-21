@@ -1101,8 +1101,8 @@ fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(),
         .id() as u32;
     b.set_open(EX, 3).ok();
     // Margin is open: the configuration says so (planted: the constant false).
-    let said = super::queries::ask(&b.chain, None, "{ public { config { marginOpen open } } }")
-        .unwrap();
+    let said =
+        super::queries::ask(&b.chain, None, "{ public { config { marginOpen open } } }").unwrap();
     assert_eq!(
         said,
         serde_json::json!({ "public": { "config": { "marginOpen": true, "open": 3 } } })

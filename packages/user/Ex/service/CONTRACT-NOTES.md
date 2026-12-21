@@ -1329,6 +1329,18 @@ and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures)
 - THE LOOK AT THE POOL'S ROW BEFORE IT LENDS comes where the loan is handed over, before the
   opening test: a loan the row does not hold is refused `pool is lent out`
   (`the_pool_does_not_lend_what_its_row_does_not_hold`).
+- THE MARGIN ARITHMETIC IS THE MODEL'S, CALLED (2026-12-21): a loan's units (`loan_units`), the
+  part of `principal` and `cost` a payment takes (`paid_part`), what a loan fetched (`fetched`,
+  and `fetched_at` for the part that rests), how an order's loan is split between what trades
+  and what rests (`loan_split`), the rate's whole periods (`rate_periods`), what the pool has
+  lent (`lent`) and an order row's kind read back (`placed_kind`). The service writes none of
+  them again. Eleven margin files are played whole, `margin-pool-before-trade`,
+  `margin-order-fetches` and `margin-lent-out` among them.
+- `config.marginOpen` says whether margin is open (it answered false whatever was open).
+- A history line's margin part is taken only where it was written for that very line: a slot
+  used again by a later line does not show the earlier line's loan
+  (`a_slot_used_again_does_not_show_the_old_lines_margin_part`). `me.margin(first, after)`
+  begins after the cursor's market (`a_persons_positions_are_read_a_page_at_a_time`).
 
 ## Building and testing
 

@@ -15,12 +15,10 @@
 //! ([`model::loan_units`]), the part of `principal` and `cost` a payment
 //! takes ([`model::paid_part`]), what a loan fetched ([`model::fetched`];
 //! [`model::fetched_at`] for the part that rests), the rate's whole periods
-//! ([`model::rate_periods`]), what the pool has lent ([`model::lent`]) and
-//! an order row's kind read back ([`model::placed_kind`]).
-//!
-//! WRITTEN HERE STILL, a line, until the model offers it: how a margin
+//! ([`model::rate_periods`]), what the pool has lent ([`model::lent`]), an
+//! order row's kind read back ([`model::placed_kind`]) and how a margin
 //! order's loan is split between what trades at once and what rests
-//! (`b_take = min(b, take - held)`, `b_rest = b - b_take`).
+//! ([`model::loan_split`]).
 //!
 //! THE ROWS. `PositionTable` by (account, market): one read and one write
 //! an action of the account. `StepTable` by (market, token, step): the
@@ -660,8 +658,7 @@ impl<'a, W: World> Act<'a, W> {
     ) -> R<(u64, u64)> {
         let held = self.held(token) as u128;
         let b = self.margin_fund(token, take.0 + offered as u128)?;
-        let b_take = take.0.saturating_sub(held).min(b as u128) as u64;
-        let b_rest = b - b_take;
+        let (b_take, b_rest) = model::loan_split(b, take.0, held, F);
         let mut fetched = model::fetched(take.1, b_take, take.0, F);
         // What the loan that rests fetches at the order's price, rounded down.
         let at = ex_model::math::Price { m: at.m, x: at.x };
