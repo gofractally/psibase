@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::services::token_types::{Quantity, TID};
 use crate::AccountNumber;
@@ -80,117 +80,87 @@ pub fn find_path(
     if from == to {
         return (vec![], amount, 0, false);
     }
-    let mut best: HashMap<TID, Quantity> = HashMap::new();
-    best.insert(from, amount);
-    let mut pred: HashMap<TID, (TID, usize)> = HashMap::new();
-    let mut visited: HashMap<TID, HashSet<TID>> = HashMap::new();
-    visited.insert(from, HashSet::from([from]));
+    // A quote owns its prefix. A better route to an intermediate token in
+    // the next round must not rewrite a route priced in an earlier round.
+    #[derive(Clone)]
+    struct Quote {
+        amount: Quantity,
+        pools: Vec<usize>,
+        slippage: u32,
+    }
 
+    let mut best = HashMap::from([(
+        from,
+        Quote {
+            amount,
+            pools: Vec::new(),
+            slippage: 0,
+        },
+    )]);
     for _ in 0..max_hops {
-        let mut candidates: HashMap<TID, (Quantity, (TID, usize))> = HashMap::new();
+        let mut next = best.clone();
+        let mut updated = false;
         for (i, pool) in all_pools.iter().enumerate() {
-            if let Some(&amount_in) = best.get(&pool.token_a) {
-                if let Some(prev_visited) = visited.get(&pool.token_a) {
-                    if prev_visited.contains(&pool.token_b) {
-                        continue;
-                    }
-                }
-                let actual = swap(
-                    amount_in,
+            for (input, output, reserve_in, reserve_out, fee) in [
+                (
+                    pool.token_a,
+                    pool.token_b,
                     pool.reserve_a,
                     pool.reserve_b,
                     pool.token_a_fee_ppm,
-                );
-                if actual.value > 0
-                    && candidates
-                        .get(&pool.token_b)
-                        .map_or(true, |(b, _)| actual > *b)
-                {
-                    candidates.insert(pool.token_b, (actual, (pool.token_a, i)));
-                }
-            }
-            if let Some(&amount_in) = best.get(&pool.token_b) {
-                if let Some(prev_visited) = visited.get(&pool.token_b) {
-                    if prev_visited.contains(&pool.token_a) {
-                        continue;
-                    }
-                }
-                let actual = swap(
-                    amount_in,
+                ),
+                (
+                    pool.token_b,
+                    pool.token_a,
                     pool.reserve_b,
                     pool.reserve_a,
                     pool.token_b_fee_ppm,
-                );
-                if actual.value > 0
-                    && candidates
-                        .get(&pool.token_a)
-                        .map_or(true, |(b, _)| actual > *b)
+                ),
+            ] {
+                let Some(prefix) = best.get(&input) else {
+                    continue;
+                };
+                if output == from
+                    || prefix.pools.iter().any(|&index| {
+                        let prev = &all_pools[index];
+                        prev.token_a == output || prev.token_b == output
+                    })
                 {
-                    candidates.insert(pool.token_a, (actual, (pool.token_b, i)));
+                    continue;
                 }
-            }
-        }
-        let mut updated = false;
-        for (target, (new_amount, predecessor)) in candidates {
-            let old_amount = *best.get(&target).unwrap_or(&Quantity::from(0));
-            if new_amount > old_amount {
-                best.insert(target, new_amount);
-                pred.insert(target, predecessor);
-                let (prev, _) = predecessor;
-                if let Some(prev_visited) = visited.get(&prev) {
-                    let mut new_visited = prev_visited.clone();
-                    new_visited.insert(target);
-                    visited.insert(target, new_visited);
+                let actual = swap(prefix.amount, reserve_in, reserve_out, fee);
+                if actual.value == 0 || next.get(&output).is_some_and(|q| q.amount >= actual) {
+                    continue;
                 }
+                let ideal = mul_div(prefix.amount, reserve_out, reserve_in);
+                let mut pools = prefix.pools.clone();
+                pools.push(i);
+                next.insert(
+                    output,
+                    Quote {
+                        amount: actual,
+                        pools,
+                        slippage: prefix.slippage.max(deviation_from_ideal_ppm(ideal, actual)),
+                    },
+                );
                 updated = true;
             }
         }
         if !updated {
             break;
         }
+        best = next;
     }
 
-    if let Some(&best_to_target) = best.get(&to) {
-        if best_to_target.value == 0 {
-            return (vec![], Quantity::from(0), 0, false);
-        }
-        let mut path_indices: Vec<usize> = vec![];
-        let mut current = to;
-        while current != from {
-            let (prev, pool_index) = pred.get(&current).expect("broken predecessor chain");
-            path_indices.push(*pool_index);
-            current = *prev;
-        }
-        path_indices.reverse();
-        let path: Vec<GraphPool> = path_indices
-            .into_iter()
-            .map(|i| all_pools[i].clone())
-            .collect();
-
-        let mut max_slippage_ppm = 0u32;
-        let mut current_amount = amount;
-        let mut current_token = from;
-        for pool in &path {
-            let (reserve_in, reserve_out, fee_ppm) = if current_token == pool.token_a {
-                (pool.reserve_a, pool.reserve_b, pool.token_a_fee_ppm)
-            } else {
-                (pool.reserve_b, pool.reserve_a, pool.token_b_fee_ppm)
-            };
-            let perfect_amount = mul_div(current_amount, reserve_out, reserve_in);
-            let actual_amount = swap(current_amount, reserve_in, reserve_out, fee_ppm);
-            let this_hop_slippage_ppm = deviation_from_ideal_ppm(perfect_amount, actual_amount);
-            max_slippage_ppm = max_slippage_ppm.max(this_hop_slippage_ppm);
-            current_amount = actual_amount;
-            current_token = if current_token == pool.token_a {
-                pool.token_b
-            } else {
-                pool.token_a
-            };
-        }
-        (path, best_to_target, max_slippage_ppm, true)
-    } else {
-        (vec![], Quantity::from(0), 0, false)
-    }
+    let Some(quote) = best.remove(&to) else {
+        return (vec![], Quantity::from(0), 0, false);
+    };
+    let path = quote
+        .pools
+        .into_iter()
+        .map(|i| all_pools[i].clone())
+        .collect();
+    (path, quote.amount, quote.slippage, true)
 }
 
 #[crate::service(name = "token-swap", dispatch = false, psibase_mod = "crate")]
@@ -375,6 +345,26 @@ mod path_tests {
             reserve_b: Quantity::from(reserve_b),
             token_a_fee_ppm: fee_ppm,
             token_b_fee_ppm: fee_ppm,
+        }
+    }
+
+    #[test]
+    fn improving_a_prefix_does_not_rewrite_an_existing_quote() {
+        let pools = vec![
+            pool(1, 1, 2, 1000, 1000, 0),
+            pool(2, 1, 3, 1000, 2000, 0),
+            pool(3, 3, 2, 1000, 1000, 0),
+            pool(4, 2, 4, 1000, 1000, 0),
+        ];
+        for (hops, expected, output) in [(2, vec![1, 4], 82), (3, vec![2, 3, 4], 132)] {
+            let (path, amount, _, found) = find_path(pools.clone(), 1, 100.into(), 4, hops);
+            assert!(found);
+            assert_eq!(path.iter().map(|p| p.id).collect::<Vec<_>>(), expected);
+            let replay = path.iter().fold(100.into(), |input, p| {
+                swap(input, p.reserve_a, p.reserve_b, p.token_a_fee_ppm)
+            });
+            assert_eq!(amount.value, output);
+            assert_eq!(amount, replay);
         }
     }
 
