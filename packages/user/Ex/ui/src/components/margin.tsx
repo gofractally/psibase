@@ -32,7 +32,7 @@ import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
-import { EXPIRIES, FeeLines, dateTyped, expiryTime } from "./form";
+import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -163,6 +163,11 @@ export function MarginForm(props: {
     const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
+    // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
+    const kept = useKeptBox();
+    useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
+    useShown("advbox", adv && type !== "stop" ? type : "");
+    useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
     const buy = side === "BUY", tol = settings.tolerance / 1e6; // prettier-ignore
 
     // ---- the account, as the plugin says it
@@ -549,7 +554,7 @@ export function MarginForm(props: {
                     </>
                 )}
             </div>
-            <div className="gobox" id="gobox">
+            <div className="gobox" id="gobox" ref={kept}>
                 {/* (what the refusal offers: the most that passes fills the amount; the nearest prices fill the price) */}
                 {off !== null && why && (why.most !== null || why.below || why.above) && (
                     <div className="offers" id="offers">

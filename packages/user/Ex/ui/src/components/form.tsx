@@ -4,7 +4,7 @@
 // from what was typed), what is returned. Refusals are the service's own,
 // shown in a person's words: while an order would be refused now the button
 // is off and says why itself, before any press.
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
@@ -54,6 +54,79 @@ export function FeeLines({ q, rate, write, at = "", dash = false }: { q: Pick<Qu
     ); // prettier-ignore
 }
 
+/**
+ * THE KEPT BOX IS WHERE WHAT IS IN VIEW ENDS. The order button's box stays at the window's bottom edge and the form
+ * scrolls under it (ex.css `.gobox`). So that no control is brought there, the window is told the box's real height
+ * as its scroll padding (`--kept`: measured, and again whenever the box changes its size, as it does with what a
+ * press was answered and with what a refusal offers; a few points more, for the ring of the field that has the
+ * focus). A control that anything scrolls to then stands wholly above the box, never under it. Where the box is not
+ * kept (ex.css), the padding is none.
+ */
+const keep = (box: HTMLElement | null) => {
+    if (box) document.documentElement.style.setProperty("--kept", getComputedStyle(box).position === "sticky" ? `${box.offsetHeight + 4}px` : "0px");
+};
+/**
+ * The form's kept box: the ref the form gives to it (see `keep`). AND A CONTROL OF THE FORM THAT TAKES THE FOCUS IS
+ * BROUGHT WHOLLY ABOVE THE BOX by the page itself (a browser brings what has the focus its own way: one of them only
+ * the line that is typed in, leaving the field's edge under the box): at once where a key or the page gave the focus;
+ * where a press did, a field that is typed in once the press is over, for nothing moves under a finger that is down.
+ */
+export function useKeptBox() {
+    const box = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const el = box.current, form = el?.parentElement; // prettier-ignore
+        if (!el || !form) return;
+        keep(el);
+        const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => keep(el));
+        sized?.observe(el);
+        let pressing = false;
+        const bring = () => {
+            const at = document.activeElement;
+            if (!(at instanceof HTMLElement) || !form.contains(at) || el.contains(at)) return;
+            keep(el);
+            at.scrollIntoView?.({ block: "nearest" });
+        };
+        const focus = () => { if (!pressing) bring(); }; // prettier-ignore
+        const down = () => { pressing = true; }; // prettier-ignore
+        const up = () => { pressing = false; }; // prettier-ignore
+        const click = (e: MouseEvent) => {
+            pressing = false;
+            if (e.target instanceof HTMLInputElement && e.target === document.activeElement && e.target.type !== "checkbox") bring();
+        };
+        form.addEventListener("focusin", focus);
+        form.addEventListener("pointerdown", down, true);
+        form.addEventListener("click", click);
+        window.addEventListener("pointerup", up, true);
+        window.addEventListener("pointercancel", up, true);
+        return () => {
+            sized?.disconnect();
+            form.removeEventListener("focusin", focus);
+            form.removeEventListener("pointerdown", down, true);
+            form.removeEventListener("click", click);
+            window.removeEventListener("pointerup", up, true);
+            window.removeEventListener("pointercancel", up, true);
+            document.documentElement.style.removeProperty("--kept");
+        };
+    }, []);
+    return box;
+}
+/**
+ * WHAT A PRESS OR A CHOICE HAS JUST OPENED IS BROUGHT INTO VIEW (the fields of Advanced, the date of "A date", the
+ * fields an order type adds): no further than it needs, and wholly above the kept box (the window's scroll padding).
+ * `shows`: what is open at that place now, "" for nothing. The place is scrolled to when that changes to something;
+ * never when the page opens, and never by what the network brings.
+ */
+export function useShown(id: string, shows: string) {
+    const was = useRef(shows);
+    useLayoutEffect(() => {
+        if (shows && shows !== was.current) {
+            keep(document.getElementById("gobox"));
+            document.getElementById(id)?.scrollIntoView?.({ block: "nearest" });
+        }
+        was.current = shows;
+    }, [id, shows]);
+}
+
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; marginBalances: MarginBalance[]; orderCount: number;
     mode: Mode; setMode: (m: Mode) => void;
@@ -86,6 +159,10 @@ export function OrderForm(props: {
     const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
+    const kept = useKeptBox();
+    useShown("adv", type === "stop" ? "" : "fold");
+    useShown("advbox", adv && type !== "stop" ? type : "");
+    useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
     const buy = side === "BUY", mg = mode === "MARGIN", sharesMarket = page.markets.some((m) => m.share_token === market.base.id); // prettier-ignore
 
     const bestOf = (s: "BUY" | "SELL") => book.find((l) => l.side === s)?.price ?? null;
@@ -473,8 +550,8 @@ export function OrderForm(props: {
                     </>
                 )}
             </div>
-            {/* (the button and its line: always in view, ex.css `.gobox`) */}
-            <div className="gobox" id="gobox">
+            {/* (the button and its line: always in view, ex.css `.gobox`; what is in view ends at it, `useKeptBox`) */}
+            <div className="gobox" id="gobox" ref={kept}>
             <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
