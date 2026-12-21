@@ -478,35 +478,45 @@ impl Root {
     /// The person's exchange balance of (base, quote) of an open market, as
     /// the wallet said both. None: nobody is signed in; or the wallet has
     /// not said both (they are wanted: nothing is answered before they are
-    /// held), or could not say. Whatever else of the person is pictured.
-    fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
+    /// held). Whatever else of the person is pictured. IT FAILS IN THE
+    /// WALLET'S WORDS WHERE THE WALLET COULD NOT SAY: what could not be
+    /// read is not taken as nothing held, and not as nobody's.
+    fn funds(&self, w: &World, open: &Open) -> Result<Option<(u64, u64)>, String> {
         if self.user == 0 {
-            return None;
+            return Ok(None);
         }
-        let of = |token: u32| self.spot(w, token).ok().flatten();
-        let (base, quote) = (of(open.market.base), of(open.market.quote));
-        Some((base?, quote?))
+        let (base, quote) = (
+            self.spot(w, open.market.base)?,
+            self.spot(w, open.market.quote)?,
+        );
+        Ok(base.zip(quote))
     }
 
     /// The person's own in an open market, for a dry run: their exchange
     /// balance, their margin account (both as the wallet said them, in one
     /// answer) and what they owe. None: their part is not pictured, or the
-    /// wallet has not said both tokens (it is asked).
-    fn me_in(&self, w: &World, open: &Open) -> Option<preview::Me> {
-        let mine = w
+    /// wallet has not said both tokens (it is asked). It fails in the
+    /// wallet's words where the wallet could not say them (`funds`).
+    fn me_in(&self, w: &World, open: &Open) -> Result<Option<preview::Me>, String> {
+        let Some(mine) = w
             .picture
             .mine
             .as_ref()
-            .filter(|m| m.user == self.user && self.user != 0)?;
-        let spot = self.funds(w, open)?;
+            .filter(|m| m.user == self.user && self.user != 0)
+        else {
+            return Ok(None);
+        };
+        let Some(spot) = self.funds(w, open)? else {
+            return Ok(None);
+        };
         let (id, base, quote) = (open.market.id, open.market.base, open.market.quote);
         let row = |token: u32| w.held.margin.get(&(id, token)).copied().unwrap_or(0);
-        Some(preview::Me {
+        Ok(Some(preview::Me {
             spot: Some(spot),
             margin: (row(base), row(quote)),
             owes: mine.owes.get(&id).cloned(),
             ratio: mine.ratio.get(&id).copied().unwrap_or_default(),
-        })
+        }))
     }
 
     /// A field works something out of the person's margin account of an
@@ -521,7 +531,7 @@ impl Root {
 
     /// The person's margin account of an open market (`positions`).
     fn position_of(&self, w: &World, open: &Open) -> Result<Option<Position>, String> {
-        let Some(me) = self.me_in(w, open) else {
+        let Some(me) = self.me_in(w, open)? else {
             return Ok(None);
         };
         // (The row is one answer: what is held beside what is owed, and the collateral and the level of both.)
@@ -811,7 +821,9 @@ impl Root {
                         .then(|| w.picture.open.get(&o.market))
                         .flatten()
                         .and_then(|open| {
-                            let me = self.me_in(w, open)?;
+                            // (The order's row is the exchange's and is said whatever the wallet says. Where
+                            // the wallet could not say the margin account, the two figures are not said.)
+                            let me = self.me_in(w, open).ok().flatten()?;
                             // (What a cancel or a claim pays back is of the loan and of the account's row.)
                             self.joins(w, open);
                             let owed = me.owes.as_ref()?.token;
@@ -932,12 +944,14 @@ impl Root {
     ) -> Result<Option<MoveQuote>, String> {
         self.signed_in()?;
         let found = self.open(market, |w, open| {
-            self.me_in(w, open).map(|me| {
+            Ok::<_, String>(self.me_in(w, open)?.map(|me| {
                 self.joins(w, open);
                 preview::margin_move(open, token, amount, &to, &me)
-            })
+            }))
         })?;
-        let found = found.flatten();
+        // (Where the wallet could not say the person's rows the move is not "not held yet": it fails, in the
+        // wallet's words.)
+        let found = found.transpose()?.flatten();
         if found.is_none() {
             // (The person's part is wanted with the market.)
             self.mine(|_, _| ())?;
@@ -1195,13 +1209,15 @@ impl Root {
         );
         let margin = preview::mode_number(&mode) == 1;
         let found = self.open(market, |w, open| {
-            let me = self.me_in(w, open);
+            // (Where the wallet could not say the person's rows the quote is not answered with the person
+            // left out: it fails, in the wallet's words.)
+            let me = self.me_in(w, open)?;
             // (An order from the margin account is run on the account and the loan; one from the exchange
             // balance on neither.)
             if me.is_some() && margin {
                 self.joins(w, open);
             }
-            preview::quote(
+            Ok::<_, String>(preview::quote(
                 open,
                 &side,
                 amount,
@@ -1210,8 +1226,9 @@ impl Root {
                 &mode,
                 at_least,
                 me.as_ref(),
-            )
+            ))
         })?;
+        let found = found.transpose()?;
         // AN ORDER IS THE PERSON'S: a margin order is run on their margin account and their loan; an order from
         // the exchange balance on their funds, and with their loan in the book (the cover its own effect would
         // make due is made first). So their part is wanted with the market, as `margin_move` wants it, whatever
@@ -1232,8 +1249,9 @@ impl Root {
     /// would do now.
     fn pool_entry(&self, market: u32, base: u64, quote: u64) -> Result<PoolEntry, String> {
         let found = self.open(market, |w, open| {
-            preview::pool_entry(open, base, quote, self.funds(w, open))
+            Ok::<_, String>(preview::pool_entry(open, base, quote, self.funds(w, open)?))
         })?;
+        let found = found.transpose()?;
         Ok(found.unwrap_or_else(|| PoolEntry {
             refused: Some("no market".into()),
             ..PoolEntry::default()

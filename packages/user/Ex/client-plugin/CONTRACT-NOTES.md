@@ -3143,3 +3143,64 @@ Ordered by the coordinator.
   "insufficient funds" for what the person lacks, or "no market".
 - No test: no fault planted in the plugin reaches a line that cannot be
   reached.
+
+### 22.13 Rows the wallet could not say are not "nothing there" (21 Dec)
+
+Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
+
+- THE STATE. The wallet's live answer of the person's rows at the
+  exchange (`heldBy`: the exchange balance and the margin accounts)
+  never said a token and says it could not: its field failed, its
+  query ended, its answer could not be read. (Rows it HAS said stand
+  when a later answer fails, marked not followed: that is "not live",
+  not this.)
+- THE RULE: "could not be read" is never answered as "nothing there",
+  and never as nobody's.
+- WHAT FAILED TO KEEP IT, each met by a run:
+  `positions(market:)` answered an EMPTY list; `quote` of either mode
+  was answered with the person left out (the trade, no refusal of
+  theirs, `margin` null); `poolEntry` with the funds left out;
+  `marginMove` null, "not held yet", without end. EACH NOW FAILS IN
+  THE WALLET'S WORDS, as `balances` does: the field is null and the
+  answer's `errors` has one entry of that field (`path`) whose
+  `message` is the text the wallet gave. Nobody signed in: unchanged
+  (nobody's rows are not asked for).
+- WHAT KEPT IT ALREADY (run): `balances` (both forms), `walletTokens`,
+  and `positions` of all markets where the wallet never said anything.
+- WHAT DOES NOT REST ON THOSE ROWS, AND IS SAID AS BEFORE (run):
+  `orders` (the exchange's rows; of a margin order `cancelRepays` and
+  `claimRepays`, which are worked out of the margin account, are NULL
+  there, not said, as before the wallet has said the account: never a
+  nought), `stops` (this device's records), `history` and
+  `historyState` (the exchange's lines), `hasPermission` and a
+  balance's `wallet` (the wallet's other query, of what is in the
+  wallet). The public fields ask nothing of the person.
+- NOT A QUERY, NOT CHANGED: `create_market` takes an exchange balance
+  the wallet cannot say as nothing and pays the whole first liquidity
+  from the wallet (its own comment says so). Said to the coordinator.
+- ONCE THE WALLET SAYS THE ROWS (its own next answer of the query that
+  stands; or, where the query ended, the next navigation, Refresh or
+  action of the person's own, which ask again) the same open query
+  says the true answer: nothing is started again. Nothing asks on a
+  clock or by the block.
+- EVERY ANSWER IN THAT STATE SAYS `followed: false` (as before): the
+  page's "not live".
+- WHERE. `query.rs`: `funds` and `me_in` fail where `spot` does
+  (they took a failed answer as none); `position_of`, `quote`,
+  `pool_entry`, `margin_move` hand the failure on; `orders` does not.
+- TESTS (`client-plugin/tests/margin.rs`, the twelve whose names have
+  `whose_rows_the_wallet_could_not_say` and
+  `an_order_is_said_where_the_wallet_could_not_say`; the join's loan
+  world on the mock, the mock wallet failing for the person; each
+  under a name the coding holds and one it does not): each of the five
+  fails in the wallet's words and says nothing; the wallet recovers
+  and says so with the next block, and the SAME query then says what a
+  module started anew reads; the orders are said throughout, the two
+  figures null and then said.
+- FOR THE PAGE (its half is its builder's). A failed field reaches a
+  view as `data.<field>: null` and `errors[].message`. The page's
+  `watch` hands that on only to a hook that takes failures: of the
+  hooks concerned `quote` does (`unreadQuote`); `positions` and
+  `balances` hand on an empty list, `marginMove` and `walletTokens`
+  null, and `poolEntry` NOTHING AT ALL, so a press of "Enter" that
+  waits for its first answer would wait without end in this state.

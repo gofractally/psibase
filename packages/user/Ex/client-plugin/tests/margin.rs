@@ -3453,3 +3453,220 @@ fn a_spot_quote_brings_the_wallets_rows_and_the_persons_part_and_a_view_without_
         );
     }
 }
+
+/// What the wallet says in these tests where it cannot say the person's rows.
+const ROWS_NOT_READ: &str = "the node could not be asked for what ex holds";
+
+/// The newest answer of an open query, whole (`data`, and `errors` where a
+/// field failed); `standing` where none came since it was last asked.
+fn newest(host: &mut Host, query: &Query, standing: &Value) -> Value {
+    host.answers(query)
+        .pop()
+        .map_or_else(|| standing.clone(), |answer| answer.2)
+}
+
+/// WHAT RESTS ON THE WALLET'S ROWS OF THE PERSON FAILS WHERE THE WALLET
+/// COULD NOT SAY THEM, AND IS THE TRUE ANSWER ONCE IT HAS. In the join's
+/// loan world the wallet cannot say `who`'s rows. `who` signs in and
+/// `text`, a query of the one field `field`, is opened: the field fails in
+/// the wallet's words and says nothing ("could not be read" is not
+/// "nothing there").
+/// The wallet recovers and says so with the next block: the SAME query,
+/// with nothing started again and nothing opened, then says what a module
+/// started anew reads at that block.
+fn fails_unread_and_is_true_once_read(who: &str, text: &str, field: &str) {
+    let mut host = loan_world(who);
+    host.wallet.fail_held = Some(ROWS_NOT_READ.into());
+    host.sign_in(who);
+    let asked = host.open(text);
+    let unread = host.latest_response(&asked);
+    assert_eq!(
+        (
+            unread["errors"][0]["message"].clone(),
+            unread["data"][field].clone()
+        ),
+        (json!(ROWS_NOT_READ), Value::Null),
+        "{who}: `{field}` where the wallet could not say the person's rows: {unread}"
+    );
+    host.wallet.fail_held = None;
+    host.block();
+    let read = newest(&mut host, &asked, &unread);
+    host.sign_in(who);
+    let anew = host.open(text);
+    let anew = host.latest_response(&anew);
+    if anew["data"][field].is_null() {
+        panic!("the scene: a module started anew is answered `{field}`: {anew}");
+    }
+    assert_eq!(
+        (read["data"].clone(), read["errors"].clone()),
+        (anew["data"].clone(), Value::Null),
+        "{who}: `{field}` once the wallet has said the rows"
+    );
+}
+
+/// What moving some of the collateral out of the margin account would do.
+fn move_out() -> String {
+    format!(
+        "{{ marginMove(market: 1, token: {BASE}, amount: 10000, to: \"SPOT\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
+    )
+}
+
+/// THE PERSON'S MARGIN ACCOUNT OF A MARKET (as it was met: an EMPTY list,
+/// which the page drew as an account with nothing in it, for a person with
+/// collateral and a loan).
+fn a_position_unread(who: &str) {
+    fails_unread_and_is_true_once_read(who, &POSITION.to_string(), "positions");
+}
+
+#[test]
+fn a_position_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled()
+{
+    a_position_unread("alice");
+}
+
+#[test]
+fn a_position_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed() {
+    a_position_unread(HASHED);
+}
+
+/// AN ORDER FROM THE MARGIN ACCOUNT (as it was met: answered as nobody's,
+/// the trade with no loan and no refusal).
+fn a_margin_quote_unread(who: &str) {
+    fails_unread_and_is_true_once_read(who, &margin_quote(BUY, 50_000), "quote");
+}
+
+#[test]
+fn a_margin_quote_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled(
+) {
+    a_margin_quote_unread("alice");
+}
+
+#[test]
+fn a_margin_quote_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed(
+) {
+    a_margin_quote_unread(HASHED);
+}
+
+/// AN ORDER FROM THE EXCHANGE BALANCE (as it was met: a sale of more than
+/// the person has, not refused).
+fn a_spot_quote_unread(who: &str) {
+    fails_unread_and_is_true_once_read(
+        who,
+        &spot_quote(SELL, 2_000_000_000, Some((9, 4))),
+        "quote",
+    );
+}
+
+#[test]
+fn a_spot_quote_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled(
+) {
+    a_spot_quote_unread("alice");
+}
+
+#[test]
+fn a_spot_quote_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed()
+{
+    a_spot_quote_unread(HASHED);
+}
+
+/// AN ENTRY INTO THE POOL (as it was met: one of more than the person has,
+/// not refused).
+fn a_pool_entry_unread(who: &str) {
+    fails_unread_and_is_true_once_read(who, &pool_entry(2_000_000_000, 4_000_000_000), "poolEntry");
+}
+
+#[test]
+fn a_pool_entry_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled(
+) {
+    a_pool_entry_unread("alice");
+}
+
+#[test]
+fn a_pool_entry_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed()
+{
+    a_pool_entry_unread(HASHED);
+}
+
+/// A MOVE OUT OF THE MARGIN ACCOUNT (as it was met: null, "not held yet",
+/// for as long as the wallet could not say).
+fn a_margin_move_unread(who: &str) {
+    fails_unread_and_is_true_once_read(who, &move_out(), "marginMove");
+}
+
+#[test]
+fn a_margin_move_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled(
+) {
+    a_margin_move_unread("alice");
+}
+
+#[test]
+fn a_margin_move_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed(
+) {
+    a_margin_move_unread(HASHED);
+}
+
+/// THE PERSON'S ORDERS ARE THE EXCHANGE'S ROWS, AND ARE SAID WHERE THE
+/// WALLET COULD NOT SAY ITS OWN. A purchase on a loan rests below the
+/// market, and the wallet cannot say the person's rows: the order is said
+/// as the exchange has it; what its cancel and its claim would pay back,
+/// which is worked out of the margin account, is NOT SAID (null, as before
+/// the wallet has said the account: not a nought). Once the wallet has
+/// said the rows, the same query says both figures, as a module started
+/// anew reads them.
+fn an_order_is_said_where_the_wallet_could_not_say_the_rows_and_what_it_repays_is_not(who: &str) {
+    let on_show = "{ market(id: 1) { pool { base quote } } }";
+    let mut host = loan_world(who);
+    host.act(who, margin_order(BUY, 50_000, (7, 4)))
+        .expect("the scene: a purchase on a loan rests below the market");
+    host.block();
+    host.wallet.fail_held = Some(ROWS_NOT_READ.into());
+    host.sign_in(who);
+    // (The market open on this device, as the page has it: the two figures are said of such an order.)
+    let _market = host.open(on_show);
+    let asked = host.open(ORDERS);
+    let unread = host.latest_response(&asked);
+    let row = unread["data"]["orders"][0].clone();
+    assert_eq!(
+        (
+            unread["errors"].clone(),
+            row["mode"].as_str(),
+            row["remaining"].as_u64(),
+            row["cancelRepays"].clone(),
+            row["claimRepays"].clone()
+        ),
+        (
+            Value::Null,
+            Some("MARGIN"),
+            // (What rests of a purchase is the quote token it offers: 50,000 at 1.75.)
+            Some(87_500),
+            Value::Null,
+            Value::Null
+        ),
+        "{who}: the orders where the wallet could not say the person's rows: {unread}"
+    );
+    host.wallet.fail_held = None;
+    host.block();
+    let read = newest(&mut host, &asked, &unread);
+    host.sign_in(who);
+    let _market = host.open(on_show);
+    let anew = host.open(ORDERS);
+    let anew = host.latest_response(&anew);
+    if anew["data"]["orders"][0]["cancelRepays"].is_null() {
+        panic!("the scene: a module started anew says what the cancel pays back: {anew}");
+    }
+    assert_eq!(
+        (read["data"].clone(), read["errors"].clone()),
+        (anew["data"].clone(), Value::Null),
+        "{who}: the orders once the wallet has said the rows"
+    );
+}
+
+#[test]
+fn an_order_is_said_where_the_wallet_could_not_say_the_rows_under_a_name_that_is_spelled() {
+    an_order_is_said_where_the_wallet_could_not_say_the_rows_and_what_it_repays_is_not("alice");
+}
+
+#[test]
+fn an_order_is_said_where_the_wallet_could_not_say_the_rows_under_a_name_that_is_hashed() {
+    an_order_is_said_where_the_wallet_could_not_say_the_rows_and_what_it_repays_is_not(HASHED);
+}
