@@ -3,7 +3,7 @@
 //! The evidence is `core/fixtures/relay-fixture.json`: real BLS signatures
 //! of a TEST committee (`core/examples/make_fixture.rs`) around real
 //! receipts and account proofs of the bridge's test chain (the checked-in
-//! vault run in an EVM, `apps/eth-bridge/offchain/fixtures`). The package
+//! vault run in an EVM, `apps/ethereum/offchain/fixtures`). The package
 //! the tests install gives the validator its `isVerify` flag, as a
 //! network's producers would.
 //!

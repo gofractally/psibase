@@ -3,9 +3,9 @@
 //! bridge's test chain.
 //!
 //! The blocks, their receipt proofs and the vault's account proof are read
-//! from `apps/eth-bridge/core/fixtures/vault-fixture.json`, which the
-//! bridge's generator makes (`apps/eth-bridge/offchain/fixtures`).
-//! `apps/eth-bridge/build.sh fixtures` makes both files; `./build.sh fixture`
+//! from `apps/ethereum/core/fixtures/vault-fixture.json`, which the
+//! bridge's generator makes (`apps/ethereum/offchain/fixtures`).
+//! `apps/ethereum/build.sh fixtures` makes both files; `./build.sh fixture`
 //! here makes this one from that one.
 //!
 //! The beacon side is synthetic and says so: each header commits to a
@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 /// Where the bridge's generator leaves the test chain's blocks and proofs.
 pub(crate) const VAULT_FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../eth-bridge/core/fixtures/vault-fixture.json"
+    "/../../ethereum/core/fixtures/vault-fixture.json"
 );
 /// What `main` writes.
 pub(crate) const RELAY_FIXTURE: &str =

@@ -46,13 +46,13 @@ tests read. It is made in the tree, in two steps, and one command runs
 both:
 
 ```sh
-../eth-bridge/build.sh fixtures
+../ethereum/build.sh fixtures
 ```
 
-1. The bridge's generator (`apps/eth-bridge/offchain/fixtures`) runs the
+1. The bridge's generator (`apps/ethereum/offchain/fixtures`) runs the
    checked-in vault in an EVM and writes the blocks, the receipt proofs and
    the vault's account proof to
-   `apps/eth-bridge/core/fixtures/vault-fixture.json`. The headers, the
+   `apps/ethereum/core/fixtures/vault-fixture.json`. The headers, the
    roots and the proofs are real (that app's README says how).
 2. `core/examples/make_fixture.rs` wraps those blocks in a TEST beacon
    chain: a sync committee of one known key, 512 times, on a test network.
