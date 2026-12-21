@@ -16,10 +16,12 @@
 mod common;
 
 use chat_client_api::{ConvLine, OutAttachment, OutPicture, PeerOut, Presence, Status};
-use common::{account, name, seed, Peer, World};
+use common::{account, name, seed, Peer, Prepared, World, VIEW};
 use psibase_client_plugin::card::Card;
+use psibase_client_plugin::live::Live;
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::{Connection, Page};
+use serde_json::json;
 
 const READABLE: &str = "alice-4821";
 const HASHED: &str = "alexandra-longname-4821";
@@ -114,6 +116,8 @@ macro_rules! locked {
 locked! {
     publish_keys: |_s| ();
     sync: |_s| ();
+    refresh: |_s| ();
+    opened: |s| (s.conv.clone(),);
     conversations: |_s| (Page::first(5),);
     conversation: |s| (s.conv.clone(),);
     messages: |s| (s.conv.clone(), Page::last(5));
@@ -213,6 +217,10 @@ fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that
         // her, and it is NOT ANSWERED: a welcome signed with the keys that were open here would say
         // that Dana has a chat key.
         me.on(|host| host.sign_in(DANA));
+        // (A query of her page's is open: the knock is said by it too.)
+        let field = Prepared::new("{ knocks }");
+        let query = field.request("{}");
+        let request = me.on(move |host| host.open("chat", VIEW, query));
         me.done("peer_in", knock);
         let welcomes = me.on(|host| {
             host.events
@@ -220,9 +228,30 @@ fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that
                 .filter(|(name, _)| name == "peer_send")
                 .count()
         });
+        let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
-            (me.call::<_, Vec<String>>("knocks", ()), welcomes),
-            (vec![worded(CAROL)], 0)
+            (
+                me.call::<_, Vec<String>>("knocks", ()),
+                said.last().map(|item| field.read(&item.answer)),
+                welcomes
+            ),
+            (
+                vec![worded(CAROL)],
+                Some(json!({"data": {"knocks": [worded(CAROL)]}})),
+                0
+            )
+        );
+
+        // The first account signs in again: nobody knocked at it, and the open query says so.
+        let owner = user.to_string();
+        me.on(move |host| host.sign_in(&owner));
+        let said: Vec<Live> = me.on(move |host| host.items(request));
+        assert_eq!(
+            (
+                me.call::<_, Vec<String>>("knocks", ()),
+                said.last().map(|item| field.read(&item.answer))
+            ),
+            (Vec::new(), Some(json!({"data": {"knocks": []}})))
         );
     });
 }

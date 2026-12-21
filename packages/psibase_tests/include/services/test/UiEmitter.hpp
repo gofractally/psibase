@@ -21,6 +21,14 @@ struct UiEmitter : psibase::Service
    void hist(std::uint8_t bit, std::vector<psibase::AccountNumber> audience, std::string text);
    // UI, history, UI, history, all public, in that order: "a" "b" "c" "d"
    void mixed();
+   // The notify mark (gofractally/psibase#2853), where it is allowed and
+   // where it is not, as five UI events of type bit `bit` in this order:
+   // "named" to `audience` with the mark of step `soon` (emitUiEventNotify);
+   // "public" to everybody with the same mark written in; "soon only" to
+   // `audience` with the how-soon bits and no notify bit; "spare" to
+   // `audience` with the spare bit; and, as a HISTORY event to `audience`
+   // with the mark, "history".
+   void notify(std::uint8_t bit, std::vector<psibase::AccountNumber> audience, std::uint8_t soon);
 };
 PSIO_REFLECT(UiEmitter,
              method(pub, bit, text),
@@ -29,4 +37,5 @@ PSIO_REFLECT(UiEmitter,
              method(fail, text),
              method(raw, event),
              method(hist, bit, audience, text),
-             method(mixed))
+             method(mixed),
+             method(notify, bit, audience, soon))

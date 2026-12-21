@@ -1,0 +1,437 @@
+//! The Ethereum bridge's client plugin: `eth`'s `/client/client-plugin.wasm`.
+//!
+//! WHAT A VIEW SHOWS it reads through live queries (`live.rs`): the
+//! plugin reads the bridge's query service once, keeps what it read, and
+//! from then on applies what the service says (`ethbridge::ui::BridgeUi`)
+//! with no read. What the user did here and the chain has not said yet
+//! shows at once, as pending.
+//!
+//! WHAT THE USER DOES is an intent of this interface: one transaction of
+//! the bridge's own action (and, for a withdrawal that needs it, the
+//! wallet's action that puts what is missing into what the bridge holds
+//! for the user, which the wallet's plugin adds). Each answers the
+//! transaction's id.
+//!
+//! A proof of what happened on Ethereum (finality, a deposit, a batch's
+//! execution) is published by `prove`: one transaction of the bridge's
+//! action WITH ITS EVIDENCE, the claim checked by the relay's validator
+//! (`ethrelay+255`). The plugin is handed the proof; it has no source of
+//! one.
+//!
+//! It holds no Ethereum key and sends nothing to Ethereum: see
+//! `ethereum_client_api::EthCall`.
+
+pub use ethereum_client_api as api;
+pub mod live;
+pub mod logic;
+pub mod queries;
+
+use api::{ApiHandler, EthCall};
+// (The service's word: `queries.rs` names it as its parent does, so that
+// the service's own tests can hold the same file.)
+pub(crate) use ethbridge::ui::BridgeUi;
+use ethbridge::Wrapper as Service;
+use live::{Did, Need, Value};
+use psibase::ServiceWrapper;
+use psibase_client_plugin::{self as pcp, host, kind, Error, Remote, Result};
+
+struct Bridge;
+
+// ---------------------------------------------------------------------------
+// WHO IS ASKING
+// ---------------------------------------------------------------------------
+
+fn own_view_only() -> Result<()> {
+    if live::own_view() {
+        Ok(())
+    } else {
+        Err(Error::new("this is for the Ethereum bridge's own view"))
+    }
+}
+
+fn signed_in() -> Result<String> {
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    Ok(user)
+}
+
+// ---------------------------------------------------------------------------
+// THE READS
+// ---------------------------------------------------------------------------
+
+/// The text of the query a read is made by. `user` is an account name the
+/// host gave: it is checked all the same, so that nothing can end the
+/// query's string.
+pub fn query_of(need: &Need, user: &str) -> Result<String> {
+    match need {
+        Need::Public => Ok(queries::PUBLIC_QUERY.to_string()),
+        Need::Mine => {
+            if user.is_empty()
+                || !user
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(Error::new("not an account name"));
+            }
+            Ok(queries::mine_query(user))
+        }
+        Need::Batch(nonce) => Ok(queries::batch_query(*nonce)),
+        Need::Credited(ids) => Ok(queries::credited_query(ids)),
+    }
+}
+
+/// What the query service's answer to a read says.
+pub fn value_of(need: &Need, text: &str) -> Result<Value> {
+    match need {
+        Need::Public => queries::public_of(text).map(Value::Public),
+        Need::Mine => queries::mine_of(text).map(Value::Mine),
+        Need::Batch(_) => queries::batch_of(text).map(Value::Batch),
+        Need::Credited(ids) => queries::credited_of(text).and_then(|credited| {
+            if credited.len() == ids.len() {
+                Ok(Value::Credited(credited))
+            } else {
+                Err("the bridge's answer could not be read".to_string())
+            }
+        }),
+    }
+    .map_err(Error::new)
+}
+
+/// Makes one read, for `user`: its value and the block it was read at (0:
+/// the node did not say).
+pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
+    let asked = query_of(need, user)?;
+    let stamped = match host::read(asked.clone()).await {
+        Ok(read) => read,
+        // (A client without that service: the plain query, whose answer
+        // says no block.)
+        Err(e) if e.is_unknown_method() => psibase_client_plugin::stamp::Stamped {
+            body: host::query(asked).await?.into_bytes(),
+            block: None,
+        },
+        Err(e) => return Err(e),
+    };
+    let text = String::from_utf8(stamped.body)
+        .map_err(|_| Error::new("the bridge's answer could not be read"))?;
+    Ok((
+        value_of(need, &text)?,
+        stamped.block.map_or(0, |block| block.number),
+    ))
+}
+
+/// The bridge's terms and totals: as they are kept for the open queries,
+/// or (nothing kept) by one read. None: the bridge is not set up.
+async fn bridge_now() -> Result<Option<queries::Bridge>> {
+    if live::public_kept() {
+        return Ok(live::bridge_kept());
+    }
+    match read(&Need::Public, &host::user()).await?.0 {
+        Value::Public(public) => Ok(public.bridge),
+        _ => Err(Error::new("the bridge's answer could not be read")),
+    }
+}
+
+/// What the plugin HOLDS of the bridge's terms: an Ethereum call is said
+/// from that, and nothing is read for it.
+fn bridge_held() -> Result<queries::Bridge> {
+    live::bridge_kept().ok_or_else(|| {
+        Error::new("nothing is known of the bridge yet: it is shown first, then this is asked")
+    })
+}
+
+/// What the bridge holds for `user`: as it is kept for the open queries
+/// (the wallet's word, where it is in force), or (nothing kept) by one
+/// read.
+async fn held_now(user: &str) -> Result<u64> {
+    if let Some(held) = live::held_kept() {
+        return Ok(held);
+    }
+    match read(&Need::Mine, user).await?.0 {
+        Value::Mine(mine) => Ok(mine.held),
+        _ => Err(Error::new("the bridge's answer could not be read")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE COMMANDS
+// ---------------------------------------------------------------------------
+
+/// One transaction of one action of the bridge's service. What it changed
+/// reaches the views through their live queries: the service's events say
+/// it, or, where no events are sent, it is read again.
+async fn send(action: psibase::Action) -> Result<String> {
+    let mut transaction = host::transaction();
+    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    let applied = transaction.submit().await?;
+    live::own_command();
+    Ok(applied.id)
+}
+
+/// The same, for something the user did that shows at once: it shows as
+/// pending until the service says it, and is taken back if the
+/// transaction is refused.
+async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
+    let mut transaction = host::transaction();
+    transaction.add(action.method.to_string(), action.rawData.to_vec());
+    let shown = live::begin(did);
+    match transaction.submit().await {
+        Ok(applied) => {
+            live::applied(shown, applied.block.as_ref().map(|block| block.number));
+            Ok(applied.id)
+        }
+        Err(error) => {
+            live::refused(shown);
+            Err(error)
+        }
+    }
+}
+
+impl ApiHandler for Bridge {
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account: every open query is answered for who is signed
+        // in, and the service's events are followed for them.
+        live::all_changed();
+        live::start();
+        Ok(())
+    }
+
+    async fn card(&self) -> Result<pcp::card::Card> {
+        if !pcp::card::for_this_caller() {
+            return Err(Error::new("a card is for the landing page"));
+        }
+        let mut card = pcp::card::Card {
+            title: "ETH Bridge".to_string(),
+            ..Default::default()
+        };
+        match bridge_now().await? {
+            None => card
+                .lines
+                .push("The bridge is not set up on this network".to_string()),
+            Some(bridge) => {
+                card.lines.push(format!(
+                    "{} in the vault  ·  Ethereum chain {}",
+                    api::eth(bridge.reserve),
+                    bridge.chain_id
+                ));
+                card.lines.push(match bridge.batch {
+                    None => "No batch is outstanding".to_string(),
+                    Some(batch) => format!("Batch {batch} is outstanding"),
+                });
+                if bridge.paused {
+                    card.notice = "The bridge is paused".to_string();
+                }
+            }
+        }
+        Ok(card)
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<psibase_client_plugin::live::Live> {
+        live::serve(query).await
+    }
+
+    async fn withdraw(&self, address: String, amount: u64) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let address = logic::address(&address)?;
+        if amount == 0 {
+            return Err(Error::new("an amount is more than nothing"));
+        }
+        let bridge = bridge_now()
+            .await?
+            .filter(|bridge| !bridge.paused)
+            .ok_or_else(|| Error::new("the bridge is not taking withdrawals now"))?;
+        let locked = amount
+            .checked_add(bridge.withdrawal_fee)
+            .ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
+        // What the bridge already holds for the user counts: only what is
+        // missing is put in. (As it is known now; the service TAKES the
+        // amount in the action that records the lock, so a figure that
+        // moved in between fails the transaction and loses nothing.)
+        let held = held_now(&user).await?;
+        let action = Service::pack().withdraw(address.clone(), amount);
+        let did = Did::Withdraw {
+            address,
+            amount,
+            fee: bridge.withdrawal_fee,
+        };
+        if held >= locked {
+            return send_shown(action, did).await;
+        }
+        // One transaction across two apps: the wallet's plugin adds the
+        // user's payment into what this app holds for them (its own
+        // service's action), then this service's withdraw.
+        let transaction = host::open_transaction().await?;
+        // (A decision of the user's may be awaited: no limit of this plugin's.)
+        let wallet =
+            tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE).timeout(0));
+        let missing = locked - held;
+        // The wallet is ASKED to move what is missing from the user's own
+        // balance into what this app holds for them. It decides on the
+        // user's permission (or asks them) and adds ITS OWN action; this
+        // plugin never builds a transfer. The bridge's token has 8 decimals.
+        let text = format!("{}.{:08}", missing / 100_000_000, missing % 100_000_000);
+        let from = tokens_client_api::Address::own(user.clone());
+        let to = tokens_client_api::Address {
+            trustee: api::SERVICE.to_string(),
+            beneficiary: user.clone(),
+            kind: ethbridge::HELD.value() as _,
+            ..Default::default()
+        };
+        match wallet
+            .request_payment(
+                transaction.handle(),
+                bridge.token,
+                text,
+                from,
+                to,
+                "ETH withdrawal".to_string(),
+                None,
+                String::new(),
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                transaction.drop().await?;
+                return Err(Error::of(
+                    kind::DECLINED,
+                    "You declined it in your wallet. Nothing was asked of the bridge.",
+                ));
+            }
+            // `needs-user` with the request's id, or any other failure of
+            // the wallet's: as the wallet said it, kind and all.
+            Err(error) => {
+                transaction.drop().await?;
+                return Err(error);
+            }
+        }
+        transaction
+            .add(action.method.to_string(), action.rawData.to_vec())
+            .await?;
+        // (Shown from here: the wallet has agreed, and the request is sent.)
+        let shown = live::begin(did);
+        match transaction.submit().await {
+            Ok(applied) => {
+                live::applied(shown, applied.block.as_ref().map(|block| block.number));
+                Ok(applied.id)
+            }
+            Err(error) => {
+                live::refused(shown);
+                Err(error)
+            }
+        }
+    }
+
+    async fn cancel(&self, request: u64) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        send_shown(Service::pack().cancel(request), Did::Cancel { request }).await
+    }
+
+    async fn make_batch(&self) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        send(Service::pack().makeBatch()).await
+    }
+
+    async fn gather(&self, batch: u64, signer: u8) -> Result<String> {
+        own_view_only()?;
+        signed_in()?;
+        if signer > 2 {
+            return Err(Error::new("a signer is 0, 1 or 2"));
+        }
+        send(Service::pack().gather(batch, signer)).await
+    }
+
+    async fn prove(&self, steps: String) -> Result<Vec<String>> {
+        own_view_only()?;
+        signed_in()?;
+        // Read whole before anything is sent: a step that cannot be
+        // published stops all of them.
+        let proofs = logic::proofs(&steps)?;
+        let count = proofs.len();
+        let mut ids = Vec::with_capacity(count);
+        let mut failure = None;
+        for (n, proof) in proofs.into_iter().enumerate() {
+            // One transaction of this service's one action, with the
+            // evidence that action requires. The host says which verify
+            // services are this app's (from the chain) and holds the
+            // bounds; a host that carries no evidence refuses here, in
+            // its own words. A step waits for the one before it to be
+            // applied: a header is relayed onto what the last one made known.
+            let mut transaction = host::transaction();
+            transaction.add(proof.method, proof.args);
+            transaction.evidence(logic::VERIFY_SERVICE, proof.claim, proof.proof);
+            match transaction.submit().await {
+                Ok(applied) => ids.push(applied.id),
+                Err(error) => {
+                    // The same kind of failure, saying where it stopped.
+                    let said = |text: String| {
+                        if error.kind() == kind::PLUGIN {
+                            Error::new(text)
+                        } else {
+                            Error::of(error.kind(), text)
+                        }
+                    };
+                    failure = Some(match (count, n) {
+                        (1, _) => error,
+                        (_, 0) => said(format!(
+                            "step 1 of {count}: {}; nothing was published",
+                            error.text()
+                        )),
+                        _ => said(format!(
+                            "step {} of {count}: {}; the {n} before it were published",
+                            n + 1,
+                            error.text()
+                        )),
+                    });
+                    break;
+                }
+            }
+        }
+        // (What a step changed the service says, and the relay's own app
+        // says the relay's; where no events are sent, it is read again.)
+        if !ids.is_empty() {
+            live::own_command();
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(ids),
+        }
+    }
+
+    async fn deposit_call(&self, amount: u64) -> Result<EthCall> {
+        // It names the signed-in account (the deposit's recipient).
+        own_view_only()?;
+        let user = signed_in()?;
+        logic::deposit_call(&bridge_held()?, &user, amount)
+    }
+
+    async fn batch_call(&self, nonce: u64) -> Result<EthCall> {
+        own_view_only()?;
+        let bridge = bridge_held()?;
+        match live::batch_kept(nonce) {
+            (Some(batch), Some(detail)) => logic::batch_call(&bridge, &batch, &detail),
+            _ => Err(Error::new(format!(
+                "nothing is known of batch {nonce} yet: it is shown first, then this is asked"
+            ))),
+        }
+    }
+
+    async fn claim_call(&self, recipient: String) -> Result<EthCall> {
+        own_view_only()?;
+        logic::claim_call(&bridge_held()?, &recipient)
+    }
+}
+
+psibase_client_plugin::export! {
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
+    interfaces: [api::api::Tag],
+    tables: [],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&Bridge, &m.method, &m.body).await
+    },
+}

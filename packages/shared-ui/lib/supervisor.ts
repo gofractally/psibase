@@ -5,7 +5,10 @@ import { hostOnlyPage } from "./host-only";
 // A LEGACY PAGE uses the supervisor from the start, and says so as this is
 // imported, as it always has: `getSupervisor()` loads nothing by itself
 // (the supervisor's frame is made at the first call), but from then on
-// `clientPlugin()` knows the page has that frame and shares it.
+// `clientPlugin()` knows the page has that frame and shares it. (So outside
+// the dock. In the dock, where the dock carries, the page's client plugin
+// is carried by the dock whatever else the page uses: common-lib
+// client-plugin.ts.)
 //
 // A page that uses ONLY THE HOST (./host-only.ts) says nothing here. If it
 // still calls the supervisor (a hook that has no other source, or the
