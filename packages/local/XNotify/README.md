@@ -304,7 +304,10 @@ and by nothing else (not by another device of the account being woken).
 **So an account has at most 11 tries at addresses that never took a
 wake-up in an hour (minutes 0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55), and 4
 an hour kept up, whatever it registers and removes.** A device a push
-service has taken a wake-up for is not held by this.
+service has taken a wake-up for is not held by this. Of the account's
+such addresses, which come due together, the one tried least goes first
+("Who is sent to first in a look"): a new browser has its first wake-up
+when the back-off is over, and is not kept behind one that keeps failing.
 
 **Only what a push service answered counts toward giving a device up.** A
 wake-up nobody answered (it never left the node: no way out, a name that
@@ -329,16 +332,27 @@ was delivered, or refused for what it is, stays charged. A wake-up on its
 way to a device that is removed is given back in full, as one that never
 left.
 
-**Who is sent to first in a look.** The devices a push service has
-answered for, up to 32 in a call of the timer; then one device that none
-has ever answered for, the one that is due longest, and no more of those
-in that call (each has a look of its own). The node's HTTP service may
-end the call that asks it to send where no socket opens, and nobody knows
-that of a new device's address: any account can register one that passes
-for a push service's and opens no socket, and do it again. So the only
-send an account can make end a call at will is the last of its call, and
-keeps nobody else waiting. (Registration is not rate-limited; how often
-such an address is tried is: "An account's new addresses".)
+**Who is sent to first in a look.** The devices a push service has taken
+a wake-up for (2xx), up to 32 in a call of the timer; then one device that
+none has ever taken one for, the one that is due longest, and no more of
+those in that call (each has a look of its own). The node's HTTP service
+may end the call that asks it to send where no socket opens, and nobody
+knows that of a new device's address: any account can register one that
+passes for a push service's and opens no socket, and do it again. So the
+only send an account can make end a call at will is the last of its call,
+and keeps nobody else waiting. (Registration is not rate-limited; how
+often such an address is tried is: "An account's new addresses".)
+
+A device that was only ever refused (for a time, or as not this node's),
+or never answered, has had no wake-up taken: it is among the second kind,
+with the devices that are new, and is not sent to before them for having
+been answered. Of the devices of that kind that are due at the same time,
+the one that was tried least goes first, and of those the lower number.
+An account's addresses that never took a wake-up wait for the same time
+(the account's back-off) and go one at a time, so this is what lets a
+person's new browser have its first wake-up when the back-off is over (a
+quarter of an hour at most), and not after a dead or refused one of the
+same account for as long as events come.
 
 | Limit | | Default |
 |---|---|---|
@@ -368,7 +382,7 @@ such an address is tried is: "An account's new addresses".)
   arranged after it, ends with the next of those. At most 256 looks are
   arranged at a time; a look for a time is for a whole second, and the
   looks for the devices that are due now (one for each 32, and one for
-  each that no push service has answered for, eight at a time) are a
+  each that no push service has taken a wake-up for, eight at a time) are a
   millisecond apart; none while notifications are off, and none for a
   request that proved nobody. The count of them is kept with each row in
   one transaction, and is righted from the rows wherever it would refuse
@@ -385,12 +399,13 @@ such an address is tried is: "An account's new addresses".)
   ends the call where it cannot open a socket, the device is found a
   minute later as one whose wake-up did not leave (`notLeft`), and devices
   that were to be sent to after it in that call are sent to by the next
-  look. For a device a push service has answered for, that is the node's
-  or the service's trouble and not an account's doing; a device none has
-  answered for is the last of its call.
-- A device no push service has answered for yet shares one place in a look
-  with all others like it: its first wake-up goes when its turn comes
-  among them, the one due longest first, a look for each. **How long an
+  look. For a device a push service has taken a wake-up for, that is the
+  node's or the service's trouble and not an account's doing; a device
+  none has taken one for is the last of its call.
+- A device no push service has taken a wake-up for yet shares one place in
+  a look with all others like it: its first wake-up goes when its turn
+  comes among them, the one due longest first (of those due at the same
+  time, the one tried least), a look for each. **How long an
   honest new device waits behind dead ones:** an account has one such
   address tried at a time and 11 tries an hour, so N dead ones ahead of it
   take N accounts; it is sent to by look N+1. Eight looks, a millisecond
@@ -399,8 +414,9 @@ such an address is tried is: "An account's new addresses".)
   dead sends failing as they do that is about N looks one after the
   other (N milliseconds and the looks' own time); where nothing comes
   back and nothing else arranges, the looks after the first eight wait
-  for the next hand-over or request. That is its first wake-up only: once
-  a push service has answered for it, it is among those that go first.
+  for the next hand-over or request. That is until a push service takes
+  a wake-up for it: from then on it is among those that go first. (One
+  that is answered and refused, 429 or 403, stays one a look until then.)
 - A device at an address no push service ever answers at is never given
   up for that: it is tried when the account's back-off lets it (4 times an
   hour kept up, for all such addresses of the account together) while

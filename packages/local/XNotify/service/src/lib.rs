@@ -150,10 +150,12 @@ pub mod tables {
         /// What the wake-up that is on its way was charged to, so that
         /// it is given back if the wake-up never left.
         pub charged: Vec<Charged>,
-        /// 1: no push service has ever answered a wake-up for it,
-        /// whatever it said, and nothing is known of whether a socket
-        /// opens to its address. 0: one has. (A number: it is the first
-        /// part of the order the devices are looked at in.)
+        /// 1: no push service has ever TAKEN a wake-up for it (2xx).
+        /// 0: one has. A push service that only ever refused it, for a
+        /// time or for good, has taken none: a device that is refused,
+        /// or not answered, is not ahead of one that is new. (A number:
+        /// it is the first part of the order the devices are looked at
+        /// in.)
         pub never: u8,
         /// The key of the node's (its epoch in the vault) under which a
         /// push service last TOOK a wake-up for it (2xx). None: none
@@ -161,6 +163,16 @@ pub mod tables {
         /// address is one this node can wake: such a device waits with
         /// the account's others like it ([`Unproven`]).
         pub taken_under: Option<u32>,
+        /// How often a wake-up was decided for it while no push service
+        /// had taken one (one that never left this service is not
+        /// counted; 0 again once one is taken). OF THE DEVICES THAT ARE
+        /// DUE AT THE SAME TIME, THE ONE TRIED LEAST GOES FIRST: an
+        /// account's addresses that never took a wake-up wait for the
+        /// same time, the account's ([`Unproven`]), and one goes at a
+        /// time, so without this the same one could go each time (the
+        /// lower number), and a dead address keep a new browser from
+        /// its first wake-up for as long as events come.
+        pub tried: u32,
     }
     impl Device {
         #[secondary_key(1)]
@@ -171,11 +183,12 @@ pub mod tables {
         pub fn by_endpoint(&self) -> Checksum256 {
             self.endpoint_id.clone()
         }
-        /// The devices a push service has answered for (0), and those
-        /// none ever has (1), each by when they are to be looked at.
+        /// The devices a push service has taken a wake-up for (0), and
+        /// those none ever has (1), each by when they are to be looked
+        /// at; of those of the same time, the one tried least first.
         #[secondary_key(3)]
-        pub fn by_look(&self) -> (u8, u64, u64) {
-            (self.never, self.look, self.id)
+        pub fn by_look(&self) -> (u8, u64, u32, u64) {
+            (self.never, self.look, self.tried, self.id)
         }
     }
 
@@ -713,7 +726,10 @@ pub mod tables {
     /// an hour for an account (after 0, 1, 3, 6, 10, 15, 21, 28, 36, 45
     /// and 55 minutes), 4 an hour kept up, whatever it registers and
     /// removes. A device a push service has taken a wake-up for is not
-    /// held by this.
+    /// held by this. OF THOSE THAT WAIT TOGETHER, THE ONE TRIED LEAST
+    /// GOES FIRST (`Device::tried`): they come due at the same time,
+    /// and a new browser is not kept behind an address that keeps
+    /// failing.
     #[table(name = "UnprovenTable", index = 18, db = "Subjective")]
     #[derive(
         Debug,
@@ -873,10 +889,10 @@ pub mod service {
     /// Devices looked at in one go; the rest at once after, by the timer.
     const LOOK_AT_ONCE: usize = 32;
     /// The two halves of the devices' order by when they are looked at
-    /// (`Device::by_look`): those a push service has answered for, and
-    /// those none ever has.
-    const ANSWERED_FOR: u8 = 0;
-    const NEVER_ANSWERED: u8 = 1;
+    /// (`Device::by_look`): those a push service has taken a wake-up
+    /// for, and those none ever has.
+    const TOOK_ONE: u8 = 0;
+    const NEVER_TOOK: u8 = 1;
     /// "I have it" kept for a device, and for how long.
     const HAVE_KEPT: usize = 256;
     const HAVE_MS: u64 = wire::HOUR_MS;
@@ -1889,6 +1905,8 @@ pub mod service {
         }
         if unproven {
             unproven_tried(device.account, now);
+            // (Its turn among the account's others like it: `tried`.)
+            device.tried = device.tried.saturating_add(1);
         }
         if service.refusals > 0 {
             service.trying = now;
@@ -2010,6 +2028,10 @@ pub mod service {
         device.sending = 0;
         device.look = until;
         device.hold = until;
+        if device.taken_under.is_none() {
+            // (It never left this service: no try of the address.)
+            device.tried = device.tried.saturating_sub(1);
+        }
         devices.put(&device).unwrap();
         if device.taken_under.is_none() {
             unproven_settled(device.account, now);
@@ -2061,7 +2083,6 @@ pub mod service {
         device.sending = 0;
         if status != 0 {
             device.unanswered = 0;
-            device.never = ANSWERED_FOR;
         }
         // AN ADDRESS THAT NEVER TOOK A WAKE-UP: what became of this one
         // is the account's to be counted for (`Unproven`), unless it
@@ -2170,6 +2191,9 @@ pub mod service {
                 device.failed = 0;
                 device.charged.clear();
                 device.taken_under = Some(epoch);
+                // (From here it is among those that are sent to first.)
+                device.never = TOOK_ONE;
+                device.tried = 0;
                 rest(&mut device);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.delivered += 1);
@@ -2523,17 +2547,17 @@ pub mod service {
         let by_look = devices.get_index_by_look();
         let mut times: Vec<u64> = Vec::new();
         // The devices that are due now: a look takes `LOOK_AT_ONCE` of
-        // those a push service has answered for, and ONE of those none
-        // ever has (`tick`), and cannot arrange the next: so as many
+        // those a push service has taken a wake-up for, and ONE of those
+        // none ever has (`tick`), and cannot arrange the next: so as many
         // looks as they need are arranged, one after the other.
         let due_of = |half: u8, most: usize| {
             by_look
-                .range((half, 0u64, 0u64)..=(half, now, u64::MAX))
+                .range((half, 0u64, 0u32, 0u64)..=(half, now, u32::MAX, u64::MAX))
                 .take(most)
                 .count()
         };
-        let due = due_of(ANSWERED_FOR, LOOK_AT_ONCE * DUE_LOOKS);
-        let new = due_of(NEVER_ANSWERED, DUE_LOOKS);
+        let due = due_of(TOOK_ONE, LOOK_AT_ONCE * DUE_LOOKS);
+        let new = due_of(NEVER_TOOK, DUE_LOOKS);
         let mut from = now.saturating_add(1);
         if due + new > 0 {
             times.push(now);
@@ -2543,11 +2567,11 @@ pub mod service {
         // entered again past every time that was taken (however many
         // devices share a time, one row of each half is read for it).
         while times.len() < most {
-            let next = [ANSWERED_FOR, NEVER_ANSWERED]
+            let next = [TOOK_ONE, NEVER_TOOK]
                 .into_iter()
                 .filter_map(|half| {
                     by_look
-                        .range((half, from, 0u64)..(half, u64::MAX, 0u64))
+                        .range((half, from, 0u32, 0u64)..(half, u64::MAX, 0u32, 0u64))
                         .next()
                         .map(|device| device.look)
                 })
@@ -2609,28 +2633,34 @@ pub mod service {
         if config.off {
             return;
         }
-        // THE DEVICES A PUSH SERVICE HAS ANSWERED FOR FIRST (those whose
-        // last wake-ups were not answered, or not taken, last among
-        // them); THEN ONE THAT NONE HAS EVER ANSWERED FOR, and no more
+        // THE DEVICES A PUSH SERVICE HAS TAKEN A WAKE-UP FOR FIRST (those
+        // whose last wake-ups were not answered, or not taken, last
+        // among them); THEN ONE THAT NONE EVER TOOK ONE FOR, and no more
         // of those in this call. The node's HTTP service may end the
         // call that asks it to send where no socket opens, and whether
         // a socket opens to a new device's address nobody knows: any
         // account can register one that passes for a push service's
         // and opens none, as often as it likes. So such a send is the
-        // last of its call, and ends it for nobody else.
+        // last of its call, and ends it for nobody else. A DEVICE THAT
+        // WAS ONLY EVER REFUSED, OR NOT ANSWERED, IS ONE OF THESE, with
+        // those that are new: it is not sent to before them for having
+        // been answered.
         let (mut due, new) = {
             let devices = DeviceTable::read();
             let by_look = devices.get_index_by_look();
             let due: Vec<(u32, u32, u64)> = by_look
-                .range((ANSWERED_FOR, 0u64, 0u64)..=(ANSWERED_FOR, now, u64::MAX))
+                .range((TOOK_ONE, 0u64, 0u32, 0u64)..=(TOOK_ONE, now, u32::MAX, u64::MAX))
                 .take(LOOK_AT_ONCE)
                 .map(|device| (device.unanswered, device.failed, device.id))
                 .collect();
-            // (Those that are due longest first. Looked at one after the
-            // other until one is to be sent to: a device that is only to
-            // wait is not the call's one.)
+            // (Those that are due longest first, and of those due at the
+            // same time the one tried least: an account's devices of
+            // this kind wait for the same time, and the one that was
+            // never tried goes before one that has failed. Looked at one
+            // after the other until one is to be sent to: a device that
+            // is only to wait is not the call's one.)
             let new: Vec<u64> = by_look
-                .range((NEVER_ANSWERED, 0u64, 0u64)..=(NEVER_ANSWERED, now, u64::MAX))
+                .range((NEVER_TOOK, 0u64, 0u32, 0u64)..=(NEVER_TOOK, now, u32::MAX, u64::MAX))
                 .take(LOOK_AT_ONCE)
                 .map(|device| device.id)
                 .collect();
@@ -2817,8 +2847,9 @@ pub mod service {
                             hold: 0,
                             unanswered: 0,
                             charged: Vec::new(),
-                            never: NEVER_ANSWERED,
+                            never: NEVER_TOOK,
                             taken_under: None,
+                            tried: 0,
                         })
                         .unwrap();
                     state(|state| state.devices += 1);
@@ -3502,8 +3533,8 @@ pub mod service {
                     "device": wire::device_text(device.id),
                     "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
                     "sending": device.sending, "hold": device.hold,
-                    "unanswered": device.unanswered, "never": device.never == NEVER_ANSWERED,
-                    "takenUnder": device.taken_under,
+                    "unanswered": device.unanswered, "never": device.never == NEVER_TOOK,
+                    "takenUnder": device.taken_under, "tried": device.tried,
                 })
             })
             .collect();

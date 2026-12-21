@@ -5475,3 +5475,342 @@ fn a_second_new_browser_of_an_account_goes_as_soon_as_the_first_is_taken(
     }
     Ok(())
 }
+
+// ---- the last read: an account's device that fails, and its new device ----
+
+/// A device's row as the test's door shows it.
+fn device_row(chain: &Chain, device: &str) -> Value {
+    test(chain)["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["device"] == device)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// What is kept for an account of its addresses that never took a wake-up.
+fn unproven_row(chain: &Chain, account: &str) -> Value {
+    test(chain)["unproven"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == account)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The wake-ups the test node wrote down for a device.
+fn woken(chain: &Chain, device: &str) -> usize {
+    sent(chain)
+        .iter()
+        .filter(|sent| sent["device"] == device)
+        .count()
+}
+
+/// Registers an address until the device's number is below `other`'s
+/// (`below`) or above it. A device's number is random, and it is the last
+/// part of the order the devices are looked at in: a test of who goes
+/// first has both orders, by this and not by luck. (A device that is
+/// removed with no wake-up on its way counts nothing for its account.)
+fn register_placed(
+    chain: &Chain,
+    token: &str,
+    endpoint: &str,
+    secret: &[u8; 32],
+    app: AccountNumber,
+    other: &str,
+    below: bool,
+) -> String {
+    let number = |device: &str| wire::device_of_text(device).unwrap();
+    loop {
+        let device = register(chain, token, endpoint, secret, app);
+        if (number(&device) < number(other)) == below {
+            return device;
+        }
+        ok(ask(
+            chain,
+            "DELETE",
+            &format!("/devices/{device}"),
+            None,
+            &[bearer(token)],
+        ));
+    }
+}
+
+/// An event of `app` told to `who` now, in a block of its own.
+fn told(chain: &Chain, app: AccountNumber, who: AccountNumber, block: &mut u32) {
+    let trace = hand_as(
+        chain,
+        AccountNumber::new(0),
+        *block,
+        now(chain),
+        vec![event(app, 0, &[who], &block.to_le_bytes())],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    *block += 1;
+}
+
+/// AN ACCOUNT'S DEAD DEVICE DOES NOT KEEP ITS NEW DEVICE FROM ITS FIRST
+/// WAKE-UP. A person has a browser at an address no socket opens to (an
+/// old one, or a push service that is gone), and events keep coming, one
+/// a minute: its wake-ups do not leave, and the account's addresses that
+/// never took a wake-up are left alone a minute longer after each. The
+/// person turns notifications on in a second browser. It waits for the
+/// account's back-off as the first does, so the two come due at the same
+/// millisecond, each time: and THE ONE THAT WAS NEVER TRIED GOES FIRST,
+/// whichever of the two numbers is lower. The new browser is woken when
+/// the back-off that ran when it was registered is over (here two
+/// minutes; a quarter of an hour at the most), and not kept behind the
+/// dead one for as long as events come.
+#[psibase::test_case(packages("Tokens"))]
+fn an_account_s_dead_device_does_not_keep_its_new_device_waiting(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const DEAD: &str = "nobody.notify.windows.com";
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    let mut block = 100u32;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({}));
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "closed": DEAD, "look": false })),
+    );
+    // Both orders of the two devices' numbers, an account for each.
+    for (who, token, below) in [(ALICE, &people.alice, false), (BOB, &people.bob, true)] {
+        let name = who.to_string();
+        let dead = register(
+            &chain,
+            token,
+            &format!("https://{DEAD}/w/{name}"),
+            &secret,
+            ghost,
+        );
+        // FOUR MINUTES OF IT ALONE: sent to at once and two minutes on
+        // (the looks that end are those that send), and found not to
+        // have left a minute after each.
+        let mut alone = 0;
+        for minute in 0..=3 {
+            if minute > 0 {
+                moved(&chain, &mut skew, 60_001);
+            }
+            told(&chain, ghost, who, &mut block);
+            alone += usize::from(look_ends(&chain));
+        }
+        assert_eq!(alone, 2, "{name}");
+        // The device is left alone for as long as the account's
+        // addresses that never took a wake-up are: two minutes from here.
+        let kept = unproven_row(&chain, &name);
+        assert_eq!(kept["failed"], 2, "{kept}");
+        let hold = kept["hold"].as_u64().unwrap();
+        assert_eq!(device_row(&chain, &dead)["hold"], hold, "{kept}");
+
+        // THE NEW BROWSER, at an address a push service takes wake-ups
+        // for. It waits for the account's back-off.
+        let new = register_placed(
+            &chain,
+            token,
+            &format!("{FCM}{name}-new"),
+            &secret,
+            ghost,
+            &dead,
+            below,
+        );
+        told(&chain, ghost, who, &mut block);
+        assert!(!look_ends(&chain), "{name}");
+        assert_eq!(device_row(&chain, &new)["look"], hold, "{name}");
+        assert_eq!(woken(&chain, &new), 0, "{name}");
+
+        // EVENTS KEEP COMING, one a minute for half an hour, and the
+        // looks are made as they are arranged (one for each of the two).
+        let mut first: Option<(u32, u64)> = None;
+        let mut dead_tried = 0;
+        for minute in 1..=30u32 {
+            moved(&chain, &mut skew, 60_001);
+            told(&chain, ghost, who, &mut block);
+            for _ in 0..2 {
+                dead_tried += usize::from(look_ends(&chain));
+            }
+            if first.is_none() && woken(&chain, &new) > 0 {
+                first = Some((minute, now(&chain)));
+            }
+        }
+        let order = match below {
+            true => "below",
+            false => "above",
+        };
+        assert!(
+            first.is_some_and(|(_, at)| at <= hold + 61_000),
+            "an account's new device (its number {order} the dead one's), registered while the \
+             account's addresses that never took a wake-up were left alone for two minutes, got \
+             its first wake-up {} in the half hour after, with an event a minute; the dead \
+             device was sent to {dead_tried} times in that time",
+            match first {
+                Some((minute, _)) => format!("in minute {minute}"),
+                None => "never".to_string(),
+            }
+        );
+        assert!(device_row(&chain, &new)["takenUnder"].is_u64(), "{name}");
+        // The dead one is still the account's, and still tried as the
+        // back-off lets it.
+        assert!(dead_tried >= 2, "{name}: {dead_tried}");
+        assert_eq!(device_row(&chain, &dead)["takenUnder"], Value::Null);
+        for device in [&dead, &new] {
+            ok(ask(
+                &chain,
+                "DELETE",
+                &format!("/devices/{device}"),
+                None,
+                &[bearer(token)],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// NOR DOES A DEVICE THAT IS ONLY EVER REFUSED. A person's browser is at
+/// a push service that has taken nothing this node's key signed, and its
+/// wake-ups are answered 403: nobody can tell whose failure that is, so
+/// the device is kept, left alone ten minutes after each, and the
+/// account's back-off bounds the tries (eleven of them here: from the
+/// eleventh on the account is left alone longer than the device is). A
+/// push service HAS answered for that device, and taken nothing: it does
+/// not go before a device that is new, for that. The person's second
+/// browser, registered then, is woken when the account's back-off is
+/// over, whichever of the two numbers is lower; and the refused one is
+/// tried after it, as before.
+#[psibase::test_case(packages("Tokens"))]
+fn an_account_s_refused_device_does_not_keep_its_new_device_waiting(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const DEAD: &str = "nobody.notify.windows.com";
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    let mut block = 100u32;
+    let mut socket = 100;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({}));
+    // (A simulated node opens no socket: the host is closed so that a
+    // wake-up for it stays on its way, the test's door writes its
+    // socket's row, and the test makes the call the node's HTTP service
+    // makes when the push service's answer comes: 403.)
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "closed": DEAD, "look": false })),
+    );
+    let refuse = |chain: &Chain, device: &str, socket: &mut i32| {
+        *socket += 1;
+        operator(
+            chain,
+            "POST",
+            "/test",
+            Some(json!({ "sending": { "socket": *socket, "device": device }, "look": false })),
+        );
+        let answer = push_answer(chain, *socket, Some(403));
+        assert!(answer.error.is_none(), "{:?}", answer.error);
+    };
+    // Both orders of the two devices' numbers, an account for each.
+    for (who, token, below) in [(ALICE, &people.alice, false), (BOB, &people.bob, true)] {
+        let name = who.to_string();
+        let refused = register(
+            &chain,
+            token,
+            &format!("https://{DEAD}/w/{name}"),
+            &secret,
+            ghost,
+        );
+        // ELEVEN WAKE-UPS, a quarter of an hour and more apart, each
+        // answered 403.
+        for round in 0..11 {
+            if round > 0 {
+                moved(&chain, &mut skew, 16 * 60_000);
+            }
+            told(&chain, ghost, who, &mut block);
+            assert!(look_ends(&chain), "{name}: round {round}");
+            refuse(&chain, &refused, &mut socket);
+        }
+        let kept = unproven_row(&chain, &name);
+        assert_eq!(kept["failed"], 11, "{kept}");
+        let hold = kept["hold"].as_u64().unwrap();
+        let row = device_row(&chain, &refused);
+        assert_eq!(row["failed"], 0, "{row}");
+        assert_eq!(row["takenUnder"], Value::Null, "{row}");
+        // (The device for ten minutes, the account for eleven.)
+        assert!(row["hold"].as_u64().unwrap() < hold, "{row} {kept}");
+
+        // THE NEW BROWSER, at an address a push service takes wake-ups
+        // for. It waits for the account's back-off.
+        let new = register_placed(
+            &chain,
+            token,
+            &format!("{FCM}{name}-new"),
+            &secret,
+            ghost,
+            &refused,
+            below,
+        );
+        told(&chain, ghost, who, &mut block);
+        assert!(!look_ends(&chain), "{name}");
+        assert_eq!(device_row(&chain, &new)["look"], hold, "{name}");
+        assert_eq!(woken(&chain, &new), 0, "{name}");
+
+        // EVENTS KEEP COMING, one a minute for forty minutes.
+        let mut first: Option<(u32, u64)> = None;
+        let mut refused_tried = 0;
+        for minute in 1..=40u32 {
+            moved(&chain, &mut skew, 60_001);
+            told(&chain, ghost, who, &mut block);
+            for _ in 0..2 {
+                if look_ends(&chain) {
+                    refused_tried += 1;
+                    refuse(&chain, &refused, &mut socket);
+                }
+            }
+            if first.is_none() && woken(&chain, &new) > 0 {
+                first = Some((minute, now(&chain)));
+            }
+        }
+        let order = match below {
+            true => "below",
+            false => "above",
+        };
+        assert!(
+            first.is_some_and(|(_, at)| at <= hold + 61_000),
+            "an account's new device (its number {order} the refused one's), registered while \
+             the account's addresses that never took a wake-up were left alone for eleven \
+             minutes, got its first wake-up {} in the forty minutes after, with an event a \
+             minute; the device that is answered 403 was sent to {refused_tried} times in that \
+             time",
+            match first {
+                Some((minute, _)) => format!("in minute {minute}"),
+                None => "never".to_string(),
+            }
+        );
+        assert!(device_row(&chain, &new)["takenUnder"].is_u64(), "{name}");
+        // The refused one is still the account's, and still tried as the
+        // back-off lets it.
+        assert!(refused_tried >= 2, "{name}: {refused_tried}");
+        let row = device_row(&chain, &refused);
+        assert_eq!(row["takenUnder"], Value::Null, "{row}");
+        assert_eq!(row["failed"], 0, "{row}");
+        for device in [&refused, &new] {
+            ok(ask(
+                &chain,
+                "DELETE",
+                &format!("/devices/{device}"),
+                None,
+                &[bearer(token)],
+            ));
+        }
+    }
+    Ok(())
+}
