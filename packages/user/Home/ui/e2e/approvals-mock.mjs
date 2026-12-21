@@ -9,11 +9,14 @@
 // by what holds them in the dock's page (src/answer-hold.ts), and the page's own listener hears a press that came
 // through. What is checked is the rule: an answer takes no press, and no Enter or Space, until it has stood where it
 // is for the moment, from its drawing and from every move of it; held, it is drawn as a press that takes none; a
-// hold takes the keys from nothing. THE CLOCK OF THE HOLD IS THIS WALK'S, as the played sheet's is.
+// hold takes the keys from nothing. THE CLOCK OF THE HOLD IS THIS WALK'S, as the played sheet's is. WHERE THE ANSWER
+// IS A LINK (the landing page's line, `#stray-line`) what the browser itself did with it is checked too: the tabs it
+// opened, at the pointer's middle button as at any press.
 //
 // AND THE DOCK'S TWO SHEETS THAT KEEP THEIR OWN HOLD (issue 2945; `keptMoved`: the question about background
 // transactions, `#ask`, and the one about the record of what was sent, `#signed-ask`; the real sheets, on the
-// dummy's supervisor): their answers are moved, and what is checked is that the hold starts anew there.
+// dummy's supervisor): their answers are moved, and what is checked is that the hold starts anew there. (Their
+// clock is the page's own: every wait there is on what is drawn, with a bound.)
 //
 // AND ANOTHER APP'S OWN PAGE IN THE DOCK'S SHEET, PLAYED (issue 2945; `#page-ask`): there the sheet and the frame are
 // kept by what keeps them in the dock's page (src/ask-hold-frame.ts, by the rule of src/ask-hold.ts), and the page in

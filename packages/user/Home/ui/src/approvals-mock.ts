@@ -1,6 +1,8 @@
 // HOME · WHAT THE DOCK ITSELF ASKS A PERSON TO APPROVE, ON THE DUMMY-HOOKS PAGE (launcher-mock.tsx; approvals.ts): the
 // questions of the dock's bar (a host for an app's files; a page of another network; an app that asked again at
-// once), and the window of a send in a role in its three states (the dock's own sheet; a layer's own page; refused).
+// once), its note that this browser and this page are entered as two accounts, the landing page's line about an
+// account's own address, and the window of a send in a role in its three states (the dock's own sheet; a layer's own
+// page; refused).
 // Drawn with Home's own style sheets, by the builders Home's page draws them with, on sample words; the window's
 // frame is put together here as main.ts `drawRoleAsk` puts it together (its title bar, strip and foot are the page's).
 //

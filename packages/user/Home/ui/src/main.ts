@@ -952,6 +952,11 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
  * address, another app's page: arrive.ts `holdsPresses`): a page that sent the person here chose the moment, and a
  * press already on its way must not land on the store's "Add". The stage's frames get no pointer meanwhile
  * (dock.css `body[data-carried-hold]`), and the store's frame is not handed the keyboard until it is over.
+ *
+ * (NOT ONE OF THE DOCK'S OWN ANSWERS, answer-hold.ts: what answers here, "Add", is a control of the store's own page,
+ * in a frame of another origin, and the dock can see no place of anything in it. So this holds the whole frame, once,
+ * from when the page is brought up, and knows of no move of "Add" after that: that is the store's page's to hold, by
+ * the pages' own rule. The dock's line over it has no answer of its own: "Not now" lets the place go, and is live.)
  */
 let carriedHeld = 0;
 const holdCarried = () => {
