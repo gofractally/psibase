@@ -141,6 +141,10 @@ export const intent = <K extends keyof Methods & string>(method: K, args: Method
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
         // (`more`: only where the plugin said it, which is after an applied `cancel_all`. `kind`: only of a refusal the plugin knows by kind.)
         (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}) }),
+        // HOW THE WALLET'S QUESTION ENDED, where it ended with no answer, is not read here yet: the common library says
+        // it from PR 2891 on (`undecidedHow(e)`), which this tree does not have. AT THE MERGE-UP the next line gets
+        // `undecided: undecidedHow(e) ?? undefined` and this file the import; nothing else changes. Until then such an
+        // ending says one plain line (`lib/failure.ts`).
         (e) => ({ state: "REFUSED" as const, id: null, refused: text(e) }),
     );
 

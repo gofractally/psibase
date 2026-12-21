@@ -1,10 +1,16 @@
 // THE WALK over the mock build (mock-dist/index.html), headless.
 //
-//   yarn mock && node e2e/ex-mock.mjs
+//   yarn mock && EX_PLAYWRIGHT=<folder> EX_SERVE=<file> node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
 //   EX_FILE=<another build of the page>
 //
-// It serves the one built file over https on loopback (mock-loop/serve.mjs),
+// TWO THINGS OF THE MACHINE IT RUNS ON ARE TOLD TO IT, and neither is guessed:
+//   EX_PLAYWRIGHT   the node_modules folder that holds playwright-core
+//   EX_SERVE        the script that serves one file over https on loopback: `node <it> <file> <port>`, which
+//                   prints a line with "up " once it listens (the mock loop's serve.mjs)
+// One that is not set, or names nothing that is there, is said by name and the walk ends.
+//
+// It serves the one built file over https on loopback (EX_SERVE),
 // and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
@@ -15,9 +21,16 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
-const require = createRequire(process.env.EX_PLAYWRIGHT ?? "/Users/dlarimer/agents/social/demo/e2e/node_modules/");
+/** A place of this machine: told, there, or the walk ends saying which is missing. */
+const told = (name, what) => {
+    const at = process.env[name];
+    if (at && fs.existsSync(at)) return at;
+    console.error(`ex-mock: ${name} ${at ? `names ${at}, which is not there` : "is not set"}: ${what}`);
+    process.exit(2);
+};
+const require = createRequire(path.join(told("EX_PLAYWRIGHT", "the node_modules folder that holds playwright-core"), path.sep));
 const pw = require("playwright-core");
-const SERVE = process.env.EX_SERVE ?? "/Users/dlarimer/agents/social/mock-loop/serve.mjs";
+const SERVE = told("EX_SERVE", "the script that serves one file over https on loopback");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const PORT = Number(process.env.EX_PORT ?? 8898);
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
@@ -1146,6 +1159,114 @@ async function young(context, narrow, tag) {
     }
 }
 
+// ------------------------------------------------ a press that failed
+// WHAT A PRESS THAT DID NOT DO ITS WORK IS ANSWERED WITH: the page's own words for the kind of failure, in the sheet
+// (or under the form's button) and at the foot of the page. The text as it came stands nowhere a person sees until
+// "Details" beside those words is pressed, and then under them only. The sheet stays open with what was typed, and
+// its button asks again. (What came back on a node when the wallet's question was closed was printed whole.)
+const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
+const SENDING = "host: request 41 of alice42 at node-7";
+const CAME = /needs-user|c8c6|Wallet needs|@ex|0\.00197838|ex\.#5|request 41|alice42|node-7/;
+async function failures(context, narrow, tag) {
+    const w = await open(context, "tick=off", narrow);
+    const { page } = w;
+    /** The next press that sends something is answered so (the dummy hooks' `fail`). */
+    const play = (refused, how) => page.evaluate(([r, h]) => window.exMock.fail(r, h ?? undefined), [refused, how ?? null]);
+    /** Nothing of a failure's text is written where a person sees it (what is folded away is not), but in `but`. */
+    const unseen = async (where, but = null) => {
+        const text = await page.evaluate((but) => {
+            const raw = but && document.querySelector(but);
+            return document.body.innerText.replace(raw ? raw.innerText : "", "");
+        }, but);
+        ok(!CAME.test(text), `${where}: the failure's text as it came is on the page: "${(text.match(CAME) ?? [""])[0]}"`);
+    };
+    /** A line's words are said as a reason is: in the colour it has without being an answer at all, or not. */
+    const calm = (id) => page.evaluate((id) => {
+        const at = document.querySelector(id), now = getComputedStyle(at).color, was = at.className;
+        at.className = "";
+        const plain = getComputedStyle(at).color;
+        at.className = was;
+        return now !== plain;
+    }, id);
+    const details = async (id, where) => {
+        ok((await page.getAttribute(`${id} .det`, "aria-expanded")) === "false" && (await w.count(`${id} .raw`)) === 0, `${where}: Details are open before they are pressed`);
+        await w.press(`${id} .det`);
+        const r = await page.evaluate((id) => {
+            const raw = document.querySelector(`${id} .raw`), b = raw?.getBoundingClientRect();
+            const det = document.querySelector(`${id} .det`).getBoundingClientRect();
+            return raw ? { text: raw.textContent, under: b.top - det.bottom } : null;
+        }, id);
+        ok(r !== null && r.text === ASKED, `${where}: Details pressed do not show the text as it came ("${r?.text}")`);
+        ok(r.under >= -0.5, `${where}: the press of Details lies over the text under it (${(-r.under).toFixed(0)} px)`);
+        await unseen(`${where}, Details open`, `${id} .raw`);
+    };
+
+    // ---- A SHEET. The wallet's question is closed with no answer.
+    await w.atab("balances");
+    await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    await w.type("#d-amt", "5");
+    await play(ASKED, "closed");
+    await w.press("#ok");
+    await w.toast("Not approved");
+    ok((await w.count("dialog[open]")) === 1, "the sheet did not stay open");
+    await w.until("the sheet says Not approved", async () => (await w.count("#dlg #dmsg .said")) === 1 && (await w.text("#dlg #dmsg .said")) === "Not approved");
+    await unseen("the wallet's question closed");
+    ok(await calm("#dlg #dmsg"), "Not approved is said as an error is");
+    await w.targets("the sheet after a press that failed");
+    await details("#dlg #dmsg", "the sheet");
+    await shot(w, `${tag} a failed press and its details`);
+    // A failure of the sending, in the same sheet: its few words, as an error, and its Details closed again.
+    await play(SENDING);
+    await w.press("#ok");
+    await w.toast("Could not be sent");
+    await w.until("the sheet says Could not be sent", async () => (await w.text("#dlg #dmsg .said")) === "Could not be sent");
+    ok(!(await calm("#dlg #dmsg")), "a failure of the sending is said as a reason is");
+    ok((await page.getAttribute("#dlg #dmsg .det", "aria-expanded")) === "false", "the Details of a new failure come open");
+    await unseen("a failure of the sending");
+    // The second press asks again: answered with yes, the deposit is made and the sheet closes.
+    await w.press("#ok");
+    await w.toast("Deposited");
+    await w.until("the sheet closes", async () => (await w.count("dialog[open]")) === 0);
+
+    // ---- A ROW'S PRESS has no line of its own: the word at the foot says it, and the row stays.
+    await w.atab("orders");
+    await play(ASKED, "busy");
+    await w.press("#acct tr[data-mark]:first-of-type [data-cancel]");
+    await w.toast("The wallet was asking something else. Try again");
+    await unseen("an order's Cancel");
+
+    // ---- THE ORDER FORM: under its button.
+    await w.section("order");
+    await w.type("#price", "60000");
+    await w.type("#amount", "0.01");
+    await w.goes("0.01 BTC at 60,000");
+    await play(ASKED, "blocked");
+    await w.press("#go");
+    await w.toast("Blocked. Allow it in Home's Settings › Apps");
+    await w.until("the form says Blocked", async () => (await w.count("#msg .said")) === 1 && (await w.text("#msg .said")) === "Blocked. Allow it in Home's Settings › Apps");
+    await unseen("the order form");
+    ok((await calm("#msg")) && (await w.value("#amount")) === "0.01" && !(await page.locator("#go").isDisabled()), "the form after a blocked question: not calm, or the amount gone, or the button off");
+    await w.targets("the form after a press that failed");
+    await details("#msg", "the form");
+    await shot(w, `${tag} a failed order and its details`);
+    await w.press("#go");
+    await w.toast("Order placed");
+    await done(w, `${tag} failures`);
+
+    // ---- THE MOCK'S ADDRESS plays a failure of every press (for a look at it): `?fail=`.
+    const m = await open(context, "tick=off&fail=closed&atab=balances", narrow);
+    await m.atab("balances");
+    await m.press('#acct tr[data-token="2"] [data-fund="deposit"]');
+    await m.type("#d-amt", "5");
+    await m.press("#ok");
+    await m.toast("Not approved");
+    // (and the next press as well: its answer is a new one, whose Details are closed, in the sheet still open)
+    await m.press("#dlg #dmsg .det");
+    await m.press("#ok");
+    await m.until("the second press fails as the first", async () => (await m.count('dialog[open] #dmsg .det[aria-expanded="false"]')) === 1);
+    await done(m, `${tag} failures by the address`);
+}
+
 async function firstMarket(context, narrow, tag) {
     const page = await context.newPage();
     const errors = [];
@@ -1303,6 +1424,7 @@ try {
             await run("states", "light", (c) => states(c, narrow, tag));
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("a young market's chart", "light", (c) => young(c, narrow, tag));
+            await run("a press that failed", "dark", (c) => failures(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);

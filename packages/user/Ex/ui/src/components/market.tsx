@@ -175,7 +175,7 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: LendingMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
+export function Details({ market, book, stamp, margin, orders, extras, unread, failed }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: LendingMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null; failed: string | null }) {
     const page = usePage();
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
@@ -193,6 +193,8 @@ export function Details({ market, book, stamp, margin, orders, extras, unread }:
         `your trades and payouts are the exchange's own lines of you; deposits and withdrawals are kept on this device once final, and only newer ones are asked for`,
         // (The words of whoever failed the read, as they came. Nothing reads them.)
         ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
+        // (What the last press that did not do its work was answered with, as it came. Nothing reads it.)
+        ...(failed !== null ? [`the last press that failed was answered: ${failed}`] : []),
         ...(margin
             ? [
                   `Margin (stage 2, sample data): margin ${margin.maintenance_margin / 1000}; borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,

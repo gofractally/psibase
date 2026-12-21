@@ -3,6 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import { type Said, failureSaid } from "./lib/failure";
 import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
@@ -17,12 +18,12 @@ export type Page = {
     /** A word at the foot of the page. */
     toast(text: string): void;
     /**
-     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the refusal's words.
-     * Resolves to the words of refusal, or null.
+     * Sends an intent; says `done` when it is applied (the words, or the words for that receipt), or the page's words
+     * for the failure (`said`). Resolves to what was said of the failure, or null.
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<string | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
-    read(): Promise<string | null>;
+    read(): Promise<Said | null>;
     /** The market shown is changed. */
     go(market: MarketId): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
@@ -149,6 +150,8 @@ const WORDS: Record<string, string> = {
     "too many orders": "Order limit reached",
     "over the margin limit": "Over the margin limit",
     "would breach maintenance margin": "Over the margin limit",
+    // (the page's own: what an order would do could not be read, `hooks-live.ts`)
+    "not read": "Not available now",
 };
 // What this app does later with no press, in the contract's words (plugin.schema, LIMIT (i)).
 export const WHILE_ANY_DEVICE = "while this app is open on one of your devices";
@@ -206,8 +209,12 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);
 /**
- * A REFUSAL THE PLUGIN KNOWS BY KIND, in a person's words: what a receipt says where its `kind` is one of these; any
- * other receipt is worded from its text (`words`).
+ * WHAT THE PAGE SAYS OF A RECEIPT THAT IS A REFUSAL (`lib/failure.ts`): by its kind, never the text as it came. The
+ * exchange's own refusals (the service's sentence, the plugin's) are said by the table above; one the plugin knows by
+ * a kind of its own (`KIND_WORDS`) is said in that kind's words.
  */
 const KIND_WORDS: Record<string, string> = { BAD_NAME: WORDS["bad name"] };
-export const refusedWords = (receipt: Pick<Receipt, "refused" | "kind">): string => (receipt.kind && KIND_WORDS[receipt.kind]) || words(receipt.refused ?? "refused");
+export const said = (receipt: Pick<Receipt, "refused" | "undecided" | "kind">): Said => {
+    const known = receipt.kind ? KIND_WORDS[receipt.kind] : undefined;
+    return known ? { text: known, calm: false, raw: null } : failureSaid(receipt.refused ?? "refused", receipt.undecided, words);
+};

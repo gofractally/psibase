@@ -30,6 +30,7 @@ import { about, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, ty
 import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { Answer, type Answered, calmly } from "./answer";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 import { Of, Pair, Tok } from "./token";
 
@@ -158,7 +159,7 @@ export function MarginForm(props: {
     const given = useRef(amountText !== "");
     const [expires, setExpires] = useState(settings.default_expiry === null ? "none" : String(settings.default_expiry));
     const [expAt, setExpAt] = useState("");
-    const [msg, setMsg] = useState("");
+    const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
     const buy = side === "BUY", tol = settings.tolerance / 1e6; // prettier-ignore
@@ -349,7 +350,7 @@ export function MarginForm(props: {
         if (offFolded) setAdv(true);
     }, [offFolded]);
 
-    const place = async (): Promise<string | null> => {
+    const place = async (): Promise<Answered | null> => {
         const priced = readPrice ?? (await first(hooks.parse_price(market.id, side, priceText)));
         if (!priced) return noPrice;
         if (type === "stop") {
@@ -543,7 +544,7 @@ export function MarginForm(props: {
                 )}
                 <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off === null && trade && type !== "stop" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText}</button>
                 {/* (what a press was answered with; not what the button says itself by now) */}
-                <div id="msg" role="status">{msg === off ? "" : msg}</div>
+                <div id="msg" role="status" className={calmly(msg) ? "calm" : undefined}><Answer answer={msg === off ? "" : msg} /></div>
             </div>
         </section>
     ); // prettier-ignore
@@ -635,7 +636,7 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
 function Frame(props: { title: ReactNode; ok: string; done: string; why?: string | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
-    const [msg, setMsg] = useState("");
+    const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         const d = ref.current;
@@ -657,7 +658,7 @@ function Frame(props: { title: ReactNode; ok: string; done: string; why?: string
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status" className={!msg && why !== null ? "why" : undefined}>{msg || why}</div>
+                <div id="dmsg" role="status" className={msg ? (calmly(msg) ? "calm" : undefined) : why !== null ? "why" : undefined}>{msg ? <Answer answer={msg} /> : why}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled || why !== null}>{props.ok}</button>

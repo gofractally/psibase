@@ -1806,3 +1806,163 @@ describe("the account's panel", () => {
         expect([doc.querySelectorAll("#acct tr[data-token]").length > 0, pane().scrollTop]).toEqual([true, 0]);
     });
 });
+
+// What the wallet's question came back as on a node when it was closed: the sheet and the foot of the page printed all of it.
+const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
+/** Anything of a failure's text as it came (ASKED's, and the made-up one the other kinds are played with). */
+const CAME = /needs-user|c8c6|Wallet needs|@ex|0\.00197838|ex\.#5|request 41|alice42|node-7|host:|unknown-outcome/;
+describe("a press that did not do its work is said in the page's own words, by what kind of failure it is; the text as it came is behind Details and nowhere else", () => {
+    const deposit = async (doc: Document, amount: string) => {
+        await press(doc, '#atabs [data-atab="balances"]');
+        await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        await type(field(doc, "#d-amt"), amount);
+    };
+    /** The sheet's line: its words, how it is said, its Details (null: none; else whether it is open and what stands under it). */
+    const line = (doc: Document, id = "#dlg #dmsg") => {
+        const at = doc.querySelector(id)!, det = at.querySelector("button.det");
+        return [at.querySelector(".said")?.textContent ?? at.textContent, at.className, det && [det.textContent, det.getAttribute("aria-expanded"), at.querySelector(".raw")?.textContent ?? null]];
+    };
+    const foot = (doc: Document) => doc.querySelector("#toast")?.textContent;
+
+    it("the wallet's question closed: the sheet and the word at the foot say Not approved, calmly, with nothing of the text that came; the sheet stays open with what was typed, and a second press asks the wallet again", async () => {
+        const doc = await page(""), mock = mockOf(), sent = vi.spyOn(mock, "deposit"); // prettier-ignore
+        await deposit(doc, "5");
+        mock.fail(ASKED, "closed");
+        await press(doc, "#dlg #ok");
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
+        expect([line(doc), foot(doc)]).toEqual([["Not approved", "calm", ["Details", "false", null]], "Not approved"]);
+        expect(CAME.test(doc.querySelector("#dlg")!.textContent! + foot(doc))).toBe(false);
+        // The sheet is as it was: open, the amount typed in it, its button to press.
+        expect([sent.mock.calls.length, field(doc, "#d-amt").value, ...sheetSays(doc).slice(0, 1), (doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled]).toEqual([1, "5", "Deposit", false]);
+        // Details pressed: the text as it came stands under the words, in the sheet and not at the foot; pressed again it is gone.
+        await press(doc, "#dlg #dmsg .det");
+        expect([line(doc), CAME.test(foot(doc)!)]).toEqual([["Not approved", "calm", ["Details", "true", ASKED]], false]);
+        await press(doc, "#dlg #dmsg .det");
+        expect(line(doc)).toEqual(["Not approved", "calm", ["Details", "false", null]]);
+        // The second press asks again; answered with yes this time, the deposit is made.
+        await press(doc, "#dlg #ok");
+        await until(() => !doc.querySelector("#dlg"));
+        expect([sent.mock.calls.length, foot(doc)]).toEqual([2, "Deposited"]);
+    });
+
+    it("each way the wallet's question ends with no answer has its own words, and one plain line where the way is not said; a failure after one whose Details were opened comes with them closed", async () => {
+        const doc = await page(""), mock = mockOf(), sent = vi.spyOn(mock, "deposit"); // prettier-ignore
+        await deposit(doc, "5");
+        const read: unknown[] = [];
+        for (const how of [undefined, "busy", "blocked", "cannot-show"] as const) {
+            const before = sent.mock.calls.length;
+            mock.fail(ASKED, how);
+            await press(doc, "#dlg #ok");
+            await until(() => sent.mock.calls.length > before && !(doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled);
+            read.push([line(doc), foot(doc), CAME.test(doc.querySelector("#dlg")!.textContent! + foot(doc))]);
+            await press(doc, "#dlg #dmsg .det");
+            expect(doc.querySelector("#dlg #dmsg .raw")?.textContent).toBe(ASKED);
+        }
+        const closed = ["Details", "false", null];
+        expect(read).toEqual([
+            [["The wallet's question was not answered", "calm", closed], "The wallet's question was not answered", false],
+            [["The wallet was asking something else. Try again", "calm", closed], "The wallet was asking something else. Try again", false],
+            [["Blocked. Allow it in Home's Settings › Apps", "calm", closed], "Blocked. Allow it in Home's Settings › Apps", false],
+            [["The wallet's question could not be shown", "calm", closed], "The wallet's question could not be shown", false],
+        ]);
+    });
+
+    it("the other kinds in a sheet: the wallet's no is Declined, calmly, with nothing behind it; what the exchange refused is its sentence as the page says it; a failure of the sending has its few words, as an error, with its text behind Details", async () => {
+        const doc = await page(""), mock = mockOf(), sent = vi.spyOn(mock, "deposit"); // prettier-ignore
+        await deposit(doc, "5");
+        const read: unknown[] = [];
+        for (const refused of ["declined", "chain: insufficient funds", "token frozen", "host: request 41 of alice42 at node-7", "unknown-outcome: request 41 of alice42 at node-7"]) {
+            const before = sent.mock.calls.length;
+            mock.fail(refused);
+            await press(doc, "#dlg #ok");
+            await until(() => sent.mock.calls.length > before && !(doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled);
+            read.push([line(doc), foot(doc), CAME.test(doc.querySelector("#dlg")!.textContent! + foot(doc)), !!doc.querySelector("#dlg")]);
+        }
+        expect(read).toEqual([
+            [["Declined", "calm", null], "Declined", false, true],
+            [["Not enough balance", "", null], "Not enough balance", false, true],
+            [["Token frozen", "", null], "Token frozen", false, true],
+            [["Could not be sent", "", ["Details", "false", null]], "Could not be sent", false, true],
+            [["No answer came. Check before trying again", "", ["Details", "false", null]], "No answer came. Check before trying again", false, true],
+        ]);
+    });
+
+    it("the order form: its line under the button says the same words, with Details beside them; what was typed stays and the button is to press again", async () => {
+        const doc = await page(""), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await type(field(doc, "#price"), "60000");
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        mock.fail(ASKED, "closed");
+        await press(doc, "#go");
+        await until(() => doc.querySelector("#msg")?.textContent !== "");
+        expect([line(doc, "#msg"), foot(doc), go().textContent, go().disabled, field(doc, "#amount").value]).toEqual([["Not approved", "calm", ["Details", "false", null]], "Not approved", "Buy BTC", false, "0.01"]);
+        expect(CAME.test(doc.querySelector("#form")!.textContent! + foot(doc))).toBe(false);
+        await press(doc, "#msg .det");
+        expect(line(doc, "#msg")).toEqual(["Not approved", "calm", ["Details", "true", ASKED]]);
+        // (a failure of the sending is said as an error is)
+        mock.fail("host: request 41 of alice42 at node-7");
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 2 && !go().disabled);
+        expect([line(doc, "#msg"), foot(doc)]).toEqual([["Could not be sent", "", ["Details", "false", null]], "Could not be sent"]);
+        // Pressed again and let through, the order leaves.
+        await press(doc, "#go");
+        await until(() => field(doc, "#amount").value === "");
+        expect([placed.mock.calls.length, doc.querySelector("#msg")?.textContent]).toEqual([3, ""]);
+    });
+
+    it("a press that has no line of its own (an order's Cancel): the word at the foot says it; the text as it came is in the page's Details, under the last press that failed", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const last = () => (doc.querySelector("#detailtext")!.textContent!.split("\n").find((l) => l.startsWith("the last press that failed")) ?? null);
+        const id = doc.querySelector("#acct [data-cancel]")!.getAttribute("data-cancel")!;
+        expect(last()).toBeNull();
+        mock.fail(ASKED, "closed");
+        await press(doc, `#acct [data-cancel="${id}"]`);
+        await until(() => !!doc.querySelector("#toast"));
+        expect([foot(doc), last(), !!doc.querySelector(`#acct [data-cancel="${id}"]`)]).toEqual(["Not approved", "the last press that failed was answered: " + ASKED, true]);
+        // (it is the LAST press that failed: one with nothing more to it than its words leaves no text)
+        mock.fail("declined");
+        await press(doc, `#acct [data-cancel="${id}"]`);
+        await until(() => foot(doc) === "Declined");
+        expect(last()).toBeNull();
+    });
+
+    it("an intent that broke off in the page says Something went wrong, and what broke is behind Details", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        await deposit(doc, "5");
+        mock.deposit = () => Promise.reject(new Error("x is undefined at node-7"));
+        await press(doc, "#dlg #ok");
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
+        expect([line(doc), foot(doc)]).toEqual([["Something went wrong", "", ["Details", "false", null]], "Something went wrong"]);
+        await press(doc, "#dlg #dmsg .det");
+        expect(doc.querySelector("#dlg #dmsg .raw")?.textContent).toBe("x is undefined at node-7");
+    });
+
+    it("what an order would do could not be read: the button is off and says Not available now, and nothing of what failed the read", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        const real = mock.quote.bind(mock);
+        // (as the live hooks answer a quote whose read failed, `hooks-live.ts`: every figure nought, and the refusal that says so)
+        mock.quote = (order, least) => (handler) => real(order, least)((q) => handler({ ...q, base: 0n, quote: 0n, rests: 0n, rests_at: null, refused: "not read" }));
+        await type(field(doc, "#price"), "60000");
+        await type(field(doc, "#amount"), "0.01");
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        await until(() => go().textContent !== "Enter an amount" && go().disabled);
+        expect([go().textContent, go().disabled, doc.querySelector("#msg")?.textContent]).toEqual(["Not available now", true, ""]);
+    });
+
+    it("the mock's address plays a failure of every press: ?fail=closed is the wallet's question closed, ?fail=host a failure of the sending", async () => {
+        let doc = await page("fail=closed");
+        await deposit(doc, "5");
+        await press(doc, "#dlg #ok");
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
+        await press(doc, "#dlg #ok");
+        await until(() => !(doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled);
+        expect(line(doc)).toEqual(["Not approved", "calm", ["Details", "false", null]]);
+        await act(async () => root?.unmount());
+        doc = await page("fail=host");
+        await deposit(doc, "5");
+        await press(doc, "#dlg #ok");
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
+        expect(line(doc)).toEqual(["Could not be sent", "", ["Details", "false", null]]);
+    });
+});

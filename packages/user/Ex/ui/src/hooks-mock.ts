@@ -26,14 +26,24 @@
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
 //   ?candles=<n>                                  the sample markets are young: so many candles of history each
+//   ?fail=<kind>                                  every press that sends something fails, in that way: a kind of the
+//                                                 plugin library (declined, needs-user, host, unknown-outcome, lost,
+//                                                 out-of-fuel, ...), or how the wallet's question ended with no answer
+//                                                 (closed | busy | blocked | cannot-show)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
-import type { Scheme } from "./hooks";
+import type { Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
 const margin = MARGIN_SHOWS.find((m) => m === query.get("margin")) as MarginShow | undefined;
+
+// (texts as they come: what the wallet's question came back as on a node, and a made-up one for the other kinds)
+const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
+const HOW = ["closed", "busy", "blocked", "cannot-show"];
+const failing = (kind: string | null): { refused: string; undecided?: Undecided } | undefined =>
+    !kind ? undefined : HOW.includes(kind) ? { refused: ASKED, undecided: kind as Undecided } : kind === "needs-user" ? { refused: ASKED } : kind === "declined" ? { refused: "declined" } : { refused: `${kind}: request 41 of alice42 at node-7` };
 
 export const hooks = makeDummy({
     show,
@@ -46,6 +56,7 @@ export const hooks = makeDummy({
     tick: pace(query.get("tick")),
     index: query.get("index") === "behind" ? "behind" : query.get("index") === "failed" ? "failed" : undefined,
     ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
+    fail: failing(query.get("fail")),
 });
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;
