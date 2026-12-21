@@ -22,7 +22,7 @@ import { registerLiveApps } from "./live/feed";
 import { MainPage } from "./main-page";
 import { registerOwnEvents } from "./own-events";
 import { ENTERED, answerEntered, enteredMessage, handToVault } from "./entered-message";
-import { ROLES_ASK_REPLY, ROLES_SUBMIT_REPLY } from "./host/roles-submit";
+import { ROLES_ASK_REPLY, ROLES_SUBMIT_REPLY, frameSubmit } from "./host/roles-submit";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
 import { chainMoved } from "./plugin/plugin-host";
 import { signedButApart } from "./signed-mark";
@@ -129,7 +129,10 @@ callHandlers.push({
             createClientPluginHost(
                 {
                     identity: (origin) => (supervisor as Supervisor).hostIdentity(origin),
-                    submit: (origin, user, transaction) => (supervisor as Supervisor).hostSubmit(origin, user, transaction),
+                    // WHILE THE DOCK SHOWS A ROLE nothing is signed here for a page that came to this frame by itself: the
+                    // dock is asked first, by the one function the host-only frame gives too (host/roles-submit.ts
+                    // `frameSubmit`; gofractally/psibase#2935). At a page's own address nobody is asked.
+                    submit: frameSubmit(async () => supervisor as Supervisor),
                     // As the host-only frame's (host-entry.ts `held`): asked only where this frame is kept apart.
                     held: async (app) => {
                         if (!signedButApart()) return undefined;

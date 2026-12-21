@@ -14,17 +14,26 @@
 // the app's channel (its parent is the dock's page), or the app's page's own
 // frame under the dock (host/origin.ts `underDock`):
 //
-//   no role (or no answer)   the transaction is signed and sent as before
+//   no role                  the transaction is signed and sent as before
 //   a role                   NOTHING is signed here. The dock is handed the
 //                            app's actions (the broker's fuel prefix left
 //                            out: the person's own send pays for itself) and
 //                            the app's call waits until the dock says how it
 //                            ended.
+//   no answer in time        UNDER THE DOCK (the app's page's own frame):
+//                            NOTHING IS SENT. There the person's key signs
+//                            only on the dock's word that no role is in use
+//                            (`frameSubmit`, below; ./acting.ts `whereItGoes`).
+//                            In the dock's own frame: as for no role, unless
+//                            the plugin was told a role (then nothing is sent).
 //
 // The dock's answer is believed for one thing only: that this frame does NOT
 // sign. It can make no transaction go out from here.
 
 import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { whereItGoes } from "./acting";
+import type { HostTransaction } from "./consent";
+import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
 import { toHex } from "./roles-wire";
 
 export const ROLES_SUBMIT = "ROLES_SUBMIT";
@@ -111,6 +120,89 @@ export const submitInRole = (doors: RoleDoors, app: string, user: string | undef
         doors.post({ type: ROLES_SUBMIT, id, app, ...(user === undefined ? {} : { user }), ...(as === undefined ? {} : { as }), actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
     });
 
+/** The dock's page as a frame reaches it: the top window, at the origin `dock`, and no other window or origin. */
+const doorsTo = (dock: string): RoleDoors => ({
+    post: (message) => window.top?.postMessage(message, dock),
+    hear: (heard) => {
+        const on = (event: MessageEvent) => {
+            if (event.source === window.top && event.origin === dock) heard(event.data);
+        };
+        window.addEventListener("message", on);
+        return () => window.removeEventListener("message", on);
+    },
+    timer: (then, ms) => {
+        const t = setTimeout(then, ms);
+        return () => clearTimeout(t);
+    },
+});
+
+// ---------------------------------------------------------------------
+// THE `submit` A SUPERVISOR FRAME GIVES THE HOST OF CLIENT PLUGINS (./frame.ts `Legacy.submit`): ONE FUNCTION FOR BOTH
+// FRAMES, the host-only one (../host-entry.ts) and the older one (../main.ts), so that the rule is written once.
+//
+// WHO IS ASKED, after the door passed the transaction (./frame.ts `sign`, ./consent.ts) and before anything is signed:
+//   - by the dock's ONE frame, for a channel it carries for an app (`view`: the app; the origin is the dock's, and
+//     its page is this frame's parent at the top): the dock;
+//   - by the frame of an app's page UNDER THE DOCK (./origin.ts `underDock`: the page came to a frame of its own; the
+//     page library is the page's own code, and a page need not use it): the dock, at the origin the browser lists
+//     above the page;
+//   - at a page's own address: NOBODY. No dock is above it, and nothing is waited for.
+//   (An auth service of an account on the stack acts for the person, `told` null: signed as ever, nobody is asked.)
+//
+// UNDER THE DOCK THE PERSON'S KEY SIGNS FOR A PAGE'S PLUGIN ONLY ON THE DOCK'S WORD THAT NO ROLE IS IN USE
+// (gofractally/psibase#2935). A role: nothing is signed, and the page's call fails in words. No answer in time
+// (`ROLE_ASK_MS`): NOTHING IS SENT either, and a later answer changes nothing (the question is over). The older frame
+// signed there without asking; the host-only frame signed where the dock was silent.
+
+/** What a page's call fails with where the dock shows a role and the page's plugin was told the person. */
+export const ACTING_NOW = "Nothing was sent: you are acting as another account now. Load the page again";
+/** ... where the plugin was told a role account and the dock did not take what it made. */
+export const NOT_TAKEN = "Nothing was sent: this was made for an account you act as, and the dock did not take it";
+/**
+ * ... where the page's frame is under the dock and the dock did not say in time whether a role is in use. NOTHING WAS
+ * SENT, in the form of the refusals above: a plain failure, never the kind of an outcome that is not known
+ * (./background.ts), and never marked as sent (./failure.ts).
+ */
+export const DOCK_SILENT = "Nothing was sent: Home did not answer. Try again";
+
+/** What the node said of a transaction that was signed and pushed (../supervisor.ts `hostSubmit`). */
+type Receipt = { block: number; floor: number };
+/** The legacy supervisor's part: the one path from a client plugin's transaction to the key store. */
+type Signer = { hostSubmit(origin: string, user: string, transaction: HostTransaction): Promise<Receipt> };
+
+/**
+ * `signer`: the legacy supervisor, asked for ONLY where the transaction is signed here (the host-only frame loads it
+ * then). `told`: ./frame.ts `Legacy.submit`.
+ */
+export const frameSubmit =
+    (signer: () => Promise<Signer>) =>
+    async (origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<Receipt> => {
+        const from = serviceFromOrigin(origin);
+        const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
+        const under = from !== DOCK_APP && underDock();
+        const app = told === null ? undefined : carried ? transaction.view : under ? from : undefined;
+        let dockSays: boolean | undefined;
+        let said: RoleSubmitted | undefined;
+        if (app) {
+            const no = whyNotHanded(transaction);
+            // (What may not be handed over is not: the dock is asked with nothing, and refuses it in words.)
+            said = await submitInRole(doorsTo(carried ? origin : window.location.ancestorOrigins[1]), app, user, no || !told ? [] : transaction.actions.slice(transaction.fuel), told || undefined);
+            dockSays = said.answered ? said.role : undefined;
+            if (said.role && no) throw new Error(`Nothing was sent: ${no}`);
+        }
+        // WHAT A PLUGIN MADE AS A ROLE NEVER REACHES THE VAULT WITH THE PERSON'S KEY (./acting.ts).
+        const goes = whereItGoes(!!told, dockSays, under);
+        if (goes === "nothing") throw new Error(told ? NOT_TAKEN : dockSays === true ? ACTING_NOW : DOCK_SILENT);
+        if (goes === "dock") {
+            // (A send that became a proposal is NOT answered as done: `callAnswer`.)
+            const answer = callAnswer(said);
+            if (!answer.sent) throw new Error(answer.message);
+            // (No block of this frame's: the transaction that went out is the dock's, as the person.)
+            return { block: 0, floor: 0 };
+        }
+        return (await signer()).hostSubmit(origin, user, transaction);
+    };
+
 // ---------------------------------------------------------------------
 // THE LEGACY FRAME OF AN APP'S PAGE UNDER THE DOCK (supervisor.ts `entry`, `roleCapture`). A legacy plugin's
 // transaction is made and signed inside the plugins; so the frame asks the dock BEFORE the call whether the page's
@@ -120,23 +212,7 @@ export const ROLES_ASK = "ROLES_ASK";
 export const ROLES_ASK_REPLY = "ROLES_ASK_REPLY";
 
 /** The dock's page as this frame reaches it: the top window, at the origin the browser lists above the app's page. */
-const dockDoors = (): RoleDoors => {
-    const dock = window.location.ancestorOrigins[1];
-    return {
-        post: (message) => window.top?.postMessage(message, dock),
-        hear: (heard) => {
-            const on = (event: MessageEvent) => {
-                if (event.source === window.top && event.origin === dock) heard(event.data);
-            };
-            window.addEventListener("message", on);
-            return () => window.removeEventListener("message", on);
-        },
-        timer: (then, ms) => {
-            const t = setTimeout(then, ms);
-            return () => clearTimeout(t);
-        },
-    };
-};
+const dockDoors = (): RoleDoors => doorsTo(window.location.ancestorOrigins[1]);
 
 /** What the dock said of an app: read strictly. Anything that is not one of the three words is "none" only from a dock that did not answer. */
 export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said === "role" ? "role" : said === "none" ? "none" : "unknown");

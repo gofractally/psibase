@@ -189,7 +189,8 @@ const host = createClientPluginHost(
                 if (answer.role && no) throw new Error(`Nothing was sent: ${no}`);
             }
             // WHAT A PLUGIN MADE AS A ROLE NEVER REACHES THE VAULT WITH THE PERSON'S KEY (host/acting.ts).
-            const goes = whereItGoes(!!told, dockSays);
+            // (`false`: where the dock is silent this frame signs as it did; `frameSubmit` of host/roles-submit.ts does not.)
+            const goes = whereItGoes(!!told, dockSays, false);
             if (goes === "nothing") throw new Error(told ? "Nothing was sent: this was made for an account you act as, and the dock did not take it" : "Nothing was sent: you are acting as another account now. Load the page again");
             if (goes === "dock") {
                 // (A send that became a proposal is NOT answered as done: roles-submit.ts `callAnswer`.)
