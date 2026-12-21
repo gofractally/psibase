@@ -659,7 +659,8 @@ export class ClientHost {
     /**
      * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
      * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
-     * of it (`cancelled`), or the host ends: an app holds at most what its plugin has open, and nothing is scheduled.
+     * of it (`cancelled`), the instance that made it is over (`instanceOver`), or the host ends: an app holds at most
+     * what its plugin has open, and nothing is scheduled.
      */
     private held = new Map<number, { app: string; pass: () => void }>();
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
@@ -1363,8 +1364,10 @@ export class ClientHost {
 
     /**
      * What this host held FOR THE INSTANCE of `app`'s plugin that is over: its subscriptions (the node is told; the
-     * instance is not, it is gone), and the counts of its reads and subscriptions that failed (what the one before
-     * could not read is no reason to make its successor wait).
+     * instance is not, it is gone), ITS SUBSCRIPTIONS THAT WERE HELD (`held`: each is a call of the instance that is
+     * gone, and with the count dropped below the app's next moment would pass it on: the node asked for what nobody
+     * hears), and the counts of its reads and subscriptions that failed (what the one before could not read is no
+     * reason to make its successor wait).
      */
     private instanceOver(app: string) {
         for (const [number, sub] of [...this.subs]) {
@@ -1372,6 +1375,7 @@ export class ClientHost {
             this.subs.delete(number);
             if (!sub.head) this.socket?.unsubscribe(number);
         }
+        for (const [id, held] of [...this.held]) if (held.app === app) this.held.delete(id);
         this.failedSubs.delete(app);
         this.failedReads.delete(app);
     }
