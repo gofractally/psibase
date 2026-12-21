@@ -308,6 +308,12 @@ The subjective set (`call`'s run-mode flags, checkout / commit / abort of subjec
 sockets, files, `emitEvent` and the index calls, `clockTimeGet` / `getRandom` (with their run
 modes), `setMaxCpuTime`. Where one of them answers with bytes it follows section 1.
 
+`emitEvent` is unchanged by the notify mark (gofractally/psibase#2853): the mark is in the bytes
+of the event the service packs (the top byte of `UiEventBody.type`), not in the call. The `kind`
+argument, its check (`kind < numEventKinds`) and a block's count of events per kind are as they
+were, so the mark changes no transaction's validity. What a node keeps of the mark is not
+consensus: events are not in a block (`rust/node/psinode/UI-EVENTS.md`).
+
 ### `getSequence` (gofractally/psibase#2580)
 `env.getSequence () -> i64`: a number no other call returns for the life of the chain, and a
 time stamp. `(seconds << 32) | (root << 24) | count`. `seconds`: the time of the block the run

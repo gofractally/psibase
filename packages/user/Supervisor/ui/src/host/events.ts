@@ -57,10 +57,10 @@
 //     (whether the query was still subscribed to at the close or had been
 //     let go of) and on every one made since. A plugin subscribes again at
 //     once when its subscription ends, answered or not; and for an app whose
-//     query the service refused, the host subscribes again on a timer of its
-//     own (host.ts `retryAfter`). Either is HELD for the next connection
-//     that asks. So a node that closes at once is not asked at once, round
-//     and round, and nobody's timer asks it its queries.
+//     query the service refused, the host passes the plugin's next one on at
+//     a moment of that app (host.ts `due`: on no timer). Either is HELD for
+//     the next connection that asks. So a node that closes at once is not
+//     asked at once, round and round, and nobody's timer asks it its queries.
 //     THE LOSS: a query the node was asked in that time, that was let go of
 //     and is wanted again, gets nothing new until that next connection (a
 //     moment after the floor, a page that connects, another query, a probe
@@ -273,8 +273,8 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
      * when one drops: it is of the time the node has no place, and read only then (`noPlace`). A subscription that
      * asks one of these again is HELD for the next connection that asks. It is what a plugin does at once when its
      * subscription ends (it was answered, and the answer stands as a snapshot; or the node closed before it
-     * answered, and would again), and what the host's own timer does for an app whose query the service refused
-     * (host.ts `retryAfter`: let go of BEFORE the node's close, so no close ended it). One for anything else has
+     * answered, and would again), and what the host passes on at a moment for an app whose query the service refused
+     * (host.ts `due`: let go of BEFORE the node's close, so no close ended it). One for anything else has
      * nothing to show yet, and is asked at once (`subscribe`).
      */
     const asked = new Map<string, Wanted>();
