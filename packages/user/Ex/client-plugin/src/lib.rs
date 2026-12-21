@@ -2779,12 +2779,24 @@ impl ApiHandler for Ex {
         base_amount: u64,
         quote_amount: u64,
         fee_ppm: u32,
-        base_name: Option<String>,
-        quote_name: Option<String>,
+        base_name: Option<api::NameText>,
+        quote_name: Option<api::NameText>,
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
-        // (The two short names are the action's last two fields, each optional.)
+        // THE TWO SHORT NAMES are the action's last two fields, each optional, PACKED BOUNDED TO 8 BYTES (the
+        // service's declared type). A text that does not fit cannot be packed at all: it is refused here, in
+        // the service's words for a text that is no name and with their kind, before anybody is asked to pay.
+        let packed = |name: Option<api::NameText>| {
+            name.map(|text| api::ShortName::try_from_string(text.into_inner()))
+                .transpose()
+        };
+        let (Ok(base_name), Ok(quote_name)) = (packed(base_name), packed(quote_name)) else {
+            return Ok(Receipt {
+                kind: preview::kind_of(preview::BAD_NAME).map(str::to_string),
+                ..Receipt::refused(preview::BAD_NAME)
+            });
+        };
         let make: Act = (
             "createMarket",
             psio::to_pssz(&(

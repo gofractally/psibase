@@ -58,6 +58,17 @@ pub mod refusal {
     /// A market's short name that is no name (`create_market`).
     pub const BAD_NAME: &str = "BAD_NAME";
 }
+/// A market's short name WHERE IT IS PACKED (`createMarket`'s two last
+/// arguments, event 0's two names): a text of at most 8 bytes, as the
+/// service declares it. Writer and reader must declare the same bound: the
+/// bound is part of the packing.
+pub type ShortName = psio::pssz::BoundedString<8>;
+/// A short name AS A CALLER GIVES IT to `create_market`: up to 32 bytes
+/// (eight characters of any script) reach the plugin, so that a text that
+/// is no name is answered by its kind and not by the packing's own words.
+/// (A bound keeps the five older arguments readable; no bound would not.)
+pub type NameText = psio::pssz::BoundedString<32>;
+
 /// An expiration that is already past.
 pub const EXPIRED: &str = "expired";
 
@@ -175,9 +186,12 @@ interface! {
         /// declined, or the market refused: nothing has moved.
         /// `base_name`, `quote_name`: the short names the creator gives
         /// the two tokens in this market (0 to 8 characters, each a capital
-        /// letter or a digit; none or "": no name). Another text is the
-        /// service's refusal `bad name`, kind BAD_NAME.
-        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32, base_name: Option<String>, quote_name: Option<String>) -> Receipt;
+        /// letter or a digit; none or "": no name). A text that is no name
+        /// is REFUSED `bad name`, kind BAD_NAME: one of more than 8 bytes
+        /// by the plugin (the action cannot pack it: [`ShortName`]), before
+        /// anybody is asked to pay; another by the service. The five older
+        /// arguments alone are read as before: no names.
+        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32, base_name: Option<NameText>, quote_name: Option<NameText>) -> Receipt;
         fn place_limit(order: OrderInput) -> Receipt;
         /// `mode`: none or SPOT; MARGIN: from the person's margin account
         /// of the market, borrowing what that lacks.

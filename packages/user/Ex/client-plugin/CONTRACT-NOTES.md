@@ -1805,46 +1805,62 @@ Ordered by the coordinator (20 Dec), on the model's point (e): the
 market's creator gives its two tokens short names, 0 to 8 characters,
 each a capital letter or a digit.
 
+- DECIDED (the coordinator, 20 Dec, after the measurement below):
+  WHEREVER A NAME IS PACKED IT IS `Option<BoundedString<8>>`
+  (`psio::pssz`): `createMarket`'s two last arguments, event 0's two
+  names, the market's row, the query's answer. Here that is
+  `api::ShortName`: what the plugin packs into the action and what it
+  reads event 0 with. The mock declares the same.
+- WHY THE BOUND IS PART OF THE SHAPE, MEASURED. The five older
+  arguments alone pack with a one-byte header (29 bytes). With two
+  optional strings of NO bound after them the header is four bytes (32
+  bytes, both absent), and a reader built so REFUSES the five-argument
+  body ("record fixed region truncated": met here first, at the
+  plugin's own intent). With names bounded to 8 the header stays one
+  byte and the five arguments are read as (none, none). Writer and
+  reader must declare the same bound: a body packed with unbounded
+  names is refused by a bounded reader ("invalid record payload
+  offset"), and so is one packed with a bound of another width.
 - THE INTENT `create_market` has two more arguments, last and optional:
-  `base_name`, `quote_name` (none and "" are the same: no name). The
-  plugin sends them on as the last two fields of `createMarket`, as
-  given. It checks nothing of a name itself.
-- A TEXT THAT IS NO NAME is the service's refusal `bad name`; the
-  receipt says the kind BAD_NAME (`api::refusal`). Nothing says it
-  before the press, and where the exchange balance lacks the first
-  liquidity the wallet has asked for the payment first.
-- A MARKET SAYS `baseName` and `quoteName` ("" where none was given):
-  read with the market's row (the list's pages and an open market) and
-  folded from event 0, which always carries both. No action changes
-  them, and nothing else folds them.
-- THE PACKING, MEASURED, for the service's builder. The plugin packs
-  the action as `(u32, u32, u64, u64, u32, Option<String>,
-  Option<String>)`. The service must declare the SAME types, the
-  string's bound with them, because a bound changes the packing: the
-  five older arguments alone pack with a one-byte header (29 bytes);
-  with two optional strings of no bound after them the header is four
-  bytes (32 bytes with both names absent). So five arguments packed
-  the old way are REFUSED by a reader with two unbounded names ("record
-  fixed region truncated": met here, at the plugin's own intent), and
-  are read as (none, none) by a reader whose names are bounded to 8
-  bytes; and what a writer with unbounded names packs is refused by a
-  reader with bounded ones ("invalid record payload offset"). The
-  model's notes promise the older caller is still read: that holds
-  only with bounded names, and then the plugin must pack bounded names
-  too (one line here). The same goes for event 0, whose two names the
-  plugin reads as strings of no bound (`wire::MarketCreated`). NOT
-  DECIDED HERE: it is the service's declared shape.
-- THE MOCK passes the model's two names on in event 0 and answers them
-  in the market's read.
+  `base_name`, `quote_name` (none and "" are the same: no name). THE
+  FIVE OLDER ARGUMENTS ALONE ARE READ AS BEFORE, and sent on as they
+  are (the action with both names absent is the same bytes).
+- WHAT A CALLER GETS WHO SENDS A NINTH CHARACTER: REFUSED `bad name`,
+  kind BAD_NAME (`api::refusal`), from the plugin, before anybody is
+  asked to pay and with nothing sent: the action cannot pack it. To
+  say so the intent takes a name as `api::NameText`, a text of up to 32
+  bytes (eight characters of any script; still a bound, so the five
+  older arguments are read), and holds it to `ShortName` by the
+  packing's own test (`BoundedString::try_from_string`); no rule of a
+  name is written here. A text over 32 bytes does not fit the intent's
+  declared argument and is refused as any argument of the wrong type
+  is, by the host, in the packing's words.
+- A TEXT OF 8 BYTES OR FEWER THAT IS NO NAME (a small letter) is the
+  service's refusal `bad name`; the receipt says the same kind. Where
+  the exchange balance lacks the first liquidity the wallet has asked
+  for the payment first.
+- A MARKET SAYS `baseName` and `quoteName` ("" where none was given),
+  plain texts in the plugin's answer: read with the market's row (the
+  list's pages and an open market; null is read as none, and a text
+  over the bound fails the read) and folded from event 0 (an absent
+  name is none). No action changes them.
+- THE MOCK passes the model's two names on in event 0, packed as the
+  service declares them, and answers them in the market's read.
 - THE TEST (`tests/intents.rs`,
-  `a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refused_by_kind`):
+  `a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refused_by_kind`),
   red under each of: the names not sent on; sent the wrong way round;
-  event 0's names the wrong way round; the read's the wrong way round;
-  a market heard of by its event keeping no name; the answer saying
-  them the wrong way round; `bad name` given another kind; the mock's
-  event 0 passing no base name on; the mock's read saying them the
-  wrong way round.
-- NOT BUILT: the terminal view shows no short name, and still shows
-  the history's BORROW and MOVE by their kind word (it needs `to`
-  selected, a field of its row, and the page's words: more than a few
-  lines).
+  the action's names packed with no bound (the older tests of a market
+  made with five arguments are red under it too); a ninth character
+  cut off and the rest sent; a name that cannot be packed refused with
+  no kind; a name of eight refused; the wallet asked before that
+  refusal; event 0's names the wrong way round; event 0 read with
+  another bound than it is packed with; the read's names the wrong way
+  round; a row's name not held to its bound; a name answered as null
+  failing the read; a market heard of by its
+  event keeping no name; the answer saying them the wrong way round;
+  `bad name` given another kind; the mock's event 0 passing no base
+  name on, or packing with another bound; the mock's read saying them
+  the wrong way round.
+- NOT TESTED: a text over 32 bytes at the intent; an event 0 that
+  carries no name (the service always carries both); the page's call
+  (it sends named arguments through its own library).

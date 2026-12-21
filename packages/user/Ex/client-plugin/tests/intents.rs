@@ -452,17 +452,10 @@ fn newcomer() -> Host {
 
 const WALLET_TOKENS: &str = "{ walletTokens { token { id name precision listable } wallet spot } }";
 
-/// A market's making with no short names, as the intent takes it and as the plugin sends it on.
+/// A market's making with no short names: THE FIVE OLDER ARGUMENTS ALONE, as a caller of before the names packs
+/// them. The intent reads them so (no names), and the plugin's own action, its two names absent, is these bytes.
 fn make_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64) -> Vec<u8> {
-    psio::to_pssz(&(
-        base,
-        quote,
-        base_amount,
-        quote_amount,
-        3000u32,
-        None::<String>,
-        None::<String>,
-    ))
+    psio::to_pssz(&(base, quote, base_amount, quote_amount, 3000u32))
 }
 
 fn pay_in(person: &str, token: u32, amount: u64) -> [Step; 2] {
@@ -1288,71 +1281,82 @@ fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follow
 
 const MARKET_NAMES: &str = "{ markets { id baseName quoteName } }";
 
-/// A market's making as the plugin sends it with short names: the action's
-/// last two fields, each optional.
-fn make_named(base: u32, quote: u32, names: [Option<&str>; 2]) -> Vec<u8> {
+/// A market's making with short names, the last two fields, each optional
+/// and bounded to `N` bytes: 32 as a caller gives them to the intent
+/// (`api::NameText`), 8 as the plugin sends them on in the action
+/// (`api::ShortName`, the service's declared type).
+fn make_named<const N: usize>(base: u32, quote: u32, names: [Option<&str>; 2]) -> Vec<u8> {
+    let name = |text: Option<&str>| {
+        text.map(|t| psio::pssz::BoundedString::<N>::try_from_string(t.to_string()).unwrap())
+    };
     psio::to_pssz(&(
         base,
         quote,
         10_000_000u64,
         5_000_000u64,
         3000u32,
-        names[0].map(str::to_string),
-        names[1].map(str::to_string),
+        name(names[0]),
+        name(names[1]),
     ))
 }
 
 /// THE MARKET'S CREATOR GIVES ITS TWO TOKENS SHORT NAMES. The intent sends
-/// them on as the action's last two fields; the market then says them, in
-/// the list by its event 0 and in what a reload reads; a market made
-/// without says "" for both, and one name alone is kept alone. A text that
-/// is no name is the service's refusal, said with its kind, and no market
-/// is made.
+/// them on as the action's last two fields, packed bounded to 8 bytes; the
+/// market then says them, in the list by its event 0 and in what a reload
+/// reads; a market made with the five older arguments alone says "" for
+/// both, and one name alone is kept alone. A text that is no name is
+/// refused `bad name` with its kind and no market is made: a small letter
+/// by the service; a ninth character by the plugin, which cannot pack it,
+/// before anybody is asked to pay.
 #[test]
 fn a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refused_by_kind() {
     let mut host = Host::start();
     let markets = host.open(MARKET_NAMES);
-    let body = make_named(BASE, QUOTE, [Some("BTC"), Some("USD4")]);
-    let receipt = host.intent("create_market", body.clone());
+    // EIGHT characters are a name.
+    let names = [Some("BTC"), Some("USDOLLR8")];
+    let receipt = host.intent("create_market", make_named::<32>(BASE, QUOTE, names));
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
-    // SENT: the names are in the one action, as given.
+    // SENT: the names are in the one action, as given, packed with the service's bound.
     assert_eq!(
         host.applied,
-        vec![vec![Step::Ex("createMarket".into(), body)]]
+        vec![vec![Step::Ex(
+            "createMarket".into(),
+            make_named::<8>(BASE, QUOTE, names)
+        )]]
     );
     host.block();
     // SAID, by event 0.
     assert_eq!(
         host.latest(&markets)["markets"],
-        json!([{ "id": 1, "baseName": "BTC", "quoteName": "USD4" }])
+        json!([{ "id": 1, "baseName": "BTC", "quoteName": "USDOLLR8" }])
     );
-    // Without names: "" for both. One alone: kept alone, on its own side.
-    let receipt = host.intent(
-        "create_market",
-        make_market(BASE, OTHER, 10_000_000, 5_000_000),
-    );
+    // THE FIVE OLDER ARGUMENTS ALONE are read as no names, and sent on as they are: "" for both. One name
+    // alone: kept alone, on its own side.
+    let five = make_market(BASE, OTHER, 10_000_000, 5_000_000);
+    let receipt = host.intent("create_market", five.clone());
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(
+        host.applied.last().unwrap(),
+        &vec![Step::Ex("createMarket".into(), five)]
+    );
     let receipt = host.intent(
         "create_market",
-        make_named(QUOTE, OTHER, [None, Some("X9")]),
+        make_named::<32>(QUOTE, OTHER, [None, Some("X9")]),
     );
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
     host.block();
     let said = json!([
-        { "id": 1, "baseName": "BTC", "quoteName": "USD4" },
+        { "id": 1, "baseName": "BTC", "quoteName": "USDOLLR8" },
         { "id": 2, "baseName": "", "quoteName": "" },
         { "id": 3, "baseName": "", "quoteName": "X9" },
     ]);
     assert_eq!(host.latest(&markets)["markets"], said);
     // A RELOAD READS THE SAME: the list's read and an open market's, by the plugin's own queries.
     let block = host.chain.head();
-    let base = ex_client_plugin::wire::base(
-        host.chain
-            .answer(None, &ex_client_plugin::wire::base_query())
-            .as_bytes(),
-        block,
-    )
-    .unwrap();
+    let list = host
+        .chain
+        .answer(None, &ex_client_plugin::wire::base_query());
+    let base = ex_client_plugin::wire::base(list.as_bytes(), block).unwrap();
     let names = |m: &ex_client_plugin::picture::MarketP| json!({ "id": m.id, "baseName": m.base_name, "quoteName": m.quote_name });
     assert_eq!(
         json!(base.markets.values().map(names).collect::<Vec<_>>()),
@@ -1367,23 +1371,50 @@ fn a_markets_short_names_are_sent_kept_and_said_and_one_that_is_no_name_is_refus
     .unwrap()
     .unwrap();
     assert_eq!(names(&open.market), said[2]);
-    // NO NAME: a small letter. The service's words, their kind, and no market is made.
+    // (A row's name is held to the bound it is packed with: an answer with a longer one is no answer.)
+    assert!(list.contains("\"USDOLLR8\""), "{list}");
+    let longer = list.replace("\"USDOLLR8\"", "\"USDOLLR89\"");
+    assert!(ex_client_plugin::wire::base(longer.as_bytes(), block).is_err());
+    // (And a name answered as null is none.)
+    assert!(list.contains("\"quoteName\":\"X9\""), "{list}");
+    let null = list.replace("\"quoteName\":\"X9\"", "\"quoteName\":null");
+    let read = ex_client_plugin::wire::base(null.as_bytes(), block).unwrap();
+    assert_eq!(read.markets[&3].quote_name, "");
+    // NO NAME, by the service: a small letter. Its words, their kind, and no market is made.
+    let refused = |receipt: &api::Receipt| {
+        (
+            receipt.state.clone(),
+            receipt.refused.as_deref().map(|r| r.ends_with("bad name")),
+            receipt.kind.clone(),
+        )
+    };
+    let bad_name = (
+        state::REFUSED.to_string(),
+        Some(true),
+        Some(ex_client_plugin::api::refusal::BAD_NAME.to_string()),
+    );
     let receipt = host.intent(
         "create_market",
-        make_named(OTHER, BASE, [Some("btc"), None]),
+        make_named::<32>(OTHER, BASE, [Some("btc"), None]),
     );
+    assert_eq!(refused(&receipt), bad_name, "{receipt:?}");
+    // NO NAME, by the plugin: a NINTH character cannot be packed into the action. The same words and kind;
+    // nothing is sent, and nobody is asked to pay (more is asked for here than the exchange balance holds).
+    let (sent, asked) = (host.applied.len(), host.wallet.payments.len());
+    let nine = psio::to_pssz(&(
+        OTHER,
+        BASE,
+        2_000_000_000u64,
+        2_000_000_000u64,
+        3000u32,
+        None::<api::NameText>,
+        Some(api::NameText::try_from_string("ABCDEFGHI".to_string()).unwrap()),
+    ));
+    let receipt = host.intent("create_market", nine);
+    assert_eq!(refused(&receipt), bad_name, "{receipt:?}");
     assert_eq!(
-        (
-            receipt.state.as_str(),
-            receipt.refused.as_deref().map(|r| r.ends_with("bad name")),
-            receipt.kind.as_deref()
-        ),
-        (
-            state::REFUSED,
-            Some(true),
-            Some(ex_client_plugin::api::refusal::BAD_NAME)
-        ),
-        "{receipt:?}"
+        (host.applied.len(), host.wallet.payments.len()),
+        (sent, asked)
     );
     assert_eq!(host.chain.model.markets.len(), 3);
 }

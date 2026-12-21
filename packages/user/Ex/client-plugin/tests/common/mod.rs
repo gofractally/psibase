@@ -1895,17 +1895,20 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
             token: args::<(u32,)>(data)?.0,
         },
         "createMarket" => {
-            // (The two short names are the action's last two fields, each optional: absent is none.)
+            // (The two short names are the action's last two fields, each optional and bounded to 8 bytes, as
+            // the service declares them: absent is none, and the five older arguments alone are read so.)
+            type Name = Option<psio::pssz::BoundedString<8>>;
             let (base, quote, base_amount, quote_amount, fee_ppm, base_name, quote_name) =
-                args::<(u32, u32, u64, u64, u32, Option<String>, Option<String>)>(data)?;
+                args::<(u32, u32, u64, u64, u32, Name, Name)>(data)?;
+            let text = |name: Name| name.map(|n| n.into_inner()).unwrap_or_default();
             Action::CreateMarket {
                 base,
                 quote,
                 base_amount,
                 quote_amount,
                 fee_ppm,
-                base_name: base_name.unwrap_or_default(),
-                quote_name: quote_name.unwrap_or_default(),
+                base_name: text(base_name),
+                quote_name: text(quote_name),
             }
         }
         "enterPool" => {

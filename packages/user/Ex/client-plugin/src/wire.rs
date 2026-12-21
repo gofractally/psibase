@@ -68,9 +68,11 @@ pub struct MarketCreated {
     pub base_precision: u8,
     pub side_pool_of: u32,
     pub quote_precision: u8,
-    /// The two short names: always carried, empty when none.
-    pub base_name: String,
-    pub quote_name: String,
+    /// The two short names, as the service declares them: appended,
+    /// optional in the packing, bounded to 8 bytes. (An event of before
+    /// them reads as none.)
+    pub base_name: Option<ex_client_api::ShortName>,
+    pub quote_name: Option<ex_client_api::ShortName>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PoolChanged {
@@ -301,8 +303,8 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 share_token: e.share_token,
                 base_precision: e.base_precision,
                 side_pool_of: e.side_pool_of,
-                base_name: e.base_name,
-                quote_name: e.quote_name,
+                base_name: e.base_name.map(|n| n.into_inner()).unwrap_or_default(),
+                quote_name: e.quote_name.map(|n| n.into_inner()).unwrap_or_default(),
             }
         }
         index::POOL_CHANGED => {
@@ -756,8 +758,11 @@ struct JMarket {
     fee_ppm: u32,
     share_token: u32,
     side_pool_of: Option<u32>,
-    /// The two short names: "" where none was given.
+    /// The two short names: "" or null where none was given; held to the
+    /// bound they are packed with.
+    #[serde(deserialize_with = "short_name")]
     base_name: String,
+    #[serde(deserialize_with = "short_name")]
     quote_name: String,
     pool: JPool,
     last: Option<JPx>,
@@ -839,6 +844,15 @@ impl JMarket {
             quote_name: self.quote_name.clone(),
         }
     }
+}
+
+/// A market's short name as the query answers it: a text within the bound
+/// it is packed with ([`ex_client_api::ShortName`]), or null (none).
+fn short_name<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = Option::<String>::deserialize(d)?.unwrap_or_default();
+    ex_client_api::ShortName::try_from_string(text)
+        .map(|name| name.into_inner())
+        .map_err(|_| serde::de::Error::custom("a short name over its bound"))
 }
 
 /// A figure written as decimal text (a wide or a signed one), or as a number.

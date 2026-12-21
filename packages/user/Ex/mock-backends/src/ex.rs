@@ -60,8 +60,10 @@ struct MarketCreated {
     base_precision: u8,
     side_pool_of: u32,
     quote_precision: u8,
-    base_name: String,
-    quote_name: String,
+    /// The two short names as the service declares them where they are packed: optional, bounded to 8
+    /// bytes; always carried, empty when none.
+    base_name: Option<psio::pssz::BoundedString<8>>,
+    quote_name: Option<psio::pssz::BoundedString<8>>,
 }
 #[derive(PsszPack)]
 struct PoolChanged {
@@ -406,8 +408,8 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
                 base_precision: *base_precision,
                 side_pool_of: *side_pool_of,
                 quote_precision: *quote_precision,
-                base_name: base_name.clone(),
-                quote_name: quote_name.clone(),
+                base_name: Some(psio::pssz::BoundedString(base_name.clone())),
+                quote_name: Some(psio::pssz::BoundedString(quote_name.clone())),
             }),
         ),
         Event::PoolChanged {

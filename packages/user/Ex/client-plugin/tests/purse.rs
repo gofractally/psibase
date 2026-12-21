@@ -65,16 +65,8 @@ impl Shown {
 }
 
 fn market(base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Vec<u8> {
-    // (No short names: the intent's last two arguments, each optional.)
-    psio::to_pssz(&(
-        BASE,
-        QUOTE,
-        base_amount,
-        quote_amount,
-        fee_ppm,
-        None::<String>,
-        None::<String>,
-    ))
+    // (The five older arguments alone: no short names.)
+    psio::to_pssz(&(BASE, QUOTE, base_amount, quote_amount, fee_ppm))
 }
 
 fn applied(host: &mut Host, method: &str, body: Vec<u8>) {

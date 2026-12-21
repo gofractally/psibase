@@ -263,7 +263,7 @@ pub fn mode_number(mode: &str) -> u8 {
 const OFF_GRID: &str = "not on the grid at this distance from the average";
 const INSUFFICIENT: &str = "insufficient funds";
 /// The text the service refuses a market's short name with.
-const BAD_NAME: &str = "bad name";
+pub const BAD_NAME: &str = "bad name";
 
 /// The kind of a refusal ([`ex_client_api::refusal`]) from the service's
 /// own text (alone, or at the end of what the host says it with). None:
