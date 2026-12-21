@@ -27,6 +27,21 @@
 // The one byte 0xFF is in no UTF-8 text, so no issuer and name are hashed as another issuer and name are, and no
 // face is hashed as a ring is. The texts are hashed as given: no case is folded, nothing is trimmed.
 //
+// WHICH TEXT A CALLER GIVES. A token's coin must be the same on every device and for ever, so the texts are the
+// ones every device has. An account or a token's name whose spelling not everybody knows (a hashed name) is given
+// as the text of its NUMBER (`#…`), also on a device that was told the spelling; a readable name is given as it is
+// written. A token with no name yet is given as `#` and its number: its face changes once if the issuer names it
+// later, its ring does not.
+//
+// WHERE THIS COIN IS SHOWN. It is the DEFAULT, for a token whose issuer draws no coin of its own. Which coin a
+// token has is the Wallet's answer for that token; a view draws this one only where that answer says the issuer
+// draws none, so that a person never sees two coins for one token.
+//
+// A PICTURE, two rules for the caller. Its address is one the page built itself from the picture's content id,
+// never an address an issuer gave. And no picture is passed for a token the person has not accepted, so nothing
+// is fetched for it. With a picture the markup has to be placed in the page itself: an SVG shown as an image
+// loads nothing outside itself.
+//
 // THE BITS. Each choice reads four bytes of its digest that no other choice reads, as one unsigned number, first
 // byte highest, and takes the rest of dividing it by the number of its values (over 4,294,967,296 numbers no value
 // of a list of at most 20 is more likely than another by more than five parts in a thousand million):
