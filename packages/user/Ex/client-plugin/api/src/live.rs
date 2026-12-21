@@ -415,7 +415,8 @@ shape! {
     /// `holdsAfter` (the collateral is 1.25 times what is owed, by the
     /// service's test). `atAfter`, `inADayAfter`: the forced-cover price
     /// after it, as `Owes.at` and `Owes.inADay`: NULL, NOT KNOWN YET (a
-    /// read of the service will say it).
+    /// read of the service will say it). `levelAfter`: the margin level
+    /// after it, as `Owes.level`; null: nothing is owed after it.
     pub struct MarginQuote {
         pub uses: u64,
         pub borrows: u64,
@@ -429,6 +430,7 @@ shape! {
         pub holds_after: bool,
         pub at_after: Option<Pair>,
         pub in_a_day_after: Option<Pair>,
+        pub level_after: Option<u32>,
     }
 }
 
@@ -440,7 +442,8 @@ shape! {
     /// this move can move now; null: not known. `refused`: null, the move
     /// would be accepted; else the service's own text, and `refusal` its
     /// kind and figures where it is one of `Refusal`'s (the figures after
-    /// are then the account as it stands).
+    /// are then the account as it stands). `levelAfter`: the margin level
+    /// after the move, as `Owes.level`; null: nothing is owed after it.
     pub struct MoveQuote {
         pub repays: u64,
         pub held_after: Pair,
@@ -449,6 +452,7 @@ shape! {
         pub most: Option<u64>,
         pub refused: Option<String>,
         pub refusal: Option<Refusal>,
+        pub level_after: Option<u32>,
     }
 }
 
@@ -477,7 +481,11 @@ shape! {
     /// will say them). `borrowed`: what was borrowed and is not paid back,
     /// no interest in it; `cost`: what that was traded for, of the other
     /// token; `entry`: the two as a price, quote over base (null: either
-    /// is 0).
+    /// is 0). `level`: THE MARGIN LEVEL, in millionths (1,600,000: 1.60
+    /// times): the largest figure in the 1.25's place with which that
+    /// same test of the service still holds, so `holds` is `level` being
+    /// at or over the market's `openMarginPpm`. Rounded down; 4,294,967,295
+    /// stands for that and anything over it.
     pub struct Owes {
         pub token: u32,
         pub amount: u64,
@@ -494,6 +502,7 @@ shape! {
         pub entry: Option<Ratio>,
         pub as_of: u32,
         pub details: OwesDetails,
+        pub level: u32,
     }
 }
 

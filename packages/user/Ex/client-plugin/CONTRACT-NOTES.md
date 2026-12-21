@@ -25,7 +25,7 @@ real tokens of step 3 and the wallet's live queries (H2, 2026-12-18).
 | 11 | `withdraw` | The wallet's transfer alone (the wallet's `request_payment` out of the spot row into the person's own balance, asked each time), in a transaction of one action: it needs nothing of `ex`, also when `ex` is frozen. A deposit is `ex.open` and the wallet's transfer, in one transaction. |
 | 12 | `Entry`; `historyState` | A line is the exchange's own line of the person (`me.history`: a trade as the taker, a payout) or, of their transfers, a deposit or a withdrawal: nothing is put together from the legs of an action (lists 16, 17 are replaced: 4). `price` and `legs` are gone from `Entry`. NEW: `historyState { behind failed }`. |
 | 13 | `Receipt`: `NEEDS_USER`, `ask` | plugin.schema has the plugin ANSWER `NEEDS_USER` with the wallet's page in `ask`. The real hosts do not work so (8, point 3): the plugin's own call must END in the wallet's `needs-user` failure for a host to take the person to the wallet. So the plugin passes that failure up as the wallet said it (`lib.rs::wallet_said`), and `NEEDS_USER` and `ask` are GONE from the plugin's receipt (`state` is APPLIED or REFUSED). The page's hooks keep a `NEEDS_USER` of their own, made from the library's `needsUser` (the wallet's sentence, and the hop its ONE button hands to `plugin.proceed`); the terminal view says the wallet's sentence. No address is built and no id is read on the page. |
-| 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
+| 14 | Margin (part 2) | Section 18: `marginMarket`, `positions`, `marginMove`; `Order.mode`, `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`; `take` has a `mode` (14's remark that it has none is of before); `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to` and the lines BORROW and MOVE; the margin level, `Owes.level` and the two quotes' `levelAfter`. `rateHistory` and `RatePoint` are GONE. The forced-cover price is null until a read of the service says it. |
 | 15 | A market's short names | Section 19: `create_market` has two more arguments, last and optional (`base_name`, `quote_name`); `Market.baseName`, `quoteName` ("" where none); the refusal kind BAD_NAME. |
 
 ## 2. How each part is kept live
@@ -1470,7 +1470,9 @@ now and the forced-cover price. How the service files a loan is in
   `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`;
   `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to`,
   `loanToken` (optional: `HistoryRow` is a table on the device, and an
-  older row must still read); `Entry.what` BORROW and MOVE. Kept:
+  older row must still read); `Entry.what` BORROW and MOVE; and THE
+  MARGIN LEVEL as a figure beside each `holds` (18.2): `Owes.level`,
+  `MarginQuote.levelAfter`, `MoveQuote.levelAfter`. Kept:
   `MARGIN_NOT_OPEN`, the service's text. `Balance.inOrders` and
   `claimable` are of SPOT orders (a margin order's are its position's).
 
@@ -1491,6 +1493,48 @@ now and the forced-cover price. How the service files a loan is in
   test (`margin::opening_ok`) on the pool as it stands.
   `cancelRepays`, `claimRepays`: `margin::payment` with what the cancel
   or the claim brings of the token owed.
+- THE MARGIN LEVEL (`Owes.level`, `MarginQuote.levelAfter`,
+  `MoveQuote.levelAfter`; millionths, 1,600,000 is 1.60 times; null
+  where nothing is owed, and on a quote where nothing is owed after
+  it). The service's opening test is ONE COMPARISON (the model's
+  `margin::opening_ok`, its `bound`):
+  `shares * ratio * z * z >= k * factor * sd * figure` (each side with
+  its scale), where `ratio` is the collateral the position's group
+  counts a unit, `sd` over `shares` what a unit owes, `z` what the
+  pool would keep of the token owed were all that is owed of it in the
+  market bought out, `k` the pool's product, `factor` 1 and the
+  market's fee, the penalty and the maintenance margin
+  (`margin::factor`), and `figure` THE MARKET'S FIGURE
+  (`openMarginPpm`, the 1.25), which is in the test nowhere else. The
+  level is the left side over the right side without the figure, in
+  millionths, rounded down: the largest figure in the 1.25's place
+  with which the test still holds. So `holds` is the level being at or
+  over the market's figure, and the level is of `holds`'s own test,
+  position and pool: of a position the pool as it stands; of an
+  order's quote the position the
+  action leaves against the pool BEFORE the action's own trade (what
+  the service tests at the press; a moment later the position's own
+  level is on the pool the trade left, and differs: 1.268800 quoted,
+  1.279452 after the press, in the test's play); of a move's quote the
+  position the move leaves, and of a refused move the position as it
+  stands.
+  HOW IT IS HAD: the model hands out the test, not its two sides (they
+  are inside it, in numbers wider than any it gives out). So the plugin
+  divides nothing: it asks the model's own test for the largest figure
+  that holds (`math::largest`, as `ratePpm` asks `per_year`), which is
+  that quotient rounded down, to the millionth. COST: the test run at
+  most 34 times a figure said (a position, a quote, a move's quote),
+  no read and no scan. The figure is a u32 in the model's test:
+  4,294,967,295 (4,294.967295 times) stands for that and anything
+  over. The pool's reserve of the token owed not above all that is
+  owed of it: the test holds with no figure, and the level is 0. IT IS
+  NOT the collateral's worth over the loan's at the pool's price: the
+  test has `margin::factor` in it and what buying the loan out would
+  move the price (in the test's play that plain quotient is about 1.35
+  where the level is 1.27). THE TERMINAL shows no position anywhere
+  (none of its queries selects `positions` or a quote's `margin`), so
+  it draws the level nowhere; a screen of the margin account is not
+  built.
 - ONE SOURCE FOR EVERY BALANCE SHOWN: `positions.held` is the wallet's
   live `heldBy` answer (kind 17, the tag the market: `seam_held`), at
   load and after. The exchange's event 10 carries the same two balances
@@ -1581,8 +1625,13 @@ READS (GraphQL, as today's):
    network as the model's bits (`params::bit`: 1 margin, 2 the price
    band, 32 the exit queue). Asked with every open market; without it
    the market's read fails.
-2. `public { market(id) { surcharge { base quote } } }`: the market's
-   two surcharge pots, in atoms. Null is read as 0 and 0.
+2. `public { market(id) { surchargePot { base quote } } }`: the
+   market's two surcharge pots, in atoms, each as DECIMAL TEXT, as the
+   model's vector asks and answers them (`vector2::finals`). Null is
+   read as 0 and 0. NAME CHANGED (20 Dec): this read was asked as
+   `surcharge { base quote }` here; the vector's name rules, and the
+   old one is asked and answered nowhere. (`Quote.surcharge`, what a
+   trade pays to the pot, is another figure and keeps its name.)
 3. `market.clock { slow time variance sample sum }`: the market's clock
    row. `time` an Int: the chain's time of its last step. `slow`,
    `sample` (signed 64 bits), `variance` (unsigned 128), `sum` (signed
@@ -1712,7 +1761,9 @@ must compare at the same time, or allow that atom.
   events 8, 9, 10, 11, 16, 17 packed from the model's own (`more.events`)
   in the fixed order, event 10 to its account alone; the history lines
   as 18.4 says. It also answers `config.marginOpen` and `built`, which
-  the plugin does not ask.
+  the plugin does not ask. The surcharge pots it answers under the
+  vector's name and in the vector's form (`surchargePot`, decimal
+  text; it answered `surcharge`, numbers, before).
 - NOT REPRODUCED: events 12 and 14; part 3 (forced covers: 7, 13, 15,
   `coverLine`).
 
@@ -1781,6 +1832,16 @@ file compared back after each.
   no time; a move in said to spot; the surcharge pot read as the fee
   pot; event 17 with built for open; event 8 with the sample for the
   average; event 11 with the rate's time for the time.
+  `the_surcharge_pots_are_read_by_the_models_own_vector_query` (the
+  mock is asked the model's own vector query of the pots, word for
+  word, and answers the vector's own answer): red with the pots
+  answered under the old name, as numbers, or changed about. THE
+  PLUGIN'S READ is answered by this mock in every test of the plugin,
+  and the mock refuses a name it does not answer: with the old name
+  back in the plugin's query every test that opens a market is red
+  (`no field surcharge`), and with the answer taken from the old name
+  the pots read as none
+  (`the_picture_folded_event_by_event_is_the_picture_a_reload_reads`).
 - `client-plugin/tests/margin.rs`, each test with faults it was red
   under (a fault that breaks much is named once, where it is most at
   home):
@@ -1832,7 +1893,43 @@ file compared back after each.
   market's other token. In the mock, each red here and in the mock's
   own tests of the lines: a payment's line saying no token; a loan's
   line saying none; the token said being another; the answer not
-  saying it; the line not keeping it).
+  saying it; the line not keeping it);
+  `the_margin_level_is_how_far_the_chains_own_test_holds` (THE LEVEL,
+  18.2. The test asks the CHAIN's own `opening_ok` of her position: it
+  holds with the level said in the 1.25's place and not with a
+  millionth more, and `holds` is the level being at or over the
+  market's figure; nothing owed: no level, and it holds. Its play:
+  nothing owed, a move and a purchase she pays for; the largest short
+  sale quoted, against the chain after it and the pool before it; the
+  press; a purchase that pays part back, quoted; the price moved
+  against her, the level under the figure; collateral in, quoted; a
+  move refused; the price back; a payment, quoted; all paid, quoted;
+  nearly all paid, the level at the largest figure. Red under each of
+  33 faults in `preview.rs`. The level from another pair of
+  quantities: the collateral over what is owed atom for atom, and as
+  counted; the test asked with the market's fee left out, with the
+  pool's two reserves changed about, with the maintenance margin left
+  out, of the level alone or of `holds` too; only the market's figure
+  or nothing; the test not taking the figure it is asked with. Rounded
+  up; a millionth short; to the thousandth; the search stopped at the
+  market's figure, at 1.30, at half the largest figure, one under it,
+  or gone over it. `holds` asked a little over and a little under the
+  market's figure. Said where nothing is owed after, in an order's
+  quote and a move's; `holds` false there, in each; no level said, in
+  each. The after-figure taken before the action: an order's quote
+  with the position before it, with the level she has now where she
+  owes already, on the pool after the action's own trade (the level
+  alone, and `holds` with it); a move's with the position before it. A
+  refused move saying no level, or half of it. What is owed saying
+  none, or the market's figure. Two lines of the test are of the play
+  and ask the chain, not the plugin: that the price moved far enough
+  (red under a fault in the mock: another person's purchase made for a
+  tenth), and that the collateral left is over 4,294 times what the
+  loan needs (seen red under no fault));
+  `the_margin_level_of_a_purchase_on_loan_is_the_chains_too` (the same
+  of a loan of the QUOTE token, the largest purchase quoted and then
+  pressed: a loan of the quote tested on the pool's reserve of the
+  base; and five of the faults above planted again, each red here).
 - `client-plugin/tests/seam.rs`: the wallet's rows read as the
   exchange balance and the margin account
   (`the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_schema`:
@@ -1842,7 +1939,9 @@ file compared back after each.
   found from the text like the others); a figure against a press that
   lands a block later (the one-atom fact is met, not held); `positions`
   of more than one market; the 101st market in which a person owes;
-  the page fixture's margin queries (the page selects none yet).
+  the page fixture's margin queries (the page selects none yet); the
+  level 0 of a pool whose reserve of the token owed is not above all
+  that is owed of it (no play reaches it).
 - `cli-view/tests/screen.rs`,
   `the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_tokens_owed`
   (the whole table of a margin play, line for line, the figures the

@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 const ALL: u32 = 35;
 
 const LIST: &str = "{ markets { id } }";
-const POSITION: &str = "{ positions(market: 1) { market held { base quote } inOrders { base quote } claimable { base quote } owes { token amount collateralToken collateral ratePpm interestDay at { base quote } inADay { base quote } dueAt holds borrowed cost entry { quote base } asOf details { step units counted } } } }";
+const POSITION: &str = "{ positions(market: 1) { market held { base quote } inOrders { base quote } claimable { base quote } owes { token amount collateralToken collateral ratePpm interestDay at { base quote } inADay { base quote } dueAt holds level borrowed cost entry { quote base } asOf details { step units counted } } } }";
 const POSITIONS: &str = "{ positions { market owes { token amount } held { base quote } } }";
 const MARGIN_MARKET: &str = "{ marginMarket(market: 1) { market open openMarginPpm base { token borrowed ratePpm minBorrow } quote { token borrowed ratePpm minBorrow } asOf } }";
 const ORDERS: &str =
@@ -101,7 +101,7 @@ fn quote(
 ) -> Value {
     let at_least = at_least.map_or("null".to_string(), |a| a.to_string());
     host.now(&format!(
-        "{{ quote(market: 1, mode: \"{mode}\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: {at_least}) {{ base quote fee atMost rests returned refused surcharge refusal {{ kind token more most mostBorrow least below {{ m x }} above {{ m x }} }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
+        "{{ quote(market: 1, mode: \"{mode}\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: {at_least}) {{ base quote fee atMost rests returned refused surcharge refusal {{ kind token more most mostBorrow least below {{ m x }} above {{ m x }} }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter levelAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
         limit.0, limit.1
     ))["quote"]
         .clone()
@@ -109,7 +109,7 @@ fn quote(
 
 fn move_quote(host: &mut Host, token: u32, amount: u64, to: &str) -> Value {
     host.now(&format!(
-        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter most refused refusal {{ kind token most }} }} }}"
+        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most }} }} }}"
     ))["marginMove"]
         .clone()
 }
@@ -860,6 +860,297 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     assert_eq!(
         (receipt.state.as_str(), receipt.kind.as_deref()),
         (state::REFUSED, Some(refusal::COLLATERAL_IN_USE))
+    );
+}
+
+/// The reserves and the product of market 1's pool on a chain: what the service's test reads.
+fn pool(chain: &MockEx) -> (u64, u64, u128) {
+    let m = &chain.model.markets[&1];
+    (m.x, m.y, m.k)
+}
+
+/// THE CHAIN'S OWN OPENING TEST of alice's loan in market 1 as the chain has it filed, against the pool
+/// `pool`, with `figure` in the 1.25's place. None: she owes nothing there.
+fn chains_test(chain: &MockEx, pool: (u64, u64, u128), figure: u32) -> Option<bool> {
+    let model = &chain.model;
+    let p = model.s2.margin.positions.get(&("alice".to_string(), 1))?;
+    let (d, mk) = (&model.s2.margin.debts[&(1, p.token)], &model.markets[&1]);
+    let (xd, xc) = if p.token == mk.base {
+        (pool.0, pool.1)
+    } else {
+        (pool.1, pool.0)
+    };
+    let pos = margin::PositionParams {
+        open_margin_ppm: figure,
+        ..model.s2.markets[&1].params.pos
+    };
+    Some(margin::opening_ok(
+        d.shares,
+        d.sd,
+        model
+            .s2
+            .margin
+            .ratio(1, p.token, p.step, ex_model::Faults::NONE),
+        margin::Pool { xd, xc, k: pool.2 },
+        mk.fee_ppm,
+        &pos,
+        ex_model::Faults::NONE,
+    ))
+}
+
+/// The market's figure for a loan (the 1.25), as the chain has it.
+fn figure(chain: &MockEx) -> u32 {
+    chain.model.s2.markets[&1].params.pos.open_margin_ppm
+}
+
+/// THE LEVEL A VIEW IS TOLD IS THE CHAIN'S: with it in the 1.25's place the chain's own test of her
+/// position holds, and with one millionth more it does not (4,294,967,295 is the largest figure the test
+/// takes: it stands for that and anything over); and `holds` is the level being at or over the market's own
+/// figure. What was said.
+fn level_is(level: &Value, holds: &Value, chain: &MockEx, pool: (u64, u64, u128), of: &str) -> u32 {
+    let test = |figure: u32| {
+        chains_test(chain, pool, figure).unwrap_or_else(|| panic!("{of}: in this play she owes"))
+    };
+    let said = u32::try_from(n(level)).unwrap_or_else(|_| panic!("{of}: {level}"));
+    assert!(
+        test(said),
+        "{of}: the chain's test does not hold at the level said, {said}"
+    );
+    assert!(
+        said == u32::MAX || !test(said + 1),
+        "{of}: the chain's test still holds over the level said, {said}"
+    );
+    assert_eq!(
+        holds.as_bool(),
+        Some(said >= figure(chain)),
+        "{of}: the level said is {said}"
+    );
+    said
+}
+
+/// NOTHING IS OWED on that chain: no level is said, and it holds.
+fn no_level(level: &Value, holds: &Value, chain: &MockEx, of: &str) {
+    let owes = chain
+        .model
+        .s2
+        .margin
+        .positions
+        .get(&("alice".to_string(), 1));
+    assert!(owes.is_none(), "{of}: in this play she owes nothing");
+    assert_eq!(
+        (level, holds.as_bool()),
+        (&Value::Null, Some(true)),
+        "{of}: nothing is owed"
+    );
+}
+
+/// THE MARGIN LEVEL AS A FIGURE, where a view was told only that 1.25 holds: on what is owed, on a margin
+/// order's quote and on a move's quote (after the action). It is the service's own test asked how far it
+/// holds: the largest figure in the 1.25's place with which the chain's test of the position holds. So it is
+/// under the market's figure exactly where `holds` is false. Nothing owed: none.
+#[test]
+fn the_margin_level_is_how_far_the_chains_own_test_holds() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 300_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let owes = |host: &mut Host| host.latest(&view)["positions"][0]["owes"].clone();
+    let pays = |amount: u64| Action::ToMargin {
+        market: 1,
+        token: BASE,
+        amount,
+    };
+
+    // NOTHING IS OWED: there is no level after a move, nor after a purchase the account pays for itself.
+    let q = move_quote(&mut host, QUOTE, 100_000, "SPOT");
+    no_level(
+        &q["levelAfter"],
+        &q["holdsAfter"],
+        &host.chain,
+        "a move, nothing owed",
+    );
+    let q = quote(&mut host, "MARGIN", "BUY", 10_000, (1_000, 1), Some(0));
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &margin_take(0, 10_000)).unwrap();
+    let m = &q["margin"];
+    no_level(
+        &m["levelAfter"],
+        &m["holdsAfter"],
+        &after,
+        "a purchase she pays for",
+    );
+
+    // A SHORT SALE, the largest the collateral carries. Its quote says the level after it: of the position
+    // the action leaves, against the pool as it stood BEFORE the action's own trade, as the service tests.
+    let refused = quote(&mut host, "MARGIN", "SELL", 1_000_000, (1, 1_000), Some(0));
+    let most = n(&refused["refusal"]["most"]);
+    let q = quote(&mut host, "MARGIN", "SELL", most, (1, 1_000), Some(0));
+    let before = pool(&host.chain);
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &margin_take(1, most)).unwrap();
+    let m = &q["margin"];
+    level_is(
+        &m["levelAfter"],
+        &m["holdsAfter"],
+        &after,
+        before,
+        "a sale's quote",
+    );
+
+    // THE PRESS. What is owed says its level on the pool as it stands now.
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "SELL", most))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let said = owes(&mut host);
+    level_is(
+        &said["level"],
+        &said["holds"],
+        &host.chain,
+        pool(&host.chain),
+        "after the sale",
+    );
+    // A PURCHASE THAT PAYS PART OF THE LOAN BACK: its quote says the level the position has AFTER it (on the
+    // pool before the purchase, as the service tests), not the level it has now.
+    let q = quote(&mut host, "MARGIN", "BUY", 100_000, (1_000, 1), Some(0));
+    let before = pool(&host.chain);
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &margin_take(0, 100_000)).unwrap();
+    let m = &q["margin"];
+    level_is(
+        &m["levelAfter"],
+        &m["holdsAfter"],
+        &after,
+        before,
+        "a purchase's quote",
+    );
+
+    // THE PRICE MOVES AGAINST HER: the level is under the market's figure, and `holds` is false.
+    host.act("carol", take(1, 0, 3_000_000, 1_000, 1)).unwrap();
+    host.block();
+    assert_eq!(
+        chains_test(&host.chain, pool(&host.chain), figure(&host.chain)),
+        Some(false),
+        "this play moves the price far enough"
+    );
+    let said = owes(&mut host);
+    let under = level_is(
+        &said["level"],
+        &said["holds"],
+        &host.chain,
+        pool(&host.chain),
+        "the price against her",
+    );
+    // More collateral in: the move's quote says the level after it.
+    let q = move_quote(&mut host, QUOTE, 100_000, "MARGIN");
+    let mut after = chain_as_pictured(&host);
+    let more = |amount: u64| Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount,
+    };
+    after.act("alice", &more(100_000)).unwrap();
+    level_is(
+        &q["levelAfter"],
+        &q["holdsAfter"],
+        &after,
+        pool(&after),
+        "collateral in",
+    );
+    // A move that is refused says the account as it stands: the level it has.
+    let held = row(&host, "alice", QUOTE);
+    let q = move_quote(&mut host, QUOTE, held, "SPOT");
+    assert_eq!(
+        (&q["levelAfter"], &q["holdsAfter"]),
+        (&json!(under), &json!(false)),
+        "{q}"
+    );
+
+    // THE PRICE COMES BACK, and she pays part of the loan: the level after the payment.
+    host.act("carol", take(1, 1, 3_000_000, 1, 1_000)).unwrap();
+    host.block();
+    let q = move_quote(&mut host, BASE, 50_000, "MARGIN");
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &pays(50_000)).unwrap();
+    level_is(
+        &q["levelAfter"],
+        &q["holdsAfter"],
+        &after,
+        pool(&after),
+        "a payment",
+    );
+    // All of it paid: nothing is owed after, and no level is said.
+    let all = 2 * owed(&host, "alice");
+    let q = move_quote(&mut host, BASE, all, "MARGIN");
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &pays(all)).unwrap();
+    no_level(&q["levelAfter"], &q["holdsAfter"], &after, "all paid");
+
+    // NEARLY ALL OF IT PAID, and collateral thousands of times what is left: the level is the largest
+    // figure the test takes, which stands for it.
+    let nearly = owed(&host, "alice") - 100;
+    let q = move_quote(&mut host, BASE, nearly, "MARGIN");
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &pays(nearly)).unwrap();
+    assert_eq!(
+        chains_test(&after, pool(&after), u32::MAX),
+        Some(true),
+        "this play leaves collateral over 4,294 times what the loan needs"
+    );
+    level_is(
+        &q["levelAfter"],
+        &q["holdsAfter"],
+        &after,
+        pool(&after),
+        "nearly all paid",
+    );
+}
+
+/// THE SAME OF A LOAN OF THE QUOTE TOKEN (a purchase on loan, the base its collateral): the test reads the
+/// pool's reserve of the token OWED, whichever of the two it is.
+#[test]
+fn the_margin_level_of_a_purchase_on_loan_is_the_chains_too() {
+    let mut host = world(ALL);
+    let view = host.open(POSITION);
+    assert_eq!(
+        moved(&mut host, "to_margin", BASE, 150_000).state,
+        state::APPLIED
+    );
+    host.block();
+    let refused = quote(&mut host, "MARGIN", "BUY", 100_000_000, (1_000, 1), Some(0));
+    let most = n(&refused["refusal"]["most"]);
+    let q = quote(&mut host, "MARGIN", "BUY", most, (1_000, 1), Some(0));
+    let before = pool(&host.chain);
+    let mut after = chain_as_pictured(&host);
+    after.act("alice", &margin_take(0, most)).unwrap();
+    let owes = &after.model.s2.margin.positions[&("alice".to_string(), 1)];
+    assert_eq!(owes.token, QUOTE, "this play borrows the quote");
+    let m = &q["margin"];
+    level_is(
+        &m["levelAfter"],
+        &m["holdsAfter"],
+        &after,
+        before,
+        "a purchase's quote",
+    );
+    assert_eq!(
+        host.intent("take", take_body(Some("MARGIN"), "BUY", most))
+            .state,
+        state::APPLIED
+    );
+    host.block();
+    let said = host.latest(&view)["positions"][0]["owes"].clone();
+    level_is(
+        &said["level"],
+        &said["holds"],
+        &host.chain,
+        pool(&host.chain),
+        "after the purchase",
     );
 }
 

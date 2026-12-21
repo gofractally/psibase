@@ -459,16 +459,17 @@ const ORDER: &str =
 const OWED: &str =
     "edges { node { market token units step principal cost } } pageInfo { hasNextPage endCursor }";
 
-/// What stage 2 adds to an open market's row: its surcharge pots, its
-/// clock, its parameters (every name of `MarginParams::fields`) and its
-/// tokens' debt rows.
+/// What stage 2 adds to an open market's row: its surcharge pots (by the
+/// name the model's vector asks them, `surchargePot`), its clock, its
+/// parameters (every name of `MarginParams::fields`) and its tokens' debt
+/// rows.
 fn market_two() -> String {
     let params: Vec<&str> = MarginParams::default()
         .fields()
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    format!("surcharge {{ base quote }} clock {{ slow time variance sample sum }} params {{ {} }} debts {{ token sd shares rate rateTime time earned residual steps }}", params.join(" "))
+    format!("surchargePot {{ base quote }} clock {{ slow time variance sample sum }} params {{ {} }} debts {{ token sd shares rate rateTime time earned residual steps }}", params.join(" "))
 }
 
 /// The list's subscription: the configuration and the first page of markets.
@@ -772,7 +773,7 @@ struct JMarket {
     best_ask: Option<JPrice>,
     /// Stage 2's, asked with an open market only.
     #[serde(default)]
-    surcharge: Option<JPots>,
+    surcharge_pot: Option<JPots>,
     #[serde(default)]
     clock: Option<JClock>,
     #[serde(default)]
@@ -794,7 +795,7 @@ impl JMarket {
             }),
             params: self.params.as_ref().map(params).transpose()?,
             pot: self
-                .surcharge
+                .surcharge_pot
                 .as_ref()
                 .map_or([0, 0], |s| [s.base, s.quote]),
             debts: self

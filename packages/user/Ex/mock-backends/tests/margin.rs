@@ -353,6 +353,28 @@ fn the_packed_events_unpack_to_the_models_rows() {
     );
 }
 
+/// THE POTS ARE ASKED BY THE NAME THE MODEL'S VECTOR ASKS THEM: the mock answers the vector's own query of a
+/// market's surcharge pots, word for word, with the vector's own answer. (The plugin's read of a market is
+/// answered by this mock in every test of the plugin: a name the vector does not ask is refused there.)
+#[test]
+fn the_surcharge_pots_are_read_by_the_models_own_vector_query() {
+    let mut chain = chain();
+    alice_sells_short(&mut chain);
+    let mut finals = Vec::new();
+    ex_model::vector2::finals(&chain.model, &mut finals);
+    let text = |q: &Value| q["query"].as_str().unwrap_or_default().to_string();
+    let pots = finals
+        .iter()
+        .find(|q| text(q).contains("surcharge"))
+        .expect("the model's vector asks a market's surcharge pots");
+    assert_eq!(
+        said(&mut chain, None, &format!("{{ {} }}", text(pots))),
+        pots["answer"],
+        "{}",
+        text(pots)
+    );
+}
+
 #[test]
 fn the_reads_say_the_parts_the_clock_the_parameters_and_the_debts() {
     let mut chain = chain();
@@ -360,7 +382,7 @@ fn the_reads_say_the_parts_the_clock_the_parameters_and_the_debts() {
     let public = said(
         &mut chain,
         None,
-        "{ public { config { open built marginOpen } market(id: 1) { surcharge { base quote } clock { slow time variance sample sum } params { speedPpm openMarginPpm minBorrow rateInitialPpm rateCatchupMax } debts { token sd shares rate rateTime time earned residual steps } } } }",
+        "{ public { config { open built marginOpen } market(id: 1) { surchargePot { base quote } clock { slow time variance sample sum } params { speedPpm openMarginPpm minBorrow rateInitialPpm rateCatchupMax } debts { token sd shares rate rateTime time earned residual steps } } } }",
     );
     assert_eq!(
         public["public"]["config"],
@@ -369,7 +391,10 @@ fn the_reads_say_the_parts_the_clock_the_parameters_and_the_debts() {
     let market = &public["public"]["market"];
     let (m, m2) = (&chain.model.markets[&MK], &chain.model.s2.markets[&MK]);
     assert!(m.sx > 0, "the sale paid a surcharge");
-    assert_eq!(market["surcharge"], json!({ "base": m.sx, "quote": m.sy }));
+    assert_eq!(
+        market["surchargePot"],
+        json!({ "base": m.sx.to_string(), "quote": m.sy.to_string() })
+    );
     assert_eq!(
         market["clock"],
         json!({
