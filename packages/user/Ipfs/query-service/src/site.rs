@@ -292,12 +292,12 @@ fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
 
+use core::site_policy::{folder_address, names_content, sent_path};
 /// Caching: the one copy of the rule is `core::site_policy` (a light
 /// client makes the same header from the proven folder). A hashed name is
 /// kept without asking again only if the site's own list names it
 /// ([`listed_immutable`]).
 pub use core::site_policy::{has_hashed_name, KEEP_FOREVER, REVALIDATE};
-use core::site_policy::{names_content, sent_path};
 
 /// What `request` gets from `folder` of `account`'s files, as that
 /// account's site. None: the folder is not there, or it has nothing at
@@ -486,19 +486,11 @@ pub fn serve_as(
             // A folder, or the site itself: its index page, at the address that ends in '/'.
             folder_entry => {
                 if !raw_path.ends_with('/') {
-                    // (To the path of the names: `//assets` written back as it came would name a host, `//assets/`.)
-                    let folder = if names.is_empty() {
-                        "/".to_string()
-                    } else {
-                        format!("{norm}/")
-                    };
-                    let mut headers = vec![HttpHeader::new(
-                        "Location",
-                        &match query {
-                            Some(query) => format!("{folder}?{query}"),
-                            None => folder,
-                        },
-                    )];
+                    // (To the path of the names: `//assets` written back as it came would name a host, `//assets/`.
+                    // Each name ESCAPED: they are the decoded ones, and a folder `#box` sent on to `/#box/` is the
+                    // site's first page and a fragment.)
+                    let mut headers =
+                        vec![HttpHeader::new("Location", &folder_address(&names, query))];
                     headers.push(HttpHeader::new("Cache-Control", "no-cache"));
                     common(&mut headers, &norm);
                     return Some(HttpReply {
