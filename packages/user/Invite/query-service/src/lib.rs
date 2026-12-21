@@ -36,6 +36,36 @@ pub fn decimal(value: u64, precision: u8) -> String {
     )
 }
 
+/// The unit a gift invite's favor is recorded in: the `favor` service's
+/// `PSI` (its `INVITE_UNIT`). A record's `favor` is a whole number of this
+/// unit's smallest steps: what the invite service passes, and what `favor`
+/// records as it is given.
+pub const FAVOR_UNIT: favor_core::Unit = favor_core::PSI;
+
+/// An amount of one of Favor's units, as an invite's row says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FavorSaid {
+    /// A decimal with ALL the unit's places (`200.0000` for 200 `PSI`);
+    /// whoever shows it makes it plain ([`plain`], the client plugin).
+    pub decimal: String,
+    /// The whole number of the unit's smallest steps, as digits.
+    pub units: String,
+    /// The unit's letters.
+    pub letters: &'static str,
+}
+
+/// `steps` smallest steps of `unit`. The places and the letters are the
+/// unit's row of favor-core's table, the one place they are written:
+/// neither is written here.
+pub fn favor_said(unit: favor_core::Unit, steps: u64) -> FavorSaid {
+    let row = favor_core::row(unit).expect("not one of Favor's built-in units");
+    FavorSaid {
+        decimal: decimal(steps, row.places),
+        units: steps.to_string(),
+        letters: row.letters,
+    }
+}
+
 /// What a gift invite's state is called, at `now` (seconds).
 pub fn state_name(state: u8, expires: i64, now: i64) -> &'static str {
     use psibase::services::invite::{GIFT_CANCELLED, GIFT_EXPIRED, GIFT_OPEN, GIFT_USED};
@@ -387,8 +417,12 @@ mod service {
         gift: String,
         gift_units: String,
         /// The favor the inviter shows the new account, as the `favor` service
-        /// will record it: `fuel + gift`, in favor's denomination `favor_symbol`, as a decimal
-        /// and as the whole number of favor's unit (8 decimal places).
+        /// will record it: `fuel + gift` in favor's unit `PSI`
+        /// ([`crate::FAVOR_UNIT`]), which has the network token's own 4
+        /// decimal places. `favor`: a decimal with all of the unit's places
+        /// (`200.0000`); `favor_units`: the whole number of the unit's
+        /// smallest steps (`2000000`); `favor_symbol`: the unit's letters
+        /// (`PSI`). The places and the letters are favor-core's.
         favor: String,
         favor_units: String,
         favor_symbol: String,
@@ -491,6 +525,19 @@ mod service {
         }
     }
 
+    /// What a record's row says that the record does not hold: what the
+    /// tokens service, the accounts service and the block said.
+    struct Others {
+        /// The token's number of decimal places, and what it is called.
+        precision: u8,
+        label: String,
+        /// The registered spelling of the account the invite made; empty
+        /// for none.
+        account: String,
+        /// The block's time, in seconds.
+        now: i64,
+    }
+
     /// The record as `asker` is told it (who is signed in to the invite
     /// service's own host; nobody otherwise). WHICH ACCOUNT THE INVITE
     /// MADE is the inviter's to know: for anybody else there is none.
@@ -499,26 +546,46 @@ mod service {
             gift.account = AccountNumber::new(0);
         }
         let row = tokens::Wrapper::call().getToken(gift.token);
-        let precision = row.as_ref().map_or(0, |token| token.precision);
+        let others = Others {
+            precision: row.as_ref().map_or(0, |token| token.precision),
+            label: label_of(gift.token, &row),
+            account: account_name(gift.account),
+            now: now(),
+        };
+        gift_row(gift, others)
+    }
+
+    /// The row of `gift`, made of the record and of what the others said
+    /// about it: nothing is asked here.
+    fn gift_row(gift: invite::GiftRecord, others: Others) -> GiftInvite {
+        let Others {
+            precision,
+            label,
+            account,
+            now,
+        } = others;
         let expires = gift.expires.ticks();
-        let state = crate::state_name(gift.state, expires, now());
+        let state = crate::state_name(gift.state, expires, now);
+        // The record's `favor` is in the smallest steps of favor's unit,
+        // whatever the token's places are: said by that unit's row.
+        let favor = crate::favor_said(crate::FAVOR_UNIT, gift.favor);
         GiftInvite {
             id: gift.id,
             address: crate::id_text(gift.id),
             inviter: gift.inviter,
             token: gift.token,
             precision,
-            label: label_of(gift.token, &row),
+            label,
             fuel: crate::decimal(gift.fuel.value, precision),
             fuel_units: gift.fuel.value.to_string(),
             gift: crate::decimal(gift.gift.value, precision),
             gift_units: gift.gift.value.to_string(),
-            favor: crate::decimal(gift.favor, 8),
-            favor_units: gift.favor.to_string(),
-            favor_symbol: "PSI".to_string(),
+            favor: favor.decimal,
+            favor_units: favor.units,
+            favor_symbol: favor.letters.to_string(),
             expires: expires.clamp(0, u32::MAX as i64) as u32,
             state: state.to_string(),
-            account: account_name(gift.account),
+            account,
             reclaimable: gift.state == invite::GIFT_OPEN && state == "expired",
             from_host: gift.fromHost,
         }
@@ -892,6 +959,69 @@ mod service {
         assert!(creation(&AccountNumber::from_exact(name).unwrap().to_string()).is_none());
     }
 
+    /// The row of a gift invite of 100 PSI of fuel and 100 PSI as a gift in
+    /// the network's token (4 decimal places), from the record the invite
+    /// service keeps of it. `favor`: what that record's `favor` holds.
+    #[cfg(test)]
+    fn row_of(inviter: AccountNumber, favor: u64, from_host: bool) -> GiftInvite {
+        gift_row(
+            invite::GiftRecord {
+                id: 7,
+                inviter,
+                token: 1,
+                fuel: Quantity::new(100_0000),
+                gift: Quantity::new(100_0000),
+                favor,
+                expires: TimePointSec::from_ticks(2_000),
+                state: invite::GIFT_OPEN,
+                account: AccountNumber::new(0),
+                fromHost: from_host,
+            },
+            Others {
+                precision: 4,
+                label: "psi".to_string(),
+                account: String::new(),
+                now: 1_000,
+            },
+        )
+    }
+
+    /// The invite service records a gift invite's favor in the smallest
+    /// steps of favor's unit `PSI`, which has the token's own 4 places: 200
+    /// PSI is 2,000,000, and the row says it so.
+    /// (The faults: the favor written with other places than the unit has,
+    /// the 8 it once had among them; its steps or its letters taken from
+    /// anything but the record and the unit; the row naming another
+    /// account as the inviter.)
+    #[test]
+    fn a_gift_invites_favor_is_said_in_the_steps_of_favors_unit() {
+        let said = |row: &GiftInvite| {
+            (
+                row.favor.clone(),
+                row.favor_units.clone(),
+                row.favor_symbol.clone(),
+            )
+        };
+        let is = |decimal: &str, units: &str, letters: &str| {
+            (decimal.to_string(), units.to_string(), letters.to_string())
+        };
+        // The inviter under a readable name and under a hashed one: by number.
+        let readable = AccountNumber::from_exact("dantheman").unwrap();
+        let hashed = AccountNumber::from_exact("abcdefghijklmnopqrstuvwx").unwrap();
+        for inviter in [readable, hashed] {
+            // 100 PSI and 100 PSI: every place of the unit is written.
+            let row = row_of(inviter, 2_000_000, false);
+            assert_eq!(said(&row), is("200.0000", "2000000", "PSI"));
+            assert_eq!(row.inviter.value, inviter.value);
+            // One step more is no whole number of PSI: all four places.
+            let row = row_of(inviter, 2_000_001, false);
+            assert_eq!(said(&row), is("200.0001", "2000001", "PSI"));
+            // A host's invite records no favor: nothing, in the same form.
+            let row = row_of(inviter, 0, true);
+            assert_eq!(said(&row), is("0.0000", "0", "PSI"));
+        }
+    }
+
     fn header(name: &str, value: &str) -> HttpHeader {
         HttpHeader::new(name, value)
     }
@@ -1182,6 +1312,31 @@ mod tests {
         assert_eq!(decimal(5, 4), "0.0005");
         assert_eq!(decimal(7, 0), "7");
         assert_eq!(decimal(200_0000_0000, 8), "200.00000000");
+    }
+
+    /// The places and the letters of a favor are its unit's row of
+    /// favor-core's table: `PSI` is said by its own, and so is another unit
+    /// (the same steps of `BTC`, which has 8 places and other letters).
+    /// (The faults: the places or the letters written here, as the 8 and
+    /// the `PSI` once were, and not taken from the unit's row; a gift
+    /// invite's favor said in another unit than `PSI`.)
+    #[test]
+    fn a_favor_has_the_places_and_the_letters_of_its_unit() {
+        let said = |unit, steps| {
+            let said = favor_said(unit, steps);
+            (said.decimal, said.units, said.letters)
+        };
+        let is = |decimal: &str, units: &str, letters: &'static str| {
+            (decimal.to_string(), units.to_string(), letters)
+        };
+        assert_eq!(
+            said(FAVOR_UNIT, 2_000_001),
+            is("200.0001", "2000001", "PSI")
+        );
+        assert_eq!(
+            said(favor_core::BTC, 2_000_001),
+            is("0.02000001", "2000001", "BTC")
+        );
     }
 
     #[test]

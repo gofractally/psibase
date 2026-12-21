@@ -4773,6 +4773,7 @@ dependencies = [
 name = "r-invite-pql"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
