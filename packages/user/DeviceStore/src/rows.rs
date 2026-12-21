@@ -159,12 +159,14 @@ pub struct Seen<T>(Option<T>);
 /// place): that is nobody's word, and a [`put_if`] over what was seen
 /// replaces it. ([`get`] fails on such a thing: it has nothing to write.)
 pub async fn seen<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<(Option<Vec<u8>>, Seen<T>)> {
-    let key = kept_under(secret.bytes(), T::NAME, own).to_vec();
-    let Some(row) = Table::<T>::new().get(&key).await? else {
+    let place = kept_under(secret.bytes(), T::NAME, own).to_vec();
+    let Some(row) = Table::<T>::new().get(&place).await? else {
         return Ok((None, Seen(None)));
     };
     let (key, value) = row.parts();
-    let plain = opened::<T>(secret, &key, &value).map(|(_, plain)| plain);
+    // (The row of THE PLACE THAT WAS ASKED, as `get` has it, whatever place the answered row says
+    // it is of: a whole row of the store's copied to this slot opens at its own place, not here.)
+    let plain = opened::<T>(secret, &place, &value).map(|(_, plain)| plain);
     Ok((plain, Seen(Some(T::make(key, value)))))
 }
 
