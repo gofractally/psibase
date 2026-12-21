@@ -4,7 +4,9 @@
 // starts it). One new person for each round-trip time:
 //
 //   1  At `https://tokens.<network>/`, signed out, they ask to log in (the
-//      wallet's own "Log in", or the node's gate sends them). When they
+//      node's gate sends them; or, with no gate, the wallet's page hands
+//      the tab to Home, which takes a visitor to sign in; or a wallet
+//      that still draws at its own address has its "Log in"). When they
 //      are at the sign-in page, THE ONE-TIME KEY the vault's frame made
 //      for the wallet IS WITH THE NODE (transit slot `otk/tokens`: the
 //      vault's host has its cookie).
@@ -30,9 +32,10 @@
 //      asking "Log in to continue" of somebody who is signed in.
 //
 // The identity gate (x-http `identity_gate`) changes which way step 1 and
-// step 3 go, not what they must end in; the run says which it found. A
-// network has it off unless it was turned on (tools/page-load/boot-chain.sh
-// turns it on).
+// step 3 go, not what they must end in; the run says what it saw (a press
+// on the wallet's "Log in", or the person sent on with no press, which the
+// gate and Home's round for a visitor both do). A network has the gate off
+// unless it was turned on (tools/page-load/boot-chain.sh turns it on).
 //
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node wallet-entry-latency.mjs <the node's port> [round-trip ms ...]     (default: 0 150 400)
@@ -118,16 +121,17 @@ const walk = async (rtt) => {
     const signInCard = () => page.locator('[data-testid="sign-in-how"]').first();
 
     try {
-        let gate = "off";
+        let way = `the wallet's own "Log in" was pressed`;
         await step("1", "asked to log in at the wallet's own address: the one-time key for the wallet is with the node", async () => {
             await page.goto(`${APP}/`);
-            // The wallet's own page with its "Log in" (no gate), or the sign-in page at once (the node's gate sent them).
+            // The wallet's own page with its "Log in", or the sign-in page with no press (the node's gate sent them,
+            // or the wallet's page handed the tab to Home and Home took the visitor to sign in).
             const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
             const pressed = await Promise.race([
                 logIn.waitFor({ timeout: T }).then(() => logIn.click()).then(() => true, () => false),
                 page.waitForSelector("#view-welcome:not([hidden])", { timeout: T }).then(() => false, () => false),
             ]);
-            if (!pressed) gate = "on";
+            if (!pressed) way = "sent to the sign-in page with no press (the node's gate, or Home's round for a visitor)";
             await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
             // (A request that outlives the frame that made it is given the time of two more round trips.)
             const until = Date.now() + 3000 + 2 * rtt;
@@ -139,7 +143,7 @@ const walk = async (rtt) => {
             // (The slot is the whole of it. The browser still calls the frame's request failed when the frame goes,
             // though the node answered it and its cookie was kept: a request that outlives its document has no
             // document to be reported to.)
-            return `identity gate ${gate}`;
+            return way;
         });
 
         const atHome = await step("2", `signs up as ${name}: Home's host has the session`, async () => {

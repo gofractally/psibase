@@ -21,7 +21,15 @@
 // the tab's own document otherwise (the sign-in page, another site). What a TAB answers (a screenshot, the
 // keyboard, the window's size, its events, its frames) is the tab's as ever, and `page.tab` is the tab itself.
 // `goto` of the app's own address is the address typed into the tab; it returns when the app's page has drawn,
-// in either place, or the tab has come to rest somewhere else (the sign-in page).
+// in either place, or the tab has come to rest somewhere else (the sign-in page). `waitForURL` is of the app's own
+// address too, AND OF A PAGE THAT HAS DRAWN THERE: an app's address at the top of the tab, in the moment before
+// that document hands the tab to Home, is not yet the place (a walk that typed its next address then was overtaken
+// by the hand-over still on its way, and ended where the step before had sent it).
+//
+// TWO THINGS THIS LEAVES TO THE WALK. A page that moves on from the address typed (an app whose `/` goes to a place
+// of the account's) is opened with `goto` and waited for with `shown()`: `open(path)` waits for that very place.
+// And a page that comes up INSTEAD of the app (the sign-in page, the store's "Add it to open the link") is the
+// walk's to answer, in the `between` that `open` and `shown` call while they wait.
 //
 // A LOCATOR IS BOUND WHERE IT IS MADE: one made while the tab is Home is in Home's frame of the app and is found
 // again whenever Home makes that frame again; one made while the tab is anywhere else is in the tab. So make a
@@ -241,7 +249,10 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
             },
             waitForURL: async (want, { timeout = 30000 } = {}) => {
                 const end = Date.now() + timeout;
-                while (!matches(want, here().url())) {
+                // (The app's address counts once its page has drawn there. While the tab shows no page of the app,
+                // the address is the tab's own and counts as it stands.)
+                const reached = async () => matches(want, here().url()) && (!view() || (await drawn()));
+                while (!(await reached())) {
                     if (Date.now() > end) throw new Error(`the address waited for was not reached in ${timeout} ms; at ${here().url()}`);
                     await page.waitForTimeout(LOOK_MS);
                 }
