@@ -470,6 +470,32 @@ fn an_answer_given_with_no_block_is_not_taken(zero: bool) {
     );
 }
 
+/// A REFUSAL'S OWN WORDS WIN OVER A MISSING BLOCK: what the service
+/// refused carries no rows, so there is nothing for a block to be true
+/// of, and its words are the cause the person needs. The shop's plugin
+/// reads what the shop holds for alice, and the node refuses; the host
+/// gives the refusal with no block.
+///
+/// The fault this catches: "the host did not say which block" said of an
+/// answer that carries nothing to take, in place of why it was refused.
+#[test]
+fn a_refusal_the_host_gives_with_no_block_fails_the_field_in_its_own_words() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let held = Prepared::new(HELD_BY);
+    let page = open_as(7, "shop", "shop", held.request(r#"{"tokens":[1]}"#));
+    let refusal = psibase_client_plugin::stamp::Stamped {
+        body: br#"{"errors":[{"message":"permission denied: not now"}]}"#.to_vec(),
+        block: None,
+    };
+    reply(shop_read(), OK, psio::to_pssz(&refusal));
+    let said = held.read(&item(page).answer);
+    assert_eq!(said["data"]["heldBy"], serde_json::Value::Null, "{said}");
+    let words = said["errors"][0]["message"].as_str().unwrap_or_default();
+    assert!(words.contains("permission denied: not now"), "{said}");
+}
+
 #[test]
 fn an_answer_the_host_gives_with_no_block_fails_the_field_in_words() {
     an_answer_given_with_no_block_is_not_taken(false);

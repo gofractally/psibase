@@ -353,9 +353,11 @@ pub(crate) async fn with_seen<T>(read: impl std::future::Future<Output = T>) -> 
 }
 
 /// What a read made for a block fails with where the host says no block
-/// with the node's answer. The node stamps every answer: one that comes
-/// with none cannot be held to the block the read is for, and is not
-/// counted as of any.
+/// with an answer of the node that carries something to take. The node
+/// stamps every answer: one that comes with none cannot be held to the
+/// block the read is for, and is not counted as of any. (Said only of
+/// such an answer: a REFUSAL carries no rows, and fails with its own
+/// words, with a block or without.)
 pub const UNSTAMPED: &str =
     "the host did not say which block the node's answer is of: it is not taken";
 
@@ -393,7 +395,8 @@ pub(crate) async fn plain(query: String) -> Result<String> {
 /// says the block it was read at: its text, and that block's number. An
 /// answer stamped BELOW `at_least` is [`AsOf::Behind`]. AN ANSWER THE
 /// HOST GIVES WITH NO BLOCK IS A FAULT, and the read fails in words
-/// ([`UNSTAMPED`]): it is not taken as of no block.
+/// ([`UNSTAMPED`]): it is not taken as of no block. (Unless it is the
+/// service's refusal: the read then fails with the refusal's words.)
 ///
 /// 0 MEANS "NO FLOOR", and is not a second way of asking for a block: a
 /// call is made because of nothing (and a query can be opened before the
@@ -426,17 +429,25 @@ pub(crate) async fn read_as_of(
         return Ok(AsOf::Taken((plain(query).await?, None)));
     }
     let read = host::read_at(query, at_least).await?;
+    let answer =
+        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?;
     // (A stamp of block 0 is the host's other way of saying none.)
-    let block = read
+    let Some(block) = read
         .block
         .map(|stamp| stamp.number)
         .filter(|number| *number != 0)
-        .ok_or_else(|| Error::new(UNSTAMPED))?;
+    else {
+        // A REFUSAL'S OWN WORDS WIN: what the service refused carries no
+        // rows, so there is nothing for a block to be true of, and its
+        // words are the cause the person needs.
+        return Err(match logic::refusal(&answer) {
+            Ok(Some(words)) => logic::query_error(words).into(),
+            _ => Error::new(UNSTAMPED),
+        });
+    };
     if block < at_least {
         return Ok(AsOf::Behind);
     }
-    let answer =
-        String::from_utf8(read.body).map_err(|_| Error::new("the wallet's answer is not text"))?;
     took(block);
     Ok(AsOf::Taken((answer, Some(block))))
 }
