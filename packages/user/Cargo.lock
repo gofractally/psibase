@@ -1480,6 +1480,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "device-store"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "psibase_client_plugin",
+ "psio",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "dialoguer"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

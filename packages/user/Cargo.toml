@@ -156,6 +156,7 @@ members = [
     "Escrow/query-service",
     "Escrow/plugin",
     "ClientPicture",
+    "DeviceStore",
     "ClientStateAudit",
     "Tokens",
     "Tokens/core",
