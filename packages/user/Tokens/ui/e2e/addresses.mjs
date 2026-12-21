@@ -67,6 +67,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address typed into a tab ends in
+// Home, with the wallet in Home's frame. A person's `page` here is their tab ANSWERING AS THE WALLET'S DOCUMENT
+// (in-home.mjs `asPage`); `tab` is the tab itself.
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { findCli } from "./chain-cli.mjs";
 import { giftIsOwn } from "./welcome.mjs";
 import { kindOf, readableName } from "./names.mjs";
@@ -128,10 +132,17 @@ const listen = (p, page) => {
         if (r.status() >= 400) problems.push(`[${label}] http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
     });
 };
+/** `tab` is this person's tab from here on. */
+const seat = (p, tab) => {
+    p.tab = tab;
+    p.wallet = appIn(tab, "tokens", root);
+    p.page = p.wallet.asPage();
+};
 const person = async (label) => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
-    const p = { context, page, label, log: [] };
+    const p = { context, label, log: [] };
+    seat(p, page);
     listen(p, page);
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
@@ -186,8 +197,8 @@ const step = async (id, label, p, fn) => {
         if (p) {
             const file = `${shots}/addr-fail-${id}-${p.label}.png`;
             await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
-            console.log(`     at ${p.page.url()}  (${file})`);
-            const text = await p.page.locator("body").innerText().catch(() => "");
+            console.log(`     at ${p.tab.url()}${p.wallet.where() === "home" ? `, the wallet in Home at ${p.page.url()}` : ""}  (${file})`);
+            const text = await p.page.locator("body").innerText({ timeout: 3000 }).catch(() => "");
             console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 700));
             for (const l of [...new Set(p.log)].slice(-8)) console.log("     " + l);
         }
@@ -214,12 +225,17 @@ const signUp = async (p, name) => {
     await page.click("#start-providers button >> nth=0");
     // The sign-up service's first page, its provider, the invite's own page, where the name is chosen, the vault's
     // window, where the passkey is made, Home, and on to the wallet (signup-steps.mjs; gofractally/psibase#2532).
-    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `tokens.${root}` });
-    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
-    p.page = visitor.page;
+    const visitor = { context: p.context, page: p.tab, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    // (As far as Home, where a sign-up lands: signup-steps.mjs waits for a tab AT the host it is told, and the
+    // wallet's own address is not where the tab ends on a network that shows the wallet in Home. The address is
+    // typed below, and the wallet waited for where it is shown.)
+    await carryOn(visitor, name, { host: `home.${root}` });
+    await visitor.invitePage?.close().catch(() => {});
+    // THE PERSON'S TAB IS THE VAULT'S WINDOW FROM HERE, and the passkey is on that window's device.
+    seat(p, visitor.page);
     p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    listen(p, p.page);
+    listen(p, p.tab);
+    await p.page.goto(`${APP}/`);
     await see(p.page, "Your tokens", 60000);
 };
 

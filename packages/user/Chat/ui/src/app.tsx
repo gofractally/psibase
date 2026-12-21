@@ -43,8 +43,6 @@ export type AppProps = {
     router: Router;
     /** Where the account's chat seed is kept (./identity.ts `vaultSeedStore`). */
     seeds: (account: string) => SeedStore;
-    /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
-    onProceed: (hop: string) => void;
 };
 
 const behindOf = (state: ClientPluginState): string =>
@@ -77,7 +75,7 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     );
 };
 
-export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
+export const App = ({ plugin, rtc, router, seeds }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -147,7 +145,6 @@ export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
                     memo.setup = true;
                     askAgain();
                 }}
-                onProceed={onProceed}
                 onPublish={() => {
                     // (One thing at a time about the key: a check the plugin asks for meanwhile is made after this.)
                     if (running.current) return;
@@ -169,7 +166,7 @@ export const App = ({ plugin, rtc, router, seeds, onProceed }: AppProps) => {
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} behind={behindOf(state)} proceed={onProceed}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} behind={behindOf(state)}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

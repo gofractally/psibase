@@ -521,34 +521,56 @@ export const keysPage = (who: string) => `/sign-in.html?${new URLSearchParams({ 
  * hands the tab or a new tab to: the dock itself, the sign-in page's host, the vault, the network's front page, an
  * invitation's page, and the services a node answers by itself (their names begin `x-`: `x-admin`, `x-signup`).
  * ONE LIST, the node's own, said here once: every way out of the dock asks `keepsOwnAddress`.
+ *
+ * A HOST, OR A PLACE OF ONE. An entry with `under` keeps its own address ONLY FOR ITS PLACES UNDER THAT PATH (an
+ * invitation's page, `/i/<id>`, is for somebody with no account yet: at the top of the tab, never in a frame); every
+ * other place of that host is a place in the dock like any app's (its own page hands its tab to Home:
+ * gofractally/psibase#2892). An entry without it, and a node's own service, is the whole host.
  */
-export const OWN_ADDRESS: readonly string[] = ["home", "supervisor", "vault", "www", "invite"];
-export const keepsOwnAddress = (app: string): boolean => OWN_ADDRESS.includes(app) || /^x-[a-z0-9-]+$/.test(app);
+export const OWN_ADDRESS: readonly { app: string; under?: string }[] = [{ app: "home" }, { app: "supervisor" }, { app: "vault" }, { app: "www" }, { app: "invite", under: "/i/" }];
+/**
+ * Whether `path` of `app`'s host keeps an address of its own. `path`: the place (its path, with or without a query
+ * and what follows `#`), read as a browser reads it (`/i/../x` is `/x`); none: the host's front page.
+ */
+export const keepsOwnAddress = (app: string, path?: string): boolean => {
+    if (/^x-[a-z0-9-]+$/.test(app)) return true;
+    const own = OWN_ADDRESS.find((entry) => entry.app === app);
+    if (!own) return false;
+    if (own.under === undefined) return true;
+    let pathname = "/";
+    try {
+        const at = new URL(path ?? "/", "https://host.invalid");
+        if (at.host === "host.invalid") pathname = at.pathname;
+    } catch {
+        // (Not a path: the front page's answer.)
+    }
+    return pathname.startsWith(own.under);
+};
 
 /**
  * WHERE THE APP IN FRONT MAY ASK THE DOCK TO TAKE THE TAB (`leave`; its frame may not navigate it): a page of that
- * app's OWN host, and only where that host keeps an address of its own (`keepsOwnAddress`: an invite's accept page,
- * which is shown at the top and never in a frame). Never another host. For every other app a page of its own is a
- * place in the dock (`leaveInDock`), and the tab stays.
+ * app's OWN host, and only where that PLACE keeps an address of its own (`keepsOwnAddress`: an invite's accept page,
+ * which is shown at the top and never in a frame). Never another host. Every other page of its own is a place in the
+ * dock (`leaveInDock`), and the tab stays.
  */
 export const appMayLeave = (app: string, href: unknown, where: { protocol: string; host: string }): href is string => {
-    if (!keepsOwnAddress(app) || typeof href !== "string" || href.length > 4096) return false;
+    if (typeof href !== "string" || href.length > 4096) return false;
     try {
-        return new URL(href).origin === originOf(app, where);
+        const to = new URL(href);
+        return to.origin === originOf(app, where) && keepsOwnAddress(app, `${to.pathname}${to.search}${to.hash}`);
     } catch {
         return false;
     }
 };
 
 /**
- * THE SAME ASKING BY AN APP THAT KEEPS NO ADDRESS OF ITS OWN: the place it names, a page of that app's own host, is
- * shown in the dock, in that app's frame. Undefined: the app may leave (`appMayLeave` answers), or the address is not
- * a page of its own host.
+ * THE SAME ASKING FOR A PLACE THAT KEEPS NO ADDRESS OF ITS OWN: the place it names, a page of that app's own host, is
+ * shown in the dock, in that app's frame. Undefined: the app may leave for it (`appMayLeave` answers), or the address
+ * is not a page of its own host.
  */
 export const leaveInDock = (app: string, href: unknown, where: { protocol: string; host: string }): Place | undefined => {
-    if (keepsOwnAddress(app)) return undefined;
     const at = appAt(href, where);
-    return at && at.app === app ? at : undefined;
+    return at && at.app === app && !keepsOwnAddress(app, at.path) ? at : undefined;
 };
 
 /**
@@ -556,8 +578,8 @@ export const leaveInDock = (app: string, href: unknown, where: { protocol: strin
  * - "dock": the address is a place of one of this network's apps (`https://forum.<network>/c/x`, or the dock's own
  *   address for it, `https://home.<network>/@forum/c/x`). An app's own address is never opened: the app is shown in
  *   the dock, or a new tab is opened AT THE DOCK'S ADDRESS for that place (`dockAddress`).
- * - "tab": an ordinary web address, or a host of this network that keeps its own address (`keepsOwnAddress`): a tab
- *   of its own.
+ * - "tab": an ordinary web address, or a place of this network that keeps its own address (`keepsOwnAddress`: a
+ *   whole host, or an invitation's page and no other place of its host): a tab of its own.
  * Undefined: not an address, or of a scheme that is neither `https` nor the dock's own.
  */
 export type LinkWay = ({ way: "dock" } & Place) | { way: "tab"; href: string };
@@ -570,7 +592,7 @@ export const linkWay = (href: unknown, where: { protocol: string; host: string }
         return undefined;
     }
     const at = appAt(href, where);
-    const place = at?.app === DOCK ? placeInDock(at.path) : at && !keepsOwnAddress(at.app) ? at : undefined;
+    const place = at?.app === DOCK ? placeInDock(at.path) : at && !keepsOwnAddress(at.app, at.path) ? at : undefined;
     if (place) return { way: "dock", ...place };
     return to.protocol === "https:" || to.protocol === where.protocol ? { way: "tab", href: to.href } : undefined;
 };

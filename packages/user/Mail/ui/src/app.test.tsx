@@ -284,14 +284,15 @@ describe("who is signed in", () => {
         expect(plugin.count("inbox")).toBe(1);
     });
 
-    it("starts nothing at an address of its own: the page's entry reaches the plugin only as a frame of Home", () => {
-        const entry = fs.readFileSync(path.join(__dirname, "main.tsx"), "utf8").replace(/^\s*\/\/.*$/gm, "");
-        // Everything that reaches the account, the plugin or the dock is inside `start`, and `start` runs only when not the top.
-        const outside = entry.slice(0, entry.indexOf("const start = ")) + entry.slice(entry.indexOf("if (!onlyInHome())"));
-        expect(outside).not.toMatch(/account\.|clientPlugin\(|dock\.|createRoot\(|switchTo|supervisor/i);
-        expect(entry).toMatch(/\nif \(!onlyInHome\(\)\) start\(\);\n/);
-        expect(entry.match(/\bstart\(\)/g)).toHaveLength(1);
-        expect(entry + fs.readFileSync(path.join(__dirname, "app.tsx"), "utf8")).not.toMatch(/switchTo|onSignIn|Supervisor|<iframe/);
+    it("frames nothing of its own: no supervisor, no sign-in page, for a person and for nobody", async () => {
+        // (That the page's entry starts nothing at an address of its own is main.test.ts: the entry is run there.)
+        await draw();
+        expect($("iframe")).toBeNull();
+        plugin.user = "";
+        await act(async () => plugin.tell());
+        await settle();
+        expect($(".signed-out")).toBeTruthy();
+        expect($("iframe")).toBeNull();
     });
 });
 

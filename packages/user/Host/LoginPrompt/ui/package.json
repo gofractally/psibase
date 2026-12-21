@@ -6,7 +6,8 @@
         "dev": "vite",
         "build": "node ../../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
-        "preview": "vite preview"
+        "preview": "vite preview",
+        "test": "node --test test/*.test.mjs"
     },
     "dependencies": {
         "@psibase/common-lib": "workspace:*",

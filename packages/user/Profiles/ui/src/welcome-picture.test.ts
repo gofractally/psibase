@@ -12,11 +12,13 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { Live, Mine } from "./hooks";
 
 const lib = vi.hoisted(() => ({ user: "", watchers: [] as ((item: unknown) => void)[] }));
-vi.mock("@psibase/common-lib", () => ({ dock: { ready: Promise.resolve(false), app: "profiles", open: () => {} } }));
+// (The page is played where it stays: `onlyInHome` answers false. That it leaves at the top of a tab, and starts
+// nothing there, is welcome-entry.test.ts, with the library's own `onlyInHome`.)
+vi.mock("@psibase/common-lib", () => ({ onlyInHome: () => false, dock: { ready: Promise.resolve(false), app: "profiles", open: () => {} } }));
 vi.mock("./plugin-live", () => {
     const state = () => ({ status: "live", user: lib.user, reason: "" });
     return {
-        plugin: { state, onState: (handler: (s: unknown) => void) => (handler(state()), () => {}), call: async () => null },
+        livePlugin: () => ({ state, onState: (handler: (s: unknown) => void) => (handler(state()), () => {}), call: async () => null }),
         watchMine: (handler: (item: unknown) => void) => (lib.watchers.push(handler), () => {}),
     };
 });

@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 
-import { dock } from "@psibase/common-lib";
+import { dock, onlyInHome } from "@psibase/common-lib";
 
 import { livePlugin } from "@/lib/live";
 
@@ -13,14 +13,21 @@ import "./touch.css";
 
 import { App } from "./app";
 
-// This page's own app's client plugin: nothing here names a service.
-const plugin = livePlugin();
+// CONTACTS IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one
+// hand-over every app makes): at the top of its tab this page hands the tab to Home, open at the same place, and
+// does nothing else: no plugin is made, nothing is drawn, nobody is asked.
+const start = () => {
+    // This page's own app's client plugin: nothing here names a service.
+    const plugin = livePlugin();
 
-createRoot(document.getElementById("root")!).render(
-    <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
-        <QueryClientProvider client={queryClient}>
-            <App plugin={plugin} dock={dock} />
-            <Toaster />
-        </QueryClientProvider>
-    </ThemeProvider>,
-);
+    createRoot(document.getElementById("root")!).render(
+        <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
+            <QueryClientProvider client={queryClient}>
+                <App plugin={plugin} dock={dock} />
+                <Toaster />
+            </QueryClientProvider>
+        </ThemeProvider>,
+    );
+};
+
+if (!onlyInHome()) start();

@@ -57,7 +57,9 @@ export function parseRequest(params: URLSearchParams): PaymentRequest {
 // own wallet: /invoice?to=<account>&token=<id>&amount=<decimal>
 // &memo=<text>&return=<address>. The wallet shows who is to be paid, how
 // much and what for; the user pays or declines there, on the wallet's own
-// page, and is then sent back to the app.
+// page, which then has ONE PLAIN LINK back to the app (`return`, with what
+// the user did). The page moves nobody by itself: the wallet is shown in
+// Home, where that link is the app shown by Home at the user's own press.
 //
 // The address to go back to is somebody else's choice, so it is followed
 // only if it is the site of the account that is paid: `to`'s own host on
@@ -145,8 +147,8 @@ export function invoiceReturn(
 // wallet: /permission-request?app=<account>&token=<id>
 // &each=<decimal>&total=<decimal>&days=<1 to 366>&user=<account>
 // &return=<address>. The wallet shows what is asked; the user allows or
-// declines on the wallet's own page, and is then sent back to the app,
-// under the same rule as for an invoice.
+// declines on the wallet's own page, which then has the one link back to
+// the app, under the same rule as for an invoice.
 //
 // Unlike a payment link, nothing here is dropped and filled in by the
 // user: a request that does not say everything is not shown as one.

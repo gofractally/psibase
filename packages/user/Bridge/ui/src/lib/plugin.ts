@@ -257,8 +257,6 @@ export interface BridgePlugin {
     state(): ClientPluginState;
     onState(handler: (state: ClientPluginState) => void): () => void;
     onSession(handler: (state: ClientPluginState) => void): () => void;
-    /** The person pressed the one button of a `needsUser` refusal: the library goes to that app's page (DOCK-APPS.md section 5). */
-    proceed(need: { hop: string }): void;
 }
 
 /**
