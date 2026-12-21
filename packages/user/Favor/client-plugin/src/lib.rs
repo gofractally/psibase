@@ -206,22 +206,11 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The reference a record is made under: the caller's, or a new one (128
-/// random bits as 32 hex digits).
-fn reference_of(given: &str) -> Result<String> {
-    if given.is_empty() {
-        return Ok(hex(&random_bytes::<16>()?));
-    }
-    if !favor::valid_reference(given) {
-        return Err(Error::new(
-            "A reference is 8 to 64 letters, digits and hyphens.",
-        ));
-    }
-    Ok(given.to_string())
+/// A reference: what makes one record one record. 16 bytes of the host's
+/// randomness ([`random_bytes`]), made here and nowhere else: never a
+/// counter, never the clock, and never a view's own.
+fn new_reference() -> Result<favor::Reference> {
+    random_bytes::<{ favor::crypto::REFERENCE }>()
 }
 
 /// A query of the favor service: the data, and the block it was read at.
@@ -240,12 +229,16 @@ async fn push(action: psibase::Action) -> Result<host::Applied> {
     Ok(applied)
 }
 
-fn done(text: impl Into<String>, applied: host::Applied, reference: &str) -> Done {
+fn done(
+    text: impl Into<String>,
+    applied: host::Applied,
+    reference: Option<favor::Reference>,
+) -> Done {
     Done {
         text: text.into(),
         block: applied.block.as_ref().map_or(0, |block| block.number),
         transaction: applied.id,
-        reference: reference.to_string(),
+        reference,
     }
 }
 
@@ -371,7 +364,6 @@ impl ApiHandler for Plugin {
         payee: String,
         unit: u16,
         amount: u64,
-        reference: String,
         request_secret: Option<[u8; 32]>,
     ) -> Result<Quote> {
         let user = mine()?;
@@ -379,10 +371,12 @@ impl ApiHandler for Plugin {
         if account(payee)? == account(&user)? {
             return Err(Error::new("Choose somebody other than yourself."));
         }
+        // The reference is made here, from the host's randomness, and
+        // the quote carries it: `record_favor` signs it as it is.
         let (unit, amount, reference) = (
             self::unit(unit)?.unit.0,
             positive(amount)?,
-            reference_of(&reference)?,
+            new_reference()?,
         );
         match ask(answers::quote(
             payee,
@@ -393,7 +387,14 @@ impl ApiHandler for Plugin {
         ))
         .await
         {
-            Ok((data, _)) => answers::the_quote(&data),
+            // The service answers under the reference it was asked for.
+            Ok((data, _)) => answers::the_quote(&data).and_then(|quote| {
+                if quote.reference == reference {
+                    Ok(quote)
+                } else {
+                    Err(Error::new(words::NOT_A_QUOTE))
+                }
+            }),
             Err(refused) if refused.text().contains("request a fresh preview") => {
                 // The service says no more than "not now" (what stands
                 // between other people is theirs). Whether the network is
@@ -418,10 +419,8 @@ impl ApiHandler for Plugin {
         let payee = account(&quote.payee)?;
         let unit = self::unit(quote.unit)?;
         // A quote is what the service gave, handed back as it was: bytes
-        // of one length, under a reference of the service's form.
-        if quote.encoded_route.len() != favor::crypto::ENVELOPE
-            || !favor::valid_reference(&quote.reference)
-        {
+        // of one length, under the reference this plugin made for it.
+        if quote.encoded_route.len() != favor::crypto::ENVELOPE {
             return Err(Error::new(words::NOT_A_QUOTE));
         }
         // What is signed is what was quoted: the total is the most that is put on record.
@@ -431,14 +430,14 @@ impl ApiHandler for Plugin {
             quote.amount,
             quote.total,
             BoundedList(quote.encoded_route.clone()),
-            BoundedString(quote.reference.clone()),
+            quote.reference,
             BoundedString(memo),
         );
         let applied = push(action).await?;
         Ok(done(
             words::recorded(&quote.payee, quote.amount, unit),
             applied,
-            &quote.reference,
+            Some(quote.reference),
         ))
     }
 
@@ -464,7 +463,16 @@ impl ApiHandler for Plugin {
         }
         let applied =
             push(Service::pack().set_line(peer, unit.unit, amount, fee_ppm, forwarding)).await?;
-        Ok(done(words::extended(peer_name, amount, unit), applied, ""))
+        Ok(done(
+            words::extended(peer_name, amount, unit),
+            applied,
+            None,
+        ))
+    }
+
+    async fn reference(&self) -> Result<[u8; 16]> {
+        mine()?;
+        new_reference()
     }
 
     async fn record_return(
@@ -472,23 +480,19 @@ impl ApiHandler for Plugin {
         peer: String,
         unit: u16,
         amount: u64,
-        reference: String,
+        reference: [u8; 16],
     ) -> Result<Done> {
         mine()?;
         let peer_name = spelling(&peer);
         let peer = account(peer_name)?;
-        let (unit, amount, reference) = (
-            self::unit(unit)?,
-            positive(amount)?,
-            reference_of(&reference)?,
-        );
-        let applied =
-            push(Service::pack().settle(peer, unit.unit, amount, BoundedString(reference.clone())))
-                .await?;
+        let (unit, amount) = (self::unit(unit)?, positive(amount)?);
+        // Under the reference the view was given for this one return: a
+        // second try of it is refused by the service, and records nothing.
+        let applied = push(Service::pack().settle(peer, unit.unit, amount, reference)).await?;
         Ok(done(
             words::returned(peer_name, amount, unit),
             applied,
-            &reference,
+            Some(reference),
         ))
     }
 
@@ -502,7 +506,7 @@ impl ApiHandler for Plugin {
                 words::REQUEST_ONLY_OFF
             },
             applied,
-            "",
+            None,
         ))
     }
 
@@ -535,7 +539,7 @@ impl ApiHandler for Plugin {
             Service::pack().create_request(hash, unit, amount, i64::from(expires_at), from);
         match push(action).await {
             Ok(applied) => Ok(Made {
-                done: done(words::REQUEST_MADE, applied, ""),
+                done: done(words::REQUEST_MADE, applied, None),
                 hash,
                 secret,
                 expires_at,
@@ -551,7 +555,7 @@ impl ApiHandler for Plugin {
         mine()?;
         let applied = push(Service::pack().revoke_request(hash)).await?;
         Table::<Kept>::new().erase(&hash).await?;
-        Ok(done(words::REQUEST_REVOKED, applied, ""))
+        Ok(done(words::REQUEST_REVOKED, applied, None))
     }
 }
 
@@ -584,11 +588,17 @@ mod tests {
         assert!(amount(api::MAX_AMOUNT + 1).is_err() && amount(u64::MAX).is_err());
         assert!(positive(0).is_err() && positive(api::MAX_AMOUNT + 1).is_err());
         assert_eq!(positive(200).unwrap(), 200);
-        assert_eq!(reference_of("lunch-2026-12").unwrap(), "lunch-2026-12");
-        assert!(reference_of("short").is_err() && reference_of("has space 1").is_err());
-        let made = reference_of("").unwrap();
-        assert!(made.len() == 32 && favor::valid_reference(&made));
-        assert_ne!(made, reference_of("").unwrap());
+    }
+
+    #[test]
+    fn a_reference_is_sixteen_bytes_of_the_hosts_randomness() {
+        // Made new each time: never the same twice, and never a count.
+        let made: Vec<favor::Reference> = (0..64).map(|_| new_reference().unwrap()).collect();
+        for (at, one) in made.iter().enumerate() {
+            assert_eq!(one.len(), 16);
+            assert!(made[at + 1..].iter().all(|other| other != one));
+        }
+        assert!(made.iter().any(|one| one != &[0; 16]));
     }
 
     #[test]
@@ -615,7 +625,7 @@ mod tests {
         assert_eq!(api::INVITE_UNIT, favor::INVITE_UNIT.0);
         assert_eq!(api::MAX_AMOUNT, favor::routing::MAX_AMOUNT);
         assert_eq!(api::MAX_PLACES, units::MAX_PLACES);
-        assert_eq!(favor::crypto::ENVELOPE, 540);
+        assert_eq!(favor::crypto::ENVELOPE, 491);
         for row in units::UNITS {
             assert_eq!(unit(row.unit.0).unwrap(), row);
             // The largest amount of every unit is shown without loss:

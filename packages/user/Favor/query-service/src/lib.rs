@@ -219,7 +219,8 @@ mod service {
         pub payee: String,
         /// Until when it can be used: seconds since 1970.
         pub expires_at: u32,
-        pub reference: String,
+        /// The reference it was asked for under: 16 bytes.
+        pub reference: Vec<u8>,
         /// The sealed way: bytes (`favor::crypto::ENVELOPE` of them),
         /// handed to `pay` as they are.
         pub encoded_route: Vec<u8>,
@@ -403,16 +404,21 @@ mod service {
         /// sealed into `encodedRoute`, which you sign into `pay` and which
         /// is checked again when it is applied. `requestSecret`: the 32
         /// bytes of the secret of a request of `payee`'s, to record it
-        /// against that request.
+        /// against that request. `reference`: the 16 bytes the record will
+        /// be made under, which the asker's client plugin makes from its
+        /// host's randomness; `pay` takes the same ones.
         fn quote(
             &self,
             payee: AccountNumber,
             unit: u16,
             amount: u64,
-            reference: String,
+            reference: Vec<u8>,
             requestSecret: Option<Vec<u8>>,
         ) -> Answer<Quote> {
             let you = self.user()?;
+            // A reference is 16 bytes; anything else is none.
+            let reference = <[u8; favor::crypto::REFERENCE]>::try_from(reference)
+                .map_err(|_| favor::crypto::INVALID.to_string())?;
             // A request's secret is its 32 bytes; anything else opens nothing.
             let secret = requestSecret
                 .map(<[u8; favor::crypto::HASH]>::try_from)
@@ -438,7 +444,7 @@ mod service {
                 unit,
                 payee: account_name(payee),
                 expires_at: seconds(context.expires_at),
-                reference,
+                reference: reference.to_vec(),
                 encoded_route,
             })
         }

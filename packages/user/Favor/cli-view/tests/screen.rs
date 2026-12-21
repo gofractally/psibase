@@ -60,6 +60,9 @@ struct World {
     /// What those who pass a favor on keep, in the next quote.
     fee: u64,
     refuse: Option<(&'static str, &'static str)>,
+    /// How many references the plugin has given (`reference`): each is
+    /// 16 bytes of that count here, so that a test can tell them apart.
+    given: u8,
     asked: Vec<Envelope>,
     frame: Option<Frame>,
     /// Every screen that was shown.
@@ -109,7 +112,7 @@ fn done(text: impl Into<String>) -> api::Done {
         text: text.into(),
         block: 8,
         transaction: "ab".repeat(32),
-        reference: String::new(),
+        reference: None,
     }
 }
 
@@ -145,7 +148,7 @@ impl World {
                     fee: self.fee,
                     total: a.amount + self.fee,
                     expires_at: 1_797_516_300,
-                    reference: "0123456789abcdef0123456789abcdef".into(),
+                    reference: [0x5a; 16],
                     encoded_route: b"sealed".to_vec(),
                 })
             }
@@ -194,6 +197,10 @@ impl World {
                         said(a.amount, a.unit)
                     )
                 }))
+            }
+            "reference" => {
+                self.given += 1;
+                ok(&[self.given; 16])
             }
             "record_return" => {
                 let a = psio::from_pssz::<args::record_return>(b).unwrap();
@@ -732,14 +739,8 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
     );
     let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
     assert_eq!(
-        (
-            q.payee.as_str(),
-            q.unit,
-            q.amount,
-            q.reference.as_str(),
-            q.request_secret
-        ),
-        ("dan", PSI, 12 * P, "", None)
+        (q.payee.as_str(), q.unit, q.amount, q.request_secret),
+        ("dan", PSI, 12 * P, None)
     );
     let screen = w.flat();
     assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
@@ -767,8 +768,8 @@ fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
         ("dan", PSI, 12 * P, 12 * P, &b"sealed"[..], "lunch")
     );
     assert_eq!(
-        a.quote.reference, "0123456789abcdef0123456789abcdef",
-        "the quote's own reference"
+        a.quote.reference, [0x5a; 16],
+        "the quote's own reference, as the plugin gave it"
     );
     assert!(w
         .screen()
@@ -840,13 +841,74 @@ fn a_favor_returned_is_recorded() {
     w.type_in("1.5");
     w.key("Enter");
     let a = psio::from_pssz::<args::record_return>(&w.last("record_return").body).unwrap();
+    // The view made no reference: it asked the plugin for one, and
+    // handed that one back.
     assert_eq!(
-        (a.peer.as_str(), a.unit, a.amount, a.reference.as_str()),
-        ("bob", HOUR, 150, "")
+        (a.peer.as_str(), a.unit, a.amount, a.reference),
+        ("bob", HOUR, 150, [1; 16])
     );
+    let asked = w.commands();
+    let at = |method: &str| asked.iter().position(|command| *command == method);
+    assert!(at("reference") < at("record_return") && at("reference").is_some());
     assert!(w
         .screen()
         .contains("Recorded: @bob returned a favor of 1.50 HOUR."));
+}
+
+/// One return is one reference: a try that failed is tried again under
+/// the SAME one (so that the service records it once), and the next
+/// return is given another.
+#[test]
+fn a_return_tried_again_is_sent_under_the_same_reference() {
+    let mut w = World {
+        refuse: Some(("record_return", "the node could not be reached")),
+        ..world()
+    }
+    .open();
+    w.key("Enter");
+    w.key("t");
+    w.type_in("1.5");
+    w.key("Enter");
+    assert!(w.flat().contains("the node could not be reached"));
+    assert!(
+        w.screen().contains("Record a favor returned"),
+        "the form is still there"
+    );
+    w.refuse = None;
+    w.key("Enter");
+    assert!(w
+        .screen()
+        .contains("Recorded: @bob returned a favor of 1.50 HOUR."));
+    let references = |w: &World| -> Vec<[u8; 16]> {
+        w.asked
+            .iter()
+            .filter(|e| e.to == PLUGIN && e.method == "record_return")
+            .map(|e| {
+                psio::from_pssz::<args::record_return>(&e.body)
+                    .unwrap()
+                    .reference
+            })
+            .collect()
+    };
+    assert_eq!(
+        references(&w),
+        [[1; 16], [1; 16]],
+        "both tries under one reference"
+    );
+    assert_eq!(
+        w.commands()
+            .iter()
+            .filter(|command| **command == "reference")
+            .count(),
+        1,
+        "asked of the plugin once"
+    );
+    // Another return is another thing to record: another reference.
+    w.key("Enter");
+    w.key("t");
+    w.type_in("0.5");
+    w.key("Enter");
+    assert_eq!(references(&w)[2], [2; 16]);
 }
 
 #[test]

@@ -136,7 +136,7 @@ pub fn quote(
     payee: &str,
     unit: u16,
     amount: u64,
-    reference: &str,
+    reference: &[u8; 16],
     request_secret: Option<&[u8; 32]>,
 ) -> String {
     let secret = request_secret.map_or_else(String::new, |secret| {
@@ -145,7 +145,7 @@ pub fn quote(
     format!(
         "quote(payee: {}, unit: {unit}, amount: {amount}, reference: {}{secret}) {{ {QUOTE} }}",
         quoted(payee),
-        quoted(reference)
+        bytes(reference)
     )
 }
 
@@ -402,7 +402,8 @@ pub struct QuoteRow {
     #[serde(deserialize_with = "whole")]
     total: u64,
     expires_at: u32,
-    reference: String,
+    /// The reference: a list of 16 bytes.
+    reference: [u8; 16],
     /// The sealed way: a list of bytes.
     encoded_route: Vec<u8>,
 }
@@ -466,16 +467,18 @@ mod tests {
             tie("bob", 1002),
             format!("tie(peer: \"bob\", unit: 1002) {{ {TIE} }}")
         );
-        // A unit and an amount are numbers in the text, never quoted.
-        assert!(quote("bob", 1002, 150_000_000, "ref-00000001", None).starts_with(
-            "quote(payee: \"bob\", unit: 1002, amount: 150000000, reference: \"ref-00000001\") {"
+        // A unit and an amount are numbers in the text, never quoted; the
+        // reference is its 16 bytes, in psio's text form of bytes.
+        let reference: [u8; 16] = std::array::from_fn(|at| at as u8 * 17);
+        assert!(quote("bob", 1002, 150_000_000, &reference, None).starts_with(
+            "quote(payee: \"bob\", unit: 1002, amount: 150000000, reference: \"00112233445566778899aabbccddeeff\") {"
         ));
         // A request's secret is its bytes: in a query's text, psio's
         // text form of them.
         let mut secret = [0u8; 32];
         (secret[0], secret[1], secret[31]) = (1, 255, 7);
-        assert!(quote("bob", 840, 9_000_000_000_000_000, "ref-00000001", Some(&secret))
-            .contains(&format!("unit: 840, amount: 9000000000000000, reference: \"ref-00000001\", requestSecret: \"01ff{}07\")", "00".repeat(29))));
+        assert!(quote("bob", 840, 9_000_000_000_000_000, &reference, Some(&secret))
+            .contains(&format!("unit: 840, amount: 9000000000000000, reference: \"00112233445566778899aabbccddeeff\", requestSecret: \"01ff{}07\")", "00".repeat(29))));
     }
 
     #[test]
@@ -597,9 +600,10 @@ mod tests {
 
     #[test]
     fn a_quote_is_read_with_its_sealed_way_as_bytes() {
-        let route: Vec<u8> = (0..540u32).map(|n| (n % 251) as u8).collect();
+        let route: Vec<u8> = (0..491u32).map(|n| (n % 251) as u8).collect();
         let answer = format!(
-            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":"ref-00000001","encodedRoute":{}}}}}}}"#,
+            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":{},"encodedRoute":{}}}}}}}"#,
+            serde_json::to_string(&[5u8; 16]).unwrap(),
             serde_json::to_string(&route).unwrap()
         );
         let quote = the_quote(&data(answer.as_bytes()).unwrap()).unwrap();
@@ -612,13 +616,24 @@ mod tests {
                 fee: 1_000,
                 total: 101_000,
                 expires_at: 99,
-                reference: "ref-00000001".into(),
+                reference: [5; 16],
                 encoded_route: route,
             }
         );
         // Text where the bytes belong is no quote.
         let text = answer.replace("\"encodedRoute\":[", "\"encodedRoute\":\"00\",\"x\":[");
         assert!(the_quote(&data(text.as_bytes()).unwrap()).is_err());
+        // And so is text, or bytes of another length, where the reference belongs.
+        for bad in ["\"ref-00000001\"", "[5,5,5]"] {
+            let text = answer.replace(
+                &format!(
+                    "\"reference\":{}",
+                    serde_json::to_string(&[5u8; 16]).unwrap()
+                ),
+                &format!("\"reference\":{bad}"),
+            );
+            assert!(the_quote(&data(text.as_bytes()).unwrap()).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -111,14 +111,15 @@ pub mod tables {
     )]
     pub struct Payment {
         pub payer: AccountNumber,
-        #[psio(max = 64)]
-        pub nonce: String,
+        /// The reference the record was made under: 16 bytes. One row
+        /// for each a sender has used; a second use is refused.
+        pub nonce: [u8; 16],
         pub id: u64,
     }
     impl Payment {
         #[primary_key]
-        fn pk(&self) -> (AccountNumber, String) {
-            (self.payer, self.nonce.clone())
+        fn pk(&self) -> (AccountNumber, [u8; 16]) {
+            (self.payer, self.nonce)
         }
     }
     #[table(name = "RouteKeys", index = 4)]

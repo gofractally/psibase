@@ -1853,7 +1853,7 @@ impl World {
 fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     chain: Chain,
 ) -> Result<(), Error> {
-    use super::contract_tests::ask_as;
+    use super::contract_tests::{ask_as, refer};
     use serde_json::{json, Value};
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -1950,7 +1950,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
 
     // (c) The inviter can record a favor of 400 flowing back; 401 is refused.
     let quote = |amount: u64, reference: &str| {
-        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", unit: 1002, amount: {amount}, reference: \"{reference}\") {{ payee unit amount fee total reference encodedRoute }} }}"))
+        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", unit: 1002, amount: {amount}, reference: {}) {{ payee unit amount fee total reference encodedRoute }} }}", crate::answers::bytes(&refer(reference))))
     };
     let refused = quote(2 * FAVOR_200 + 1, "one-too-many-1");
     assert_eq!(
@@ -1976,7 +1976,7 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
             2 * FAVOR_200,
             2 * FAVOR_200,
             psio::pssz::BoundedList(sealed.clone()),
-            psio::pssz::BoundedString("flows-back-001".to_string()),
+            refer("flows-back-001"),
             psio::pssz::BoundedString(memo.to_string()),
         )
     };

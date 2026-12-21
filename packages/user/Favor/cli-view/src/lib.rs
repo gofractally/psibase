@@ -136,6 +136,10 @@ struct Ui {
     quote: Option<(api::Quote, String)>,
     /// The request this screen just made: its secret is shown from here.
     made: Option<api::Made>,
+    /// The reference the plugin gave for the return that the open form
+    /// is about: asked for once, and handed back with every try of it,
+    /// so that trying again records once. A view makes none itself.
+    reference: Option<[u8; 16]>,
     confirm: Option<Confirm>,
     busy: bool,
     hint: &'static str,
@@ -689,6 +693,8 @@ fn to(mode: Mode) {
 /// Opens a form, with what is known of the person it is about.
 fn open(form: Form, back: Mode) {
     with(|ui| {
+        // A form newly opened is a new thing to record.
+        ui.reference = None;
         let tie = match back {
             Mode::One(row) => ui.ties.get(row).cloned(),
             _ => None,
@@ -795,11 +801,8 @@ async fn submit(form: Form) {
                 },
             };
             say(Ok("Looking for a way…".to_string()));
-            // No reference: the plugin makes one, and the quote carries it.
-            match plugin()
-                .quote(field(0), unit, amount, String::new(), secret)
-                .await
-            {
+            // The plugin makes the reference, and the quote carries it.
+            match plugin().quote(field(0), unit, amount, secret).await {
                 Ok(quote) => {
                     with(|ui| ui.quote = Some((quote, field(3))));
                     to(Mode::Quoted);
@@ -808,14 +811,26 @@ async fn submit(form: Form) {
             }
         }
         Form::Return => {
+            // One reference for this return, the plugin's: asked for
+            // once, and handed back if the person tries again.
+            let reference = match with(|ui| ui.reference) {
+                Some(reference) => reference,
+                None => match plugin().reference().await {
+                    Ok(reference) => {
+                        with(|ui| ui.reference = Some(reference));
+                        reference
+                    }
+                    Err(error) => return say(Err(error)),
+                },
+            };
             say(Ok("Waiting for your approval…".to_string()));
-            after(
-                command()
-                    .record_return(field(0), unit, amount, String::new())
-                    .await,
-                Mode::People,
-            )
-            .await;
+            let done = command()
+                .record_return(field(0), unit, amount, reference)
+                .await;
+            if done.is_ok() {
+                with(|ui| ui.reference = None);
+            }
+            after(done, Mode::People).await;
         }
         Form::Request => {
             let Some(seconds) = field(2)

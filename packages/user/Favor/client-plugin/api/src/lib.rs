@@ -16,6 +16,14 @@
 //! person types is turned into a unit and an amount by the view they type
 //! it in, before any call.
 //!
+//! WHAT IS BYTES IS BYTES, and a kind is a number: a request's name and its
+//! secret are 32 bytes ([`Request::hash`], [`Made::secret`]), a reference
+//! 16 bytes that the plugin makes from its host's randomness
+//! ([`Quote::reference`], [`Api::reference`]), and an entry's kind one of
+//! eight numbers ([`kind`]). None is text in any record or call; a view
+//! writes bytes as hex digits where a person reads them, and reads a secret
+//! a person pastes into its bytes before it calls.
+//!
 //! An amount that is given or recorded is at most [`MAX_AMOUNT`], which a
 //! page's number holds exactly. Only what CAN FLOW across a tie both of
 //! whose sides extend very much can be more (at most twice that): psio
@@ -210,11 +218,13 @@ pub struct Quote {
     pub total: u64,
     /// Until when it can be used: seconds since 1970.
     pub expires_at: u32,
-    /// What makes this record one record: sending it twice records once.
-    pub reference: String,
-    /// Opaque: the sealed way, as its bytes (540 of them). A view only
+    /// What makes this record one record: 16 bytes the plugin made from
+    /// its host's randomness when the quote was asked for. Sending the
+    /// quote twice records once.
+    pub reference: [u8; 16],
+    /// Opaque: the sealed way, as its bytes (491 of them). A view only
     /// hands it back.
-    #[psio(max = 540)]
+    #[psio(max = 491)]
     pub encoded_route: Vec<u8>,
 }
 
@@ -228,8 +238,8 @@ pub struct Done {
     /// The transaction's id.
     pub transaction: String,
     /// The reference it was recorded under (`record_favor`,
-    /// `record_return`); empty for the others.
-    pub reference: String,
+    /// `record_return`); none for the others.
+    pub reference: Option<[u8; 16]>,
 }
 
 /// A request that was just made.
@@ -308,10 +318,11 @@ interface! {
         /// `amount` (more than 0, in the smallest steps of `unit`):
         /// directly where your tie has room, otherwise by way of
         /// people who pass favors on (who may keep a part: `fee`).
-        /// `reference`: 8 to 64 letters, digits and `-`, or empty for the
-        /// plugin to make one. `request_secret`: the secret (32 bytes) of
-        /// a request of the payee's, or none.
-        fn quote(payee: String, unit: u16, amount: u64, reference: String, request_secret: Option<[u8; 32]>) -> Quote;
+        /// `request_secret`: the secret (32 bytes) of a request of the
+        /// payee's, or none. The quote's reference is the plugin's: 16
+        /// bytes of the host's randomness, made here and given with the
+        /// quote. A view gives none and makes none.
+        fn quote(payee: String, unit: u16, amount: u64, request_secret: Option<[u8; 32]>) -> Quote;
         /// Records the favor of a quote, as quoted: one transaction.
         /// `memo`: a note for the two of you, at most 256 bytes.
         fn record_favor(quote: Quote, memo: String) -> Done;
@@ -323,10 +334,18 @@ interface! {
         /// millionths, at most 1000000) and whether favors between others
         /// may go by way of you toward them.
         fn extend(peer: String, unit: u16, amount: u64, fee_ppm: u32, forwarding: bool) -> Done;
+        /// A reference for ONE thing a person means to record: 16 bytes of
+        /// the host's randomness (never a counter, never the clock). A
+        /// view asks for one when the person begins, and hands it back
+        /// with every try of that one thing (`record_return`), so that
+        /// trying again records once.
+        fn reference() -> [u8; 16];
         /// Records that `peer` returned `amount` of the favors you have
-        /// shown them (at most `Tie::shown_by_you`). `reference`: as for
-        /// `quote`; the same reference records once.
-        fn record_return(peer: String, unit: u16, amount: u64, reference: String) -> Done;
+        /// shown them (at most `Tie::shown_by_you`). `reference`: one this
+        /// plugin gave (`reference`). A second record under the same
+        /// reference is refused by the service ("This was recorded
+        /// already"): nothing is recorded twice.
+        fn record_return(peer: String, unit: u16, amount: u64, reference: [u8; 16]) -> Done;
         fn set_receiving(request_only: bool) -> Done;
         /// Makes a request for `amount` of `unit` (0: any amount),
         /// good for `valid_seconds` (at most 30 days), for the account
@@ -407,11 +426,14 @@ mod tests {
         assert_eq!(psio::from_ijson::<Tie>(&text).unwrap(), wide);
         // A sealed way is bytes on the wire, never text.
         let quote = Quote {
-            encoded_route: vec![7; 540],
+            reference: [9; 16],
+            encoded_route: vec![7; 491],
             ..Default::default()
         };
         let packed = psio::to_pssz(&quote);
         assert_eq!(psio::from_pssz::<Quote>(&packed).unwrap(), quote);
-        assert!(packed.windows(540).any(|bytes| bytes == [7; 540]));
+        assert!(packed.windows(491).any(|bytes| bytes == [7; 491]));
+        // And so is its reference: 16 bytes, as they are.
+        assert!(packed.windows(16).any(|bytes| bytes == [9; 16]));
     }
 }
