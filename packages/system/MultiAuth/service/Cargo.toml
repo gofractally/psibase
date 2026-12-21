@@ -16,6 +16,8 @@ server = "r-auth-multi"
 site-store = "files"
 data = [
     { src = "../ui/site", dst = "/" },
+    # "New shared account" (/new.html and its /assets: ../ui/new, built by web-apps.cmake).
+    { src = "../ui/new/dist", dst = "/" },
     { src = "../../AuthSig/ui/site/main.js", dst = "/main.js" },
     { src = "../../AuthSig/ui/site/base.css", dst = "/base.css" },
     { src = "../../AuthSig/ui/site/shared.css", dst = "/shared.css" },
@@ -38,6 +40,8 @@ postboot = [
 
 [dependencies]
 event-wire = { path = "../../../user/EventWire", version = "0.29.0" }
+# The UI events that carry what changed: declarations the client plugin reads too.
+auth-multi-core = { path = "../core", version = "0.29.0" }
 roles = { path = "../../Roles/service", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true

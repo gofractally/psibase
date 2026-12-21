@@ -25,6 +25,7 @@
 // `host` service forwards reach them (answer.ts); an app's requests for
 // its own keys have no operation that names one of these.
 import { isAppName, takeFor, takeOwnLogin } from "./transit";
+import { isAccountName } from "../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
@@ -593,7 +594,9 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             // passkey. Its signing key kept here goes, and every grant kept here for it. Another account's are not
             // touched, and another app's "Log out" forgets nothing: it leaves that app, not the person.
             if (request.account === undefined || app !== DOCK_APP) return { dropped };
-            if (!isAppName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
+            // (AN ACCOUNT'S NAME, by the one shared rule for one: shared-ui account-form.ts. Not an app's, which was
+            // asked here: an account's name may begin with a digit, and such an account's key was never forgotten.)
+            if (!isAccountName(request.account)) throw new VaultError("invalid-input", "the account is not an account's name");
             await forgetAccountKey(request.account);
             await dropGrant(request.account);
             return { dropped, forgot: request.account };

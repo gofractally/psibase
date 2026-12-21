@@ -32,9 +32,7 @@ use crate::error::{check, Error, Result};
 use crate::system_context::SystemContext;
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
-use psibase::{
-    AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, MethodNumber, SignedTransaction,
-};
+use psibase::{AccountNumber, Action, BlockNum, BlockTime, Checksum256, DbId, SignedTransaction};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::mem::MaybeUninit;
@@ -1137,6 +1135,9 @@ impl Partition {
                             tc
                         }
                     };
+                    // (the context is the service's for the block: each
+                    // request has its own share of sequence numbers)
+                    tc.sequence_taken.set(0);
                     let (made_before, started_before) =
                         (tc.instantiate_time.get(), tc.start_time.get());
                     let event_began = Instant::now();
@@ -1297,6 +1298,7 @@ impl Partition {
                         tc
                     }
                 };
+                tc.sequence_taken.set(0);
                 let result = (|| -> Result<()> {
                     let session = block.db.start_write(writer.clone())?;
                     let action = Action {

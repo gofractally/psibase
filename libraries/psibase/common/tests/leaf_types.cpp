@@ -179,25 +179,25 @@ TEST_CASE("AccountNumber: PSSZ is the 64-bit value, little-endian")
 {
    static_assert(psio::Reflected<AccountNumber>);
    static_assert(psio::is_dwnc_v<AccountNumber>);
-   CHECK(pssz(AccountNumber{"alice"}) == "00b82a1b83aedf04");
+   CHECK(pssz(AccountNumber{"alice"}) == "00000000008f1709");
    CHECK(pssz(AccountNumber{}) == "0000000000000000");
-   CHECK(pssz(AccountNumber{AccountNumber{"alice"}, 7}) == "07b82a1b83aedf04");
+   CHECK(pssz(AccountNumber{AccountNumber{"alice"}, 7}) == "07000000008f1709");
    CHECK(pssz(AccountNumber{0x0102030405060708}) == "0807060504030201");
    CHECK(psio::size_of(psio::pssz{}, AccountNumber{"alice"}) == 8);
 
-   CHECK(psszValid<AccountNumber>("00b82a1b83aedf04"));
+   CHECK(psszValid<AccountNumber>("00000000008f1709"));
    CHECK_FALSE(psszValid<AccountNumber>(""));
-   CHECK_FALSE(psszValid<AccountNumber>("00b82a1b83aedf"));
-   CHECK_FALSE(psszValid<AccountNumber>("00b82a1b83aedf0400"));
+   CHECK_FALSE(psszValid<AccountNumber>("00000000008f17"));
+   CHECK_FALSE(psszValid<AccountNumber>("00000000008f170900"));
 }
 
 TEST_CASE("AccountNumber: key is the value, big-endian, and sorts like it")
 {
-   CHECK(key(AccountNumber{"alice"}) == "04dfae831b2ab800");
+   CHECK(key(AccountNumber{"alice"}) == "09178f0000000000");
    CHECK(key(AccountNumber{}) == "0000000000000000");
    CHECK(key(AccountNumber{0x0102030405060708}) == "0102030405060708");
-   CHECK_FALSE(keyValid<AccountNumber>("04dfae831b2ab8"));
-   CHECK_FALSE(keyValid<AccountNumber>("04dfae831b2ab80000"));
+   CHECK_FALSE(keyValid<AccountNumber>("09178f00000000"));
+   CHECK_FALSE(keyValid<AccountNumber>("09178f000000000000"));
 
    std::vector<AccountNumber> accounts;
    for (auto name : {"", "a", "alice", "alicf", "bob", "a-b-c", "0", "zzzzzzzzzz", "z", "transact",
@@ -211,15 +211,17 @@ TEST_CASE("AccountNumber: key is the value, big-endian, and sorts like it")
 
    // A composite key starts with the account's own key.
    const auto composite = psio::to_key(std::tuple{AccountNumber{"alice"}, std::uint32_t{7}});
-   CHECK(hex(composite) == "04dfae831b2ab80000000007");
+   CHECK(hex(composite) == "09178f000000000000000007");
    CHECK(hex(psio::key_prefix<std::tuple<AccountNumber, std::uint32_t>>(AccountNumber{"alice"})) ==
-         "04dfae831b2ab800");
+         "09178f0000000000");
 }
 
 TEST_CASE("AccountNumber: I-JSON is the name")
 {
    CHECK(ijson(AccountNumber{"alice"}) == R"("alice")");
    CHECK(ijson(AccountNumber{}) == R"("")");
+   CHECK(ijson(AccountNumber{"abcdefghijk"}) == R"("#m4jluihhxryaa")");
+   CHECK(fromIjson<AccountNumber>(R"("abcdefghijk+255")") == AccountNumber{"#m4jluihhxryaa+255"});
    CHECK(ijson(AccountNumber{"a-b-c"}) == R"("a-b-c")");
    CHECK(ijson(AccountNumber{"0"}) == R"("0")");
    CHECK(ijson(AccountNumber{"zzzzzzzzzz"}) == R"("zzzzzzzzzz")");
@@ -236,7 +238,9 @@ TEST_CASE("AccountNumber: text that is not exactly an account's name is rejected
             R"("-alice")",       // leading separator
             R"("alice-")",       // trailing separator
             R"("a--b")",         // doubled separator
-            R"("abcdefghijk")",  // 11 characters
+            R"("abcdefghijklmnopqrstuvwxy")",  // 25 characters
+            R"("#iaaaaaaaaaaab")", // subaccount bits in the base
+            R"("#asf4paaaaaaaa")", // the hex of an ID that has a spelling
             R"("al ice")",       // outside the alphabet
             R"("al_ice")",
             R"("alice+0")",      // subaccount 0 is the account itself
@@ -274,17 +278,17 @@ TEST_CASE("MethodNumber: PSSZ is the 64-bit value, little-endian")
 {
    static_assert(psio::Reflected<MethodNumber>);
    static_assert(psio::is_dwnc_v<MethodNumber>);
-   CHECK(pssz(MethodNumber{"transfer"}) == "41b6aa42ce000000");
+   CHECK(pssz(MethodNumber{"transfer"}) == "000000000000e077");
    CHECK(pssz(MethodNumber{}) == "0000000000000000");
-   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "65c102ee92116fad");
+   CHECK(pssz(MethodNumber{"someVeryLongMethodNameThatHashes"}) == "760b8601df7724aa");
    CHECK(psio::size_of(psio::pssz{}, MethodNumber{"transfer"}) == 8);
    CHECK_FALSE(psszValid<MethodNumber>("41b6aa42ce0000"));
-   CHECK_FALSE(psszValid<MethodNumber>("41b6aa42ce00000000"));
+   CHECK_FALSE(psszValid<MethodNumber>("000000000000e07700"));
 }
 
 TEST_CASE("MethodNumber: key is the value, big-endian, and sorts like it")
 {
-   CHECK(key(MethodNumber{"transfer"}) == "000000ce42aab641");
+   CHECK(key(MethodNumber{"transfer"}) == "77e0000000000000");
    CHECK(key(MethodNumber{}) == "0000000000000000");
    CHECK_FALSE(keyValid<MethodNumber>("000000ce42aab6"));
 
@@ -297,7 +301,7 @@ TEST_CASE("MethodNumber: key is the value, big-endian, and sorts like it")
 
    // (service, method): the key of a pair is the two keys in order.
    CHECK(hex(psio::to_key(std::tuple{AccountNumber{"alice"}, MethodNumber{"transfer"}})) ==
-         "04dfae831b2ab800000000ce42aab641");
+         "09178f000000000077e0000000000000");
 }
 
 TEST_CASE("MethodNumber: I-JSON is the name")
@@ -306,11 +310,11 @@ TEST_CASE("MethodNumber: I-JSON is the name")
    CHECK(ijson(MethodNumber{}) == R"("")");
    CHECK(ijson(MethodNumber{"setcode"}) == R"("setcode")");
    // A name that does not compress is written as its hash...
-   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#nradiemmicaayrpu")");
+   CHECK(ijson(MethodNumber{"someVeryLongMethodNameThatHashes"}) == R"("#kujdx34aymc3w")");
    // ...and read from either spelling.
    CHECK(fromIjson<MethodNumber>(R"("someVeryLongMethodNameThatHashes")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
-   CHECK(fromIjson<MethodNumber>(R"("#nradiemmicaayrpu")") ==
+   CHECK(fromIjson<MethodNumber>(R"("#kujdx34aymc3w")") ==
          MethodNumber{"someVeryLongMethodNameThatHashes"});
    // An identifier as written in source names the same method.
    CHECK(fromIjson<MethodNumber>(R"("setCode")") == MethodNumber{"setcode"});
@@ -323,9 +327,9 @@ TEST_CASE("MethodNumber: text that names no method is rejected")
             R"("bad name")",           // outside the alphabet
             R"("a-b")",
             R"("tränsfer")",
-            R"("#abc")",               // a hash form is '#' and 16 letters
+            R"("#abc")",               // a hash form is '#' and 16 lowercase hex digits
             R"("#zzzzzzzzzzzzzzzz")",  // letters outside the hash alphabet
-            R"("#aaaaaaaaaaaaaaab")",  // not the hash form of a hashed name
+            R"("#7000000000000000")",  // not the hash form of a hashed name
             R"("#")",
             "7",
             "null",
@@ -651,7 +655,7 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    // The names and the times are inline, fixed width. The record's header is
    // one byte (the type-derived width): 1 + 8 * 6 + 20 + 32 + 64.
    CHECK(bytes.size() == 165);
-   CHECK(hex(bytes).substr(0, 2 + 16 + 16) == "a4" "00b82a1b83aedf04" "41b6aa42ce000000");
+   CHECK(hex(bytes).substr(0, 2 + 16 + 16) == "a4" "00000000008f1709" "000000000000e077");
    REQUIRE(psio::validate<Leaves>(psio::pssz{}, std::span<const char>{bytes}).ok());
    CHECK(psio::decode<Leaves>(psio::pssz{}, std::span<const char>{bytes}) == value);
    REQUIRE(ir::validate_pssz(schema, root, std::span<const char>{bytes}).ok());
@@ -691,7 +695,7 @@ TEST_CASE("Leaf types: schema-driven codecs agree with the typed ones")
    text.clear();
    REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text).ok());
    CHECK(text.starts_with(
-       R"({"account":{"value":"351191174077921280"},"method":{"value":885881747009},)"));
+       R"({"account":{"value":"655149500968468480"},"method":{"value":"8637904085296611328"},)"));
    packed.clear();
    REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{text}, packed).ok());
    CHECK(packed == bytes);
@@ -759,7 +763,7 @@ TEST_CASE("TokenName and ContentId: their texts through psibase_types()")
    REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
    // The record's one header byte, then the account's 8 bytes, the name's 8
    // and the content id's 36, inline.
-   CHECK(hex(bytes) == "34" "0092b086d4c58b0a" "ab0ac83d2e133000" + handleHex);
+   CHECK(hex(bytes) == "34" "000000004ca1ba48" "ab0ac83d2e133000" + handleHex);
 
    const std::string typed = ijson(value);
    CHECK(typed == R"({"issuer":"mybank","name":"usd-savings","icon":")" + icon + R"("})");
@@ -795,6 +799,40 @@ TEST_CASE("TokenName and ContentId: their texts through psibase_types()")
       refused("usd-savings", bad);
    // The record under the id is not the value either.
    refused(R"("usd-savings")", R"({"value":"13531888208054955"})");
+
+   // A NUMBER THAT IS NO NAME'S CODE is written as its number, `#<decimal
+   // digits>`, never as the text it decodes to, which is another name's:
+   // 1099522116011 decodes to "usd" and is not the code of "usd" (10488235).
+   // 0 is no name either. `#<digits>` is not read: only a name's text is a
+   // value. (The same number and text as the Rust and browser tests.)
+   {
+      CHECK(psio::number_to_name(1099522116011ull) == "usd");
+      CHECK(psio::name_to_number("usd") == 10488235ull);
+      for (const auto& [number, written] :
+           {std::pair<std::uint64_t, std::string_view>{1099522116011ull, "#1099522116011"},
+            std::pair<std::uint64_t, std::string_view>{0, "#0"},
+            std::pair<std::uint64_t, std::string_view>{~std::uint64_t{0}, "#18446744073709551615"}})
+      {
+         const Named stray{AccountNumber{"mybank"}, TokenName{number}, ContentId{handle}};
+         CHECK_FALSE(stray.name.text().has_value());
+         std::string expected = typed;
+         expected.replace(expected.find("usd-savings"), 11, written);
+         // (Written by the type itself; what it writes does not read back.)
+         std::string written_;
+         REQUIRE(psio::encode_json_checked(psio::ijson{}, stray, written_).ok());
+         CHECK(written_ == expected);
+         std::vector<char> packedStray;
+         REQUIRE(psio::encode_pssz_checked(psio::pssz{}, stray, packedStray).ok());
+         std::string throughSchema;
+         REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{packedStray},
+                                  throughSchema, nullptr, &handlers)
+                     .ok());
+         CHECK(throughSchema == expected);
+         refused("usd-savings", written);
+      }
+      for (std::string_view bad : {"#10488235", "#", "1099522116011"})
+         refused("usd-savings", bad);
+   }
    std::string upper = icon;
    for (char& c : upper)
       c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
@@ -838,7 +876,57 @@ namespace
    static_assert(!Tag::fromText("") && !Tag::fromText("00") && !Tag::fromText("01"));
    static_assert(psio::is_transparent_v<Amount> && psio::is_transparent_v<Volume> &&
                  psio::is_transparent_v<Tag>);
+
+   // A transfer's number: its digits, and its high half is its block's time.
+   static_assert(Seq::fromText("17293822569102704647")->value == 0xf000'0000'0000'0007ull);
+   static_assert(!Seq::fromText("") && !Seq::fromText("07") && !Seq::fromText("-1") &&
+                 !Seq::fromText("18446744073709551616"));
+   static_assert(Seq{0xf000'0000'0000'0007ull}.seconds() == 0xf000'0000u);
+   static_assert(psio::is_transparent_v<Seq>);
+
+   struct Numbered
+   {
+      Seq         seq;
+      friend bool operator==(const Numbered&, const Numbered&) = default;
+   };
+   PSIO_REFLECT(Numbered, seq)
 }  // namespace
+
+// A `Seq` is written as its digits in a string by typed code and through
+// `psibase_types()` alike, and read back from them: also above 2^63, where
+// a reader that took it for a signed number would go wrong.
+TEST_CASE("Seq: its digits in a string through psibase_types()")
+{
+   static_assert(psio::schema_custom_id<Seq>() == "Seq");
+   const Numbered    value{Seq{0xf000'0000'0000'0007ull}};
+   const std::string typed = R"({"seq":"17293822569102704647"})";
+   CHECK(ijson(value) == typed);
+   CHECK(psio::to_json(value) == typed);
+
+   const auto        schema = psio::SchemaBuilder{}.insert<Numbered>("Numbered").build();
+   const st::AnyType root{st::Type{"Numbered"}};
+   std::vector<char> bytes;
+   REQUIRE(psio::encode_pssz_checked(psio::pssz{}, value, bytes).ok());
+   const auto  handlers = psibase_types();
+   std::string text;
+   REQUIRE(ir::pssz_to_json(schema, root, psio::ijson{}, std::span<const char>{bytes}, text,
+                            nullptr, &handlers)
+               .ok());
+   CHECK(text == typed);
+   std::vector<char> packed;
+   REQUIRE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{typed}, packed,
+                            nullptr, psio::json_parser::automatic, &handlers)
+               .ok());
+   CHECK(packed == bytes);
+   // A bare number, and digits with a leading zero, are no Seq.
+   for (std::string_view bad : {R"({"seq":7})", R"({"seq":"07"})", R"({"seq":""})"})
+   {
+      std::vector<char> out;
+      CHECK_FALSE(ir::json_to_pssz(schema, root, psio::ijson{}, std::span<const char>{bad}, out,
+                                   nullptr, psio::json_parser::automatic, &handlers)
+                      .ok());
+   }
+}
 
 // The numbers and texts here are the ones the Rust test of
 // `psibase::schema_handlers()` (rust/psibase/tests/service_schema.rs) and the

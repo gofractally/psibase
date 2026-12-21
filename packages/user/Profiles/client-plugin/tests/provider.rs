@@ -5,127 +5,27 @@
 //! before anything is sent; another app's VIEW is not answered. No node and
 //! no broker: a host is played here.
 
-use profiles_client_plugin::__dispatcher as plugin;
-use profiles_client_plugin::api::Words;
-use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
-use psibase_client_plugin::host::api::args;
-use psibase_client_plugin::host::{Action, Applied};
-use psibase_client_plugin::rt::{self, testing as broker};
-use psibase_client_plugin::stamp::{Stamp, Stamped};
-use psibase_client_plugin::store::Store;
+mod common;
 
-struct Host {
-    store: Store,
-    /// account -> its provider, as the node has them now.
-    providers: Vec<(String, String)>,
-    reads: Vec<String>,
-    submitted: Vec<Vec<Action>>,
-    next: u64,
+use common::Host;
+use profiles_client_plugin::api::Words;
+use psibase_client_plugin::envelope::{Envelope, ERROR, OK};
+use psibase_client_plugin::rt::testing as broker;
+
+trait Providers {
+    fn provider(&mut self, account: &str) -> String;
+    fn set(&mut self, origin: &str) -> Envelope;
+    fn save(&mut self, words: Option<(&str, &str)>, origin: Option<&str>) -> Envelope;
 }
 
-impl Host {
-    fn start() -> Host {
-        broker::reset();
-        let mut host = Host {
-            store: Store::default(),
-            providers: Vec::new(),
-            reads: Vec::new(),
-            submitted: Vec::new(),
-            next: 10,
-        };
-        broker::login(plugin, "alice", "profiles", "c0ffee");
-        host.serve(None);
-        host
-    }
-
-    fn serve(&mut self, request: Option<u64>) -> Option<Envelope> {
-        let mut reply = None;
-        for _ in 0..200 {
-            let out = broker::sent();
-            if out.is_empty() {
-                return reply;
-            }
-            for envelope in out {
-                if request.is_some() && envelope.in_reply_to == request {
-                    reply = Some(envelope);
-                    continue;
-                }
-                if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
-                    continue;
-                }
-                let body = match envelope.method.as_str() {
-                    "table_get" => {
-                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.get(&a.table, &a.key))
-                    }
-                    "table_apply" => {
-                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.store.apply(&a.writes))
-                    }
-                    "read" => {
-                        let a: args::read = psio::from_pssz(&envelope.body).unwrap();
-                        let query = String::from_utf8(a.request.body.clone()).unwrap();
-                        let origin = self
-                            .providers
-                            .iter()
-                            .find(|(account, _)| {
-                                query == format!(r#"query {{ provider(account: "{account}") }}"#)
-                            })
-                            .map(|(_, origin)| origin.clone())
-                            .unwrap_or_default();
-                        self.reads.push(query);
-                        psio::to_pssz(&Stamped {
-                            body: format!(r#"{{"data":{{"provider":"{origin}"}}}}"#).into_bytes(),
-                            block: Some(Stamp {
-                                number: 40,
-                                id: "ab".repeat(32),
-                            }),
-                        })
-                    }
-                    "submit" => {
-                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submitted.push(a.actions);
-                        psio::to_pssz(&Applied {
-                            id: "cd".repeat(32),
-                            block: Some(Stamp {
-                                number: 41,
-                                id: "ef".repeat(32),
-                            }),
-                        })
-                    }
-                    other => panic!("the plugin asked the host for {other}"),
-                };
-                broker::reply(plugin, envelope.request, OK, body);
-            }
-        }
-        panic!("the plugin never came to rest");
-    }
-
-    fn ask(&mut self, from: &str, origin: &str, method: &str, body: Vec<u8>) -> Envelope {
-        self.next += 1;
-        let request = self.next;
-        let envelope = Envelope {
-            instance: rt::instance(),
-            request,
-            from: from.to_string(),
-            origin: Some(origin.to_string()),
-            method: method.to_string(),
-            body,
-            ..Envelope::default()
-        };
-        rt::deliver(envelope, plugin);
-        self.serve(Some(request)).expect("an answer")
-    }
-
+impl Providers for Host {
     fn provider(&mut self, account: &str) -> String {
-        let reply = self.ask(
-            "profiles/view",
-            "profiles",
-            "provider",
-            psio::to_pssz(&(account.to_string(),)),
-        );
-        assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
-        psio::from_pssz(&reply.body).unwrap()
+        psio::from_pssz(
+            &self
+                .view("provider", psio::to_pssz(&(account.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
     }
 
     fn set(&mut self, origin: &str) -> Envelope {
@@ -134,8 +34,8 @@ impl Host {
 
     fn save(&mut self, words: Option<(&str, &str)>, origin: Option<&str>) -> Envelope {
         self.ask(
-            "profiles/view",
             "profiles",
+            common::VIEW,
             "save",
             psio::to_pssz(&(
                 words.map(|(display_name, bio)| Words {
@@ -149,28 +49,32 @@ impl Host {
 }
 
 #[test]
-fn an_accounts_provider_is_read_from_the_service_and_held() {
+fn an_accounts_provider_is_read_from_the_service() {
     let mut host = Host::start();
-    host.providers
-        .push(("bob".to_string(), "https://node.example".to_string()));
+    host.node
+        .providers
+        .insert("bob".to_string(), "https://node.example".to_string());
     assert_eq!(host.provider("bob"), "https://node.example");
     assert_eq!(
         host.reads,
-        vec![r#"query { provider(account: "bob") }"#.to_string()]
+        vec![r#"query { v0: provider(account: "bob") }"#.to_string()]
     );
-    // Held for a minute, as a profile is.
-    broker::advance(59_000);
-    assert_eq!(host.provider("bob"), "https://node.example");
-    assert_eq!(host.reads.len(), 1);
-    broker::advance(1_100);
-    host.provider("bob");
+    // Nothing is followed (no live query is open): time reads nothing,
+    // and the next call reads the node again.
+    broker::advance(3_600_000);
+    host.serve();
+    assert_eq!((host.reads.len(), host.pauses), (1, 0));
+    host.node
+        .providers
+        .insert("bob".to_string(), "https://other.example".to_string());
+    assert_eq!(host.provider("bob"), "https://other.example");
     assert_eq!(host.reads.len(), 2);
     // An account that names none: empty. A name that is no account: a failure.
     assert_eq!(host.provider("carol"), "");
     assert_eq!(
         host.ask(
-            "profiles/view",
             "profiles",
+            "profiles/view",
             "provider",
             psio::to_pssz(&("Not An Account".to_string(),))
         )
@@ -184,6 +88,7 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
     // THE FAULT THIS HOLDS: one press of Save going out as two transactions (to an account that acts through others'
     // approval: two questions and two proposals).
     let mut host = Host::start();
+    host.follow_me();
     let reply = host.save(Some(("Alice", "Hello")), Some("https://node.example"));
     assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
     assert_eq!(host.submitted.len(), 1, "one Save is one transaction");
@@ -220,6 +125,7 @@ fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
 #[test]
 fn the_provider_alone_is_one_transaction_of_set_provider_and_is_then_what_is_held() {
     let mut host = Host::start();
+    host.follow_me();
     assert_eq!(host.provider("alice"), "");
     let reply = host.set("http://psichat.localhost:8380");
     assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
@@ -269,8 +175,8 @@ fn only_profiles_own_view_sets_it_and_another_apps_view_is_not_answered() {
     let mut host = Host::start();
     assert_eq!(
         host.ask(
-            "chat/view",
             "chat",
+            "chat/view",
             "save",
             psio::to_pssz(&(None::<Words>, Some("https://node.example".to_string())))
         )
@@ -279,8 +185,8 @@ fn only_profiles_own_view_sets_it_and_another_apps_view_is_not_answered() {
     );
     assert_eq!(
         host.ask(
-            "chat/view",
             "chat",
+            "chat/view",
             "provider",
             psio::to_pssz(&("bob".to_string(),))
         )

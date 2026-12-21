@@ -2,7 +2,8 @@
 // section 2). Fixed-width binary throughout, as in #2275.
 //
 //   From the passkey (passkey/account-keys.ts, suite 3; this module has none of it):
-//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret
+//   root      = H(1, W[64])                                        64 bytes; W: the passkey's secret (a secret key
+//                                                                  typed in a passkey's place IS the root)
 //   wrap key  = H(7, root[64], account u64le)[0..32]     unlocks V; changes with the passkey
 //   P         = H(8, root[64], account u64le)[0..32]     THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
 //                                                        the V of every vault made since; the same on
@@ -34,6 +35,7 @@
 // one app's pages, what makes that app's keys and nobody else's.
 //
 // Nothing in this module stores anything or talks to anyone.
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { p256 } from "@noble/curves/p256";
 import { hkdf } from "@noble/hashes/hkdf";
 import { hmac } from "@noble/hashes/hmac";
@@ -70,46 +72,7 @@ const need = (bytes: Uint8Array, n: number, what: string) => {
     return bytes;
 };
 
-// ------------------------------------------------- account name -> number
-// As psibase::AccountNumber (NameEncoder<u64, 10>{36}); the same function
-// as the sign-in page's (Supervisor sign-in/account-keys.ts).
-
-const MAX_LEN = 10;
-const tail = (() => {
-    const t = [{ withSep: 1n, withoutSep: 0n }];
-    for (let i = 1; i < MAX_LEN; ++i) {
-        const withoutSep = 36n * t[i - 1].withSep;
-        t.push({ withoutSep, withSep: t[i - 1].withoutSep + withoutSep + 1n });
-    }
-    return t;
-})();
-const charIndex = (ch: string): bigint => {
-    if (ch === "-") return 0n;
-    if (ch >= "0" && ch <= "9") return BigInt(ch.charCodeAt(0) - 48 + 1);
-    if (ch >= "a" && ch <= "z") return BigInt(ch.charCodeAt(0) - 97 + 11);
-    return -1n;
-};
-
-/** The account's binary number, or 0n if the name is not valid. */
-export const accountNumber = (name: string): bigint => {
-    let result = 0n;
-    let maxlen = MAX_LEN;
-    let allowsSep = false;
-    let allowsEnd = true;
-    for (const ch of name) {
-        const idx = charIndex(ch);
-        if (maxlen === 0 || idx < 0n || (idx === 0n && !allowsSep)) return 0n;
-        if (allowsEnd) result += 1n;
-        if (idx !== 0n) {
-            result += (idx - 1n) * tail[maxlen - 1].withSep;
-            if (allowsSep) result += tail[maxlen - 1].withoutSep;
-        }
-        allowsEnd = allowsSep = idx !== 0n;
-        --maxlen;
-    }
-    if (!allowsEnd) return 0n;
-    return result << 8n;
-};
+export { accountNumber };
 
 const numberOf = (name: string, what: string) => {
     const n = accountNumber(name);

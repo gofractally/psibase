@@ -49,11 +49,13 @@ import {
     type ClientPluginRequest,
     isClientPluginRequest,
 } from "@psibase/common-lib/messaging";
+import { transferOfBeside } from "./beside";
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { noteAsked } from "../asked-list";
 import { loadGuestSession } from "../guest-session";
 import { accountFor, signedOutHere } from "../sign-in/device";
+import { takenUp } from "../signed-mark";
 import type { ConsentStores, HostTransaction } from "./consent";
 import { enteredAs, takeUpFor } from "./entered-as";
 import { failure } from "./failure";
@@ -61,7 +63,8 @@ import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
 import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
-import { DOCK_APP, serviceFromOrigin } from "./origin";
+import { DOCK_APP, serviceFromOrigin, underDock } from "./origin";
+import { hostSet } from "./host-set";
 import { type Acting, type NotConfirmed, actingOf, hostKey, readOf, stackVerdict, toldAs } from "./acting";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
@@ -76,7 +79,13 @@ import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
+import { type AskEnd, asksPerson, signedAsks } from "./signed-ask";
+import { type DockSignedAnswer, type DockSignedRequest, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
+import { type SignedWhose, readSigned, signedWhose } from "./signed-reader";
 import { idbOutside } from "./outside-store";
+import { notInBackground, notTold } from "./background";
+import { type DockBackgroundRequest, dockBackgroundMessage, dockBackgrounds, hearsActed, isDockBackgroundRequest, isDockTop } from "./background-dock";
+import { type BackgroundStore, idbBackground } from "./background-store";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -193,8 +202,11 @@ const SEALED_NAME = /^[0-9a-f]{64}$/;
  */
 export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<string>) => {
     const pages = new Map<string, Page>();
-    /** One host per user ("": nobody). */
-    const hosts = new Map<string, HostLike>();
+    /**
+     * One host for each (user, told) A PAGE OF THIS FRAME IS ON, and no other (./host-set.ts): a host left by its
+     * last page (the account in front changed, or the page closed) is ended here and let go.
+     */
+    const hosts = hostSet<HostLike, Page>((host) => host.end());
     /** THE ROLE IN USE, as the dock said it on its own channel (`roles-use`); none: undefined. (./acting.ts) */
     let acting: Acting | undefined;
 
@@ -236,7 +248,21 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             ...(request.evidence ? { evidence: request.evidence } : {}),
             ...(shell !== undefined ? { view: page } : {}),
             ...(request.channel.terminal ? { terminal: true } : {}),
+            ...(request.background ? { background: request.background } : {}),
         };
+        // SENT IN THE BACKGROUND (host.ts `inBackground`): nobody asked for it, and it is signed through this page.
+        // What only this frame knows of the page is held here: it is a page of the app that this frame made so
+        // (never the dock's own channel to an app's plugin), and no role is in use.
+        if (request.background) {
+            if (request.channel.page !== true) throw new Error(notInBackground(`no page of ${request.channel.app} is open`));
+            // AND THE PERSON CAN BE TOLD (../../../BACKGROUND-SEND.md, condition 14): the window that opened this page's
+            // channel is THE DOCK'S TOP PAGE, this frame's parent at the top: the window `dock-background-acted` is
+            // posted to when the network has answered (`tellActed`), and no other. (That the page is one the dock
+            // CARRIES, and not the dock's own, is the check's to say: consent.ts BACKGROUND.)
+            const through = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
+            if (!through || !isDockTop(dockTop(), origin, through.window)) throw new Error(notInBackground(notTold(request.channel.app)));
+            if (acting || [...pages.values()].some((p) => p.channel === request.channel && p.told !== undefined)) throw new Error(notInBackground("nothing is sent in the background while a role is in use"));
+        }
         // (Loaded when the first transaction comes: a page that only reads does not pay for it.)
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, page, user, await stores(origin, user), shell);
@@ -300,8 +326,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             },
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
+            // The person's switch "Background transactions", read here again from this origin's own record.
+            background: async (u, app) => u === user && (await backgrounds().get(await chainIdPromise, u, app))?.on === true,
         };
     };
+    /** The person's background switches as this document has them (./background-store.ts): one for the frame, so that who watches here hears every write of this origin. */
+    let switches: BackgroundStore | undefined;
+    const backgrounds = () => (switches ??= idbBackground(window.indexedDB));
 
     /**
      * This frame's hello: a guest's token is at hand; a user's is read from the key store only if the host asks.
@@ -334,6 +365,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // loaded only here: a frame that relays to the worker does not need it.
         const [{ makeDeps }, { ClientHost }] = await Promise.all([import("./deps"), import("./host")]);
         const ports = memoryPorts();
+        let letGo: (() => void) | undefined;
         serveHost(
             async (hello, services) =>
                 new ClientHost(
@@ -351,10 +383,17 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
-            // This frame is gone when its host is.
-            () => undefined,
+            // This frame is "gone" for its host when it lets the host go (./host-set.ts): the host ends then, with its plugins.
+            (_lock, run) => void (letGo = run),
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        const host = remoteHost(ports.frame, await greeting(user, "", told), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
+        return {
+            ...host,
+            end() {
+                host.end();
+                letGo?.();
+            },
+        };
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -367,15 +406,18 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // It is HELD before the host is told its name: a host that asked for
         // it first would be granted it at once and take this frame for gone
         // (its pages would be told their state and then nothing more).
+        // It is GIVEN UP when this frame lets the host go (./host-set.ts: no page of it is on that account any more):
+        // to the host that is this frame gone, and a host no frame is on ends itself (remote.ts, worker.ts).
         const lock = `psibase-client-host-frame:${crypto.randomUUID()}`;
+        let giveUp: () => void = () => undefined;
         await new Promise<void>((held) => {
             void navigator.locks.request(lock, () => {
                 held();
-                return new Promise<void>(() => undefined);
+                return new Promise<void>((given) => (giveUp = given));
             });
         });
         worker.port.start();
-        return remoteHost(
+        const host = remoteHost(
             {
                 post: (message: ToHost) => worker.port.postMessage(message),
                 onMessage: (handler) => worker.port.addEventListener("message", (e: MessageEvent<FromHost>) => handler(e.data)),
@@ -387,6 +429,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             outside,
             legacy.appKeys,
         );
+        return {
+            ...host,
+            end() {
+                host.end();
+                giveUp();
+                worker.port.close();
+            },
+        };
     };
 
     const useWorker =
@@ -394,11 +444,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         !!navigator.locks?.request &&
         new URLSearchParams(window.location.search).get("host") !== "frame";
 
-    const hostFor = async (user: string, origin: string, told?: string): Promise<HostLike> => {
-        // (One host for each account the plugins are told: a role's is another start of every plugin than the person's.)
-        const key = hostKey(user, told);
-        const existing = hosts.get(key);
-        if (existing) return existing;
+    /** A host for (user, told), made: kept by `hosts` for as long as a page of this frame is on it. */
+    const makeHost = async (user: string, origin: string, told?: string): Promise<HostLike> => {
         let host: HostLike;
         if (useWorker) {
             try {
@@ -408,13 +455,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 host = await local(user, origin, told);
             }
         } else host = await local(user, origin, told);
-        // Made while this one waited.
-        const raced = hosts.get(key);
-        if (raced) {
-            host.end();
-            return raced;
-        }
-        hosts.set(key, host);
         return host;
     };
 
@@ -452,8 +492,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const as = user ?? (await who(page));
         // WHILE A ROLE IS IN USE the plugin of an app the dock shows is told the role account (./acting.ts).
         const told = toldAs(acting, as, page.channel);
-        const host = await hostFor(as, page.origin, told);
         if (page.closed) return;
+        // (One host for each account the plugins are told: a role's is another start of every plugin than the person's.
+        // The page is on it from here, and on no other: the one it was on is let go if no page is left on it.)
+        const host = await hosts.enter(hostKey(as, told), page, () => makeHost(as, page.origin, told));
+        if (page.closed) return hosts.leave(page);
         page.host = host;
         page.user = as;
         if (told) page.told = told;
@@ -474,12 +517,42 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      */
     const seeds = new Map<string, Promise<void>>();
     /** `legacy.seed`, told whether the key store's record is behind the sign-in pages' for the origin's app (./entered-as.ts `takeUpFor`). */
-    const takeUp = (origin: string, again: boolean): Promise<void> => takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf, signedOutHere);
+    /** NOT ASKED where this frame is kept apart and nothing is left to take up (./entered-as.ts `nothingLeft`: the key store's record, this frame's note and the vault's frame name one account). */
+    const takeUp = (origin: string, again: boolean): Promise<void> =>
+        takeUpFor(legacy.seed, origin, again, serviceFromOrigin(origin), accountFor, sessionOf, signedOutHere, legacy.held ? { held: legacy.held, mark: takenUp, dock: () => underDock() } : undefined);
     const seeded = (origin: string): Promise<void> => {
         if (!legacy.seed) return Promise.resolve();
         let seed = seeds.get(origin);
         if (!seed) seeds.set(origin, (seed = takeUp(origin, false)));
         return seed;
+    };
+
+    /** What says which window is THE DOCK'S TOP PAGE (./background-dock.ts `isDockTop`): this document's origin, its parent and the top window, as the browser has them now. */
+    const dockTop = () => ({ mine: window.origin, frame: { parent: window.parent as unknown, top: window.top as unknown } });
+    /** Who the dock is entered as, read now from this origin's records (reached only for the dock's own origin: the sign-in taken up for it, then the record, as `who`). */
+    const dockUser = async (origin: string) => {
+        await seeded(origin);
+        return entered(DOCK_APP, await sessionOf(DOCK_APP));
+    };
+    /**
+     * AN APP SENT A TRANSACTION IN THE BACKGROUND, says the host of the page behind `key` (host.ts `acted`): posted to
+     * the window that opened that channel ONLY IF IT MAY HEAR IT (./background-dock.ts `hearsActed`: the dock's top
+     * page, entered now as the account that host runs as). Anything else that has a channel here (an app's page at its
+     * own address, a page of the dock that is not this frame's parent at the top, the dock entered as another account
+     * since) is posted nothing.
+     */
+    const tellActed = async (key: string, to: Window, origin: string, channel: string, payload: Extract<Payload, { kind: "dock-background-acted" }>) => {
+        const page = pages.get(key);
+        if (!page || page.closed || page.window !== to || page.origin !== origin) return;
+        const as = page.host ? page.user : undefined;
+        if (!(await hearsActed({ ...dockTop(), user: dockUser }, { origin, window: to }, as))) return;
+        // (The page left, or its host is another account's by now.)
+        if (page.closed || page.user !== as) return;
+        try {
+            to.postMessage({ type: CLIENT_PLUGIN_MESSAGE, channel, payload }, origin);
+        } catch {
+            /* a window with no origin to post at: it is not told */
+        }
     };
 
     const handle = async (event: MessageEvent<ClientPluginRequest>) => {
@@ -489,7 +562,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (!app || !from) return;
         // A channel belongs to the window and origin that opened it.
         const key = `${event.origin} ${request.channel}`;
-        const post = (payload: Payload) =>
+        const post = (payload: Payload) => {
+            // (Only the dock's top page hears that an app sent a transaction in the background: `tellActed`.)
+            if (payload.kind === "dock-background-acted") return void tellActed(key, from, event.origin, request.channel, payload);
             from.postMessage(
                 {
                     type: CLIENT_PLUGIN_MESSAGE,
@@ -499,9 +574,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
                 },
                 event.origin,
-                // (A live query's answer is bytes: handed over to the page's window, not copied.)
-                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : [],
+                // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
+                payload.kind === "live" ? [payload.answer.buffer as ArrayBuffer] : payload.kind === "reply" && payload.ok ? transferOfBeside(payload.beside) : [],
             );
+        };
         if (request.action === "open") {
             if (pages.has(key)) return;
             // WHICH APP'S VIEW THE CHANNEL IS: the origin's own app; or, for the network's terminal page ONLY,
@@ -512,11 +588,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 console.error(`client host: a page of ${app} named the app it is a view of: refused (only the network's terminal page does)`);
                 return;
             }
+            // A PAGE OF THE APP (host.ts `Channel.page`): the app's page at its own address; or, under the dock, a
+            // page of the app that the dock carries. Not the dock's own channels to apps' plugins (`dock/<app>`: the
+            // names the dock gives its own and no page's, outside-dock.ts `showsApp`), nor the terminal page.
+            const isPage = viewed.shell === undefined || (viewed.shell === DOCK_APP && request.terminal !== true && request.channel !== "dock" && !request.channel.startsWith("dock/"));
             const page: Page = {
                 key,
                 // (THE TERMINAL PAGE IN THE DOCK: the dock's word, taken only on a channel this frame made as the dock's,
                 // which it did because the ORIGIN that posted is the dock's.)
-                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), send: post },
+                channel: { app: viewed.app, ...(viewed.shell ? { shell: viewed.shell } : {}), ...(viewed.shell === DOCK_APP && request.terminal === true ? { terminal: true } : {}), ...(isPage ? { page: true } : {}), send: post },
                 sessionApp: app,
                 origin: event.origin,
                 window: from,
@@ -536,7 +616,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             page.closed = true;
             pages.delete(key);
             entering.delete(key);
+            asks.closed(key);
             page.host?.detach(page.channel);
+            hosts.leave(page);
             return;
         }
         if (request.action === "session") {
@@ -619,6 +701,23 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (The page left, or its host is another account's by now: what was opened for the one is not handed to the other.)
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "seal", id: request.id, ...sealAnswer(whose.op, said) });
+        }
+        if (request.action === "signed") {
+            // THE PERSON'S LOG OF WHAT THIS BROWSER SENT (./signed-reader.ts): whose it is, is decided HERE, as for `seal`;
+            // and it is read only for an app the person gave leave (./signed-dock.ts). Nothing in the message names an app.
+            const whose = signedWhose(app, page.channel, page.host ? page.user : undefined, request, page.told);
+            if (!whose.ok) return post({ kind: "signed", id: request.id, ok: false, code: whose.code, message: whose.message });
+            let said = await readSigned(whose, signedDeps);
+            // NO LEAVE, ON A PAGE THE DOCK CARRIES: the person is asked by the dock where this app never asked, or the
+            // page says the request follows their press (./signed-ask.ts). The request waits on the question, and
+            // the page is told that it does, so that it does not take the wait for a supervisor that is not there.
+            if (!said.ok && said.code === "no-leave" && !page.closed && carriedPage(page)) {
+                const end = await askSigned(page, whose, request.ask === true, () => post({ kind: "signed", id: request.id, asking: true }));
+                if (end === "allowed") said = await readSigned(whose, signedDeps);
+            }
+            // (The page left, or its host is another account's by now: one account's log is not handed to the other.)
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "signed", id: request.id, ...said });
         }
         if (request.action === "intro-ticket") {
             // THE DOCK'S CONNECTION TO THE INTRODUCER (./intro-ticket.ts): a ticket for one socket of the account this
@@ -745,7 +844,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const refused = page.host && page.user !== undefined ? refusedAs(request.as, page.told ?? page.user) : undefined;
         if (refused !== undefined)
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "another-account", message: refused });
-        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args);
+        // (The call's byte values go on as they came: bytes, beside the JSON.)
+        else if (page.host) page.host.call(page.channel, request.id, request.method, request.args, request.beside);
         else
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };
@@ -763,6 +863,86 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
      * Every refusal is answered to the window that posted, at its origin; an answer holds nothing but the lines
      * of the dock's own channel's app, and only when every check passed.
      */
+    /** The log of what this browser sent (./signed-rows.ts), loaded when it is first asked for: it reads transactions, and most pages never ask. */
+    const signedDeps = {
+        chain: () => chainIdPromise,
+        store: async () => (await import("./signed-rows")).browserSigned(),
+        fold: async () => {
+            const rows = await import("./signed-rows");
+            return rows.foldNoted({ chain: () => chainIdPromise, store: rows.browserSigned() });
+        },
+    };
+    /** A page of an app that the dock carries to this frame (not one of the dock's own channels, `dock` and `dock/<app>`). */
+    const carriedPage = (page: Page): boolean => {
+        const name = page.key.slice(page.origin.length + 1);
+        return page.channel.shell === DOCK_APP && page.channel.terminal !== true && name !== "dock" && !name.startsWith("dock/");
+    };
+    /** The questions "may this app read what you sent?" that are up (./signed-ask.ts). `session`: this frame's number. */
+    const asks = signedAsks({
+        session: Date.now(),
+        now: () => Date.now(),
+        later: (run, ms) => {
+            const timer = setTimeout(run, ms);
+            return () => clearTimeout(timer);
+        },
+    });
+    /** The store's changes end the questions they answer: watched from the first question on. */
+    let asksWatched = false;
+    /**
+     * Puts the question for a reading that found no leave, where it is one that is put (`asksPerson`), and waits for
+     * its end. Undefined: nothing was asked. `waits` is called when the request starts to wait.
+     */
+    const askSigned = async (page: Page, whose: Extract<SignedWhose, { ok: true }>, pressed: boolean, waits: () => void): Promise<AskEnd | undefined> => {
+        try {
+            const [chain, store] = await Promise.all([signedDeps.chain(), signedDeps.store()]);
+            if (!asksPerson(await store.reader(chain, whose.account, whose.app), pressed, Date.now())) return undefined;
+            if (!asksWatched) {
+                asksWatched = true;
+                store.watch(() => void asks.changed((account, app) => store.reader(chain, account, app)));
+            }
+            if (page.closed) return undefined;
+            return await asks.ask({ key: page.key, send: page.channel.send }, whose.account, whose.app, waits);
+        } catch {
+            return undefined;
+        }
+    };
+    /**
+     * The dock's five actions on the leave to read the person's log (./signed-dock.ts): given or taken back on an
+     * app's own channel `dock/<app>` or on the channel of a page the dock carries, and listed and switched on the
+     * dock's own channel `dock`. Checked as the three above are, and answered the same way.
+     */
+    const dockSignedActions = dockSigneds({
+        mine: window.origin,
+        frame: { parent: window.parent, top: window.top },
+        user: async (origin) => {
+            await seeded(origin);
+            return entered(DOCK_APP, await sessionOf(DOCK_APP));
+        },
+        chain: signedDeps.chain,
+        store: signedDeps.store,
+        shows: (app, origin) =>
+            showsApp(
+                [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
+                app,
+                origin,
+            ),
+        pageApp: (origin, source, channel) => {
+            const page = pages.get(`${origin} ${channel}`);
+            return page && page.window === source && !page.closed && carriedPage(page) ? page.channel.app : undefined;
+        },
+    });
+    const dockSignedLeave = async (event: MessageEvent<DockSignedRequest>) => {
+        const from = event.source as Window | null;
+        const post = (answer: DockSignedAnswer) => {
+            try {
+                from?.postMessage(dockSignedMessage(event.data.channel, answer), event.origin);
+            } catch {
+                /* a window with no origin to answer at: it was refused, and is not told */
+            }
+        };
+        post(await dockSignedActions.answer({ origin: event.origin, source: from, data: event.data }, post));
+    };
+
     const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {
         const from = event.source as Window | null;
         const answer = await dockOutside(
@@ -792,6 +972,38 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
     };
 
+    /**
+     * THE DOCK'S FOUR ACTIONS ON THE PERSON'S BACKGROUND SWITCHES (./background-dock.ts; ../../../BACKGROUND-SEND.md):
+     * its answer to an app's question, on the channel of the page that asked; and the list (live), a switch turned,
+     * on its own channel. Who sent it is checked there with what only this document has, as for the outside hosts;
+     * the answer goes to the host of the page the question was put on, which alone knows whether it is still up.
+     */
+    const backgroundDock = dockBackgrounds({
+        ...dockTop(),
+        user: dockUser,
+        chain: () => chainIdPromise,
+        get store() {
+            return backgrounds();
+        },
+        // (The channel is one THIS window opened from THIS origin, which this frame made as the dock's, a page of an app.)
+        answered: (origin, source, channel, ask, answer) => {
+            const page = pages.get(`${origin} ${channel}`);
+            if (!page || page.closed || page.window !== source || !page.host || page.channel.shell !== DOCK_APP || page.channel.page !== true) return false;
+            page.host.backgroundAnswered(page.channel, ask, answer);
+            return true;
+        },
+    });
+    const dockBackground = async (event: MessageEvent<DockBackgroundRequest>) => {
+        const from = event.source as Window | null;
+        const tell = (answer: Parameters<typeof dockBackgroundMessage>[1]) => {
+            try {
+                from?.postMessage(dockBackgroundMessage(event.data.channel, answer), event.origin);
+            } catch {
+                /* a window with no origin to answer at: it was refused, and is not told */
+            }
+        };
+        tell(await backgroundDock.answer({ origin: event.origin, source: from, data: event.data }, tell));
+    };
 
     // THE STORE CHANGED (a `storage` event: another document of this origin
     // wrote; the writers are the sign-in pages and the legacy frame, never
@@ -818,11 +1030,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const now = await who(page);
         if (page.closed || page.host !== host) return;
         const told = toldAs(acting, now, page.channel);
-        if (!host || hosts.get(hostKey(now, told)) === host) {
+        if (!host || hosts.keyOf(page) === hostKey(now, told)) {
             if (page.seen !== before) page.channel.send({ kind: "session-changed" });
             return;
         }
         host.detach(page.channel);
+        // (The account in front changed: the page is on no host until it is entered as the new one, and the host of
+        // the account before ends if this was its last page.)
+        hosts.leave(page);
         page.host = undefined;
         page.user = undefined;
         page.channel.send({
@@ -873,8 +1088,16 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
-        // hosts, or nothing: an action that is neither is dropped, on every channel.)
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
+        // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
+        // was sent, or nothing: an action that is none of them is dropped, on every channel.)
+        handle: (event: MessageEvent) =>
+            void (isClientPluginRequest(event.data)
+                ? handle(event)
+                : isDockOutsideRequest(event.data)
+                  ? dockOutsideList(event)
+                  : isDockBackgroundRequest(event.data)
+                    ? dockBackground(event)
+                    : isDockSignedRequest(event.data) && dockSignedLeave(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

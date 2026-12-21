@@ -452,7 +452,7 @@ Practice in the tree is not uniform. This guide teaches one side of each of thes
 | UI to plugin | Typed descriptors and `usePluginFunctionMutation` | `supervisor.functionCall` with names as strings |
 | UI reads | Through the app's own plugin | Direct `fetch` to a service's `/graphql` |
 | Where HTTP is served | A `<service>+1` GraphQL query service | The service's own account (Branding, Identity, VirtualServer); REST endpoints |
-| Plugin function types | Typed WIT records and scalars | JSON text in and out (`execute(method, args-json)` in Exchange and the bridges) |
-| UI toolchain | The shared workspace | Stand-alone builds outside it (Exchange, Favor) |
+| Plugin function types | Typed WIT records and scalars | JSON text in and out (`execute(method, args-json)` in the bridges) |
+| UI toolchain | The shared workspace | Stand-alone builds outside it (Favor) |
 
 Not yet documented anywhere, and so not covered here: the local development loop for a UI against a running node, and linking plugins at run time (`dyn-ld`).

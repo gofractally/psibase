@@ -133,7 +133,6 @@ await context.addInitScript(() => {
         asked ||= /[?&]welcome(=|&|$)/.test(location.search);
         const tiles = document.getElementById("tiles");
         const lead = document.getElementById("lead");
-        const hello = document.getElementById("hello");
         const on = document.querySelector("#stage > iframe.on");
         let front = "";
         try {
@@ -146,9 +145,9 @@ await context.addInitScript(() => {
             view: body.dataset.view ?? "",
             // THE LANDING PAGE, or any piece of it, drawn.
             landing: drawn(document.getElementById("desktop")),
-            tiles: drawn(tiles) ? tiles.childElementCount : 0,
+            // (The account's apps are the home screen's icons, `#track .slot`; `#tiles` holds the store's reason where it has none to show.)
+            tiles: (drawn(tiles) ? tiles.childElementCount : 0) + [...document.querySelectorAll("#track .slot")].filter(drawn).length,
             lead: drawn(lead) ? (lead.textContent ?? "") : "",
-            hello: drawn(hello) ? (hello.textContent ?? "") : "",
             find: drawn(document.getElementById("find")),
             front,
             frontShown: !!on && !on.hasAttribute("data-waiting"),
@@ -320,7 +319,7 @@ await step(`3. ${NAME} SIGNS UP BY THE HOST'S INVITATION and arrives in Home: be
     }
     picturing = false;
     const { looks, seen } = await recorded();
-    const line = (s) => `+${s.at}ms x${s.looks} ${s.signed || "?"}${s.asked ? " welcome-asked" : ""} ${s.known || "-"} ${s.landing ? `LANDING(tiles ${s.tiles}, "${s.lead}", "${s.hello}"${s.find ? ", search" : ""})` : "ground"}${s.front ? ` front=${s.front}${s.frontShown ? "" : "(not drawn yet)"}` : ""}`;
+    const line = (s) => `+${s.at}ms x${s.looks} ${s.signed || "?"}${s.asked ? " welcome-asked" : ""} ${s.known || "-"} ${s.landing ? `LANDING(tiles ${s.tiles}, "${s.lead}"${s.find ? ", search" : ""})` : "ground"}${s.front ? ` front=${s.front}${s.frontShown ? "" : "(not drawn yet)"}` : ""}`;
     console.log(`     what Home showed, each change (${looks} looks in all; ${pictures.length} pictures${shots ? ` in ${shots}` : " not kept: no SHOTS"}):`);
     for (const s of seen) console.log(`       ${line(s)}`);
     if (pictures.length) console.log(`     pictures: ${pictures.map((x) => `${x.n}@${x.at}ms(${x.took}ms)${x.landing ? "LANDING" : ""}${x.front ? `:${x.front}` : ""}`).join(" ")}`);
@@ -332,7 +331,7 @@ await step(`3. ${NAME} SIGNS UP BY THE HOST'S INVITATION and arrives in Home: be
     const stepAt = seen.findIndex((s, i) => i >= signedAt && s.front !== "");
     check(stepAt >= 0, `NO WELCOME STEP CAME TO THE FRONT after the sign-up (is Profile one of a new account's apps on this network?): the last look: ${line(seen[seen.length - 1])}`);
     check(seen[stepAt].front === "profiles", `the app in front after the sign-up is ${seen[stepAt].front}, not Profile`);
-    const flashes = seen.slice(0, stepAt + 1).filter((s) => s.landing || s.tiles > 0 || s.lead !== "" || s.hello !== "" || s.find);
+    const flashes = seen.slice(0, stepAt + 1).filter((s) => s.landing || s.tiles > 0 || s.lead !== "" || s.find);
     check(flashes.length === 0, `HOME'S LANDING PAGE WAS DRAWN BEFORE THE WELCOME STEP, ${flashes.length} time(s): ${flashes.map(line).join(" | ")}`);
     const after = seen.slice(stepAt).filter((s) => s.landing);
     check(after.length === 0, `Home's landing page was drawn AFTER Profile came to the front: ${after.map(line).join(" | ")}`);
@@ -433,12 +432,16 @@ let A, B, nameA, nameB;
 const frameOf = (app) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && hostOf({ url: () => f.url() || "about:blank" }) === `${app}.${root}`);
 /** The app is in front and its page is drawn in its frame. */
 const inFront = (app) => until(`${app} in front, its page drawn`, async () => (await homeState()).active === app && (await page.evaluate((host) => [...document.querySelectorAll("#stage > iframe.on")].some((f) => new URL(f.src).host === host && !f.hasAttribute("data-waiting")), `${app}.${root}`)) && !!frameOf(app));
-/** The person opens an app from Home's own menu (the bar's network button, then the app's row). */
+/** The person brings an app to the front by themselves, from Home's own menu (the bar's network button): the app's row among the open apps; an app that is not open, by "Home" there and its icon on the home screen. */
 const byMenu = async (app) => {
     await press(page, "#net", "the bar's network button");
     await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    // (The menu holds an app twice at a narrow window, as a row that is not drawn and as a tile that is: the one drawn is pressed.)
-    await press(page, page.locator(`#panel-net [data-open="${app}"]:visible`).first(), "the network's menu", "#panel-net");
+    const row = page.locator(`#panel-net [data-open="${app}"]:visible`).first();
+    if (await row.isVisible().catch(() => false)) await press(page, row, "the network's menu, an open app", "#panel-net");
+    else {
+        await press(page, page.locator('#panel-net [data-do="desktop"]:visible').first(), "the network's menu, Home", "#panel-net");
+        await press(page, `#track .slot[data-key="${app}"] .launch`, "the home screen, the app's icon");
+    }
     await inFront(app);
 };
 /** The page of the app in front asks Home for an app: the message a link in it makes (common-lib `dock.open`), from its own frame. */
@@ -468,11 +471,9 @@ const row = () =>
         };
     });
 
-await step(`2a. two of ${NAME}'s apps; the person opens the first from Home's own menu: NO row under the bar`, async () => {
-    await press(page, "#net", "the bar's network button");
-    await page.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-    const mine = await page.evaluate(() => [...new Set([...document.querySelectorAll("#panel-net button.item[data-open]")].map((b) => b.getAttribute("data-open")))]);
-    await press(page, "#net", "the bar's network button, to close its panel");
+await step(`2a. two of ${NAME}'s apps; the person opens the first by themselves, from the home screen: NO row under the bar`, async () => {
+    // (The account's apps are the home screen's icons; a folder's key holds a colon, and the store is not one of the two.)
+    const mine = await page.evaluate(() => [...document.querySelectorAll("#track .slot")].map((slot) => slot.dataset.key).filter((key) => !key.includes(":") && key !== "appstore"));
     A = process.env.TRIO_A ?? mine[0];
     B = process.env.TRIO_B ?? mine.find((app) => app !== A);
     check(A && B && A !== B && mine.includes(A) && mine.includes(B), `two apps of the account's are needed: it has ${JSON.stringify(mine)} (TRIO_A=${A}, TRIO_B=${B})`);

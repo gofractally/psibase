@@ -24,6 +24,7 @@
 // the person who is looking). An auth service that is on no account of the
 // stack is an app like any other: it is told the role, never the person.
 
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { DOCK_APP } from "./origin";
 
 export type Acting = {
@@ -37,12 +38,20 @@ export type Acting = {
     auth: readonly string[];
 };
 
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+/**
+ * NAMES, BY THE TREE'S SHARED RULES (packages/shared-ui/lib/account-form.ts: no pattern is written beside them).
+ * THE PERSON AND EACH ACCOUNT ON THE STACK are accounts (`accountNamePattern`): a name may begin with a digit.
+ * AN AUTH SERVICE is held to an app's name (`appNamePattern`: the same, and a letter first), as every service is
+ * that this host loads a plugin of (the broker's `valid_app`): its plugin is asked, it is matched against the app
+ * of a channel (`toldAs`), and its page is at its own address.
+ */
+const ACCOUNT = accountNamePattern;
+const SERVICE = appNamePattern;
 
 /** A stack and the services read for it, read strictly; undefined: no role is in use (or it is not one). */
 export const actingOf = (person: string, stack: unknown, auth: unknown): Acting | undefined => {
     if (!ACCOUNT.test(person) || !Array.isArray(stack) || stack.length === 0 || stack.length > 8 || !stack.every((a): a is string => typeof a === "string" && ACCOUNT.test(a) && a !== person)) return undefined;
-    if (!Array.isArray(auth) || auth.length !== stack.length + 1 || !auth.every((a): a is string => typeof a === "string" && ACCOUNT.test(a))) return undefined;
+    if (!Array.isArray(auth) || auth.length !== stack.length + 1 || !auth.every((a): a is string => typeof a === "string" && SERVICE.test(a))) return undefined;
     return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth] };
 };
 

@@ -1,6 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectRoles, roles } from "./roles-hooks";
+import { readFileSync } from "node:fs";
+
+import { isNetworksOwn, mayFrame } from "./arrive";
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { MAX_OWNERS, NEW_ACCOUNT_PATH, OWNED_AUTH, SHARED_AUTH, connectRoles, makeAccountWays, menuOffers, roles, rolesAnswered, standingAsked } from "./roles-hooks";
 import { COULD_NOT_ASK } from "./roles-core";
+import { hooksLive } from "./hooks-live";
+
+/** The registry's client plugin, answered by the test: the dock's live hooks ask it, as the dock does (hooks-live.ts `rolesOf`). */
+const registry = (answer: () => Promise<unknown>) => {
+    const live = hooksLive();
+    // (Nothing of background transactions, or of who may read the record of what was sent, is asked here: the door's part for them answers nothing.)
+    live.connect({ ask: () => answer(), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) });
+    return live.rolesOf;
+};
 
 /** The accounts service's answer through the dock's host, and what was asked of it. */
 const node = (reply: () => Response) => {
@@ -15,26 +28,26 @@ describe("which service is an account's own (roles-hooks authServiceOf): could n
     afterEach(() => vi.unstubAllGlobals());
     it("BEFORE IT IS KNOWN WHO IS SIGNED IN nothing is sent, and the question FAILS: it does not answer 'none'", async () => {
         const asked = node(() => json({ data: { getAccount: { authService: "auth-sig" } } }));
-        connectRoles(noPlugin, () => undefined);
+        connectRoles(registry(noPlugin), () => undefined);
         await expect(roles.authServiceOf("alice")).rejects.toThrow(COULD_NOT_ASK);
         // (Nor for a visitor.)
-        connectRoles(noPlugin, () => null);
+        connectRoles(registry(noPlugin), () => null);
         await expect(roles.authServiceOf("alice")).rejects.toThrow(COULD_NOT_ASK);
         expect(asked).toEqual([]);
     });
     it("ONCE THE PERSON IS KNOWN it is asked through the dock's own host, and the answer is the service", async () => {
         const asked = node(() => json({ data: { getAccount: { authService: "auth-sig" } } }));
-        connectRoles(noPlugin, () => "alice");
+        connectRoles(registry(noPlugin), () => "alice");
         expect(await roles.authServiceOf("alice")).toBe("auth-sig");
         expect(asked).toEqual(["/proxy/accounts/graphql"]);
     });
     it("ANSWERED, AND THERE IS NONE (no such account): undefined, an answer", async () => {
         node(() => json({ data: { getAccount: null } }));
-        connectRoles(noPlugin, () => "alice");
+        connectRoles(registry(noPlugin), () => "alice");
         expect(await roles.authServiceOf("ghost")).toBeUndefined();
     });
     it("THE NODE REFUSED, or said nothing readable: the question fails; it is not 'none'", async () => {
-        connectRoles(noPlugin, () => "alice");
+        connectRoles(registry(noPlugin), () => "alice");
         node(() => json({ error: "busy" }, 503));
         await expect(roles.authServiceOf("alice")).rejects.toThrow(COULD_NOT_ASK);
         node(() => json({ errors: [{ message: "no" }] }));
@@ -44,15 +57,262 @@ describe("which service is an account's own (roles-hooks authServiceOf): could n
 
 describe("the accounts an account may act as (roles-hooks rolesOf): only a list is an answer", () => {
     it("the registry's list is the answer, and an empty list is an answer of none", async () => {
-        connectRoles(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }], () => "alice");
+        connectRoles(registry(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }]), () => "alice");
         expect((await roles.rolesOf("alice")).map((r) => r.account)).toEqual(["union"]);
-        connectRoles(async () => [], () => "alice");
+        connectRoles(registry(async () => []), () => "alice");
         expect(await roles.rolesOf("alice")).toEqual([]);
     });
+    it("what is no account's name has none, and the registry is not asked about it", async () => {
+        let asked = 0;
+        connectRoles(registry(async () => (asked++, [{ account: "union", auth_service: "auth-multi", level: "approve" }])), () => "alice");
+        expect([await roles.rolesOf("Not An Account"), await roles.rolesOf(""), asked]).toEqual([[], [], 0]);
+    });
     it("THE REGISTRY COULD NOT BE ASKED, or answered something that is no list: the question FAILS; it does not answer 'none'", async () => {
-        connectRoles(noPlugin, () => "alice");
+        connectRoles(registry(noPlugin), () => "alice");
         await expect(roles.rolesOf("alice")).rejects.toThrow();
-        connectRoles(async () => null, () => "alice");
+        connectRoles(registry(async () => null), () => "alice");
         await expect(roles.rolesOf("alice")).rejects.toThrow(COULD_NOT_ASK);
+    });
+});
+
+describe("where an account stands (roles-hooks standingAsked, standingOf): the producers speak for it, or they do not", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    /** A chain: each account's auth service, and the owner of each account an owner speaks for. */
+    const chain = (auth: Record<string, string>, owner: Record<string, string>) => {
+        const asked: string[] = [];
+        return {
+            asked,
+            authOf: async (account: string) => (asked.push(`auth ${account}`), auth[account]),
+            ownerOf: async (account: string) => (asked.push(`owner ${account}`), owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+        };
+    };
+    const NETWORK = { accounts: "auth-delg", root: "auth-delg", "producers+3": "producers", alice: "auth-sig", shop: "auth-delg", mallory: "auth-sig", lookalike: "auth-delg", moved: "auth-sig" };
+    // (`moved`: it has a key of its own now, and the row of the owner it once had is still there.)
+    const OWNERS = { accounts: "root", root: "producers+3", shop: "alice", lookalike: "mallory", moved: "root" };
+    it("an account owned by the network's root, which the producers own: the producers speak for it", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("accounts", c.authOf, c.ownerOf)).toEqual({ there: true, producers: true });
+        expect(c.asked).toEqual(["auth accounts", "owner accounts", "owner root"]);
+    });
+    it("an account a PERSON owns, or one with a key of its own: there, and not the producers'", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("shop", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("lookalike", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("alice", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+        expect(await standingAsked("moved", c.authOf, c.ownerOf)).toEqual({ there: true, producers: false });
+    });
+    it("NO SUCH ACCOUNT: not there, and nothing more is asked", async () => {
+        const c = chain(NETWORK, OWNERS);
+        expect(await standingAsked("ghost", c.authOf, c.ownerOf)).toEqual({ there: false, producers: false });
+        expect(c.asked).toEqual(["auth ghost"]);
+    });
+    it("an owner that names no owner, and owners without end, are not the producers: the asking stops", async () => {
+        const orphan = chain({ a: "auth-delg" }, {});
+        expect(await standingAsked("a", orphan.authOf, orphan.ownerOf)).toEqual({ there: true, producers: false });
+        const ring = chain({ a: "auth-delg", b: "auth-delg" }, { a: "b", b: "a" });
+        expect(await standingAsked("a", ring.authOf, ring.ownerOf)).toEqual({ there: true, producers: false });
+        expect(ring.asked.filter((q) => q.startsWith("owner")).length).toBe(MAX_OWNERS);
+    });
+    it("COULD NOT BE ASKED, at any step: the question fails; it is not 'not the producers'", async () => {
+        const c = chain(NETWORK, OWNERS);
+        await expect(standingAsked("accounts", c.authOf, async () => Promise.reject(new Error("no answer")))).rejects.toThrow();
+        await expect(standingAsked("accounts", async () => Promise.reject(new Error("no answer")), c.ownerOf)).rejects.toThrow();
+    });
+    it("ASKED OF THE CHAIN through the dock's own host: the accounts service, then the owner of each account in turn", async () => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => {
+            asked.push(`${at} ${init.body}`);
+            if (at === "/proxy/accounts/graphql") return json({ data: { getAccount: { authService: "auth-delg" } } });
+            return init.body.includes('"accounts"') ? json({ data: { owner: { owner: "root" }, ownerAuth: "auth-delg" } }) : json({ data: { owner: { owner: "producers+3" }, ownerAuth: "producers" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: true });
+        expect(asked).toEqual([
+            '/proxy/accounts/graphql { getAccount(accountName: "accounts") { authService } }',
+            '/proxy/auth-delg/graphql { owner(account: "accounts") { owner } ownerAuth(account: "accounts") }',
+            '/proxy/auth-delg/graphql { owner(account: "root") { owner } ownerAuth(account: "root") }',
+        ]);
+    });
+    it("an owner's name that is not an account's is put into no question: not the producers", async () => {
+        vi.stubGlobal("fetch", async (at: string) => (at === "/proxy/accounts/graphql" ? json({ data: { getAccount: { authService: "auth-delg" } } }) : json({ data: { owner: { owner: 'x") { owner } }' }, ownerAuth: "auth-delg" } })));
+        connectRoles(registry(noPlugin), () => "alice");
+        expect(await roles.standingOf("accounts")).toEqual({ there: true, producers: false });
+    });
+});
+
+describe("the rows that make an account (roles-hooks makeAccountWays)", () => {
+    it("are two, each the auth service's own page that makes one: an owned account, then a shared one", () => {
+        expect(makeAccountWays()).toEqual([
+            { way: "make", id: "me-make-owned", label: "＋ New account", app: OWNED_AUTH, path: NEW_ACCOUNT_PATH },
+            { way: "make", id: "me-make-shared", label: "＋ New shared account", app: SHARED_AUTH, path: NEW_ACCOUNT_PATH },
+        ]);
+        expect([OWNED_AUTH, SHARED_AUTH, NEW_ACCOUNT_PATH]).toEqual(["auth-delg", "auth-multi", "/new.html"]);
+    });
+
+    it("a row offers a page of its own service, and of no other app (menuOffers): read from the one list", () => {
+        for (const row of makeAccountWays()) expect(menuOffers(row.app), row.app).toBe(true);
+        for (const other of ["tokens", "accounts", "appstore", "auth-sig", "auth-fake", "auth", "", NEW_ACCOUNT_PATH, "me-make-shared"]) expect(menuOffers(other), other).toBe(false);
+    });
+
+    it("open a page the dock frames ONLY BY ITS OWN RULE: the producers speak for the service's account, WHETHER THE STORE LISTS IT OR NOT", async () => {
+        // Each service's account is owned by the network's root, which is the producers' own; another service of
+        // the same kind somebody else made is owned by them. (`tokens`: an app of the network's that no row offers.)
+        const auth: Record<string, string> = { "auth-delg": "auth-delg", "auth-multi": "auth-delg", tokens: "auth-delg", root: "producers", "auth-fake": "auth-delg", mallory: "auth-sig" };
+        const owner: Record<string, string> = { "auth-delg": "root", "auth-multi": "root", tokens: "root", "auth-fake": "mallory" };
+        const standing = (app: string) =>
+            standingAsked(
+                app,
+                async (account) => auth[account],
+                async (account) => (owner[account] ? { owner: owner[account], auth: auth[owner[account]] } : undefined),
+            );
+        // (As main.ts `mayShow` asks it: whether a row offers a page of the app is `menuOffers`' to say.)
+        const framed = async (app: string, listed: boolean, on = standing) => mayFrame({ app, inDock: false, networksOwn: isNetworksOwn({ listed, offered: menuOffers(app), standing: await on(app) }) });
+        for (const row of makeAccountWays()) {
+            expect(await framed(row.app, false)).toBe(true);
+            // THE FAULT THIS HOLDS: listed in the store, the row's own page was held to "add the app first".
+            expect(await framed(row.app, true)).toBe(true);
+            // (THE ROW ALONE FRAMES NOTHING: on a network where somebody else speaks for an account of that name.)
+            const theirs = () => standingAsked(row.app, async (account) => ({ [row.app]: "auth-delg", mallory: "auth-sig" })[account], async () => ({ owner: "mallory", auth: "auth-sig" }));
+            expect(await framed(row.app, true, theirs)).toBe(false);
+            expect(await framed(row.app, false, theirs)).toBe(false);
+        }
+        expect(await framed("auth-fake", false)).toBe(false);
+        // ANY OTHER APP THE STORE LISTS IS THE PERSON'S TO ADD, though the producers speak for it too: as it was.
+        expect(await framed("tokens", true)).toBe(false);
+        expect(await framed("tokens", false)).toBe(true);
+        // (Not asked yet, or it could not be asked: never framed, listed or not.)
+        expect(mayFrame({ app: OWNED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: false, offered: menuOffers(OWNED_AUTH), standing: undefined }) })).toBe(false);
+        expect(mayFrame({ app: SHARED_AUTH, inDock: false, networksOwn: isNetworksOwn({ listed: true, offered: menuOffers(SHARED_AUTH), standing: undefined }) })).toBe(false);
+    });
+
+    it("are drawn a finger high, and pressed open the row's own page in the dock", () => {
+        const css = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
+        expect(css).toMatch(/\.item\.make \{ min-height: 44px; \}/);
+        const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
+        expect(main).toContain('class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)');
+        expect(main).toContain("return show(make.app, make.path, true, undefined, \"pressed\");");
+        expect(main).toContain("accountWays(isListed(INVITE_APP), makeAccountWays())");
+    });
+});
+
+// NAMES, BY THE TREE'S SHARED RULES (gofractally/psibase#2845). An account's name may begin with a digit (a bought
+// name); a service's is held to an app's. The two kinds of name a person may be signed in under: one whose number
+// reads back as the name, and one whose number is a hash of it (#2608). And one of the longest an account's may be.
+const READABLE = "4you";
+const HASHED = "2fast4u-9";
+const LONGEST = "4bcdefghijklmnopqrstuvwx";
+const LONGEST_APP = "abcdefghijklmnopqrstuvwx";
+const isHashed = (name: string) => accountNumber(name) >= 1n << 63n;
+if (isHashed(READABLE) || !isHashed(HASHED) || LONGEST.length !== 24 || LONGEST_APP.length !== 24) throw new Error("the names these tests use are not of the kinds they say");
+const NO_ACCOUNT = ["larimer-", "larimer--llc", "a".repeat(25), ""];
+const NO_SERVICE = ["auth-", "auth--multi", "4auth", "a".repeat(25), ""];
+const row = (more: object) => ({ account: "union", auth_service: "auth-multi", level: "approve", ...more });
+
+describe("the registry's rows and who is asked about, by the tree's shared rules (#2845)", () => {
+    for (const who of [READABLE, HASHED, LONGEST])
+        it(`a person whose name begins with a digit was shown no account to act as (the registry was not asked): ${who} (${isHashed(who) ? "hashed" : "readable"}) is asked about, and gets its rows as a letter-leading person does`, async () => {
+            const asked: unknown[] = [];
+            const live = hooksLive();
+            live.connect({ ask: (_app: string, _method: string, args: unknown) => (asked.push(args), Promise.resolve([row({}), row({ account: "payroll", via: "union" })])), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) } as Parameters<typeof live.connect>[0]);
+            connectRoles(live.rolesOf, () => who);
+            expect({ rows: (await roles.rolesOf(who)).map((r) => r.account), asked }).toEqual({ rows: ["union"], asked: [{ who }] });
+        });
+    it("what is no account's name was asked about: a hyphen at its end, two together; more than 24 characters has none either, and the registry is not asked", async () => {
+        let asked = 0;
+        connectRoles(registry(async () => (asked++, [row({})])), () => "alice");
+        for (const who of NO_ACCOUNT.slice(0, 3)) expect(await roles.rolesOf(who), who).toEqual([]);
+        expect(asked).toBe(0);
+    });
+    it("a shared account whose name begins with a digit was not among the accounts a person may act as: its row is read as a letter-leading account's is", () => {
+        for (const account of [READABLE, HASHED, LONGEST]) expect(rolesAnswered([row({ account })], "alice").map((r) => r.account), account).toEqual([account]);
+        for (const account of NO_ACCOUNT) expect(rolesAnswered([row({ account })], "alice"), account).toEqual([]);
+    });
+    it("an account reached only through one whose name begins with a digit was listed as the person's own (the way to it was dropped): it is that account's row, and nobody else's", () => {
+        for (const via of [READABLE, HASHED, LONGEST]) {
+            const said = [row({ account: "payroll", via, owned: true })];
+            expect({ alices: rolesAnswered(said, "alice").length, its: rolesAnswered(said, via).map((r) => [r.account, r.via, r.owned]) }, via).toEqual({ alices: 0, its: [["payroll", via, true]] });
+        }
+        // (What is no account's name is no way to an account: the row is read as reached directly, as before.)
+        for (const via of NO_ACCOUNT.slice(0, 3)) expect(rolesAnswered([row({ via })], "alice").map((r) => r.via), via).toEqual([undefined]);
+    });
+    it("a row's auth service is held to an app's name: a hyphen at its end or two together was taken for one; a digit first, more than 24 characters or none is no row, as before", () => {
+        for (const auth_service of NO_SERVICE) expect(rolesAnswered([row({ auth_service })], "alice"), auth_service).toEqual([]);
+        expect(rolesAnswered([row({ auth_service: LONGEST_APP })], "alice").map((r) => r.authService)).toEqual([LONGEST_APP]);
+    });
+});
+
+describe("which service is an account's own, by the tree's shared rules (#2845)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const answering = (authService: unknown) => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => (asked.push(`${at} ${init.body}`), json({ data: { getAccount: { authService } } })));
+        return asked;
+    };
+    for (const person of [READABLE, HASHED])
+        it(`an account whose name begins with a digit had no "Sign-in & security" page and could not be entered (its service was never asked for): it is asked for, signed in as ${person} (${isHashed(person) ? "hashed" : "readable"})`, async () => {
+            connectRoles(registry(noPlugin), () => person);
+            for (const account of [READABLE, HASHED, LONGEST]) {
+                const asked = answering("auth-sig");
+                expect({ service: await roles.authServiceOf(account), asked }, account).toEqual({ service: "auth-sig", asked: [`/proxy/accounts/graphql { getAccount(accountName: "${account}") { authService } }`] });
+            }
+        });
+    it("what is no account's name was put into the question: a hyphen at its end, two together; more than 24 characters or none is not asked either", async () => {
+        connectRoles(registry(noPlugin), () => "alice");
+        const asked = answering("auth-sig");
+        for (const account of NO_ACCOUNT) expect(await roles.authServiceOf(account), account).toBeUndefined();
+        expect(asked).toEqual([]);
+    });
+    it("the service answered is held to an app's name: a hyphen at its end or two together was taken for one; a digit first, more than 24 characters, none or what is not text is no service, as before", async () => {
+        connectRoles(registry(noPlugin), () => "alice");
+        for (const service of [...NO_SERVICE, null]) {
+            answering(service);
+            expect(await roles.authServiceOf("alice"), String(service)).toBeUndefined();
+        }
+        answering(LONGEST_APP);
+        expect(await roles.authServiceOf("alice")).toBe(LONGEST_APP);
+    });
+});
+
+describe("where an account stands: an owner's name, by the tree's shared rules (#2845)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    /** The chain: `accounts` is owned by `middle`, which is owned by `top`, an account of the producers' own. Every question is noted. */
+    const owned = (middle: unknown, top: unknown) => {
+        const asked: string[] = [];
+        vi.stubGlobal("fetch", async (at: string, init: { body: string }) => {
+            asked.push(init.body);
+            if (at === "/proxy/accounts/graphql") return json({ data: { getAccount: { authService: "auth-delg" } } });
+            return init.body.includes('"accounts"') ? json({ data: { owner: { owner: middle }, ownerAuth: "auth-delg" } }) : json({ data: { owner: { owner: top }, ownerAuth: "producers" } });
+        });
+        connectRoles(registry(noPlugin), () => "alice");
+        return asked;
+    };
+    it("AN OWNER THAT IS A SUB-ACCOUNT NUMBERED 10 TO 255 WAS NO OWNER (the producers were not taken to speak for what it owns, and its page was not framed as the network's own): `name+1` to `name+255` are owners", async () => {
+        for (const top of ["producers+1", "producers+12", "producers+255"]) {
+            owned("root", top);
+            expect(await roles.standingOf("accounts"), top).toEqual({ there: true, producers: true });
+        }
+        // (And on the way: the owner above it is asked of it by that name.)
+        const asked = owned("root+12", "producers+3");
+        expect({ standing: await roles.standingOf("accounts"), last: asked.at(-1) }).toEqual({ standing: { there: true, producers: true }, last: '{ owner(account: "root+12") { owner } ownerAuth(account: "root+12") }' });
+    });
+    it("an owner whose name begins with a digit, or is of the longest, was no owner: it is one, on the way or at the top", async () => {
+        for (const name of [READABLE, HASHED, LONGEST]) {
+            const asked = owned(name, `${name}+7`);
+            expect({ standing: await roles.standingOf("accounts"), last: asked.at(-1) }, name).toEqual({ standing: { there: true, producers: true }, last: `{ owner(account: "${name}") { owner } ownerAuth(account: "${name}") }` });
+        }
+    });
+    it("what is no account's text was taken for an owner (`name+0`, a hyphen at its end, two together): it, a number over 255 or with a leading zero, two numbers, a longer name, none, and the text of a number are put into no question", async () => {
+        for (const not of ["root+0", "root-", "ro--ot", "root+256", "root+07", "root+", "root+1+2", "a".repeat(25), "+7", "", "#nxrm5mstz3saa"]) {
+            // (As the owner on the way: nothing is asked of it. As the owner at the top: it is no owner, so not the producers'.)
+            const onTheWay = owned(not, "producers+3");
+            expect({ standing: await roles.standingOf("accounts"), questions: onTheWay.length }, `${not} on the way`).toEqual({ standing: { there: true, producers: false }, questions: 2 });
+            owned("root", not);
+            expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
+        }
+        // (Nor is what is not text an owner, whatever its text would spell.)
+        for (const not of [7, null]) {
+            owned("root", not);
+            expect(await roles.standingOf("accounts"), `${not} at the top`).toEqual({ there: true, producers: false });
+        }
     });
 });

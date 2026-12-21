@@ -5,6 +5,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
+import { noteResponse, noteSending } from "./signed-log";
 import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
@@ -68,11 +69,13 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             return (await res.json()) as { refBlockIndex: number; refBlockSuffix: number; time: string };
         },
         push: async (signed) => {
+            const sent = noteSending(signed, { path: "key-roots" }, siblingUrl(null, "transact", "/push_transaction"));
             const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
                 method: "POST",
                 headers: { "Content-Type": "application/octet-stream", Accept: "application/json" },
                 body: new Blob([signed as BlobPart]),
             });
+            noteResponse(sent, res);
             const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
             if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
         },

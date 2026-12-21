@@ -2,6 +2,10 @@
 name = "auth-multi"
 version.workspace = true
 edition.workspace = true
+# The plugins' workspace, said by name: `MultiAuth` is a member of the nearer
+# workspace (packages/system), and cargo takes everything under a member's
+# folder for that workspace's, whatever its `exclude` says.
+workspace = "../../.."
 
 [dependencies]
 psio.workspace = true

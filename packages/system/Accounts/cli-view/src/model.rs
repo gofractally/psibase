@@ -3,20 +3,36 @@
 //! (packages/system/Accounts/ui/src/page.ts), step for step and word for
 //! word; only the rendering differs.
 //!
-//! THE HOOKS CONTRACT is the page's (ui/src/hooks.ts), here as data: a key
-//! may make an [`Ask`], and whatever answers it says a [`Heard`]. The live
-//! answerer is the accounts client plugin (lib.rs); the tests' is a dummy
-//! in memory (tests/screen.rs). The model never knows which.
+//! THE HOOKS CONTRACT is the page's (ui/src/hooks.ts), here as data.
+//! WHAT IS SHOWN comes as the answers of the view's live queries on its own
+//! app's plugin ([`Model::requests_item`], [`Model::trusted_item`]: each is
+//! handed every answer, now and whenever what it selects changes); the
+//! model reads nothing and asks for nothing to be read again. WHAT THE
+//! PERSON DOES is an [`Ask`], and what became of it a [`Heard`]. The live
+//! answerer is the accounts client plugin (lib.rs); the tests' is the
+//! plugin's own schema over decisions in memory (tests/screen.rs).
 
+use crate::queries::{requests, trusted};
 use accounts_client_api::{Asking, Chosen, TrustedApp};
+use psibase_client_plugin::live::Live;
 
-/// THE TABS THERE ARE. The page's design has four (Profile, Security,
-/// Authority, Program: ui/SPEC.md lists every item and what it needs). A
-/// view shows only what its hooks can say, and a tab they can say nothing
-/// of is not among the tabs: the accounts plugin answers the account's name
-/// and its program today, so these two. Security and Authority come here
-/// when the plugin has their calls, in the page's words.
-pub const TABS: [&str; 2] = ["Profile", "Program"];
+/// Said while an answer says changes made elsewhere do not arrive by themselves.
+pub const NOT_FOLLOWED: &str =
+    "Not updating by itself right now. It refreshes when you open this view or make a change.";
+/// The plugin was replaced by one with another schema while the view was open.
+pub const UPDATED: &str = "Accounts was updated: open it again.";
+
+/// THE TABS THERE ARE. The page's design has three (Profile, Security,
+/// Services: ui/SPEC.md lists every item and what it needs). A view shows
+/// only what its hooks can say, and a tab they can say nothing of is not
+/// among the tabs: the accounts plugin answers the account's name and the
+/// replacing of its service's program today, so these two. Security (the
+/// Owner and the Manager of the account, each with its auth service's own
+/// terminal view under it) comes here when the plugin and the terminal's
+/// host have what it needs, in the page's words. Replacing the program from
+/// a file moves to the App Store in the design (`services.replace`); it
+/// stays here until the App Store has it.
+pub const TABS: [&str; 2] = ["Profile", "Services"];
 pub const PROGRAM: usize = 1;
 
 /// What a refusal says of what a program is made of stays inside Details
@@ -79,27 +95,19 @@ pub enum Step {
     Failed(Chosen, String),
 }
 
-/// What the view asks of its hooks.
+/// What the view asks its plugin to DO. (Nothing here reads.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
-    Program {
-        account: String,
-    },
     ChooseProgram,
     ReplaceProgram {
         account: String,
         chosen: Chosen,
-    },
-    Requests,
-    PendingRequest {
-        id: String,
     },
     AnswerRequest {
         id: String,
         allow: bool,
         always: bool,
     },
-    Trusted,
     Distrust {
         account: String,
         app: String,
@@ -108,20 +116,15 @@ pub enum Ask {
     Leave,
 }
 
-/// What the hooks answered.
+/// What became of an [`Ask`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
-    Program(ProgramState),
     Chosen(Option<Chosen>),
     /// The program was replaced, or why not.
     Replaced(Result<(), String>),
-    Requests(Vec<Asking>),
-    /// The request the client presented the view for; none: decided already.
-    Presented(Option<Asking>),
     Answered(Result<(), String>),
-    Trusted(Vec<TrustedApp>),
     Distrusted(Result<(), String>),
-    /// A read or a chooser that failed, in words.
+    /// A chooser that failed, in words.
     Failed(String),
 }
 
@@ -133,7 +136,15 @@ pub struct Model {
     pub tab: usize,
     pub program: ProgramState,
     pub step: Step,
+    /// What is being sent is the account's first program (said when it was
+    /// sent: what the account runs may be said anew before the answer).
+    pub adding: bool,
+    /// The requests that wait, as the live query last answered.
     pub requests: Vec<Asking>,
+    /// Whether that query has answered at all.
+    pub requests_known: bool,
+    /// An answer said changes made elsewhere do not arrive by themselves.
+    pub not_followed: bool,
     /// The request the client asked to be shown first; empty: the oldest.
     pub front: String,
     /// "Always trust <app> for this", ticked.
@@ -190,18 +201,101 @@ impl Model {
             .or(self.requests.first())
     }
 
-    /// What is read when the view opens, and when the account changes.
-    pub fn reads(&self) -> Vec<Ask> {
-        if self.user.is_empty() {
-            return Vec::new();
+    /// AN ANSWER OF THE LIVE QUERY of the requests that wait: now, and
+    /// whenever one comes or is decided.
+    pub fn requests_item(&mut self, item: Result<Live, String>) {
+        let read = item.and_then(|live| match requests::read(&live.answer) {
+            Ok(requests::Answer::Data {
+                data:
+                    Some(requests::Data {
+                        requests: Some(rows),
+                    }),
+                ..
+            }) => Ok((live.followed, rows)),
+            Ok(requests::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok(requests::Answer::Refused(why)) => Err(why),
+            Ok(requests::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        });
+        match read {
+            Ok((followed, rows)) => {
+                self.not_followed = !followed;
+                self.requests_known = true;
+                self.requests = rows
+                    .into_iter()
+                    .map(|row| Asking {
+                        id: row.id,
+                        app: row.app,
+                        account: row.account,
+                        code_hash: row.code_hash,
+                        size: row.size,
+                        question: row.question,
+                        always: row.always,
+                        asked_at: row.asked_at,
+                    })
+                    .collect();
+                self.fronted();
+            }
+            Err(why) => self.say(Err(why)),
         }
-        vec![
-            Ask::Program {
-                account: self.user.clone(),
-            },
-            Ask::Requests,
-            Ask::Trusted,
-        ]
+    }
+
+    /// AN ANSWER OF THE LIVE QUERY of the apps that are always trusted.
+    pub fn trusted_item(&mut self, item: Result<Live, String>) {
+        let read = item.and_then(|live| match trusted::read(&live.answer) {
+            Ok(trusted::Answer::Data {
+                data:
+                    Some(trusted::Data {
+                        trusted: Some(rows),
+                    }),
+                ..
+            }) => Ok((live.followed, rows)),
+            Ok(trusted::Answer::Data { errors, .. }) => Err(errors
+                .first()
+                .map(|e| e.message.clone())
+                .unwrap_or_default()),
+            Ok(trusted::Answer::Refused(why)) => Err(why),
+            Ok(trusted::Answer::OtherDefinitions) => Err(UPDATED.to_string()),
+            Err(why) => Err(why.to_string()),
+        });
+        match read {
+            Ok((followed, rows)) => {
+                self.not_followed = !followed;
+                self.trusted = rows
+                    .into_iter()
+                    .map(|row| TrustedApp {
+                        account: row.account,
+                        app: row.app,
+                        since: row.since,
+                    })
+                    .collect();
+                self.selected = self.selected.min(self.trusted.len().saturating_sub(1));
+            }
+            Err(why) => self.say(Err(why)),
+        }
+    }
+
+    /// Whether the account runs a program, as whatever can say it says it
+    /// (nothing can today: lib.rs).
+    pub fn program_is(&mut self, program: ProgramState) {
+        self.program = program;
+    }
+
+    /// The request the view was presented for is not among those that
+    /// wait: it was decided already.
+    fn fronted(&mut self) {
+        if self.front.is_empty() || !self.requests_known {
+            return;
+        }
+        if !self.requests.iter().any(|r| r.id == self.front) {
+            self.front.clear();
+            if !self.answering {
+                self.say(Ok("That request was decided already.".to_string()));
+            }
+        }
     }
 
     /// The account is known to run no program: it is given its first, not a replacement.
@@ -305,6 +399,7 @@ impl Model {
                 // Only a file that passed the check is ever sent.
                 Step::Confirm(chosen) | Step::Failed(chosen, _) if chosen.problem.is_empty() => {
                     self.step = Step::Sending(chosen.clone());
+                    self.adding = self.first();
                     return vec![Ask::ReplaceProgram {
                         account: self.user.clone(),
                         chosen,
@@ -336,21 +431,17 @@ impl Model {
         self.tab != PROGRAM || self.step == Step::Idle
     }
 
-    /// The client presented the view for a request.
-    pub fn present(&mut self, request: &str) -> Vec<Ask> {
+    /// The client presented the view for a request: what it is, is in the
+    /// live answer of the requests that wait.
+    pub fn present(&mut self, request: &str) {
         self.front = request.to_string();
-        vec![
-            Ask::PendingRequest {
-                id: request.to_string(),
-            },
-            Ask::Requests,
-        ]
+        self.fronted();
     }
 
-    /// The hooks answered: what changes, and what is read because of it.
-    pub fn heard(&mut self, heard: Heard) -> Vec<Ask> {
+    /// What became of an ask. Nothing is read because of it: the live
+    /// queries say what changed.
+    pub fn heard(&mut self, heard: Heard) {
         match heard {
-            Heard::Program(program) => self.program = program,
             Heard::Chosen(chosen) => {
                 self.step = match chosen {
                     // Nothing chosen: where the person was.
@@ -361,13 +452,13 @@ impl Model {
             }
             Heard::Replaced(result) => {
                 let Step::Sending(chosen) = self.step.clone() else {
-                    return Vec::new();
+                    return;
                 };
                 match result {
                     Ok(()) => {
                         self.step = Step::Idle;
                         self.details = false;
-                        self.say(Ok(match self.first() {
+                        self.say(Ok(match self.adding {
                             true => "The program was added.",
                             false => "The program was replaced.",
                         }
@@ -375,16 +466,7 @@ impl Model {
                     }
                     Err(why) => self.step = Step::Failed(chosen, why),
                 }
-                return vec![Ask::Program {
-                    account: self.user.clone(),
-                }];
             }
-            Heard::Requests(requests) => self.requests = requests,
-            Heard::Presented(None) => {
-                self.front.clear();
-                self.say(Ok("That request was decided already.".to_string()));
-            }
-            Heard::Presented(Some(_)) => {}
             Heard::Answered(result) => {
                 self.answering = false;
                 match result {
@@ -395,17 +477,11 @@ impl Model {
                     }
                     Err(why) => self.say(Err(why)),
                 }
-                return vec![Ask::Requests, Ask::Trusted];
-            }
-            Heard::Trusted(trusted) => {
-                self.trusted = trusted;
-                self.selected = self.selected.min(self.trusted.len().saturating_sub(1));
             }
             Heard::Distrusted(result) => {
                 if let Err(why) = result {
                     self.say(Err(why));
                 }
-                return vec![Ask::Trusted];
             }
             Heard::Failed(why) => {
                 if self.step == Step::Choosing {
@@ -414,18 +490,16 @@ impl Model {
                 self.say(Err(why));
             }
         }
-        Vec::new()
     }
 
-    /// Another account signed in: nothing read, chosen or half answered is this one's.
-    pub fn signed_in(&mut self, user: &str) -> Vec<Ask> {
+    /// Another account signed in: nothing shown, chosen or half answered is this one's.
+    pub fn signed_in(&mut self, user: &str) {
         *self = Model {
             user: user.to_string(),
             network: std::mem::take(&mut self.network),
             tab: self.tab,
             ..Model::default()
         };
-        self.reads()
     }
 }
 
@@ -527,26 +601,26 @@ pub fn lines(model: &Model) -> Vec<String> {
     match model.tab {
         0 => {
             lines.push(format!("  @{user}"));
-            lines
-                .push("  You can act as this account because you are signed in as it.".to_string());
+            // (The page's own word for it: ui/src/page.ts `ACCESS_WORDS`, `self`.)
+            lines.push("  Signed in".to_string());
         }
         _ => {
             match &model.step {
                 Step::Idle | Step::Choosing => {
                     match &model.program {
                         ProgramState::Unknown => {}
-                        ProgramState::None => lines.push(format!("  @{user} runs no program.")),
+                        ProgramState::None => lines.push(format!("  @{user} runs no service.")),
                         ProgramState::Runs { since: None } => {
-                            lines.push(format!("  @{user} runs a program."))
+                            lines.push(format!("  @{user} runs a service."))
                         }
                         ProgramState::Runs { since: Some(since) } => {
-                            lines.push(format!("  @{user} runs a program, since {}.", when(*since)))
+                            lines.push(format!("  @{user} runs a service, since {}.", when(*since)))
                         }
                     }
-                    lines.push("  A program makes an account an app: it answers when the account is called.".to_string());
+                    lines.push("  A service makes an account an app: it answers when the account is called.".to_string());
                     lines.push(match first {
-                        true => "  Adding one takes effect at once.".to_string(),
-                        false => "  Replacing it takes effect at once.".to_string(),
+                        true => "  Adding its program takes effect at once.".to_string(),
+                        false => "  Replacing its program takes effect at once.".to_string(),
                     });
                     lines.push(String::new());
                     lines.push(match model.step {
@@ -602,9 +676,13 @@ pub fn lines(model: &Model) -> Vec<String> {
                 }
             }
             lines.push(String::new());
-            lines.push("Trusted apps".to_string());
-            lines
-                .push("  These apps replace the program without asking you each time.".to_string());
+            lines.push("Apps you always trust".to_string());
+            lines.push(
+                "  These apps update a service of yours without asking you each time.".to_string(),
+            );
+            if model.not_followed {
+                lines.push(format!("  {NOT_FOLLOWED}"));
+            }
             if model.trusted.is_empty() {
                 lines.push("  No app is trusted.".to_string());
             }

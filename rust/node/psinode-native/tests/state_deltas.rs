@@ -176,10 +176,12 @@ fn state_of(shared: &SharedDatabase, revision: &ConstRevisionPtr) -> State {
 
 /// A node: a store, a fork database, state deltas kept as files.
 struct Node {
-    scratch: Scratch,
     shared: SharedDatabase,
     system_context: Rc<SystemContext>,
     db: ForkDb,
+    /// The last field: the folder is removed when the database in it has
+    /// been closed (a close writes into it, and would leave it behind).
+    scratch: Scratch,
 }
 
 fn context(scratch: &Scratch, mode: OpenMode) -> (SharedDatabase, Rc<SystemContext>) {
@@ -1170,7 +1172,7 @@ fn held_to_the_reference_vectors(made: &Produced, loaded: &Node, at: usize) {
     // What the layout says, whatever the file says
     let mut reference = named.id.to_vec();
     reference.extend_from_slice(&named.size.to_le_bytes());
-    let mut part = |byte: u8| {
+    let part = |byte: u8| {
         let mut key = vec![0x01];
         key.extend_from_slice(&head);
         key.push(byte);

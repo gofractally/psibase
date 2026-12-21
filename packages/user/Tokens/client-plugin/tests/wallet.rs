@@ -2,6 +2,8 @@
 //! messages are delivered by hand (`rt::testing`) and what the plugin sends
 //! is read back.
 
+mod played;
+
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, NEXT, OK, VIEWS};
 use psibase_client_plugin::host::{self, api::args};
 use psibase_client_plugin::rt::testing as broker;
@@ -40,7 +42,7 @@ const SNAPSHOT: &str = r#"{"data":{
 /// the plugin's state changed (`card_changed`: tested for itself).
 fn sent() -> Vec<Envelope> {
     // (Nor the wait for a silence, which is the liveness's: its own tests.)
-    broker::sent()
+    played::sent_where_every_name_is_registered(plugin)
         .into_iter()
         .filter(|e| !(e.to == HOST && (e.method == "card_changed" || silence_wait(e))))
         .collect()
@@ -73,6 +75,7 @@ fn events_of(sent: &[Envelope]) -> Vec<&str> {
 /// the subscription's request.
 fn start() -> u64 {
     broker::reset();
+    played::reset();
     broker::login(plugin, "alice", "tokens", "c0ffee");
     // First the watch list, from the host's storage: empty.
     let range = one(sent(), "table_range");
@@ -196,6 +199,7 @@ fn events_change_the_tables_and_say_so() {
     let (alice, bob) = (account("alice"), account("bob"));
     let paid = Event::Transferred {
         token: 1,
+        seq: (1_800_000_000 << 32) | 1,
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr::own(alice),
@@ -227,6 +231,7 @@ fn events_change_the_tables_and_say_so() {
     let carol = account("carol");
     let waits = Event::Transferred {
         token: 1,
+        seq: (1_800_000_000 << 32) | 2,
         from: Addr::own(alice),
         from_terms: 0,
         to: Addr {
@@ -664,18 +669,22 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
         events: vec![],
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
-    // What their sender said is in no row: ONE query of the history for
-    // both, each the first event of its own address, before the tables
-    // are written.
+    // What their sender said is in no row of an address: ONE query for
+    // both, the transfers by their numbers (a waiting transfer's tag is
+    // the number of the transfer that sent it), before the tables are
+    // written. No query of one aliased read for each.
     let asked = one(sent(), "query");
     let text = query_of(&asked);
-    assert!(text.contains(&format!(r#"m0: history(user: "alice", tokenId: 1, trustee: "bob", beneficiary: "alice", kind: 1, tag: "{first}", first: 1)"#)), "{text}");
-    assert!(
-        text.contains("m1: history(") && !text.contains("m2:"),
-        "{text}"
+    assert_eq!(
+        text,
+        format!(
+            r#"query {{ transfers(user: "alice", seqs: ["{first}", "{second}"]) {{ seq tokenId to memo }} }}"#
+        )
     );
+    assert!(!text.contains("m0:"), "{text}");
+    // (The second's entry is gone from the log: null in its place.)
     let memos = format!(
-        r#"{{"data":{{"m0":{{"edges":[{{"node":{{"toKind":1,"toTag":"{first}","memo":"rent"}}}}]}},"m1":{{"edges":[]}}}}}}"#
+        r#"{{"data":{{"transfers":[{{"seq":"{first}","tokenId":1,"to":{{"trustee":"bob","beneficiary":"alice","kind":1,"tag":"{first}"}},"memo":"rent"}},null]}}}}"#
     );
     broker::reply(
         plugin,
@@ -687,8 +696,8 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     let table: Connection<api::PendingTransfer> =
         call("waiting", psio::to_pssz(&(Page::first(10),))).unwrap();
     assert_eq!(table.edges.len(), 2);
-    // The one whose sending event the history had says its memo; the
-    // other is shown without one.
+    // The one whose entry the log had says its memo; the other is shown
+    // without one.
     assert_eq!(
         table
             .edges
@@ -728,13 +737,14 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
     );
     // (The memo of the page's one transfer: the same one query.)
     let asked = one(sent(), "query");
+    // (Its number, every digit of it: it is above 2^53.)
     assert!(
-        query_of(&asked).contains(&format!(r#"tag: "{third}""#)),
+        query_of(&asked).contains(&format!(r#"seqs: ["{third}"]"#)),
         "{}",
         query_of(&asked)
     );
     let memos = format!(
-        r#"{{"data":{{"m0":{{"edges":[{{"node":{{"toKind":1,"toTag":"{third}","memo":"third"}}}}]}}}}}}"#
+        r#"{{"data":{{"transfers":[{{"seq":"{third}","tokenId":1,"to":{{"trustee":"bob","beneficiary":"alice","kind":1,"tag":"{third}"}},"memo":"third"}}]}}}}"#
     );
     broker::reply(
         plugin,
@@ -934,7 +944,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
             .count()
     };
     assert_eq!(
-        said(broker::sent()),
+        said(played::sent_where_every_name_is_registered(plugin)),
         1,
         "the tables were written: whoever shows a summary is told"
     );
@@ -949,7 +959,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         assert_eq!(
-            said(broker::sent()),
+            said(played::sent_where_every_name_is_registered(plugin)),
             0,
             "block {block}: nothing of alice's changed"
         );
@@ -958,6 +968,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
     let (alice, bob) = (account("alice"), account("bob"));
     let paid = Event::Transferred {
         token: 1,
+        seq: (1_800_000_000 << 32) | 1,
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr::own(alice),
@@ -975,7 +986,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         events: vec![body(paid)],
     };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
-    assert_eq!(said(broker::sent()), 1);
+    assert_eq!(said(played::sent_where_every_name_is_registered(plugin)), 1);
 }
 
 #[test]
@@ -1009,22 +1020,29 @@ fn the_list_of_issued_tokens_is_read_once_and_follows_the_users_own_creations_an
         "issued_tokens",
         psio::to_pssz(&(Page::first(10),)),
     );
-    let asked = one(sent(), "query");
+    // (For the block the tables are at, 40: a list of before it could
+    // lack a token the user created just before.)
+    let asked = one(sent(), "read_at");
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    assert_eq!(read.at_least, 40);
+    let text = String::from_utf8(read.request.body).unwrap();
+    assert!(text.contains("issuedTokens("), "{text}");
     assert!(
-        query_of(&asked).contains("issuedTokens("),
-        "{}",
-        query_of(&asked)
+        !text.contains("ownedTokens") && !text.contains("ownershipPending"),
+        "{text}"
     );
-    assert!(
-        !query_of(&asked).contains("ownedTokens") && !query_of(&asked).contains("ownershipPending"),
-        "{}",
-        query_of(&asked)
-    );
-    let list = format!(
-        r#"{{"data":{{"issuedTokens":{{"edges":[{{"node":{}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
-        token(7, "cat", 0)
-    );
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list.into_bytes()));
+    let list = psibase_client_plugin::stamp::Stamped {
+        body: format!(
+            r#"{{"data":{{"issuedTokens":{{"edges":[{{"node":{}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}"#,
+            token(7, "cat", 0)
+        )
+        .into_bytes(),
+        block: Some(psibase_client_plugin::stamp::Stamp {
+            number: 40,
+            id: "ab".repeat(32),
+        }),
+    };
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&list));
     let first = issued(sent(), 930);
     assert_eq!(first.edges.len(), 1);
     assert_eq!(
@@ -1108,6 +1126,7 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     // they wait, held under bob.
     let waits = |tag: u64, amount: u64| Event::Transferred {
         token: 7,
+        seq: tag,
         from: tokens_core::ledger::Addr::own(bob),
         from_terms: 0,
         to: tokens_core::ledger::Addr::tagged(bob, alice, tokens_core::kind::WAITING, tag),
@@ -1211,18 +1230,6 @@ fn the_first_payment_of_a_token_is_claimed_with_the_tokens_acceptance_in_one_tra
     );
 }
 
-/// The transfer an app's addition to a shared transaction is: its packed arguments.
-fn added_transfer(out: Vec<Envelope>, handle: u64) -> Vec<u8> {
-    let add = one(out, "tx_add");
-    assert_eq!(add.to, HOST);
-    broker::reply(plugin, add.request, OK, Vec::new());
-    let add = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
-    assert_eq!(add.handle, handle, "into the transaction the caller opened");
-    assert_eq!(add.actions.len(), 1);
-    assert_eq!(add.actions[0].method, "transfer");
-    add.actions[0].data.clone()
-}
-
 /// The service's transfer of token 1, packed as the service's own wrapper packs it.
 fn transfer(from: tokens::Address, to: tokens::Address, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
@@ -1238,16 +1245,6 @@ fn transfer(from: tokens::Address, to: tokens::Address, units: u64, memo: &str) 
         tokens::Terms::NONE,
     );
     action.rawData.to_vec()
-}
-
-fn held_by(app: &str, kind: u8) -> tokens::Address {
-    let user = psibase::AccountNumber::new(account("alice"));
-    tokens::Address {
-        trustee: psibase::AccountNumber::new(account(app)),
-        beneficiary: user,
-        kind: tokens::Kind(kind),
-        tag: tokens::Tag::NONE,
-    }
 }
 
 fn own() -> tokens::Address {
@@ -1558,6 +1555,8 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
                 "40.0000",
                 400_000
             ),
+            // (In the order of the keepers' SPELLINGS, not of their
+            // numbers, the table's key.)
             ("holding", "carol", "alice", 3, "", "1.0000", 10_000),
             ("holding", "shop", "alice", 16, "", "2.5000", 25_000),
         ]
@@ -2023,6 +2022,8 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     reads_are_not_granted(&mut store, "bazaar");
     assert_eq!(
         readers(&mut store),
+        // (In the order of the apps' SPELLINGS, not of their numbers,
+        // the table's key.)
         [("bazaar".to_string(), false), ("shop".to_string(), true)]
     );
     // The first app's grant stands.
@@ -2061,6 +2062,183 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     );
 }
 
+/// THE GRANT IS THE APP'S, WHICHEVER TEXT NAMES IT: an app whose name is
+/// hashed is stamped by its spelling when it asks, and its row is found
+/// (and forgotten) by the account's NUMBER, so the `#` text of that
+/// number names the same row.
+#[test]
+fn a_grant_is_forgotten_by_either_text_of_the_apps_account() {
+    let app = "tkbznonku";
+    let number = psibase::AccountNumber::from_exact(app).unwrap();
+    assert!(number.is_hashed());
+    let numbered = number.to_string();
+    assert_ne!(numbered, app);
+    let mut store = wallet_of_alice();
+    for forgotten_as in [numbered.as_str(), app] {
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+        assert_eq!(readers(&mut store), [(app.to_string(), true)]);
+        asks(
+            &mut store,
+            VIEW,
+            "forget_reader",
+            psio::to_pssz(&(forgotten_as.to_string(),)),
+        )
+        .0
+        .unwrap();
+        assert_eq!(
+            readers(&mut store),
+            [],
+            "forgotten as {forgotten_as}: the app reads nothing more"
+        );
+        reads_are_not_granted(&mut store, app);
+    }
+}
+
+/// A LIST A PERSON READS IS IN THE ORDER OF ITS ACCOUNTS' SPELLINGS: the
+/// tables are keyed by the accounts' NUMBERS, and neither the order of
+/// the numbers nor that of the numbers' texts (a hashed account's is
+/// `#...`, before every letter) is the order a reader looks a name up in.
+/// Of an account whose name is hashed between two whose names are
+/// readable: what waits for the user, where a token can be paid from, and
+/// the apps that read the user's balances.
+// FAULT: a list in the order of its table's key (the numbers); a list in
+// the order of the texts its rows hold (`#...` first).
+#[test]
+fn a_list_a_person_reads_is_in_the_order_of_its_accounts_spellings() {
+    // By their letters: FIRST, HASHED, LAST.
+    const FIRST: &str = "tkaghnhqw";
+    const HASHED: &str = "tkbznonku";
+    const LAST: &str = "zed";
+    let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap();
+    assert!(number(HASHED).is_hashed());
+    assert!(!number(FIRST).is_hashed() && !number(LAST).is_hashed());
+    // The text of the hashed account's number, as the rows hold it.
+    let numbered = number(HASHED).to_string();
+    assert!(numbered.starts_with('#'), "{numbered}");
+    // The order of the three NUMBERS is not that of the spellings, nor is
+    // the order of the numbers' texts: a list in either is seen here.
+    let spelled = [FIRST, HASHED, LAST];
+    let mut by_number = spelled;
+    by_number.sort_by_key(|name| number(name).value);
+    assert_ne!(by_number, spelled);
+    let mut by_text = spelled.map(|name| number(name).to_string());
+    by_text.sort();
+    assert_ne!(by_text, spelled.map(|name| number(name).to_string()));
+
+    // Alice's wallet: her balance, and psi held for her by each of the
+    // three (a type under 16: hers to pay from).
+    let token = r#""token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}"#;
+    let row = |trustee: &str, kind: u8, amount: u64| {
+        format!(
+            r#"{{"node":{{"tokenId":1,"trustee":"{}","beneficiary":"alice","kind":{kind},"tag":"0","amount":"{amount}","terms":{},"orders":0,{token}}}}}"#,
+            number(trustee),
+            if kind == 0 { 3 } else { 2 },
+        )
+    };
+    let rows = [
+        row("alice", 0, 1_000_000),
+        row(LAST, 3, 30_000),
+        row(HASHED, 3, 20_000),
+        row(FIRST, 3, 10_000),
+    ];
+    let at = SNAPSHOT.find(r#""mine":{"edges":["#).unwrap() + r#""mine":{"edges":["#.len();
+    let end = at
+        + SNAPSHOT[at..]
+            .find(
+                r#"],
+    "pageInfo""#,
+            )
+            .expect("the end of the list");
+    let mut snapshot = SNAPSHOT.to_string();
+    snapshot.replace_range(at..end, &rows.join(","));
+    let subscription = start();
+    played::register(HASHED);
+    broker::reply(
+        plugin,
+        subscription,
+        NEXT,
+        psio::to_pssz(&host::Update {
+            block: 40,
+            answer: Some(snapshot.into_bytes()),
+            events: vec![],
+        }),
+    );
+    sent();
+
+    // WHAT WAITS FOR HER, one transfer of psi from each.
+    block(
+        subscription,
+        41,
+        vec![
+            waits(1, LAST, "alice", 0xa3, 3),
+            waits(1, HASHED, "alice", 0xa2, 2),
+            waits(1, FIRST, "alice", 0xa1, 1),
+        ],
+    );
+    assert_eq!(
+        waiting_now()
+            .into_iter()
+            .map(|w| (w.1, w.2))
+            .collect::<Vec<_>>(),
+        [
+            (FIRST.to_string(), "a1".to_string()),
+            (numbered.clone(), "a2".to_string()),
+            (LAST.to_string(), "a3".to_string()),
+        ],
+        "what waits, by the senders' spellings"
+    );
+
+    // WHERE PSI CAN BE PAID FROM, as an app she lets read is told.
+    let mut store = Store::new();
+    let id = asks_to_read(&mut store, "shop").unwrap_err();
+    asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+        .0
+        .unwrap();
+    let sources: Vec<api::Source> = psio::from_pssz(
+        &asks(
+            &mut store,
+            "shop",
+            "sources_of_user",
+            psio::to_pssz(&(1u32,)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|s| (s.what.as_str(), s.from.trustee.as_str(), s.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("balance", "", "100.0000"),
+            ("holding", FIRST, "1.0000"),
+            ("holding", numbered.as_str(), "2.0000"),
+            ("holding", LAST, "3.0000"),
+        ],
+        "the sources, by the keepers' spellings"
+    );
+
+    // THE APPS THAT READ HER BALANCES: the three, and the shop.
+    for app in [LAST, HASHED, FIRST] {
+        let id = asks_to_read(&mut store, app).unwrap_err();
+        asks(&mut store, VIEW, "decide", psio::to_pssz(&(id, true)))
+            .0
+            .unwrap();
+    }
+    assert_eq!(
+        readers(&mut store)
+            .into_iter()
+            .map(|(app, _)| app)
+            .collect::<Vec<_>>(),
+        ["shop", FIRST, HASHED, LAST],
+        "the readers, by the apps' spellings"
+    );
+}
+
 #[test]
 fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     let mut store = wallet_of_alice();
@@ -2076,6 +2254,7 @@ fn one_users_grant_says_nothing_for_another_user_of_the_same_device() {
     // The wallet is entered as bob, on a host that keeps one storage for
     // the device: alice's row is there, and is not bob's.
     broker::reset();
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     assert!(
@@ -2203,6 +2382,7 @@ fn a_request_asked_of_another_account_is_refused_as_an_id_nothing_is_under() {
     let id = shop_asks(&mut store);
     // The wallet is entered as bob, on a host that keeps one storage.
     broker::reset();
+    played::reset();
     broker::login(plugin, "bob", "tokens", "c0ffee");
     host_serves(&mut store);
     // Nothing says whose it is, or that it is there at all: the refusal
@@ -2780,43 +2960,99 @@ fn custody_is_refused_in_words_before_anything_is_asked_of_the_node() {
         .contains("shop may not"));
 }
 
-#[test]
-fn custody_on_a_host_without_stamped_reads_is_answered_from_a_plain_query_and_says_no_block() {
-    let subscription = start();
-    answer(subscription, 40);
-    let asked = one(asks_custody(VIEW, 71, 1, "bank", 16), "read");
+/// The host fails the `read` the plugin has just asked for the call
+/// `request` (as a host that has no such method would): the call fails
+/// with the host's words, and the query is not asked again plainly.
+///
+/// The fault this catches, of each read it is used for: the failure of
+/// the read swallowed and the same query asked again as a plain `query`,
+/// whose answer says no block (a host at fault, or a node that refused,
+/// would then be answered for as if nothing had happened).
+#[track_caller]
+fn a_failed_read_fails_the_call(request: u64, out: Vec<Envelope>, of: &str) {
+    let asked = one(out, "read");
+    assert!(query_of(&asked).contains(of), "{}", query_of(&asked));
     broker::reply(
         plugin,
         asked.request,
         ERROR,
         psio::to_pssz(&psibase_client_plugin::Error::unknown_method("read").to_string()),
     );
-    let asked = one(sent(), "query");
-    assert!(query_of(&asked).contains(r#"offer(tokenId: 1, account: "bank", kind: 16)"#));
-    let body = format!(r#"{{"data":{{"offer":67,"address":null,"token":{PSI}}}}}"#);
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&body.into_bytes()));
-    let reply = sent()
-        .into_iter()
-        .find(|e| e.in_reply_to == Some(71))
-        .expect("the terms");
-    assert_eq!(
-        reply.method,
-        OK,
-        "{:?}",
-        psio::from_pssz::<String>(&reply.body)
+    let out = sent();
+    assert!(
+        out.iter()
+            .all(|e| e.method != "query" && e.method != "read"),
+        "nothing is asked in place of the read that failed: {out:?}"
     );
-    let terms: api::CustodyTerms = psio::from_pssz(&reply.body).unwrap();
-    assert_eq!(
-        terms,
-        api::CustodyTerms {
-            takes_deposits: true,
-            withdrawable: true,
-            whole_only: true,
-            opened: false,
-            held: "0.0000".into(),
-            block: 0,
-            frozen: false
-        }
+    let reply = out
+        .iter()
+        .find(|e| e.in_reply_to == Some(request))
+        .expect("the call is answered");
+    assert_eq!(reply.method, ERROR);
+    let said = psio::from_pssz::<String>(&reply.body).unwrap();
+    assert!(said.contains("no such method: read"), "{said}");
+}
+
+#[test]
+fn custody_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly() {
+    let subscription = start();
+    answer(subscription, 40);
+    a_failed_read_fails_the_call(
+        71,
+        asks_custody(VIEW, 71, 1, "bank", 16),
+        r#"offer(tokenId: 1, account: "bank", kind: 16)"#,
+    );
+}
+
+/// A list's rows past the wallet's tables (`balances` after a cursor).
+#[test]
+fn a_page_past_the_tables_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly(
+) {
+    let subscription = start();
+    answer(subscription, 40);
+    let next = Page::after(10, "n:0:1/alice/0/0".to_string());
+    broker::request(plugin, VIEW, 72, "balances", psio::to_pssz(&(next,)));
+    a_failed_read_fails_the_call(
+        72,
+        sent(),
+        r#"mine(user: "alice", first: 10, after: "1/alice/0/0")"#,
+    );
+}
+
+#[test]
+fn the_sub_accounts_of_a_token_whose_read_the_host_fails_are_the_calls_failure_and_nothing_is_asked_plainly(
+) {
+    let subscription = start();
+    answer(subscription, 40);
+    broker::request(
+        plugin,
+        VIEW,
+        73,
+        "sub_accounts_of",
+        psio::to_pssz(&(1u32, Page::first(10))),
+    );
+    a_failed_read_fails_the_call(
+        73,
+        sent(),
+        r#"mine(user: "alice", tokenId: 1, trustee: "alice""#,
+    );
+}
+
+#[test]
+fn what_an_app_holds_whose_read_the_host_fails_is_the_calls_failure_and_nothing_is_asked_plainly() {
+    let subscription = start();
+    answer(subscription, 40);
+    broker::request(
+        plugin,
+        "shop",
+        74,
+        "held_by_app",
+        psio::to_pssz(&(1u32, Page::first(10))),
+    );
+    a_failed_read_fails_the_call(
+        74,
+        sent(),
+        r#"mine(user: "alice", tokenId: 1, trustee: "shop""#,
     );
 }
 
@@ -2843,7 +3079,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert_eq!(
         out.iter()
             .filter(|e| e.to == HOST && silence_wait(e))
@@ -2872,7 +3108,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             events: vec![],
         }),
     );
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(
         out.iter()
             .all(|e| e.method != "liveness_changed" && e.method != "sleep"),
@@ -2929,6 +3165,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
     let (alice, bob) = (account("alice"), account("bob"));
     let waits = Event::Transferred {
         token: 1,
+        seq: (1_800_000_000 << 32) | 2,
         from: Addr::own(bob),
         from_terms: 0,
         to: Addr {
@@ -3012,9 +3249,7 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             "home" => psio::to_pssz(&()),
             "accounts" => psio::to_pssz(&(0u32, Page::first(10))),
             "waiting_rows" => psio::to_pssz(&(Page::first(10), false)),
-            "activity" => {
-                psio::to_pssz(&(0u32, Option::<api::Address>::None, false, Page::first(10)))
-            }
+            "activity" => psio::to_pssz(&(0u32, Option::<api::Address>::None, Page::first(10))),
             _ => psio::to_pssz(&(api::Draft::of(api::draft::SEND),)),
         };
         broker::request(plugin, "shop/view", 950, method, body);
@@ -3024,6 +3259,43 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
             .unwrap();
         assert_eq!(reply.method, ERROR, "{method}");
     }
+}
+
+#[test]
+fn a_send_link_keeps_a_full_length_name_and_sends_to_the_account_stored_under_it() {
+    let subscription = start();
+    answer(subscription, 40);
+    let name = "abcdefghijklmnopqrstuvwx";
+    let link = tokens_client_plugin::show::link(
+        "/send",
+        &format!("to={name}&token=1&amount=5"),
+        "psibase.localhost:8080",
+    );
+    assert_eq!(link.draft.account, name);
+    let form = form_of(&link.draft);
+    assert!(form.ready, "{form:?}");
+    let body = psio::to_pssz(&(link.draft,));
+
+    // The host is asked whose the typed name is before anything is signed
+    // (here every typed name is registered: tests/played; a name nothing
+    // is stored under is tests/long_names.rs), and the transfer is to the
+    // account it answers: the name's hashed number.
+    assert!(psibase::AccountNumber::new(account(name)).is_hashed());
+    broker::request(plugin, VIEW, 32, "place", body);
+    let submit = one(sent(), "submit");
+    let actions = psio::from_pssz::<args::submit>(&submit.body)
+        .unwrap()
+        .actions;
+    assert_eq!((actions.len(), actions[0].method.as_str()), (1, "transfer"));
+    let to = tokens::Address::own(psibase::AccountNumber::new(account(name)));
+    let packed = psio::to_pssz(&to);
+    assert!(
+        actions[0]
+            .data
+            .windows(packed.len())
+            .any(|bytes| bytes == packed),
+        "the transfer is to the typed account"
+    );
 }
 
 #[test]
@@ -3284,60 +3556,65 @@ fn a_form_says_what_is_wrong_and_place_does_what_a_ready_one_says() {
 }
 
 #[test]
-fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
+fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     let subscription = start();
     answer(subscription, 40);
+    // (As the service answers: newest first, each entry by its number, a
+    // movement as `transfer` with its two addresses; an entry that is no
+    // movement, a change of a token alice issues, is no row.)
     let history = r#"{"data":{"history":{"edges":[
-      {"cursor":"7","node":{"block":{"blockTime":"2026-12-03T10:00:01.000Z"},"tokenId":1,"a":"alice","b":"alice","c":"exchange","d":"alice","fromKind":0,"toKind":16,"fromTag":"0","toTag":"0","amount":"1250000","flags":0,"memo":"to trade","by":"alice"}},
-      {"cursor":"8","node":{"block":{"blockTime":"2026-12-03T10:00:02.000Z"},"tokenId":1,"a":"bob","b":"bob","c":"alice","d":"alice","fromKind":0,"toKind":0,"fromTag":"0","toTag":"0","amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob"}}
-    ],"pageInfo":{"hasPreviousPage":false}},"headBlock":40}}"#;
-    let read = |request: u64,
-                address: Option<api::Address>,
-                fuel: bool|
-     -> (String, Connection<api::ActivityRow>) {
-        broker::request(
-            plugin,
-            VIEW,
-            request,
-            "activity",
-            psio::to_pssz(&(0u32, address, fuel, Page::first(10))),
-        );
-        let asked = one(sent(), "read_at");
-        let query = String::from_utf8(
-            psio::from_pssz::<args::read_at>(&asked.body)
-                .unwrap()
-                .request
-                .body,
-        )
-        .unwrap();
-        let answer = psibase_client_plugin::stamp::Stamped {
-            body: history.as_bytes().to_vec(),
-            block: Some(psibase_client_plugin::stamp::Stamp {
-                number: 40,
-                id: "ab".repeat(32),
-            }),
-        };
-        broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
-        let reply = sent()
-            .into_iter()
-            .find(|e| e.in_reply_to == Some(request))
+      {"cursor":"7669584326409289730","node":{"seq":"7669584326409289730","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"amount":"12340000","flags":0,"memo":"thanks @mallory","by":"bob","waited":null}}},
+      {"cursor":"7669584326409289729","node":{"seq":"7669584326409289729","transfer":null}},
+      {"cursor":"7669584326409289728","node":{"seq":"7669584326409289728","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"vserver","beneficiary":"alice","kind":31,"tag":"0"},"to":{"trustee":"vserver","beneficiary":"vserver","kind":0,"tag":"0"},"amount":"100","flags":0,"memo":"","by":"vserver","waited":null}}},
+      {"cursor":"7669584322114322432","node":{"seq":"7669584322114322432","transfer":{"time":"2026-12-03T10:00:01Z","tokenId":1,"from":{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"},"to":{"trustee":"exchange","beneficiary":"alice","kind":16,"tag":"0"},"amount":"1250000","flags":0,"memo":"to trade","by":"alice","waited":null}}}
+    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584322114322432"}},"headBlock":40}}"#;
+    let read =
+        |request: u64, address: Option<api::Address>| -> (String, Connection<api::ActivityRow>) {
+            broker::request(
+                plugin,
+                VIEW,
+                request,
+                "activity",
+                psio::to_pssz(&(0u32, address, Page::first(10))),
+            );
+            let asked = one(sent(), "read_at");
+            let query = String::from_utf8(
+                psio::from_pssz::<args::read_at>(&asked.body)
+                    .unwrap()
+                    .request
+                    .body,
+            )
             .unwrap();
-        assert_eq!(
-            reply.method,
-            OK,
-            "{:?}",
-            psio::from_pssz::<String>(&reply.body)
-        );
-        (query, psio::from_pssz(&reply.body).unwrap())
-    };
-    // Of every token at once, newest first; the user's own fuel use is
-    // left out unless asked for: by naming the billing service and the
-    // kind it holds fuel under, which the token service knows nothing of.
-    let (query, rows) = read(960, None, false);
+            let answer = psibase_client_plugin::stamp::Stamped {
+                body: history.as_bytes().to_vec(),
+                block: Some(psibase_client_plugin::stamp::Stamp {
+                    number: 40,
+                    id: "ab".repeat(32),
+                }),
+            };
+            broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
+            let reply = sent()
+                .into_iter()
+                .find(|e| e.in_reply_to == Some(request))
+                .unwrap();
+            assert_eq!(
+                reply.method,
+                OK,
+                "{:?}",
+                psio::from_pssz::<String>(&reply.body)
+            );
+            (query, psio::from_pssz(&reply.body).unwrap())
+        };
+    // Of every token at once, newest first. THE SERVICE IS ASKED WITH NO
+    // FILTER, AND NOTHING IS LEFT OUT OF THE PAGE READ: what the billing
+    // service did with the user's own fuel (the third entry of the page)
+    // is a row as any other. (The fault this catches: a page that draws
+    // fewer rows than the service answered, the fuel's own left out.)
+    let (query, rows) = read(960, None);
     assert!(
-        query.contains(
-            "history(user: \"alice\", last: 10, withoutTrustee: \"vserver\", withoutKind: 31)"
-        ) && !query.contains("tokenId:"),
+        query.contains("history(user: \"alice\", last: 10)")
+            && !query.contains("tokenId:")
+            && !query.contains("without"),
         "{query}"
     );
     let said: Vec<(&str, &str, &str, &str)> = rows
@@ -3362,6 +3639,12 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
                 "thanks @mallory"
             ),
             (
+                "@vserver took your fuel into your credit with it",
+                "",
+                "0.0100 psi",
+                ""
+            ),
+            (
                 "Deposited with @exchange",
                 "\u{2212}",
                 "125.0000 psi",
@@ -3381,18 +3664,23 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         ),
         ("2026-12-03", "10:00:02")
     );
-    let (query, _) = read(961, None, true);
-    assert!(
-        query.contains("history(user: \"alice\", last: 10)") && !query.contains("without"),
-        "{query}"
+    // A ROW HAS ITS TRANSFER'S NUMBER, every digit (it is above 2^53), and
+    // its cursor is that number's digits.
+    assert_eq!(
+        rows.edges
+            .iter()
+            .map(|e| (e.node.activity.seq, e.cursor.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (7669584326409289730, "7669584326409289730"),
+            (7669584326409289728, "7669584326409289728"),
+            (7669584322114322432, "7669584322114322432")
+        ]
     );
+    assert!(!rows.page_info.has_next_page);
     // One account's, of every token: the rows of the page that touch it.
-    let (query, rows) = read(
-        962,
-        Some(api::Address::held("exchange", "alice", 16)),
-        false,
-    );
-    assert!(!query.contains("trustee"), "{query}");
+    let (query, rows) = read(962, Some(api::Address::held("exchange", "alice", 16)));
+    assert!(!query.contains("address:"), "{query}");
     assert_eq!(
         rows.edges
             .iter()
@@ -3400,10 +3688,10 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .collect::<Vec<_>>(),
         ["Deposited with @exchange"]
     );
-    let (_, rows) = read(963, Some(api::Address::own("alice")), false);
+    let (_, rows) = read(963, Some(api::Address::own("alice")));
     assert_eq!(rows.edges.len(), 2);
-    // One account's, of ONE token: asked of the service by the account's
-    // address (its index of addresses), with the user's session.
+    // One account's, of ONE token: the user's history of that token is
+    // asked, with the user's session (the view keeps the address's rows).
     broker::request(
         plugin,
         VIEW,
@@ -3412,7 +3700,6 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
         psio::to_pssz(&(
             1u32,
             Some(api::Address::held("exchange", "alice", 16)),
-            false,
             Page::first(10),
         )),
     );
@@ -3424,32 +3711,60 @@ fn activity_is_sentences_and_the_fuel_switch_is_the_services() {
             .body,
     )
     .unwrap();
-    assert!(query.contains(r#"history(trustee: "exchange", beneficiary: "alice", kind: 16, tag: "0", user: "alice", last: 10, tokenId: 1)"#), "{query}");
-    // A service that does not know those arguments refuses the query: the
-    // whole history of the token is read instead, and filtered.
+    assert!(
+        query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#)
+            && !query.contains("address"),
+        "{query}"
+    );
+    // WHAT THE SERVICE REFUSES IS REFUSED: no other query is made in its
+    // place.
     let refusal = psibase_client_plugin::stamp::Stamped {
-        body: br#"{"errors":[{"message":"Unknown argument \"trustee\" on field \"history\""}]}"#
+        body: br#"{"errors":[{"message":"permission denied: 'alice' must authorize your app to make this query."}]}"#
             .to_vec(),
         block: None,
     };
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
-    let again = one(sent(), "read_at");
-    let query = String::from_utf8(
-        psio::from_pssz::<args::read_at>(&again.body)
-            .unwrap()
-            .request
-            .body,
-    )
-    .unwrap();
-    assert!(query.contains(r#"history(user: "alice", last: 10, tokenId: 1, withoutTrustee: "vserver", withoutKind: 31)"#), "{query}");
+    let after = sent();
+    assert!(
+        after
+            .iter()
+            .all(|e| e.method != "read_at" && e.method != "query"),
+        "another query was made after the refusal"
+    );
+    let reply = after
+        .into_iter()
+        .find(|e| e.in_reply_to == Some(964))
+        .unwrap();
+    assert_ne!(reply.method, OK);
+    assert!(
+        psio::from_pssz::<String>(&reply.body)
+            .unwrap_or_default()
+            .contains("permission denied"),
+        "{:?}",
+        psio::from_pssz::<String>(&reply.body)
+    );
+    // And answered, it is the address's own movements as the service
+    // gave them.
+    broker::request(
+        plugin,
+        VIEW,
+        965,
+        "activity",
+        psio::to_pssz(&(
+            1u32,
+            Some(api::Address::held("exchange", "alice", 16)),
+            Page::first(10),
+        )),
+    );
+    let asked = one(sent(), "read_at");
     let answer = psibase_client_plugin::stamp::Stamped {
         body: history.as_bytes().to_vec(),
         block: None,
     };
-    broker::reply(plugin, again.request, OK, psio::to_pssz(&answer));
+    broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     let reply = sent()
         .into_iter()
-        .find(|e| e.in_reply_to == Some(964))
+        .find(|e| e.in_reply_to == Some(965))
         .unwrap();
     let rows: Connection<api::ActivityRow> = psio::from_pssz(&reply.body).unwrap();
     assert_eq!(
@@ -3566,17 +3881,38 @@ fn place(request: u64, draft: &api::Draft) -> Vec<Envelope> {
     sent()
 }
 
+/// The token whose icon these tests set: number 7, which alice issues
+/// (`CAT`, "alice.cat"). The wallet's tables do not hold it.
+const OWN: u32 = 7;
+
+/// The node's answer about one token.
+fn token_answer(token: &str) -> Vec<u8> {
+    psio::to_pssz(&format!(r#"{{"data":{{{token}}}}}"#).into_bytes())
+}
+
+/// A command about token 7 up to what it does once the node has said
+/// what the token is (`token`: the node's record of it).
+fn about_own_token(request: u64, method: &str, args: Vec<u8>, token: &str) -> Vec<Envelope> {
+    broker::request(plugin, VIEW, request, method, args);
+    let asked = one(sent(), "query");
+    assert!(
+        query_of(&asked).contains("token(tokenId: 7)"),
+        "{}",
+        query_of(&asked)
+    );
+    broker::reply(plugin, asked.request, OK, token_answer(token));
+    sent()
+}
+
 /// A command that asks another app's plugin before its own transaction:
-/// the icon of token 1 is set, three bytes of a PNG.
+/// the icon of alice's token 7 is set, three bytes of a PNG.
 fn set_icon(request: u64) -> Vec<Envelope> {
-    broker::request(
-        plugin,
-        VIEW,
+    about_own_token(
         request,
         "set_icon",
-        psio::to_pssz(&(1u32, ICON.to_vec(), "image/png".to_string())),
-    );
-    sent()
+        psio::to_pssz(&(OWN, ICON.to_vec(), "image/png".to_string())),
+        CAT,
+    )
 }
 
 /// The image `set_icon` is given in these tests.
@@ -3625,18 +3961,52 @@ fn icon_room_requested(out: Vec<Envelope>) -> Envelope {
     request
 }
 
-/// The image is written into the wallet's folder of the user's files: one
-/// file for the token, `icons/<token>`, these bytes.
-fn icon_written(out: Vec<Envelope>) -> Envelope {
+/// Before the image is written, the file that is there now is read (the
+/// icon before this one, put back if the token is not given the new one):
+/// `icons/<token>` of the wallet's folder. Nothing is written or sent yet.
+fn icon_before_read(out: Vec<Envelope>) -> Envelope {
+    assert!(
+        out.iter()
+            .all(|e| e.method != "submit" && e.method != "app_write"),
+        "what is there is read before it is replaced: {out:?}"
+    );
+    let read = one(out, "app_read");
+    assert_eq!(read.to, "ipfs", "{read:?}");
+    assert_eq!(read.body, psio::to_pssz(&("icons/7".to_string(),)));
+    read
+}
+
+/// What the Files app answers a read: the file's bytes, or that none is there.
+fn file(bytes: Option<&[u8]>) -> Vec<u8> {
+    psio::to_pssz(&bytes.map(|b| b.to_vec()))
+}
+
+/// A write of `bytes` to the token's icon file, `icons/<token>` of the
+/// wallet's folder of the user's files.
+fn icon_file_written(out: Vec<Envelope>, bytes: &[u8]) -> Envelope {
     assert!(
         out.iter().all(|e| e.method != "submit"),
         "the image is stored before the token is given its handle: {out:?}"
     );
     let write = one(out, "app_write");
     assert_eq!(write.to, "ipfs", "{write:?}");
-    let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&write.body).unwrap();
-    assert_eq!((path.as_str(), bytes), ("icons/1", ICON.to_vec()));
+    let (path, written): (String, Vec<u8>) = psio::from_pssz(&write.body).unwrap();
+    assert_eq!((path.as_str(), written.as_slice()), ("icons/7", bytes));
     write
+}
+
+/// The image is written into the wallet's folder of the user's files: one
+/// file for the token, `icons/<token>`, these bytes.
+fn icon_written(out: Vec<Envelope>) -> Envelope {
+    icon_file_written(out, &ICON)
+}
+
+/// The token's icon file is taken out of the user's files.
+fn icon_file_removed(out: Vec<Envelope>) -> Envelope {
+    let remove = one(out, "app_remove");
+    assert_eq!(remove.to, "ipfs", "{remove:?}");
+    assert_eq!(remove.body, psio::to_pssz(&("icons/7".to_string(),)));
+    remove
 }
 
 /// The last step: the wallet's own transaction of ONE action, the token
@@ -3657,15 +4027,19 @@ fn icon_submitted(out: Vec<Envelope>) -> Envelope {
             .collect::<Vec<_>>(),
         [(
             "seticon".to_string(),
-            tokens::Wrapper::pack().setIcon(1, handle).rawData.to_vec()
+            tokens::Wrapper::pack()
+                .setIcon(OWN, handle)
+                .rawData
+                .to_vec()
         )]
     );
     submit
 }
 
-/// `set_icon` up to its transaction, where the wallet already has room:
-/// asked, written, and the submit returned.
-fn icon_to_submit(request: u64) -> Envelope {
+/// `set_icon` up to its transaction, where the wallet already has room
+/// and `before` is the token's icon file now: asked, read, written, and
+/// the submit returned.
+fn icon_to_submit_over(request: u64, before: Option<&[u8]>) -> Envelope {
     let usage = icon_room_asked(set_icon(request));
     broker::reply(plugin, usage.request, OK, room(true));
     let out = sent();
@@ -3673,9 +4047,16 @@ fn icon_to_submit(request: u64) -> Envelope {
         out.iter().all(|e| e.method != "app_request"),
         "room that is there is not asked for again: {out:?}"
     );
-    let write = icon_written(out);
+    let read = icon_before_read(out);
+    broker::reply(plugin, read.request, OK, file(before));
+    let write = icon_written(sent());
     broker::reply(plugin, write.request, OK, Vec::new());
     icon_submitted(sent())
+}
+
+/// The same where the token has no icon file yet.
+fn icon_to_submit(request: u64) -> Envelope {
+    icon_to_submit_over(request, None)
 }
 
 fn reply_to(out: &[Envelope], request: u64) -> (String, Vec<u8>) {
@@ -3922,9 +4303,12 @@ fn an_outcome_that_is_not_applied_never_reaches_a_receipt_and_is_never_said_to_b
         ERROR,
         psio::to_pssz(&"unknown-outcome: the connection was lost".to_string()),
     );
-    let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 80));
+    let out = sent();
+    // (The token may have been given the image: it is left in the files.)
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    let failure = psibase_client_plugin::Error::new(failure_of(&out, 80));
     assert_eq!(failure.kind(), "unknown-outcome");
-    assert_eq!(failure.text(), "Icon set for psi (3 bytes); it is not known whether it was applied. Look at the token's activity before trying again.");
+    assert_eq!(failure.text(), "Icon set for alice.cat (3 bytes); it is not known whether it was applied. Look at the token's activity before trying again.");
 
     // APPLIED, the only way to a receipt: with the block the node named, or with none.
     let submit = one(place(90, &draft), "submit");
@@ -3977,6 +4361,8 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     let usage = icon_room_asked(set_icon(72));
     let third = one(place(73, &burn), "submit");
     broker::reply(plugin, usage.request, OK, room(true));
+    let read = icon_before_read(sent());
+    broker::reply(plugin, read.request, OK, file(None));
     let store = icon_written(sent());
     // Answered in the other order.
     broker::reply(plugin, third.request, OK, applied_in(43));
@@ -3997,13 +4383,16 @@ fn two_commands_in_flight_each_keep_their_own_words() {
     broker::reply(plugin, second.request, OK, applied_in(42));
     assert_eq!(
         text(&sent(), 72),
-        "Icon set for psi (3 bytes): applied in block 42"
+        "Icon set for alice.cat (3 bytes): applied in block 42"
     );
 }
 
 /// WHERE SETTING AN ICON CAN END BEFORE IT IS DONE, and what the person
-/// is told each time. The image goes into the user's files first (the
-/// Files app's plugin), then the token is given its handle.
+/// is told each time. What the wallet can know is refused before anything
+/// is stored; then the image goes into the user's files (the Files app's
+/// plugin, in a transaction of its own), then the token is given its
+/// handle; and where that is not applied, the user's files are put back
+/// as they were.
 #[test]
 fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which() {
     let subscription = start();
@@ -4023,18 +4412,56 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
             "{out:?}"
         );
     };
+    let icon_args = || psio::to_pssz(&(OWN, ICON.to_vec(), "image/png".to_string()));
 
     // What is no image is refused before anybody is asked.
+    let out = about_own_token(
+        60,
+        "set_icon",
+        psio::to_pssz(&(OWN, ICON.to_vec(), "text/html".to_string())),
+        CAT,
+    );
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert!(!failure_of(&out, 60).is_empty());
+
+    // NOT THE TOKEN'S ISSUER: refused in the wallet's words, and the Files
+    // app is asked nothing, so nothing is stored. (Token 1 is `psi`'s, and
+    // alice holds it; token 7 with another issuer.)
     broker::request(
         plugin,
         VIEW,
-        60,
+        66,
         "set_icon",
-        psio::to_pssz(&(1u32, ICON.to_vec(), "text/html".to_string())),
+        psio::to_pssz(&(1u32, ICON.to_vec(), "image/png".to_string())),
     );
     let out = sent();
     assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
-    assert!(!failure_of(&out, 60).is_empty());
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 66),
+        "Only a token's issuer sets its icon: psi is issued by @psi."
+    );
+    let bobs = CAT.replace(r#""issuer":"alice""#, r#""issuer":"bob""#);
+    let out = about_own_token(67, "set_icon", icon_args(), &bobs);
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 67),
+        "Only a token's issuer sets its icon: bob.cat is issued by @bob."
+    );
+
+    // A CANCELLED TOKEN: the same, before anything is stored.
+    let cancelled = CAT.replace(
+        r#""name":"cat""#,
+        r#""name":"cat","cancelled":"2026-12-17T00:00:00Z""#,
+    );
+    let out = about_own_token(68, "set_icon", icon_args(), &cancelled);
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    nothing_more(&out);
+    assert_eq!(
+        failure_of(&out, 68),
+        "alice.cat is cancelled: its icon cannot be changed."
+    );
 
     // NO ROOM YET, AND THE USER IS TO BE ASKED: the Files app asks in its
     // own page, and this call ends as that one did (`needs-user`); nothing
@@ -4075,11 +4502,14 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
     );
 
     // THE ROOM IS GIVEN, AND THE WRITE FAILS: the Files app's words; the
-    // token service is sent nothing.
+    // token service is sent nothing, and there is nothing to take out
+    // again (a write that fails stores nothing).
     let usage = icon_room_asked(set_icon(63));
     broker::reply(plugin, usage.request, OK, room(false));
     let asked = icon_room_requested(sent());
     broker::reply(plugin, asked.request, OK, room(true));
+    let read = icon_before_read(sent());
+    broker::reply(plugin, read.request, OK, file(None));
     let write = icon_written(sent());
     broker::reply(
         plugin,
@@ -4098,26 +4528,35 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
     // its own is listed for them.
     assert!(requests().is_empty(), "{:?}", requests());
 
-    // THE IMAGE IS STORED AND THE TOKEN'S OWN TRANSACTION FAILS: the chain's
-    // words, as for any command; the request is listed as failed. The file
-    // stays in the user's files (the wallet takes nothing out): the next
-    // icon is written in its place.
+    // THE IMAGE IS STORED AND THE TOKEN'S OWN TRANSACTION FAILS (out of
+    // fuel, say): THE IMAGE IS TAKEN OUT OF THE USER'S FILES AGAIN, and
+    // only then is the person told, in the chain's words as for any
+    // command; the request is listed as failed.
     let submit = icon_to_submit(64);
     broker::reply(
         plugin,
         submit.request,
         ERROR,
-        psio::to_pssz(&"chain: only the issuer sets a token's icon".to_string()),
+        psio::to_pssz(
+            &"chain: the icon's file is not in the file store: store it first".to_string(),
+        ),
     );
     let out = sent();
     assert!(
-        out.iter().all(|e| e.to != "ipfs"),
-        "the stored image is left where it is: {out:?}"
+        out.iter().all(|e| e.in_reply_to != Some(64)),
+        "answered before the file was taken out: {out:?}"
     );
+    let remove = icon_file_removed(out);
+    broker::reply(plugin, remove.request, OK, Vec::new());
+    let out = sent();
+    nothing_more(&out);
     let failure = psibase_client_plugin::Error::new(failure_of(&out, 64));
     assert_eq!(
         (failure.kind(), failure.text()),
-        ("chain", "only the issuer sets a token's icon")
+        (
+            "chain",
+            "the icon's file is not in the file store: store it first"
+        )
     );
     let listed = requests();
     assert_eq!(
@@ -4129,21 +4568,189 @@ fn setting_an_icon_stops_where_the_files_app_or_the_chain_refuses_and_says_which
         (
             1,
             api::status::FAILED,
-            "only the issuer sets a token's icon"
+            "the icon's file is not in the file store: store it first"
         )
     );
 
-    // And where nothing refuses: applied, in the block the node named.
+    // THE SAME WHERE THE TOKEN HAD AN ICON FILE ALREADY: the file that was
+    // there is written back in place of the new one (the token's icon is
+    // still that file). And where the Files app cannot put it back, the
+    // person is told why the command failed all the same, and the Files
+    // app's reason is in the log.
+    const BEFORE: [u8; 4] = [9, 8, 7, 6];
+    let submit = icon_to_submit_over(69, Some(&BEFORE));
+    broker::reply(
+        plugin,
+        submit.request,
+        ERROR,
+        psio::to_pssz(&"declined: you did not sign".to_string()),
+    );
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "app_remove"), "{out:?}");
+    let back = icon_file_written(out, &BEFORE);
+    broker::reply(
+        plugin,
+        back.request,
+        ERROR,
+        psio::to_pssz(&"chain: the quota of tokens is used up".to_string()),
+    );
+    let failure = psibase_client_plugin::Error::new(failure_of(&sent(), 69));
+    assert_eq!(
+        (failure.kind(), failure.text()),
+        ("declined", "you did not sign")
+    );
+    assert!(broker::logged().iter().any(|line| line.contains(
+        "the icon file of token 7 could not be put back as it was: the quota of tokens is used up"
+    )));
+
+    // And where nothing refuses: applied, in the block the node named; the
+    // image stays where it was written.
     let submit = icon_to_submit(65);
     broker::reply(plugin, submit.request, OK, applied_in(44));
-    let receipt: api::Receipt = psio::from_pssz(&reply_to(&sent(), 65).1).unwrap();
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    let receipt: api::Receipt = psio::from_pssz(&reply_to(&out, 65).1).unwrap();
     assert_eq!(
         (receipt.text.as_deref(), receipt.block),
         (
-            Some("Icon set for psi (3 bytes): applied in block 44"),
+            Some("Icon set for alice.cat (3 bytes): applied in block 44"),
             Some(44)
         )
     );
+}
+
+/// REMOVING AN ICON TAKES ITS IMAGE OUT OF THE USER'S FILES TOO, after
+/// the token's own action was applied, and only the file the wallet keeps
+/// for that token while it is still that image.
+#[test]
+fn removing_an_icon_takes_its_file_out_of_the_users_files_once_the_action_is_applied() {
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    // Token 7 has an icon: the handle the store gives `ICON`.
+    let handle = psibase::package_handle(&ICON);
+    let with_icon = CAT.replace(
+        r#""icon":null"#,
+        &format!(
+            r#""icon":"{}""#,
+            psibase::package_handle_text(&handle.to_bytes())
+        ),
+    );
+    let remove = |request: u64| -> Envelope {
+        let out = about_own_token(request, "remove_icon", psio::to_pssz(&(OWN,)), &with_icon);
+        assert!(
+            out.iter().all(|e| e.to != "ipfs"),
+            "the files are not touched before the action is applied: {out:?}"
+        );
+        let submit = one(out, "submit");
+        let actions = psio::from_pssz::<args::submit>(&submit.body)
+            .unwrap()
+            .actions;
+        assert_eq!(
+            actions
+                .into_iter()
+                .map(|a| (a.method, a.data))
+                .collect::<Vec<_>>(),
+            [(
+                "removeicon".to_string(),
+                tokens::Wrapper::pack().removeIcon(OWN).rawData.to_vec()
+            )]
+        );
+        submit
+    };
+    let read_asked = |out: Vec<Envelope>, request: u64| -> Envelope {
+        assert!(
+            out.iter().all(|e| e.in_reply_to != Some(request)),
+            "answered before the file was looked at: {out:?}"
+        );
+        assert!(out.iter().all(|e| e.method != "app_remove"), "{out:?}");
+        let read = one(out, "app_read");
+        assert_eq!(read.to, "ipfs", "{read:?}");
+        assert_eq!(read.body, psio::to_pssz(&("icons/7".to_string(),)));
+        read
+    };
+    let receipt_of = |out: &[Envelope], request: u64| -> String {
+        psio::from_pssz::<api::Receipt>(&reply_to(out, request).1)
+            .unwrap()
+            .text
+            .unwrap()
+    };
+
+    // REFUSED BY THE CHAIN: the file stays; the Files app is asked nothing.
+    let submit = remove(30);
+    broker::reply(
+        plugin,
+        submit.request,
+        ERROR,
+        psio::to_pssz(&"chain: only the token's owner may do this".to_string()),
+    );
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        psibase_client_plugin::Error::new(failure_of(&out, 30)).text(),
+        "only the token's owner may do this"
+    );
+
+    // APPLIED, AND THE FILE IS THE ICON'S IMAGE: read, then taken out, then
+    // the receipt.
+    let submit = remove(31);
+    broker::reply(plugin, submit.request, OK, applied_in(50));
+    let read = read_asked(sent(), 31);
+    broker::reply(plugin, read.request, OK, file(Some(&ICON)));
+    let out = sent();
+    assert!(out.iter().all(|e| e.in_reply_to != Some(31)), "{out:?}");
+    let removed = icon_file_removed(out);
+    broker::reply(plugin, removed.request, OK, Vec::new());
+    assert_eq!(
+        receipt_of(&sent(), 31),
+        "Icon removed from alice.cat: applied in block 50"
+    );
+
+    // APPLIED, AND ANOTHER FILE IS THERE (the icon was set from somewhere
+    // else, or the person put another file there): it is left alone.
+    let submit = remove(32);
+    broker::reply(plugin, submit.request, OK, applied_in(51));
+    let read = read_asked(sent(), 32);
+    broker::reply(plugin, read.request, OK, file(Some(&[5, 5, 5])));
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        receipt_of(&out, 32),
+        "Icon removed from alice.cat: applied in block 51"
+    );
+
+    // APPLIED, AND NO FILE IS THERE: nothing to take out.
+    let submit = remove(33);
+    broker::reply(plugin, submit.request, OK, applied_in(52));
+    let read = read_asked(sent(), 33);
+    broker::reply(plugin, read.request, OK, file(None));
+    let out = sent();
+    assert!(out.iter().all(|e| e.to != "ipfs"), "{out:?}");
+    assert_eq!(
+        receipt_of(&out, 33),
+        "Icon removed from alice.cat: applied in block 52"
+    );
+
+    // APPLIED, AND THE FILES APP CANNOT TAKE THE FILE OUT: the icon is
+    // removed all the same (the receipt says so); the reason is logged.
+    let submit = remove(34);
+    broker::reply(plugin, submit.request, OK, applied_in(53));
+    let read = read_asked(sent(), 34);
+    broker::reply(plugin, read.request, OK, file(Some(&ICON)));
+    let removed = icon_file_removed(sent());
+    broker::reply(
+        plugin,
+        removed.request,
+        ERROR,
+        psio::to_pssz(&"chain: tokens may not keep files any more".to_string()),
+    );
+    assert_eq!(
+        receipt_of(&sent(), 34),
+        "Icon removed from alice.cat: applied in block 53"
+    );
+    assert!(broker::logged().iter().any(|line| line.contains(
+        "the icon file of token 7 was not taken out of the user's files: tokens may not keep files any more"
+    )));
 }
 
 /// What an issuer records for an account ahead of its accepting the
@@ -4316,7 +4923,7 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let first = sleeps(&broker::sent());
+    let first = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(first.len(), 1, "the first news starts the one wait");
     // News during the wait starts none beside it.
     broker::advance(1_000);
@@ -4330,16 +4937,16 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    assert!(sleeps(&broker::sent()).is_empty());
+    assert!(sleeps(&played::sent_where_every_name_is_registered(plugin)).is_empty());
     // The wait ends and news HAD come during it: one wait more, for that news.
     broker::advance(4_200);
     broker::reply(plugin, first[0].request, OK, Vec::new());
-    let second = sleeps(&broker::sent());
+    let second = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(second.len(), 1);
     // That wait ends and NOTHING came: silence is told once, and nothing waits any more.
     broker::advance(4_200);
     broker::reply(plugin, second[0].request, OK, Vec::new());
-    let out = broker::sent();
+    let out = played::sent_where_every_name_is_registered(plugin);
     assert!(sleeps(&out).is_empty(), "no sleep without news: {out:?}");
     let (live,): (api::Liveness,) = psio::from_pssz(&one(out, "liveness_changed").body).unwrap();
     assert_eq!(live.state, api::live::SILENT);
@@ -4347,7 +4954,9 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     broker::advance(60_000);
     broker::tick();
     let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
-    assert!(broker::sent().iter().all(|e| e.method != "sleep"));
+    assert!(played::sent_where_every_name_is_registered(plugin)
+        .iter()
+        .all(|e| e.method != "sleep"));
     // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
     broker::reply(
         plugin,
@@ -4359,11 +4968,13 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
             events: vec![],
         }),
     );
-    let third = sleeps(&broker::sent());
+    let third = sleeps(&played::sent_where_every_name_is_registered(plugin));
     assert_eq!(third.len(), 1, "the next news starts the one wait again");
     broker::reply(plugin, third[0].request, OK, Vec::new());
     assert!(
-        broker::sent().iter().all(|e| e.method != "sleep"),
+        played::sent_where_every_name_is_registered(plugin)
+            .iter()
+            .all(|e| e.method != "sleep"),
         "no news came: the wait is over, whatever the clock says"
     );
 }
@@ -4720,10 +5331,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         row("alice", "carol", 16, 0, 20_000, 0x01),
     );
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&rows.into_bytes()));
-    // What the sender of the payment that waits wrote is asked of the
-    // history; where that cannot be read the row is still shown.
+    // What the sender of the payment that waits wrote is asked by the
+    // number of its transfer (the row's tag); where that cannot be read
+    // the row is still shown.
     let asked = one(sent(), "query");
-    assert!(query_of(&asked).contains("history"), "{}", query_of(&asked));
+    assert!(
+        query_of(&asked).contains(r#"transfers(user: "alice", seqs: ["167"])"#),
+        "{}",
+        query_of(&asked)
+    );
     broker::reply(
         plugin,
         asked.request,
@@ -4857,6 +5473,7 @@ fn waits(token: u32, from: &str, to: &str, tag: u64, amount: u64) -> Event {
     let (from, to) = (account(from), account(to));
     Event::Transferred {
         token,
+        seq: tag,
         from: Addr::own(from),
         from_terms: 0,
         to: Addr::tagged(from, to, tokens_core::kind::WAITING, tag),
@@ -4875,6 +5492,7 @@ fn settled(token: u32, from: &str, to: &str, tag: u64, amount: u64, into: &str) 
     let (from, to, into) = (account(from), account(to), account(into));
     Event::Transferred {
         token,
+        seq: tag + 1,
         from: Addr::tagged(from, to, tokens_core::kind::WAITING, tag),
         from_terms: tokens_core::terms::WAITING,
         to: Addr::own(into),
@@ -5006,6 +5624,9 @@ fn three_wait(subscription: u64) {
 fn accept_all_is_one_transaction_of_one_transfer_a_waiting_row_in_the_lists_order() {
     let subscription = with_two_tokens();
     three_wait(subscription);
+    // (The list's order: the token, then the SPELLINGS of the two
+    // accounts. Not the order of the table's key, which holds their
+    // numbers: carol's number is under bob's.)
     assert_eq!(
         waiting_now(),
         [
@@ -5488,6 +6109,109 @@ fn what_is_typed_for_a_token_is_its_label_or_its_number_and_one_word_is_the_toke
     }
 }
 
+/// `issuer.#number` names the token of that number ONLY where its issuer
+/// is that issuer: written with another account it is refused in words
+/// that say what the token of that number is, by `find_token` and in a
+/// form's token field alike.
+#[test]
+fn a_number_written_with_an_issuer_is_that_issuers_token_or_it_is_refused() {
+    let subscription = start();
+    answer(subscription, 40);
+    let find = |request: u64, text: &str| {
+        asks_node(request, "find_token", psio::to_pssz(&(text.to_string(),)))
+    };
+    // What the node's answer is replied with, where that is a refusal.
+    let refused = |request: u64, asked: &Envelope, json: &str| -> String {
+        broker::reply(
+            plugin,
+            asked.request,
+            OK,
+            psio::to_pssz(&json.as_bytes().to_vec()),
+        );
+        let reply = sent()
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("a reply");
+        assert_eq!(reply.method, ERROR, "answered, not refused");
+        psio::from_pssz::<String>(&reply.body).unwrap()
+    };
+    let token_3 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(3, "alice", "null")
+    );
+    let token_5 = format!(
+        r#"{{"data":{{"token":{}}}}}"#,
+        token_json(5, "mybank", r#""usd-savings""#)
+    );
+    const NOT_BOBS: &str = "bob.#3 is not a token: token 3 is alice.#3.";
+    const NOT_PSIS: &str = "psi.#5 is not a token: token 5 is mybank.usd-savings.";
+
+    // The issuer written is the token's: found, named or not.
+    let asked = find(800, "alice.#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(800, &asked, &token_3);
+    assert_eq!(found.unwrap().label, "alice.#3");
+    let asked = find(801, "Mybank.#5").unwrap();
+    let found: Option<api::TokenInfo> = answered(801, &asked, &token_5);
+    assert_eq!(found.unwrap().label, "mybank.usd-savings");
+    // Another account written before the number: refused, with what the
+    // token of that number is.
+    let asked = find(802, "bob.#3").unwrap();
+    assert!(query_of(&asked).contains("token(tokenId: 3)"));
+    assert_eq!(refused(802, &asked, &token_3), NOT_BOBS);
+    let asked = find(803, "psi.#5").unwrap();
+    assert_eq!(refused(803, &asked, &token_5), NOT_PSIS);
+    // No token of that number: none, as for any number.
+    let asked = find(804, "bob.#9").unwrap();
+    let found: Option<api::TokenInfo> = answered(804, &asked, r#"{"data":{"token":null}}"#);
+    assert!(found.is_none());
+    // The number alone says nothing of the issuer.
+    let asked = find(805, "#3").unwrap();
+    let found: Option<api::TokenInfo> = answered(805, &asked, &token_3);
+    assert_eq!(found.unwrap().id, 3);
+    // The issuer written has to be an account's name.
+    assert_eq!(
+        find(806, "not_an_account.#3").unwrap_err(),
+        "That is not a token. Write what it is called, like psi or alice.gold, or its number."
+    );
+
+    // THE TOKEN FIELD OF A FORM: the same reading, and the refusal is the
+    // field's problem; the form names no token and is not ready.
+    let form = |request: u64, typed: &str| {
+        asks_node(
+            request,
+            "form",
+            psio::to_pssz(&(api::Draft {
+                account: "bob".into(),
+                amount: "1".into(),
+                token_text: typed.into(),
+                ..api::Draft::of(api::draft::SEND)
+            },)),
+        )
+    };
+    let field = |form: &api::Form| {
+        let token = form.fields.iter().find(|f| f.name == "token").unwrap();
+        (form.draft.token, token.problem.clone())
+    };
+    let asked = form(810, "alice.#3").unwrap();
+    let shown: api::Form = answered(810, &asked, &token_3);
+    // (The token is found: what the field says is of the token itself.)
+    assert_eq!(
+        field(&shown),
+        (
+            3,
+            "You have no alice.#3 as of block 40. Choose a token you hold.".to_string()
+        )
+    );
+    let asked = form(811, "bob.#3").unwrap();
+    let shown: api::Form = answered(811, &asked, &token_3);
+    assert_eq!(field(&shown), (0, NOT_BOBS.to_string()));
+    assert!(!shown.ready);
+    let asked = form(812, "psi.#5").unwrap();
+    let shown: api::Form = answered(812, &asked, &token_5);
+    assert_eq!(field(&shown), (0, NOT_PSIS.to_string()));
+    assert!(!shown.ready);
+}
+
 #[test]
 fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refused_in_words() {
     use psibase::services::token_types::{Precision, Quantity, TokenName};
@@ -5621,4 +6345,229 @@ fn an_issuer_names_a_token_in_small_letters_and_a_text_that_is_no_name_is_refuse
     assert_eq!(set(61, "go ld").unwrap_err(), BAD_FORM);
     assert_eq!(set(62, "7up").unwrap_err(), BAD_FORM);
     assert_eq!(set(63, LONG).unwrap_err(), DOES_NOT_FIT);
+}
+
+/// A TOKEN THAT KEEPS NO RECORD OF ITS TRANSFERS IS A STATE, NOT A
+/// FAILURE: its issuer's read of every transfer answers `kept` false, and
+/// the node is not asked at all while the token's settings say so; with
+/// the record kept the node is asked and its page answered; and where the
+/// node says the record is not kept (the setting went off since the
+/// plugin read it) that is the state too. (The node's refusal was read
+/// as a broken answer: "invalid type: null, expected struct
+/// HistoryJson".)
+#[test]
+fn a_token_that_keeps_no_record_of_its_transfers_says_so_and_is_not_asked() {
+    let subscription = start();
+    answer(subscription, 40);
+    let ask = |request: u64| -> (Vec<Envelope>, u64) {
+        broker::request(
+            plugin,
+            VIEW,
+            request,
+            "token_history",
+            psio::to_pssz(&(1u32, Page::first(10))),
+        );
+        (sent(), request)
+    };
+    let replied = |out: &[Envelope], request: u64| -> api::TokenHistory {
+        let reply = out
+            .iter()
+            .find(|e| e.in_reply_to == Some(request))
+            .expect("a reply");
+        assert_eq!(
+            reply.method,
+            OK,
+            "{:?}",
+            psio::from_pssz::<String>(&reply.body)
+        );
+        psio::from_pssz(&reply.body).unwrap()
+    };
+    // The token lets its issuer see all and keeps no record (settings
+    // 16): answered at once, with nothing asked of the node.
+    block(
+        subscription,
+        41,
+        vec![Event::TokenFlagsSet {
+            token: 1,
+            flags: 16,
+        }],
+    );
+    let (out, request) = ask(50);
+    assert!(
+        out.iter()
+            .all(|e| e.method != "read_at" && e.method != "query"),
+        "the node was asked: {:?}",
+        out.iter().map(|e| &e.method).collect::<Vec<_>>()
+    );
+    assert_eq!(replied(&out, request), api::TokenHistory::default());
+    assert!(!api::TokenHistory::default().kept);
+
+    // The record is turned on (24): the node is asked, and its page is
+    // the answer.
+    block(
+        subscription,
+        42,
+        vec![Event::TokenFlagsSet {
+            token: 1,
+            flags: 24,
+        }],
+    );
+    let answered_with = |request: u64, body: &str| -> api::TokenHistory {
+        let (out, request) = ask(request);
+        let asked = one(out, "read_at");
+        let query = String::from_utf8(
+            psio::from_pssz::<args::read_at>(&asked.body)
+                .unwrap()
+                .request
+                .body,
+        )
+        .unwrap();
+        assert!(
+            query.contains("tokenHistory(user: \"alice\", tokenId: 1"),
+            "{query}"
+        );
+        let answer = psibase_client_plugin::stamp::Stamped {
+            body: body.as_bytes().to_vec(),
+            block: Some(psibase_client_plugin::stamp::Stamp {
+                number: 42,
+                id: "ab".repeat(32),
+            }),
+        };
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
+        replied(&sent(), request)
+    };
+    let page = r#"{"data":{"tokenHistory":{"edges":[
+      {"cursor":"7669584326409289730","node":{"seq":"7669584326409289730","transfer":{"time":"2026-12-03T10:00:02Z","tokenId":1,"from":{"trustee":"bob","beneficiary":"bob","kind":0,"tag":"0"},"to":{"trustee":"carol","beneficiary":"carol","kind":0,"tag":"0"},"amount":"50000","flags":0,"memo":"rent","by":"bob","waited":null}}}
+    ],"pageInfo":{"hasPreviousPage":false,"endCursor":"7669584326409289730"}},"headBlock":42}}"#;
+    let kept = answered_with(51, page);
+    assert!(kept.kept);
+    assert_eq!(kept.rows.edges.len(), 1);
+    assert_eq!(
+        (
+            kept.rows.edges[0].node.memo.as_str(),
+            kept.rows.edges[0].node.seq
+        ),
+        ("rent", 7669584326409289730)
+    );
+    // The node says it is not kept: the state, not an error.
+    let refused = format!(
+        r#"{{"data":{{"tokenHistory":null,"headBlock":42}},"errors":[{{"message":"{}","path":["tokenHistory"]}}]}}"#,
+        tokens_core::log::NO_HISTORY
+    );
+    assert_eq!(answered_with(52, &refused), api::TokenHistory::default());
+}
+
+/// THE ISSUER TURNS THE RECORD ON AND OFF with one action,
+/// `setHistory(token, on)`; and a token created to let its issuer see all
+/// is created KEEPING it (settings 16 and 8 in the one creating action):
+/// what the issuer is to see is every transfer, and only a kept record
+/// has them.
+#[test]
+fn the_record_of_transfers_is_kept_from_creation_and_turned_on_and_off_by_one_action() {
+    use psibase::services::token_types::{Precision, Quantity, TokenName};
+    use psibase::ServiceWrapper;
+    let subscription = start();
+    answer(subscription, 40);
+    let pack = tokens::Wrapper::pack;
+    for (request, on) in [(50u64, true), (51, false)] {
+        assert_eq!(
+            submitted(request, "set_history", psio::to_pssz(&(1u32, on))).unwrap(),
+            [(
+                "sethistory".to_string(),
+                pack().setHistory(1, on).rawData.to_vec()
+            )],
+            "{on}"
+        );
+    }
+    let sees_and_keeps = tokens::TokenSettings(16 | 8);
+    assert_eq!(
+        sees_and_keeps,
+        tokens::TokenSettings(
+            tokens::TokenSettings::ISSUER_SEES_ALL.0 | tokens::TokenSettings::KEEPS_HISTORY.0
+        )
+    );
+    let places = Precision::new(2).unwrap();
+    assert_eq!(
+        submitted(
+            60,
+            "create_with",
+            psio::to_pssz(&(2u8, "1000".to_string(), true))
+        )
+        .unwrap(),
+        [(
+            "createwith".to_string(),
+            pack()
+                .createWith(
+                    places,
+                    Quantity::new(100_000),
+                    sees_and_keeps,
+                    tokens::Proxies::NONE
+                )
+                .rawData
+                .to_vec()
+        )]
+    );
+    assert_eq!(
+        submitted(
+            61,
+            "create_named",
+            psio::to_pssz(&("gold".to_string(), 2u8, "1000".to_string(), true, 0u8))
+        )
+        .unwrap(),
+        [(
+            "createnamed".to_string(),
+            pack()
+                .createNamed(
+                    places,
+                    Quantity::new(100_000),
+                    sees_and_keeps,
+                    tokens::Proxies::NONE,
+                    TokenName::from_exact("gold").unwrap()
+                )
+                .rawData
+                .to_vec()
+        )]
+    );
+    // A token that may be proxied lets its issuer see all: its record is
+    // kept from the start as well.
+    assert_eq!(
+        submitted(
+            63,
+            "create_proxied",
+            psio::to_pssz(&(2u8, "1000".to_string(), 1u8))
+        )
+        .unwrap(),
+        [(
+            "createwith".to_string(),
+            pack()
+                .createWith(
+                    places,
+                    Quantity::new(100_000),
+                    sees_and_keeps,
+                    tokens::Proxies(1)
+                )
+                .rawData
+                .to_vec()
+        )]
+    );
+    // A token that does not let its issuer see all keeps none.
+    assert_eq!(
+        submitted(
+            62,
+            "create_named",
+            psio::to_pssz(&("silver".to_string(), 2u8, "1000".to_string(), false, 0u8))
+        )
+        .unwrap()[0]
+            .1,
+        pack()
+            .createNamed(
+                places,
+                Quantity::new(100_000),
+                tokens::TokenSettings::NONE,
+                tokens::Proxies::NONE,
+                TokenName::from_exact("silver").unwrap()
+            )
+            .rawData
+            .to_vec()
+    );
 }

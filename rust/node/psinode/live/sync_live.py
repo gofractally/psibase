@@ -1362,6 +1362,10 @@ class Live(cc.Capture):
         # Of every `finishtx` masked, how many expired record rows its
         # transaction removed (0, 1 or 2), in the order the traces are read.
         removed_rows = []
+        # Of the answer being read: what its Tokens actions returned as a
+        # `Seq`, as it stood before the mask (8 of `mask`).
+        seqs = []
+        TOKENS_SEQ_ACTIONS = ('mint', 'burn', 'transfer', 'basetransfer', 'issuerevent')
 
         def mask(node):
             """What in a trace is of the chain it ran on and not of the
@@ -1423,6 +1427,16 @@ class Live(cc.Capture):
                block 127 on one side and 128 on the other, with nothing
                else of the trace different). The root itself is in the
                status row, which the state comparison holds.
+            8. the time in a `Seq` that a Tokens action returns (`mint`,
+               `burn`, `transfer`, `baseTransfer`, `issuerEvent`): the
+               number of the entry it wrote in the ledger's history. A
+               `Seq` is 64 bits, and its high 32 are the time of the
+               block in whole seconds (psibase/TokenNumbers.hpp), which
+               is the chain's. The low 32 bits, the count within that
+               second, are compared. The root action's return value is
+               the list of what the transaction's actions returned, so
+               the same eight bytes stand there and are masked there
+               (`normal` below, after the walk).
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1443,6 +1457,10 @@ class Live(cc.Capture):
             if (service, method) == ('events', 'savemerkle') and 'rawRetval' in node:
                 node['rawRetval'] = '<the events root of the block>'
                 masked['savemerkle'] = masked.get('savemerkle', 0) + 1
+            if service == 'tokens' and method in TOKENS_SEQ_ACTIONS and isinstance(node.get('rawRetval'), str) and len(node['rawRetval']) == 16:
+                seqs.append(node['rawRetval'])
+                node['rawRetval'] = node['rawRetval'][:8] + '<block time>'
+                masked['tokens seq time'] = masked.get('tokens seq time', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
             if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
@@ -1473,7 +1491,14 @@ class Live(cc.Capture):
             body = entry.get('trace')
             if body is not None:
                 body = http_diff.without_times(body)
+                del seqs[:]
                 walk(body)
+                # 8 of `mask`: the root action returns the list of what
+                # the actions returned.
+                for root in body.get('actionTraces') or []:
+                    if isinstance(root, dict) and isinstance(root.get('rawRetval'), str):
+                        for seq in seqs:
+                            root['rawRetval'] = root['rawRetval'].replace(seq, seq[:8] + '<block time>')
             text = json.dumps(body, sort_keys=True) if body is not None else 'TEXT ' + entry.get('text', '')
             # A refusal names its transaction. A transaction that holds a
             # producer's own key (a claim) is not the same transaction on
@@ -5833,15 +5858,32 @@ class Live(cc.Capture):
             lines.append(line)
         return lines
 
+    # What a load-snapshot program says about the SNAPSHOT: the lines the
+    # two programs are held to. Whatever else is on the same stream (what
+    # a storage library says about the machine it runs on, say) is not the
+    # program's result and is not compared: two programs are not expected
+    # to log alike.
+    LOAD_RESULT_LINES = ('Verified signature', 'Good signature from ', 'Signature verification failed',
+                         'Snapshot successfully loaded', 'Chain: ', 'Head: ')
+
+    def load_result(self, code, lines):
+        """The result of a load-snapshot run from the lines it wrote: the
+        named lines, in order, and for a refusal the sentence it ended
+        with (its last line)."""
+        result = [line for line in lines if line.startswith(self.LOAD_RESULT_LINES)]
+        if code != 0 and lines and not lines[-1].startswith(self.LOAD_RESULT_LINES):
+            result.append(lines[-1])
+        return result
+
     def cpp_load(self, directory, path):
         r = subprocess.run([self.psibase, 'load-snapshot', directory, path], capture_output=True, text=True, timeout=300)
-        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+        return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_load(self, directory, path):
         tool = os.path.join(os.path.dirname(self.psinode_rs), 'psinode-rs-load-snapshot')
         r = subprocess.run([tool, '--artifacts', self.rs_artifacts, directory, path],
                            capture_output=True, text=True, timeout=300)
-        return r.returncode, self.tool_lines(r.stdout + r.stderr)
+        return r.returncode, self.load_result(r.returncode, self.tool_lines(r.stdout + r.stderr))
 
     def rs_dump_dir(self, directory, path, dbs='0,2'):
         """--dump-state of a directory no node runs on. Returns the line it prints."""
@@ -5992,7 +6034,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) and writes what the C++ tool writes: %s' % (snap_head, ' / '.join(lines)[:300]))
+                   'file: psinode-rs-load-snapshot loads the C++ snapshot (block %s) with the result lines of the C++ tool: %s' % (snap_head, ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         line = self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4')
         self.note(line)
@@ -6472,7 +6514,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, snap)
         self.check(code == 0 and lines == lines_e,
-                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) and writes what the C++ tool writes: %s'
+                   'file: psinode-rs-load-snapshot loads the snapshot of the chain that went CFT, BFT, CFT (%d headers in its block log) with the result lines of the C++ tool: %s'
                    % (counts.get(3, 0), ' / '.join(lines)[:300]))
         dump_f = os.path.join(out, 'rsf-loaded.statedump')
         self.note(self.rs_dump_dir(rsf.dir, dump_f, dbs='0,2,3,4'))
@@ -6876,7 +6918,7 @@ class Live(cc.Capture):
         rust_nodes.append(rsf)
         code, lines = self.rs_load(rsf.dir, rs_snap)
         self.check(code == 0 and lines == lines_e,
-                   'load: psinode-rs-load-snapshot loads it and writes what the C++ tool writes: %s' % ' / '.join(lines)[:300])
+                   'load: psinode-rs-load-snapshot loads it with the result lines of the C++ tool: %s' % ' / '.join(lines)[:300])
         dump_e, dump_f = os.path.join(out, 'e-loaded.statedump'), os.path.join(out, 'rsf-loaded.statedump')
         try:
             self.cpp_statedump(e.dir, dump_e, dbs=('0', '2', '3', '4'))

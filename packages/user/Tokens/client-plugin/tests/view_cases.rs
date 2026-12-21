@@ -575,7 +575,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "outgoing",
         "alice",
-        "Bought fuel",
+        "Fuel refill",
     ),
     (
         "fueled",
@@ -583,7 +583,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "@genesis gave you fuel",
+        "Fuel refill from @genesis",
     ),
     (
         "fueled",
@@ -591,7 +591,7 @@ const MOVEMENTS: &[(&str, Place, Place, &str, &str, &str)] = &[
         ("vserver", "alice"),
         "neither",
         "alice",
-        "Fuel was added for you",
+        "Fuel refill",
     ),
     (
         "fueled",
@@ -2576,5 +2576,130 @@ fn a_form_refuses_a_word_typed_as_a_tag_but_at_the_users_own_sub_account() {
         // What is no name there is refused as neither.
         let bad = withdraw(&a.user, &kind_.to_string(), "two words");
         assert_eq!(field(&bad).problem, ticket::NOT_A_TAG);
+    }
+}
+
+// ------------------------------ an account whose name does not fit its number
+//
+// gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does
+// not fit the number is hashed: the number's own text is `#` and 13
+// characters, and is never the name. A form's `Context::user` is the NAME
+// the host signed the account in with; an address a row hands a form holds
+// its accounts as the text of their NUMBERS. Whose an address is, is
+// therefore said by comparing numbers (`api::same_account`).
+
+/// The names of issue 2718's rule: one that is hashed, one that reads back.
+const HASHED: &str = "tkbznonku";
+const READABLE: &str = "tkaghnhqw";
+/// Another account whose name is hashed.
+const OTHER_HASHED: &str = "mhcfhrdpw";
+
+/// An account as a row's address holds it: the text of its number.
+fn written(name: &str) -> String {
+    psibase::AccountNumber::from_exact(name)
+        .unwrap()
+        .to_string()
+}
+
+fn the_names_are_what_the_tests_take_them_for() {
+    for name in [HASHED, OTHER_HASHED] {
+        assert!(
+            written(name).starts_with('#') && written(name) != name,
+            "{name} is written {}",
+            written(name)
+        );
+    }
+    assert_eq!(written(READABLE), READABLE);
+}
+
+/// The form of a movement between two rows, for `user` signed in.
+fn moved(user: &str, from: Address, to: Address) -> api::Form {
+    ticket::form(
+        &Draft {
+            token: 1,
+            amount: "1".into(),
+            from,
+            to,
+            ..Draft::of(kind::MOVE)
+        },
+        &Context {
+            user: user.into(),
+            ..alice()
+        },
+    )
+}
+
+/// `owner`'s sub-account "demo", as a row's address holds it.
+fn demo_of(owner: &str) -> Address {
+    Address {
+        kind: api::sub_account::KEPT,
+        tag: api::typed_tag("demo", api::sub_account::KEPT, true).unwrap(),
+        ..Address::own(written(owner))
+    }
+}
+
+/// THE FAULT THIS CATCHES (the form of a movement between rows, "both
+/// accounts must be yours"): each address's beneficiary, the text of its
+/// number, compared with the NAME signed in with. A user whose name is
+/// hashed could move nothing between its own accounts from their rows: the
+/// form refused with "Both accounts must be yours: to pay somebody, send."
+#[test]
+fn a_movement_between_a_users_own_rows_is_taken_whether_or_not_its_name_is_hashed() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let own = Address::own(written(user));
+        for (from, to) in [(demo_of(user), own.clone()), (own.clone(), demo_of(user))] {
+            let form = moved(user, from, to);
+            assert_eq!(form.problem, "", "{user}, written {}", written(user));
+        }
+        // Somebody else's account at either end is still refused, hashed or not.
+        for other in [OTHER_HASHED, "bob"] {
+            for (from, to) in [
+                (Address::own(written(other)), own.clone()),
+                (demo_of(user), Address::own(written(other))),
+            ] {
+                assert_eq!(
+                    moved(user, from, to).problem,
+                    "Both accounts must be yours: to pay somebody, send.",
+                    "{user} and {other}"
+                );
+            }
+        }
+    }
+}
+
+/// THE FAULT THIS CATCHES (the same form's sentence): an address's
+/// trustee, the text of its number, compared with the NAME signed in with.
+/// A user whose name is hashed read its own sub-account as somebody
+/// else's keeping: "From what @#lahl5g6q6hxia keeps for you to your
+/// balance."
+#[test]
+fn a_users_own_sub_account_is_called_its_own_whether_or_not_its_name_is_hashed() {
+    the_names_are_what_the_tests_take_them_for();
+    for user in [READABLE, HASHED] {
+        let own = Address::own(written(user));
+        assert_eq!(
+            moved(user, demo_of(user), own.clone()).note,
+            "From your account \"demo\" to your balance.",
+            "{user}, written {}",
+            written(user)
+        );
+        assert_eq!(
+            moved(user, own.clone(), demo_of(user)).note,
+            "From your balance to your account \"demo\".",
+            "{user}, written {}",
+            written(user)
+        );
+        // What another account keeps for the user is said so.
+        let kept = Address {
+            trustee: "exchange".into(),
+            beneficiary: written(user),
+            kind: 16,
+            ..Address::default()
+        };
+        assert!(
+            moved(user, kept, own).note.contains("keeps for you"),
+            "{user}"
+        );
     }
 }

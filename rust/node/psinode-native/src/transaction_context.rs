@@ -113,6 +113,9 @@ pub struct TransactionContext {
     /// How many calls are open below the action the node started
     /// (`ConfigRow::maxCallDepth`, gofractally/psibase#2409).
     pub call_depth: Cell<u32>,
+    /// How many numbers this execution took from `getSequence`
+    /// (`native_functions::SEQUENCE_SHARE`, gofractally/psibase#2655).
+    pub sequence_taken: Cell<u32>,
     pub db_mode: Cell<DbMode>,
     pub subjective_data: RefCell<Vec<Vec<u8>>>,
     pub next_subjective_read: Cell<usize>,
@@ -230,6 +233,7 @@ impl TransactionContext {
             storage_usage: Cell::new(Default::default()),
             remaining_stack: Cell::new(0),
             call_depth: Cell::new(0),
+            sequence_taken: Cell::new(0),
             db_mode: Cell::new(db_mode),
             subjective_data: RefCell::new(Vec::new()),
             next_subjective_read: Cell::new(0),

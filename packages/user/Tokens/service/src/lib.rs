@@ -4,6 +4,7 @@
 #![allow(non_snake_case)]
 
 pub mod chain;
+pub mod history;
 pub mod tables;
 
 use psibase::services::token_types::TokenName;
@@ -13,7 +14,7 @@ use psibase::services::token_types::TokenName;
 /// is one byte on the chain and in a key, and has a name in this
 /// service's schema; its values and bits are documented on the type.
 pub use psibase::services::tokens::{
-    Kind, KindName, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags,
+    Kind, KindName, Orders, Proxies, Seq, Tag, Terms, TokenSettings, TransferFlags,
 };
 use psibase::AccountNumber;
 use tokens_core::ledger::Addr;
@@ -85,10 +86,9 @@ pub struct Address {
     /// THE TAG (`Tag`): one 64-bit number that tells apart several
     /// addresses of one trustee, beneficiary and kind. 0 (`Tag::NONE`) is
     /// "no tag"; there is no other "none". A tag needs a kind other than
-    /// 0. The tag of a waiting transfer is made by the service (the
-    /// first 8 bytes of a hash of the transaction's id and the transfer's
-    /// own particulars, until a later step gives every transfer a
-    /// sequence number, which is then its tag); every other tag is the
+    /// 0. The tag of a waiting transfer is made by the service: it is the
+    /// transfer's own number (`Seq`), so two transfers alike in
+    /// everything wait at two addresses; every other tag is the
     /// trustee's choice, and this service gives it no meaning. In text
     /// (JSON) a tag is its decimal digits.
     pub tag: Tag,
@@ -166,7 +166,11 @@ pub struct Escrow {
     /// THE TERMS of the row (`Terms`): what the address is, fixed when
     /// it opens. Bits: 1 the trustee may withdraw; 2 the
     /// beneficiary may withdraw; 4 somebody other than the two may
-    /// deposit; 16 (own balance only) deposits by others are refused;
+    /// deposit; 8 the trustee links the row's transfers by counterparty
+    /// (each is put on the chain of the trustee and each other account
+    /// of the transfer, which the query service's `transfersIn` reads
+    /// with no scan; the transfer's payer pays for the link); 16 (own
+    /// balance only) deposits by others are refused;
     /// 32 the row stays when it is empty; 64 all or nothing (funds leave
     /// only as the whole amount). An own balance always has 1 and 2, and
     /// its bits 4 and 16 are its account's arrival setting (`setState`:
@@ -277,15 +281,14 @@ pub fn proof_key(token: u32, from_beneficiary: u64, to_beneficiary: u64) -> Vec<
 pub mod service {
     use crate::chain::Chain;
     use crate::tables::tables::*;
-    use crate::{Address, Kind, Orders, Proxies, Tag, Terms, TokenSettings, TransferFlags};
-    use psibase::services::events;
+    use crate::{Address, Kind, Orders, Proxies, Seq, Tag, Terms, TokenSettings, TransferFlags};
     use psibase::services::token_types::{Precision, Quantity};
     use psibase::*;
-    use tokens_core::actions::{execute, Action, SweepItem};
+    use tokens_core::actions::{execute, Action, Done, SweepItem};
     use tokens_core::ledger::{Addr, Ledger};
     use tokens_core::{Error, State};
 
-    fn run(action: Action) -> Option<u32> {
+    fn run(action: Action) -> Done {
         let mut chain = Chain::own();
         match execute(&mut chain, get_service().value, get_sender().value, &action) {
             Ok(done) => done,
@@ -295,7 +298,14 @@ pub mod service {
 
     /// `run`, of an action that creates a token: the token's number.
     fn run_create(action: Action) -> u32 {
-        run(action).unwrap()
+        run(action).token().unwrap()
+    }
+
+    /// `run`, of an action that moves funds: THE TRANSFER'S NUMBER, or
+    /// `Seq::NONE` where the token's issuer's service did the transfer in
+    /// the built-in's place (nothing moved here).
+    fn run_transfer(action: Action) -> Seq {
+        Seq(run(action).transfer().unwrap_or(0))
     }
 
     /// This service's tables, to read: for the actions that only answer.
@@ -323,43 +333,13 @@ pub mod service {
         }
     }
 
-    /// Sets the service up: writes the settings row and declares, with the
-    /// `events` service, the indexes of the stored history events
-    /// (`transferred` by each of its four accounts, alone and with the
-    /// token; `transferred`, `tokenLog`, `dayclosed` by token). Run once
-    /// at install. Anyone may call it;
-    /// a second call does nothing. No event.
+    /// Sets the service up: writes the settings row. Run once at
+    /// install. Anyone may call it; a second call does nothing. No event.
     #[action]
     fn init() {
         let table = SettingsTable::read_write();
         if table.get_index_pk().get(&()).is_none() {
             table.put(&SettingsRow::default()).unwrap();
-            let add_index = |method: &str, column: u8| {
-                events::Wrapper::call().addIndex(
-                    EventDb::HistoryEvent,
-                    Wrapper::SERVICE,
-                    MethodNumber::from(method),
-                    column,
-                );
-            };
-            for column in 1..=4 {
-                add_index("transferred", column);
-                // And over the same column with the token (column 0), so
-                // that an account's history in ONE token is read from an
-                // index too, however much the account did in others.
-                events::Wrapper::call().addCompositeIndex(
-                    EventDb::HistoryEvent,
-                    Wrapper::SERVICE,
-                    MethodNumber::from("transferred"),
-                    column,
-                    0,
-                );
-            }
-            add_index("tokenLog", 0);
-            // A token's whole history, for an issuer that sees all.
-            add_index("transferred", 0);
-            // A token's days, for its series.
-            add_index("dayclosed", 0);
         }
     }
 
@@ -423,7 +403,7 @@ pub mod service {
     /// (`settings` without 1, 2 and 4) and let its issuer see all (16).
     ///
     /// Emits: as `create`, and `ProxiesSet` (public; stored as `tokenLog`
-    /// kind 12) between the two where `may_proxy` is not 0.
+    /// kind 11) between the two where `may_proxy` is not 0.
     ///
     /// Refused: as `create`; "no such setting" (a bit of `settings` other
     /// than 1, 2, 4, 16); "the token may not proxy this" (a bit of
@@ -446,7 +426,7 @@ pub mod service {
 
     /// `createWith` and `setName` as one action: a token that has its
     /// issuer's name of it from the start. Refused whole where the sender
-    /// has a token of that name.
+    /// has given that name before.
     ///
     /// - `precision`, `max_issued`, `settings`, `may_proxy`: as in
     ///   `createWith`.
@@ -454,8 +434,10 @@ pub mod service {
     ///
     /// Emits: the events of `createWith`, then `NameSet` (public).
     ///
-    /// Refused: as `createWith`; "not a token name"; "the issuer has a
-    /// token of this name".
+    /// Refused: as `createWith`; "not a token name" (the number 0, or a
+    /// number that is no name's code); "the issuer has used
+    /// this name before" (a name is given once: also the name of a token
+    /// that was cancelled and swept is not given again).
     #[action]
     fn createNamed(
         precision: Precision,
@@ -503,13 +485,24 @@ pub mod service {
     /// address is frozen" (the issuer's own balance is frozen and the
     /// token is unrecallable, so the freeze binds the issuer); "amount
     /// too large" (the balance would pass 2^64 - 1).
+    ///
+    /// Returns THE TRANSFER'S NUMBER (`Seq`): the key of its entry in the
+    /// history log (read back with the query service's `transfer`,
+    /// `transfers`, `transfersOf`), larger than every number before it.
+    ///
+    /// THE LOG ENTRY IS PAID FOR BY THIS TRANSACTION: its row and its
+    /// index rows are in this service's main state (5 rows of 211 bytes,
+    /// billed as 316, for a transfer between two own balances with no
+    /// memo and no data), and each new entry removes up to two entries
+    /// older than 18 months, whose bytes are credited to this transaction
+    /// (not to whoever wrote them).
     #[action]
-    fn mint(token_id: u32, amount: Quantity, memo: Memo) {
-        run(Action::Mint {
+    fn mint(token_id: u32, amount: Quantity, memo: Memo) -> Seq {
+        run_transfer(Action::Mint {
             token: token_id,
             amount: amount.value,
             memo: memo.to_string(),
-        });
+        })
     }
 
     /// BURN: the sender destroys `amount` of its own balance. It is the
@@ -532,13 +525,16 @@ pub mod service {
     ///
     /// Refused: as `transfer` from an own balance ("insufficient balance",
     /// "this address is frozen", ...).
+    ///
+    /// Returns the transfer's number (`Seq`), as `transfer` does;
+    /// `Seq::NONE` (0) where the issuer's service did it.
     #[action]
-    fn burn(token_id: u32, amount: Quantity, memo: Memo) {
-        run(Action::Burn {
+    fn burn(token_id: u32, amount: Quantity, memo: Memo) -> Seq {
+        run_transfer(Action::Burn {
             token: token_id,
             amount: amount.value,
             memo: memo.to_string(),
-        });
+        })
     }
 
     /// THE ONE RULE THAT MOVES FUNDS: `amount` of a token from one
@@ -632,6 +628,21 @@ pub mod service {
     /// trustee has not opened this escrow to deposits", "no such escrow
     /// terms", "the address's terms are not the terms the depositor
     /// expects", "amount too large".
+    ///
+    /// Returns THE TRANSFER'S NUMBER (`Seq`): the key of its entry in the
+    /// history log (read back with the query service's `transfer`,
+    /// `transfers`, `transfersOf`), larger than every number before it.
+    /// `Seq::NONE` (0) where the token routes transfers to its issuer's
+    /// service and that service did the transfer itself. A TRANSFER THAT
+    /// WAITS is kept at `{sender, receiver, 1, tag}` with this number as
+    /// the tag.
+    ///
+    /// THE LOG ENTRY IS PAID FOR BY THIS TRANSACTION: its row and its
+    /// index rows are in this service's main state (5 rows of 211 bytes,
+    /// billed as 316, for a transfer between two own balances with no
+    /// memo and no data), and each new entry removes up to two entries
+    /// older than 18 months, whose bytes are credited to this transaction
+    /// (not to whoever wrote them).
     #[action]
     #[allow(clippy::too_many_arguments)]
     fn transfer(
@@ -643,8 +654,8 @@ pub mod service {
         data: Vec<u8>,
         flags: TransferFlags,
         terms: Terms,
-    ) {
-        run(Action::Transfer {
+    ) -> Seq {
+        run_transfer(Action::Transfer {
             token: token_id,
             from: addr(&from),
             to: addr(&to),
@@ -653,7 +664,7 @@ pub mod service {
             data,
             flags: flags.0,
             terms: terms.0,
-        });
+        })
     }
 
     /// THE BASE TRANSFER: `transfer` as the built-in rule alone, never
@@ -674,6 +685,8 @@ pub mod service {
     /// Refused: as `transfer`; and "only the token's owner may do this"
     /// (the sender is not the issuer); "this action of the token is not
     /// proxied" (`proxies & 1` is clear).
+    ///
+    /// Returns the transfer's number (`Seq`), as `transfer` does.
     #[action]
     #[allow(clippy::too_many_arguments)]
     fn baseTransfer(
@@ -685,8 +698,8 @@ pub mod service {
         data: Vec<u8>,
         flags: TransferFlags,
         terms: Terms,
-    ) {
-        run(Action::BaseTransfer {
+    ) -> Seq {
+        run_transfer(Action::BaseTransfer {
             token: token_id,
             from: addr(&from),
             to: addr(&to),
@@ -695,7 +708,7 @@ pub mod service {
             data,
             flags: flags.0,
             terms: terms.0,
-        });
+        })
     }
 
     /// `setOrder` as the built-in rule alone, never proxied: the issuer's
@@ -781,6 +794,9 @@ pub mod service {
     /// refusals of `transfer`; "not an address"; "token not found"; "this
     /// token is cancelled"; "only the token's owner may do this"; "this
     /// action of the token is not proxied".
+    ///
+    /// Returns the number (`Seq`) of the log entry made for it (marked
+    /// with flags 128, the issuer's own account of a movement).
     #[action]
     fn issuerEvent(
         token_id: u32,
@@ -789,15 +805,15 @@ pub mod service {
         amount: Quantity,
         memo: Memo,
         data: Vec<u8>,
-    ) {
-        run(Action::IssuerEvent {
+    ) -> Seq {
+        run_transfer(Action::IssuerEvent {
             token: token_id,
             from: addr(&from),
             to: addr(&to),
             amount: amount.value,
             memo: memo.to_string(),
             data,
-        });
+        })
     }
 
     /// WHAT THE TOKEN PROXIES: the groups of its actions that ask the
@@ -816,7 +832,7 @@ pub mod service {
     /// (refused), answers "continue" (the built-in runs) or "handled"
     /// (it does not).
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// the value changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -842,7 +858,7 @@ pub mod service {
     ///   `setProxies(token_id, 0)`: `proxies` becomes 0 (all proxying
     ///   stops for now) and `may_proxy` is unchanged.
     ///
-    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 12) where
+    /// Emits: `ProxiesSet` (public; stored as `tokenLog` kind 11) where
     /// anything changed.
     ///
     /// Refused: "token not found"; "this token is cancelled"; "only the
@@ -871,7 +887,7 @@ pub mod service {
     /// every other action of the token says "this token is cancelled".
     ///
     /// Emits: `Cancelled` with the deadline (public; stored as `tokenLog`
-    /// kind 13).
+    /// kind 12).
     ///
     /// Refused: "token not found"; "this token is cancelled" (already);
     /// "only the token's owner may do this"; "token is uncancellable";
@@ -901,9 +917,11 @@ pub mod service {
     /// - `holders`: accounts whose record by the issuer (`allowHolder`,
     ///   `denyHolder`) is
     ///   removed.
-    /// - `record`: true removes the token's record, its totals, its icon
-    ///   and its name; taken only when `issued == retired`. It is done
-    ///   after the other items of the same call.
+    /// - `record`: true removes the token's record, its totals and its
+    ///   icon; taken only when `issued == retired`. It is done after the
+    ///   other items of the same call. THE NAME'S ROW STAYS: the issuer
+    ///   can give that name to no other token, and no reader finds a
+    ///   token by it.
     ///
     /// An item that is not stored is skipped without error.
     ///
@@ -954,6 +972,13 @@ pub mod service {
     /// balance by `accept`, never here. On a row that exists, `terms` is
     /// left out.
     ///
+    /// AN ESCROW OPENED EMPTY WITH NO ORDER TO CLEAR: the trustee's
+    /// `setOrder(.., false, terms)` on an address with no row opens it,
+    /// empty, with `terms` and no standing order. The terms must have
+    /// the bit that keeps the row at zero (32): a row with nothing in it
+    /// and no order is otherwise not stored. (With `on` false and no
+    /// terms, or by the beneficiary, nothing happens, as before.)
+    ///
     /// - `token_id`: the number of the token the address is read in.
     /// - `address`: the address the order is on. The sender must be its
     ///   trustee or its beneficiary. Not the unissued or retired address.
@@ -963,7 +988,7 @@ pub mod service {
     ///   clearing where there is no row, do nothing.
     /// - `terms`: only for opening a row: the terms the new escrow gets
     ///   (the bits of `Escrow::terms`: at least one of 1 and 2, and none
-    ///   but 1, 2, 4, 32, 64). None: the terms the trustee offers for the
+    ///   but 1, 2, 4, 8, 32, 64). None: the terms the trustee offers for the
     ///   kind, or else 3 (both may withdraw). Where the trustee offers
     ///   the kind, given terms must equal the offer's. On a row that
     ///   exists: none, or exactly the row's terms.
@@ -976,7 +1001,8 @@ pub mod service {
     /// (`proxies & 4`): the issuer's `onSetOrder` is asked first.
     ///
     /// Emits: `OrdersSet` (to the accounts of the address) where the
-    /// orders changed, with the row's terms and its new orders.
+    /// orders changed or the row was opened, with the row's terms and
+    /// its orders.
     ///
     /// Refused: "not an address"; "token not found"; "this token is
     /// cancelled"; "not authorized" (the sender is no party of the
@@ -986,7 +1012,8 @@ pub mod service {
     /// accepted this token" (an own balance, or the trustee has not
     /// accepted), "no such escrow, and the trustee does not offer one"
     /// (the sender is the beneficiary), "account does not exist" (the
-    /// beneficiary).
+    /// beneficiary), "an escrow opened empty needs the term that keeps it
+    /// at zero (32)" (`on` false with terms that lack it).
     #[action]
     fn setOrder(token_id: u32, address: Address, on: bool, terms: Option<Terms>) {
         run(Action::SetOrder {
@@ -1192,7 +1219,8 @@ pub mod service {
     /// - `kind`: the address type offered: 0, or 16 to 255.
     /// - `terms`: the terms every escrow `{sender, anyone, kind[, tag]}`
     ///   opens with from now on: at least one of bits 1 and 2, and no bit
-    ///   but 1, 2, 4, 32, 64. None withdraws the offer.
+    ///   but 1, 2, 4, 8, 32, 64 (8: the trustee links the rows'
+    ///   transfers by counterparty). None withdraws the offer.
     ///
     /// AN OFFER is the trustee's standing consent to rows being opened in
     /// its namespace by others: with an offer, the beneficiary's deposit
@@ -1251,6 +1279,59 @@ pub mod service {
         });
     }
 
+    /// THE ISSUER'S LIST OF EVERY TRANSFER OF ITS TOKEN, turned on or off
+    /// (the setting `TokenSettings::KEEPS_HISTORY`, 8; read with the
+    /// query `tokenHistory`). While it is on, every transfer, sweep and
+    /// change of the token is also listed for its issuer, at one more row
+    /// of 23 bytes each, paid by the transaction that makes the entry.
+    /// Entries are listed from the moment it is on, never the ones
+    /// before; turning it off removes none, and the list is read only
+    /// while it is on.
+    ///
+    /// - `token_id`: the token; the sender must be its issuer.
+    /// - `on`: true turns the list on, false off. What it is already
+    ///   changes nothing and emits nothing.
+    ///
+    /// Who: the token's issuer, of a token created to let its issuer see
+    /// all (settings bit 16); while the token is proxied or not (it gives
+    /// no right up).
+    ///
+    /// Emits: `TokenFlagsSet` (public), where it changed.
+    ///
+    /// Refused: "token not found"; "this token is cancelled"; "only the
+    /// token's owner may do this"; "only a token created to let its
+    /// issuer see all keeps a history for its issuer".
+    #[action]
+    fn setHistory(token_id: u32, on: bool) {
+        run(Action::SetHistory {
+            token: token_id,
+            on,
+        });
+    }
+
+    /// REMOVES EXPIRED ENTRIES OF THE HISTORY LOG: up to `n`, at most 64,
+    /// of the entries older than 18 months (548 days, counted from the
+    /// entry's own block to this one), oldest first, each with its index
+    /// rows. Answers how many it removed. (Every new entry removes up to
+    /// two by itself; this is for whoever wants the rest gone.)
+    ///
+    /// - `n`: the most entries to remove; above 64 it is taken as 64; 0,
+    ///   or nothing expired, answers 0 and refuses nothing.
+    ///
+    /// Who: anyone. THE BYTES FREED ARE CREDITED TO THE CALLER'S
+    /// TRANSACTION (its payer), not to whoever wrote the entries. A
+    /// transfer that still waits keeps its address row and its funds when
+    /// its entry goes; its memo and data go with the entry.
+    ///
+    /// Emits nothing. Never refused.
+    #[action]
+    fn cleanLog(n: u32) -> u32 {
+        match run(Action::CleanLog { n }) {
+            Done::Cleaned(gone) => gone,
+            _ => 0,
+        }
+    }
+
     /// THE TOKEN'S ICON: sets it, or puts another in its place. The icon
     /// is the HANDLE of an image file in the content store (the Files
     /// app, `ipfs`), in binary; the image itself is never given to this
@@ -1263,11 +1344,15 @@ pub mod service {
     ///   Whoever sends this stored the file first and has its handle from
     ///   the store.
     ///
-    /// THIS SERVICE CHECKS ONLY THE FORM of the handle. It asks the store
-    /// nothing: not whether the file is there, not its size, not what
-    /// kind of image it is (the wallet's plugin checks what a person
-    /// uploads: png, jpeg or webp, at most 32 KiB). An icon whose file
-    /// the store does not have is shown as no icon.
+    /// THE FILE MUST BE IN THE STORE, AND AT MOST 32 KiB (32,768 stored
+    /// bytes): this service asks the store for the file's size (the
+    /// Files app's query service, `ipfs+1`: `fileSize(handle)`, which
+    /// answers for a file every node has a record of) and refuses a
+    /// handle the store has no file under, or a larger file. What kind
+    /// of image the bytes are is not known here (the wallet's plugin
+    /// checks what a person uploads: png, jpeg or webp). The file is
+    /// asked for when the icon is set: one that is taken out of the
+    /// store later is shown as no icon.
     ///
     /// Who: the token's issuer, at any time; the icon may change. After:
     /// the handle is the token's icon (`IconTable`; the query service's
@@ -1278,7 +1363,9 @@ pub mod service {
     /// Emits: `IconSet` with the handle (public) where it changed.
     ///
     /// Refused: "not a content id"; "token not found"; "this token is
-    /// cancelled"; "only the token's owner may do this".
+    /// cancelled"; "only the token's owner may do this"; "the icon's file
+    /// is not in the file store: store it first"; "an icon's file is at
+    /// most 32,768 bytes".
     #[action]
     fn setIcon(token_id: u32, handle: PackageHandle) {
         run(Action::SetIcon {
@@ -1315,23 +1402,24 @@ pub mod service {
     /// where it is the issuer's account name (`psi.psi` is `psi`); until
     /// its issuer names it, `issuer.#number`.
     ///
-    /// THIS SERVICE CHECKS ONLY THAT THE NUMBER IS NOT 0: the coder's
-    /// tables are not in it (its memory is limited). A number that is
-    /// the code of no text is kept as given, can be named no other way
-    /// afterwards, and is shown by every reader as an unnamed token.
-    /// Whoever sends this action makes the number from text with the
-    /// coder, which gives only exact codes: `from_exact` of the SDK's
-    /// `psibase::services::token_types::TokenName`, the type of this
-    /// argument (inside this package the rules' own type of the same
-    /// name, `tokens_core::name::TokenName`, makes the same number with
-    /// its `parse`).
+    /// THE NUMBER MUST BE THE EXACT CODE OF A NAME'S TEXT: 0, and a
+    /// number whose text does not encode back to it, are refused, so no
+    /// stored name is without its text and no two stored numbers read
+    /// as one text. Whoever sends this action makes the number from text
+    /// with the coder, which gives only exact codes: `from_exact` of the
+    /// SDK's `psibase::services::token_types::TokenName`, the type of
+    /// this argument (inside this package the rules' own type of the
+    /// same name, `tokens_core::name::TokenName`, makes the same number
+    /// with its `parse`).
     ///
     /// Emits: `NameSet` (public).
     ///
-    /// Refused: "not a token name" (the number 0); "token not found";
+    /// Refused: "not a token name" (the number 0, or a number that is no
+    /// name's code); "token not found";
     /// "this token is cancelled"; "only the token's owner may do this";
-    /// "the token is named already"; "the issuer has a token of this
-    /// name".
+    /// "the token is named already"; "the issuer has used this name
+    /// before" (a name is given once: also the name of a token that was
+    /// cancelled and swept is not given again).
     #[action]
     fn setName(token_id: u32, name: crate::TokenName) {
         let Some(name) = tokens_core::name::TokenName::from_number(name.value) else {
@@ -1360,8 +1448,10 @@ pub mod service {
     }
 
     /// The number of the token `issuer` gave this `name` to, or nothing
-    /// (also for the number 0, which is no name). Public: anyone may
-    /// ask. Changes nothing; never proxied.
+    /// (also for the number 0, which is no name, and for a name whose
+    /// token was cancelled and its record swept: there is no such token
+    /// any more, though the issuer cannot give the name again). Public:
+    /// anyone may ask. Changes nothing; never proxied.
     ///
     /// - `issuer`: the account that issues the token and gave it the name.
     /// - `name`: the name the issuer gave the token, as its 64-bit number
@@ -1369,7 +1459,10 @@ pub mod service {
     #[action]
     fn getNamed(issuer: AccountNumber, name: crate::TokenName) -> Option<u32> {
         let name = tokens_core::name::TokenName::from_number(name.value)?;
-        reading().named(issuer.value, &name)
+        let chain = reading();
+        let token = chain.named(issuer.value, &name)?;
+        // (The name's row outlives the token's record.)
+        chain.token(token).map(|_| token)
     }
 
     // What other services read. These open the tables for reading only:
@@ -1498,100 +1591,6 @@ pub mod service {
         tokens_core::actions::can_receive(&mut reading(), token_id, &from.addr(), &to.addr())
     }
 
-    // The stored history, until the node's own history index is fed from
-    // the events it is given.
-
-    /// THE HISTORY EVENT OF A MOVEMENT: one per transfer, with the
-    /// transfer's memo and data, which are in no row. `a` and `b` are the
-    /// trustee and the beneficiary of the address the funds left, `c` and
-    /// `d` of the address they are at now, with the kind and the tag of
-    /// each. A mint has `from_kind` 2 (unissued), a burn `to_kind` 3
-    /// (retired). A transfer that waits is two of these: the one that
-    /// sent it has the temporary escrow as its `to` (kind 1, `to_tag`),
-    /// the one that ends it has the same address as its `from`: the tag
-    /// links them. `by` is the account whose act it was (the issuer's
-    /// own right shows here).
-    ///
-    /// Columns: `token_id` the token; `a`, `b` trustee and beneficiary of
-    /// the address the funds left; `c`, `d` trustee and beneficiary of
-    /// the address they are at now; `from_kind`, `to_kind` the address
-    /// types; `from_tag`, `to_tag` the two tags (0 for none); `amount` in
-    /// the token's smallest unit; `flags` the transfer's flags as sent (1
-    /// prove, 2 wait), or 128 for an `issuerEvent`; `memo` and `data` as
-    /// sent.
-    ///
-    /// THE TWO TAG COLUMNS ARE SIGNED: each is the tag's 64 bits written
-    /// as an `i64` (`tag as i64`; a reader takes the tag back with `as
-    /// u64`). The stored history is read through SQLite, which has no
-    /// unsigned 64-bit number: an unsigned column from 2^63 up is read
-    /// back as a rounded floating-point number and cannot be sought by
-    /// its value, and half of all tags are that large. The same bits as
-    /// a signed number are read back and sought exactly. (This goes with
-    /// the stored history's move to tables of this service's own.)
-    ///
-    /// Stored by the node's history index and read through the query
-    /// service (`history`, `tokenHistory`, `eventsOf`); it is streamed to
-    /// nobody. Indexed by each of `a`, `b`, `c`, `d` (alone and with the
-    /// token) and by the token.
-    #[event(history)]
-    pub fn transferred(
-        token_id: u32,
-        a: AccountNumber,
-        b: AccountNumber,
-        c: AccountNumber,
-        d: AccountNumber,
-        from_kind: u8,
-        to_kind: u8,
-        from_tag: i64,
-        to_tag: i64,
-        amount: u64,
-        flags: u8,
-        memo: String,
-        data: Vec<u8>,
-        by: AccountNumber,
-    ) {
-    }
-
-    /// THE HISTORY EVENT OF A CHANGE TO A TOKEN ITSELF. `kind` says which
-    /// change (it is the number of the UI event of the same change) and
-    /// what `value` and `account` mean:
-    /// - 0 created: `value` is `max_issued`, `account` the issuer;
-    /// - 1 settings changed: `value` is the whole settings byte;
-    /// - 12 proxies changed: `value` is `proxies | may_proxy << 8`;
-    /// - 13 cancelled: `value` is the deadline, in seconds since 1970.
-    /// `account` is the account number 0 for all but 0. Indexed by token.
-    #[event(history)]
-    pub fn tokenLog(token_id: u32, kind: u8, value: u64, account: AccountNumber) {}
-
-    /// THE HISTORY EVENT OF A DAY ON WHICH THE TOKEN MOVED: its totals as
-    /// they stood at the close of `day` (days since 1970), emitted once,
-    /// at the first movement of a later day. Cumulative: a day's own
-    /// figures are the difference from the event before. The volumes
-    /// (`volume`, `moved`) are whole numbers of the token's smallest
-    /// unit, written as digits: they outgrow 64 bits.
-    ///
-    /// Columns: `transfers` and `volume`: the movements after which the
-    /// funds were another account's (the beneficiary changed), and their
-    /// sum; `moves` and `moved`: the custody moves (the same
-    /// beneficiary, another trustee), and their sum; `holders`: the
-    /// accounts whose own balance was not zero; `issued`, `retired`: the
-    /// token's two supply totals at that close. Read through the query
-    /// `tokenDays`.
-    #[event(history)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn dayclosed(
-        token_id: u32,
-        day: u32,
-        transfers: u64,
-        volume: String,
-        moves: u64,
-        moved: String,
-        holders: u32,
-        issued: u64,
-        retired: u64,
-    ) {
-    }
-
     /// THE MERKLE EVENT OF A MOVEMENT (`proven`: a service's events
     /// share one namespace), emitted when the transfer asked
     /// for it or a standing order on the address it left does.
@@ -1622,122 +1621,8 @@ pub mod service {
 }
 
 /// Writes a history event to the stored history.
-pub(crate) mod stored {
-    use crate::Wrapper;
-    use psibase::AccountNumber;
-    use tokens_core::events::Event;
-
-    /// A 128-bit number as its digits. (Written out here: the standard
-    /// library's formatting of one brought its own data into the
-    /// service's one page.)
-    fn digits(mut v: u128) -> String {
-        // (Filled from the end, with no place indexed: an index is a
-        // check, and a check's place is more data.)
-        let mut out = [0u8; 39];
-        let mut used = 0;
-        for digit in out.iter_mut().rev() {
-            *digit = b'0' + (v % 10) as u8;
-            used += 1;
-            v /= 10;
-            if v == 0 {
-                break;
-            }
-        }
-        out.iter()
-            .rev()
-            .take(used)
-            .rev()
-            .map(|b| *b as char)
-            .collect()
-    }
-
-    pub fn record(event: &Event) {
-        let kind = event.index();
-        let n = AccountNumber::new;
-        let log = Wrapper::emit().history();
-        match event.clone() {
-            Event::TokenCreated {
-                token,
-                max_issued,
-                issuer,
-                ..
-            } => {
-                log.tokenLog(token, kind, max_issued, n(issuer));
-            }
-            Event::TokenFlagsSet { token, flags } => {
-                log.tokenLog(token, kind, flags as u64, n(0));
-            }
-            Event::ProxiesSet {
-                token,
-                proxies,
-                may_proxy,
-            } => {
-                log.tokenLog(
-                    token,
-                    kind,
-                    u64::from(proxies) | u64::from(may_proxy) << 8,
-                    n(0),
-                );
-            }
-            Event::Cancelled { token, deadline } => {
-                log.tokenLog(token, kind, deadline as u64, n(0));
-            }
-            Event::DayClosed {
-                token,
-                day,
-                transfers,
-                volume,
-                moves,
-                moved,
-                holders,
-                issued,
-                retired,
-            } => {
-                log.dayclosed(
-                    token,
-                    day as u32,
-                    transfers,
-                    digits(volume),
-                    moves,
-                    digits(moved),
-                    holders,
-                    issued,
-                    retired,
-                );
-            }
-            Event::Transferred {
-                token,
-                from,
-                to,
-                amount,
-                flags,
-                memo,
-                data,
-                by,
-                ..
-            } => {
-                log.transferred(
-                    token,
-                    n(from.trustee),
-                    n(from.beneficiary),
-                    n(to.trustee),
-                    n(to.beneficiary),
-                    from.kind,
-                    to.kind,
-                    from.tag as i64,
-                    to.tag as i64,
-                    amount,
-                    flags,
-                    memo,
-                    data,
-                    n(by),
-                );
-            }
-            _ => {}
-        }
-    }
-}
-
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod issuer_tests;
 /// Measurements (query times, stored bytes); they run only when asked for.

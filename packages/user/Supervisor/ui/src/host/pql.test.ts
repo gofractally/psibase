@@ -13,7 +13,7 @@ import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
 import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { GRAPHQL, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
+import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
 import { memorySubscribed } from "./subscribed";
 
@@ -44,6 +44,7 @@ const service = (publishes: keyof typeof schemas | undefined | "unasked" | "a pa
         post: async (app, contentType, body, _tellRefused, atLeast): Promise<Stamped> => {
             if (contentType === GRAPHQL) {
                 sent.push(`POST ${app}/graphql ${text(body)}`);
+                if (app === "accounts") return { body: bytes('{"data":{"accountNames":["abcdefghijklmnopqrstuvwx"]}}'), block: 44 };
                 if (!state.textDoor) throw new Error("refused: the node refused the query (404): The resource '/graphql' was not found");
                 return { body: bytes('{"data":{"old":1}}'), block: 9, id: ID };
             }
@@ -82,6 +83,81 @@ describe("GraphQL text for a service that publishes a pql schema", () => {
         // One of the chain's own types as an argument and in the answer: an account by its name.
         expect((await ask(pql, '{ owner(account: "alice") }')).json).toBe('{"data":{"owner":"alice"}}');
         expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${first} at 60`, 'POST forum/pql { owner(account: "alice") }']);
+    });
+    it("resolves tagged AccountNumber results in Accounts with the answer's block before returning JSON", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const name = "abcdefghijklmnopqrstuvwx";
+        const wire = (id: bigint) => {
+            const data = new Uint8Array(8);
+            new DataView(data.buffer).setBigUint64(0, id, true);
+            return toHex(data);
+        };
+        const sub = accountNumber(name) + 255n;
+        const replace = (hex: string) => hex.replace(wire(accountNumber("alice")), wire(sub));
+        const calls: string[] = [];
+        const pql = createPql({
+            schema: async () => schemas.root,
+            post: async (app, contentType, body, _, block) => {
+                if (app === "accounts") {
+                    expect(contentType).toBe(GRAPHQL);
+                    expect(block).toBe(61);
+                    calls.push(text(body));
+                    return { body: bytes(JSON.stringify({ data: { accountNames: [name] } })), block: 62 };
+                }
+                expect(toHex(body)).toBe(replace(owner.request));
+                return { body: fromHex(replace(owner.answer)), block: 61 };
+            },
+        });
+        const read = () => ask(pql, owner.text.replace("alice", name + "+255"));
+        expect((await read()).json).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        await read();
+        expect(calls).toEqual(['{ accountNames(accountNames:["#ozfpdizuzqoya"]) }']);
+        // A subscription of the app's plugin is read with the app's part too: what its read brought, and nothing asked.
+        const subscribed = await pql.compile("forum", owner.text.replace("alice", name + "+255"));
+        expect(text(await subscribed!.read(fromHex(replace(owner.answer)), 61)!)).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        expect(calls).toHaveLength(1);
+        // WHO IS ANSWERED decides whose names are used, not which service was asked: the host's own question
+        // of the same service, with the same account in its answer, has Accounts asked for the host's own part.
+        const own = async () => text((await pql.post("forum", GRAPHQL, bytes(owner.text.replace("alice", name + "+255")), true, undefined, OWN_NAMES)).body);
+        expect(await own()).toBe(JSON.stringify({ data: { owner: name + "+255" } }));
+        expect(calls).toHaveLength(2);
+        await own();
+        await read();
+        expect(calls).toHaveLength(2);
+        // The app's plugin's `account_names` is answered from the app's own part, and another app's is not.
+        expect(await pql.accountNames("forum", [accountNumber(name)], 61)).toEqual([name]);
+        expect(calls).toHaveLength(2);
+        expect(await pql.accountNames("tokens", [accountNumber(name) + 3n], 61)).toEqual([name + "+3"]);
+        expect(calls).toHaveLength(3);
+        pql.resetNames();
+        await read();
+        expect(calls).toHaveLength(4);
+    });
+    it("restores account fields a plugin formatted again without touching memos, nested JSON in text or numbers", async () => {
+        const { pql, sent } = service("root");
+        const id = "#ozfpdizuzqoya";
+        const name = "abcdefghijklmnopqrstuvwx";
+        const memo = JSON.stringify({ issuer: id });
+        const answer = (issuer: string) => JSON.stringify({ memo, name: id, rows: [{ issuer, trustee: issuer + "+7", memo: id }] })
+            .replace('"rows":', '"big":18446744073709551615,"rows":');
+        expect(pql.displayAccounts("other", answer(id))).toBe(answer(id));
+        expect(sent).toEqual([]);
+        const first = pql.displayAccounts("tokens", answer(id));
+        const next = pql.displayAccounts("tokens", "{}");
+        expect(next).toBeInstanceOf(Promise);
+        expect(pql.displayAccounts("other", "{}")).toBe("{}");
+        expect(await first).toBe(answer(name));
+        expect(await next).toBe("{}");
+        expect(sent).toHaveLength(1);
+        // ANOTHER APP's pages are not answered from what tokens' asking brought: Accounts is asked again, for it.
+        const exchange = pql.displayAccounts("exchange", answer(id));
+        expect(exchange).toBeInstanceOf(Promise);
+        expect(await exchange).toBe(answer(name).replace(name + "+7", id + "+7"));
+        expect(sent).toHaveLength(2);
+        // Each again: from its own part, at once.
+        expect(pql.displayAccounts("exchange", answer(id))).toBe(answer(name).replace(name + "+7", id + "+7"));
+        expect(pql.displayAccounts("tokens", answer(id))).toBe(answer(name));
+        expect(sent).toHaveLength(2);
     });
     it("a signed-in query is the same text; who asks is the session's, which goes with the request", async () => {
         const { pql } = service("root", "root", "alice");
@@ -276,6 +352,75 @@ describe("over HTTP (deps.ts)", () => {
     });
 });
 
+describe("whose account names an answer is read with, over HTTP (deps.ts)", () => {
+    afterEach(() => vi.unstubAllGlobals());
+    it("a plugin's read uses its app's part; the host's own questions (`query`, `stamped`) use the host's own, which no app shares", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const [first, second] = ["abcdefghijklmnopqrstuvwx", "another-long-name-12345"];
+        const wire = (id: bigint) => {
+            const data = new Uint8Array(8);
+            new DataView(data.buffer).setBigUint64(0, id, true);
+            return toHex(data);
+        };
+        /** The service's answer names this account, whatever is asked. */
+        let owned = first;
+        const accounts: string[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: { body?: Uint8Array }) => {
+                const reply = (status: number, body: Uint8Array) => ({
+                    ok: status === 200,
+                    status,
+                    headers: { get: () => null },
+                    arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+                    text: async () => "The resource was not found",
+                });
+                if (url === "https://forum.example/pql-schema") return reply(200, schemas.root);
+                if (url === "https://forum.example/pql") return reply(200, fromHex(owner.answer.replace(wire(accountNumber("alice")), wire(accountNumber(owned)))));
+                if (url === "https://accounts.example/graphql") {
+                    accounts.push(text(init!.body!));
+                    return reply(200, bytes(JSON.stringify({ data: { accountNames: [owned] } })));
+                }
+                return reply(404, new Uint8Array());
+            }),
+        );
+        const deps = await makeDeps({
+            user: "alice",
+            token: () => "alices-token",
+            chain: "c0ffee",
+            session: 1,
+            sibling: (app, path) => `https://${app}.example${path}`,
+            submit: async () => ({ id: "", block: 0, floor: 0 }),
+            outside: () => Promise.reject(new Error("no outside request in this test")),
+            log: () => undefined,
+        } as Environment);
+        const query = bytes(owner.text);
+        const named = (name: string) => JSON.stringify({ data: { owner: name } });
+        // forum's plugin reads its service: the account in the answer is read from Accounts, once, for forum.
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(accounts).toEqual(['{ accountNames(accountNames:["#ozfpdizuzqoya"]) }']);
+        // The host's own question of the same service: not answered from forum's part, so Accounts is asked for the host.
+        expect(text(await deps.query("forum", GRAPHQL, query))).toBe(named(first));
+        expect(accounts).toHaveLength(2);
+        // Its other way of asking shares that part: nothing is asked.
+        expect(text((await deps.stamped("forum", GRAPHQL, query)).body)).toBe(named(first));
+        expect(accounts).toHaveLength(2);
+        // Another account, first met by the host's own stamped question: asked for the host,
+        owned = second;
+        expect(text((await deps.stamped("forum", GRAPHQL, query)).body)).toBe(named(second));
+        expect(accounts).toHaveLength(3);
+        expect(text(await deps.query("forum", GRAPHQL, query))).toBe(named(second));
+        expect(accounts).toHaveLength(3);
+        // and forum's plugin, which the host's asking told nothing, has Accounts asked for itself.
+        expect(text((await deps.read("forum", GRAPHQL, query)).body)).toBe(named(second));
+        expect(accounts).toHaveLength(4);
+        // forum's plugin asking the accounts' names is answered from forum's part.
+        expect(await deps.pql!.accountNames!("forum", [accountNumber(first), accountNumber(second)])).toEqual([first, second]);
+        expect(accounts).toHaveLength(4);
+    });
+});
+
 describe("a plugin's subscription in GraphQL text (host.ts)", () => {
     /** A host over the fixture's service, whose event socket keeps what it is sent and is told what arrives. */
     const made = (publishes: "root" | undefined, answers: Case["answeredBy"] = "root") => {
@@ -331,6 +476,21 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         // Events after it are the service's own bytes, as ever.
         h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
         expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"] });
+    });
+    it("keeps events behind an answer waiting for a tagged account name", async () => {
+        const owner = fixture.cases.find((c) => c.text.includes("owner(account:"))!;
+        const h = made("root");
+        await h.subscribe(owner.text);
+        const answer = fromHex(owner.answer);
+        new DataView(answer.buffer).setBigUint64(answer.length - 8, accountNumber("abcdefghijklmnopqrstuvwx"), true);
+        h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: answer });
+        h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
+        expect(h.replies).toHaveLength(0);
+        await vi.waitFor(() => expect(h.replies).toHaveLength(2));
+        expect(h.replies.map((r) => JSON.parse(r.json))).toEqual([
+            { block: 44, answer: toHex(bytes('{"data":{"owner":"abcdefghijklmnopqrstuvwx"}}')), events: [] },
+            { block: 45, answer: null, events: ["0102"] },
+        ]);
     });
     it("for a text service: the text, to `/graphql`, as it always was", async () => {
         const h = made(undefined);
@@ -422,6 +582,8 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
                     throw new Error("refused: it cannot be made ready");
                 },
                 forget: () => undefined,
+                resetNames: () => undefined,
+                displayAccounts: (_app, json) => json,
             },
         });
         // The first is tried at once, and fails.
@@ -507,7 +669,7 @@ describe("the chain's leaf types, by the schema: the same text as the node write
     const NAMED =
         '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Named","type":{"value":{"Object":{"members":[{"name":"issuer","type":{"value":{"Type":{"type":"AccountNumber"}}},"attributes":[]},{"name":"name","type":{"value":{"Type":{"type":"TokenName"}}},"attributes":[]},{"name":"icon","type":{"value":{"Type":{"type":"ContentId"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"AccountNumber","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"AccountNumber"}}},"attributes":[]},{"name":"@2","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"TokenName","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@2"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"TokenName"}}},"attributes":[]},{"name":"ContentId","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"bytes","type":{"value":{"Type":{"type":"@5"}}},"attributes":[]}],"attributes":[{"name":"definitionWillNotChange","value":""}]}}},"id":"ContentId"}}},"attributes":[]},{"name":"@5","type":{"value":{"Custom":{"type":{"value":{"Array":{"type":{"value":{"Type":{"type":"@6"}}},"len":36}}},"id":"hex"}}},"attributes":[]},{"name":"@6","type":{"value":{"Int":{"bits":8,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
     const HANDLE = "01551220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    const PSSZ = `340092b086d4c58b0aab0ac83d2e133000${HANDLE}`;
+    const PSSZ = `34000000004ca1ba48ab0ac83d2e133000${HANDLE}`;
     const ICON = "bafkreiaaaebagbafaydqqcikbmga2dqpcaireeyuculbogazdinryhi6d4";
     const TEXT = `{"issuer":"mybank","name":"usd-savings","icon":"${ICON}"}`;
     const named = psio.PsszSchema.fromJson(NAMED, "ijson", { handlers: leafTypes, requireHandlers: true }).type("Named");
@@ -524,6 +686,20 @@ describe("the chain's leaf types, by the schema: the same text as the node write
             expect(() => named.jsonToPssz(TEXT.replace("usd-savings", bad)), bad).toThrow();
         // The record under the id is not the value either.
         expect(() => named.jsonToPssz(TEXT.replace('"usd-savings"', '{"value":"13531888208054955"}'))).toThrow();
+    });
+    // A NUMBER THAT IS NO NAME'S CODE is written as its number, `#<decimal>`, and never as the text it would
+    // decode to, which is another name's: 1099522116011 decodes to "usd" and is not the code of "usd"
+    // (10488235). The same number and text as the Rust and C++ tests named above. `#<decimal>` is not read.
+    it("a number that is no name's code is written as #<its decimal digits>, which is no value when read", () => {
+        const STRAY = "ab09a00000010000";
+        const NAME = "ab0ac83d2e133000";
+        expect(psio.numberToName(1099522116011n)).toBe("usd");
+        expect(psio.nameToNumber("usd")).toBe(10488235n);
+        expect(named.psszToJson(fromHex(PSSZ.replace(NAME, STRAY)))).toBe(TEXT.replace("usd-savings", "#1099522116011"));
+        // (0 is no name: it is its number too.)
+        expect(named.psszToJson(fromHex(PSSZ.replace(NAME, "00".repeat(8))))).toBe(TEXT.replace("usd-savings", "#0"));
+        for (const bad of ["#1099522116011", "#0", "#10488235", "1099522116011"])
+            expect(() => named.jsonToPssz(TEXT.replace("usd-savings", bad)), bad).toThrow();
     });
     it("text that is no content id is no value", () => {
         // (The last: another codec than raw and dag-pb, written as a content id is.)
@@ -586,6 +762,31 @@ describe("the token ledger's numbers, by the schema: their digits in a string, a
             // A bare number is not the value either.
             const bare = TEXT.replace(member, quoted("5").replace('"5"', "5"));
             for (const format of ["ijson", "json"] as const) expect(() => sums.jsonToPssz(bare, format), `${format}: ${bare}`).toThrow();
+        }
+    });
+});
+
+// A transfer's number (`Seq`): the same value, bytes and text as the Rust test
+// `a_seq_is_its_digits_in_a_string_through_a_schema` (rust/psibase/tests/service_schema.rs, which holds
+// NUMBERED as the schema Rust derives for `Numbered { seq: Seq }`) and the C++ test "Seq: its digits in a
+// string through psibase_types()". The value is above 2^63: a reader that took the 8 bytes for a signed
+// number, or for a float, would write another number.
+describe("a transfer's number, by the schema: its digits in a string", () => {
+    const NUMBERED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Numbered","type":{"value":{"Object":{"members":[{"name":"seq","type":{"value":{"Type":{"type":"Seq"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Seq","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":64,"isSigned":false}}},"id":"Seq"}}},"attributes":[]}],"ir_version":1}';
+    const PSSZ = "0807000000000000f0";
+    const TEXT = '{"seq":"17293822569102704647"}';
+    const numbered = psio.PsszSchema.fromJson(NUMBERED, "ijson", { handlers: leafTypes, requireHandlers: true }).type("Numbered");
+
+    it("it is its decimal digits in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(numbered.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(numbered.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+        }
+    });
+    it("a bare number, a leading zero, a sign and 2^64 are no Seq", () => {
+        for (const bad of ['{"seq":7}', '{"seq":"07"}', '{"seq":""}', '{"seq":"-1"}', '{"seq":"18446744073709551616"}']) {
+            for (const format of ["ijson", "json"] as const) expect(() => numbered.jsonToPssz(bad, format), `${format}: ${bad}`).toThrow();
         }
     });
 });

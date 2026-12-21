@@ -75,8 +75,6 @@ pub mod store {
 
 /// Methods related to key management
 pub mod crypto {
-    use std::u8;
-
     use crate::wasm::bindings::host::crypto::keyvault;
     use crate::wasm::bindings::host::types::types::Error;
     use crate::wasm::types::{Keypair, Pem};

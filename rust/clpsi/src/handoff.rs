@@ -28,8 +28,10 @@ use ring::{aead, hmac};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// What every hash and key of this protocol starts from.
 /// (The protocol's own text: it stayed as it was when the RECORD became
@@ -179,10 +181,15 @@ fn shared_secret(dh: &[u8], enc: &[u8], recipient: &[u8]) -> Vec<u8> {
 
 /// What KeySchedule gives in base mode (RFC 9180, 5.1).
 struct Schedule {
-    context: Vec<u8>,
-    secret: Vec<u8>,
     key: Vec<u8>,
     base_nonce: Vec<u8>,
+    // The rest of it, which nothing here uses: kept where the RFC's test
+    // vectors are checked.
+    #[cfg(test)]
+    context: Vec<u8>,
+    #[cfg(test)]
+    secret: Vec<u8>,
+    #[cfg(test)]
     exporter_secret: Vec<u8>,
 }
 
@@ -195,8 +202,11 @@ fn key_schedule(shared: &[u8], info: &[u8]) -> Schedule {
     Schedule {
         key: labeled_expand(HPKE_SUITE, &secret, b"key", &context, KEY_LEN),
         base_nonce: labeled_expand(HPKE_SUITE, &secret, b"base_nonce", &context, NONCE_LEN),
+        #[cfg(test)]
         exporter_secret: labeled_expand(HPKE_SUITE, &secret, b"exp", &context, 32),
+        #[cfg(test)]
         context,
+        #[cfg(test)]
         secret,
     }
 }
@@ -455,6 +465,7 @@ pub fn no_core_file() -> Result<()> {
 }
 
 /// The largest core file this process may write, in bytes.
+#[cfg(test)]
 pub fn core_file_limit() -> u64 {
     let mut limit = libc::rlimit {
         rlim_cur: 1,
@@ -601,7 +612,8 @@ pub fn check(record: &Record, chain: &str, now_seconds: u64, account: &str) -> R
     if !chain.is_empty() && !record.chain.eq_ignore_ascii_case(chain) {
         bail!("The response is for another network than the one this terminal is connected to. Nothing was signed in.");
     }
-    if psibase::AccountNumber::from_exact(&record.account).is_err() || record.account.is_empty() {
+    // (A NAME: the text of a number, `#...`, is the name of no account.)
+    if record.account.parse::<psibase::AccountName>().is_err() {
         bail!("The response names no account.");
     }
     Ok(())
@@ -615,13 +627,208 @@ pub fn check(record: &Record, chain: &str, now_seconds: u64, account: &str) -> R
 pub struct Delivery {
     pub sealed: String,
     /// `Ok((account, network))`, or why not.
-    pub verdict: mpsc::Sender<std::result::Result<(String, String), String>>,
+    pub verdict: mpsc::Sender<Verdict>,
+    /// The listener's thread says here that the tab was answered: the
+    /// page that tells the verdict is written ([`answered_within`]).
+    pub answered: mpsc::Receiver<()>,
 }
+
+/// The terminal's verdict on a delivery: `Ok((account, network))`, or why
+/// it signed nobody in.
+pub type Verdict = std::result::Result<(String, String), String>;
 
 pub struct Listener {
     pub port: u16,
-    pub deliveries: mpsc::Receiver<Delivery>,
-    stop: mpsc::Sender<()>,
+    stop: Stopper,
+}
+
+/// WHAT STOPS A LISTENER: one end of a pair of sockets. The listener's
+/// thread waits on the other end together with its port
+/// ([`knock_or_stop`]), and IS WOKEN when this end is shut or dropped.
+/// There is no flag the thread would have to look at from time to time.
+struct Stopper(UnixStream);
+
+impl Stopper {
+    /// The stopper, and the end a listener's thread waits on.
+    fn pair() -> Result<(Stopper, UnixStream)> {
+        let (mine, theirs) = UnixStream::pair()?;
+        Ok((Stopper(mine), theirs))
+    }
+
+    fn stop(&self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// What ended the wait of a listener's thread.
+#[derive(Debug, PartialEq, Eq)]
+enum Woke {
+    /// The listener was stopped, or dropped.
+    Stop,
+    /// Somebody connected to the port.
+    Knock,
+}
+
+/// The wait of a listener's thread has no time limit (`poll`'s word for it).
+const NO_LIMIT: libc::c_int = -1;
+
+/// A LISTENER'S THREAD WAITS HERE for as long as nobody connects to `door`
+/// and the listener is not stopped (`stopped`: the thread's end of the
+/// [`Stopper`]'s pair). THE WAIT HAS NO TIME LIMIT and looks at nothing in
+/// between: the thread does not run again until one of the two happened.
+/// Where both did, the stop counts.
+fn knock_or_stop(door: &impl AsRawFd, stopped: &impl AsRawFd) -> Woke {
+    let waited_for = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut fds = [
+        waited_for(stopped.as_raw_fd()),
+        waited_for(door.as_raw_fd()),
+    ];
+    loop {
+        // SAFETY: two entries, each an open descriptor the caller holds for the whole call.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, NO_LIMIT) };
+        let interrupted =
+            || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        match ready {
+            // (A signal came: the wait goes on.)
+            n if n < 0 && interrupted() => continue,
+            // The wait could not be made, or ended with nothing to say (it has no time limit, so that
+            // cannot be): the listener is over, rather than a thread that turns in a loop.
+            n if n <= 0 => return Woke::Stop,
+            _ if fds[0].revents != 0 => return Woke::Stop,
+            _ => return Woke::Knock,
+        }
+    }
+}
+
+/// How long the browser's tab is kept waiting for the terminal's verdict.
+const VERDICT_WAIT: Duration = Duration::from_secs(60);
+
+/// THE BROWSER'S TAB WAITS FOR THE TERMINAL'S VERDICT, at most `limit`:
+/// the listener's thread blocks in the receive until the verdict is
+/// there, the terminal dropped the delivery, or the time is over. None:
+/// there is no verdict.
+fn verdict_within(answer: &mpsc::Receiver<Verdict>, limit: Duration) -> Option<Verdict> {
+    answer.recv_timeout(limit).ok()
+}
+
+/// How long a terminal that signed in waits for the listener's thread to
+/// say that the tab was answered, before its session ends.
+pub const ANSWERED_WAIT: Duration = Duration::from_secs(1);
+
+/// THE TAB IS ANSWERED, on the listener's thread: the terminal's verdict
+/// is waited for (`answer`, at most `limit`), the page that tells it is
+/// written, AND ONLY THEN the thread says so (`said`). A terminal that
+/// signed in waits for that word before its session ends
+/// ([`answered_within`]): it does not pause for a time in which the page
+/// was probably written.
+fn answer_tab(
+    tab: &mut impl Write,
+    answer: &mpsc::Receiver<Verdict>,
+    limit: Duration,
+    said: &mpsc::Sender<()>,
+) {
+    match verdict_within(answer, limit) {
+        Some(Ok((account, network))) => respond(
+            tab,
+            "200 OK",
+            &html(
+                "Signed in",
+                &format!(
+                    "The terminal is signed in as {account} on {network}. You can close this tab."
+                ),
+            ),
+        ),
+        _ => respond(tab, "200 OK", &html("Not signed in", FAILED_PAGE)),
+    }
+    // (Where nobody waits for the word any more, it is said to nobody.)
+    let _ = said.send(());
+}
+
+/// THE TERMINAL WAITS FOR THE LISTENER'S THREAD TO SAY THAT THE TAB WAS
+/// ANSWERED, at most `limit`: it blocks in the receive until the thread
+/// said so, the thread is gone without a word, or the time is over.
+/// `true`: the thread said so.
+pub fn answered_within(answered: &mpsc::Receiver<()>, limit: Duration) -> bool {
+    answered.recv_timeout(limit).is_ok()
+}
+
+#[cfg(test)]
+impl Delivery {
+    /// For tests: a delivery nobody posted, with the ends a listener's
+    /// thread holds of it: where the terminal's verdict comes out, and
+    /// where that thread says that the tab was answered.
+    pub(crate) fn of_a_test(sealed: &str) -> (Delivery, mpsc::Receiver<Verdict>, mpsc::Sender<()>) {
+        let (verdict, answer) = mpsc::channel();
+        let (said, answered) = mpsc::channel();
+        let sealed = sealed.to_string();
+        (
+            Delivery {
+                sealed,
+                verdict,
+                answered,
+            },
+            answer,
+            said,
+        )
+    }
+
+    /// For tests: a delivery whose tab is `tab`, which a thread of its
+    /// own answers with the code a listener's thread answers its tab
+    /// with ([`answer_tab`]). No port is opened.
+    pub(crate) fn with_a_tab(tab: impl Write + Send + 'static) -> Delivery {
+        let (delivery, answer, said) = Delivery::of_a_test("");
+        std::thread::spawn(move || {
+            let mut tab = tab;
+            answer_tab(&mut tab, &answer, VERDICT_WAIT, &said)
+        });
+        delivery
+    }
+}
+
+/// For tests: a browser's tab that is no socket. What is written to it
+/// is kept, and NOTHING IS WRITTEN before the test lets it through: the
+/// first write is held until the gate's other end is sent to or dropped.
+#[cfg(test)]
+pub(crate) struct HeldTab {
+    pub written: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    gate: Option<mpsc::Receiver<()>>,
+}
+
+#[cfg(test)]
+impl HeldTab {
+    /// The tab, what is written to it, and what lets the writing through.
+    pub(crate) fn new() -> (
+        HeldTab,
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        mpsc::Sender<()>,
+    ) {
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (open, gate) = mpsc::channel();
+        let tab = HeldTab {
+            written: written.clone(),
+            gate: Some(gate),
+        };
+        (tab, written, open)
+    }
+}
+
+#[cfg(test)]
+impl Write for HeldTab {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if let Some(gate) = self.gate.take() {
+            let _ = gate.recv();
+        }
+        self.written.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The page the browser's new tab shows. It is whole in itself: no script, no
@@ -666,7 +873,7 @@ fn html(title: &str, text: &str) -> String {
     )
 }
 
-fn respond(stream: &mut TcpStream, status: &str, body: &str) {
+fn respond(stream: &mut impl Write, status: &str, body: &str) {
     let _ = write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}",
@@ -733,8 +940,26 @@ impl Listener {
     /// and nothing else; a POST with another nonce is refused and does not
     /// count; the first with the right nonce is handed out, and when its
     /// verdict is in the listener is done, whatever the verdict.
-    pub fn start(port: u16, nonce: &[u8]) -> Result<Listener> {
-        Self::start_saying(port, nonce, crate::dev_log)
+    ///
+    /// `hand`: WHERE THE DELIVERY GOES. It is called on the listener's own
+    /// thread with the one delivery that counts, and passes it to whoever
+    /// waits for it (a terminal's loop, on a channel that loop waits on:
+    /// nobody has to look for a delivery from time to time). `false`:
+    /// nobody takes it any more, and the tab is told so.
+    pub fn start(
+        port: u16,
+        nonce: &[u8],
+        hand: impl FnMut(Delivery) -> bool + Send + 'static,
+    ) -> Result<Listener> {
+        Self::start_saying(port, nonce, hand, crate::dev_log)
+    }
+
+    /// A listener that listens nowhere, for a test of a screen that
+    /// holds one: no port is opened and no thread runs.
+    #[cfg(test)]
+    pub(crate) fn of_a_test() -> Listener {
+        let (stop, _) = Stopper::pair().unwrap();
+        Listener { port: 0, stop }
     }
 
     /// `start`, with where the developer's lines go: one line for each
@@ -743,6 +968,7 @@ impl Listener {
     fn start_saying(
         port: u16,
         nonce: &[u8],
+        mut hand: impl FnMut(Delivery) -> bool + Send + 'static,
         say: impl Fn(&str) + Send + 'static,
     ) -> Result<Listener> {
         let listener =
@@ -753,18 +979,21 @@ impl Listener {
         if port < 1024 {
             bail!("This terminal could not listen on a port the sign-in page accepts (1024 to 65535).");
         }
+        // (Not to wait in `accept`: the thread waits in `knock_or_stop`, for the port and the stopper at once.)
         listener.set_nonblocking(true)?;
         let nonce = b64(nonce);
-        let (deliveries_tx, deliveries) = mpsc::channel();
-        let (stop, stopped) = mpsc::channel::<()>();
+        let (stop, stopped) = Stopper::pair()?;
         std::thread::spawn(move || loop {
-            // Dropped or told to stop: the port is closed.
-            match stopped.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => {}
-                _ => return,
+            // THE THREAD WAITS HERE, with no time limit. Dropped or told to stop: the port is closed.
+            if knock_or_stop(&listener, &stopped) == Woke::Stop {
+                return;
             }
             let mut stream = match listener.accept() {
                 Ok((stream, _)) => stream,
+                // Whoever knocked is gone again: the wait goes on.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                // The system could not hand the connection out (no descriptor left, say), and may say
+                // so again at once: then not in a spin.
                 Err(_) => {
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
@@ -790,46 +1019,30 @@ impl Listener {
             }
             say(HANDOFF_RECEIVED);
             let (verdict, answer) = mpsc::channel();
-            if deliveries_tx.send(Delivery { sealed, verdict }).is_err() {
+            let (said, answered) = mpsc::channel();
+            let delivery = Delivery {
+                sealed,
+                verdict,
+                answered,
+            };
+            if !hand(delivery) {
                 respond(&mut stream, "410 Gone", &html("Not signed in", FAILED_PAGE));
                 return;
             }
             // The terminal opens it, checks it and asks the node; the tab
-            // waits for that.
-            let waited = Instant::now();
-            let outcome = loop {
-                match answer.try_recv() {
-                    Ok(outcome) => break Some(outcome),
-                    Err(mpsc::TryRecvError::Disconnected) => break None,
-                    Err(mpsc::TryRecvError::Empty)
-                        if waited.elapsed() > Duration::from_secs(60) =>
-                    {
-                        break None
-                    }
-                    Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(30)),
-                }
-            };
-            match outcome {
-                Some(Ok((account, network))) => respond(
-                    &mut stream,
-                    "200 OK",
-                    &html("Signed in", &format!("The terminal is signed in as {account} on {network}. You can close this tab.")),
-                ),
-                _ => respond(&mut stream, "200 OK", &html("Not signed in", FAILED_PAGE)),
-            }
+            // waits for that, and the terminal is told when its page is
+            // written.
+            answer_tab(&mut stream, &answer, VERDICT_WAIT, &said);
             // One delivery: the port is closed with the listener.
             return;
         });
-        Ok(Listener {
-            port,
-            deliveries,
-            stop,
-        })
+        Ok(Listener { port, stop })
     }
 
-    /// Stops listening (a paste came first; the user gave up).
+    /// Stops listening (a paste came first; the user gave up): the
+    /// listener's thread is woken, and closes the port.
     pub fn stop(&self) {
-        let _ = self.stop.send(());
+        self.stop.stop();
     }
 }
 
@@ -1273,6 +1486,30 @@ mod tests {
         );
     }
 
+    // The account a record names is named by its NAME. The text of a
+    // hashed account's number (`#...`) reads as an account to whoever
+    // reads numbers; here it names none, also where the sign-in was
+    // started for that same text. The hashed name is a name like any other.
+    #[test]
+    fn a_record_names_its_account_by_name_and_not_by_a_numbers_text() {
+        let (_, _, record) = vector();
+        let hashed = psibase::AccountNumber::from_exact("tkbznonku").unwrap();
+        assert_eq!(hashed.to_string(), "#lahl5g6q6hxia");
+        let naming = |text: &str| {
+            check(
+                &changed(&record, |r| r.account = text.into()),
+                "c0ffee",
+                1,
+                text,
+            )
+        };
+        assert!(naming("tkbznonku").is_ok());
+        assert_eq!(
+            naming("#lahl5g6q6hxia").unwrap_err().to_string(),
+            "The response names no account."
+        );
+    }
+
     /// What opens and is not this version's record. Catches: a record with no key roots taken as a
     /// sign-in (the signing key alone), and a version difference said as "not a sign-in record".
     #[test]
@@ -1386,6 +1623,13 @@ mod tests {
         Ok(reply)
     }
 
+    /// A listener on a port the system picks, and what it hands out.
+    fn listening(nonce: &[u8]) -> (Listener, mpsc::Receiver<Delivery>) {
+        let (hand, deliveries) = mpsc::channel();
+        let hand = move |delivery| hand.send(delivery).is_ok();
+        (Listener::start(0, nonce, hand).unwrap(), deliveries)
+    }
+
     fn post(port: u16, path: &str, b: &str, n: &str) -> std::io::Result<String> {
         let body = format!("b={b}&n={n}");
         request(
@@ -1394,10 +1638,165 @@ mod tests {
         )
     }
 
+    /// A LISTENER'S THREAD WAITS UNTIL SOMEBODY KNOCKS OR IT IS STOPPED, IS
+    /// WOKEN BY EITHER, AND BY NOTHING ELSE. (Pairs of unix sockets stand
+    /// for the port and its visitor: this test opens no port.)
+    ///
+    /// FAULTS CAUGHT: a wait with a time limit (the thread looking every
+    /// 50 ms again); a stopper that wakes nobody; a knock that counts
+    /// before a stop.
+    #[test]
+    fn a_listeners_thread_is_woken_by_a_knock_or_by_its_stopper_and_by_nothing_else() {
+        // The wait of a listener's thread, on a thread: what it came to, as soon as it ended.
+        let waiting = |door: UnixStream, stopped: UnixStream| {
+            let (tx, woke) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(knock_or_stop(&door, &stopped));
+            });
+            woke
+        };
+        let limit = Duration::from_secs(10);
+
+        // NOBODY KNOCKS AND NOBODY STOPS: the wait does not end. (For several times the 50 ms after
+        // which the thread looked before.)
+        let (door, mut knocker) = UnixStream::pair().unwrap();
+        let (stopper, stopped) = Stopper::pair().unwrap();
+        let woke = waiting(door, stopped);
+        assert!(
+            woke.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing happened and the wait ended"
+        );
+        // A KNOCK ends it.
+        knocker.write_all(b"k").unwrap();
+        assert_eq!(woke.recv_timeout(limit), Ok(Woke::Knock));
+        drop(stopper);
+
+        // THE STOPPER ends it: told to stop.
+        let (door, _knocker) = UnixStream::pair().unwrap();
+        let (stopper, stopped) = Stopper::pair().unwrap();
+        let woke = waiting(door, stopped);
+        stopper.stop();
+        assert_eq!(woke.recv_timeout(limit), Ok(Woke::Stop));
+        // And dropped (the listener is gone with the screen that had it).
+        let (door, _knocker) = UnixStream::pair().unwrap();
+        let (stopper, stopped) = Stopper::pair().unwrap();
+        let woke = waiting(door, stopped);
+        drop(stopper);
+        assert_eq!(woke.recv_timeout(limit), Ok(Woke::Stop));
+
+        // BOTH HAPPENED: the stop counts, and nobody is let in.
+        let (door, mut knocker) = UnixStream::pair().unwrap();
+        let (stopper, stopped) = Stopper::pair().unwrap();
+        knocker.write_all(b"k").unwrap();
+        stopper.stop();
+        assert_eq!(knock_or_stop(&door, &stopped), Woke::Stop);
+    }
+
+    /// THE TAB WAITS FOR THE TERMINAL'S VERDICT IN A RECEIVE THAT BLOCKS,
+    /// FOR AT MOST ITS LIMIT, which is 60 s.
+    ///
+    /// FAULTS CAUGHT: a wait shorter than its limit; a verdict that is
+    /// not handed on; another limit than 60 s.
+    #[test]
+    fn the_tab_waits_for_the_terminals_verdict_until_it_comes_or_its_limit_is_over() {
+        assert_eq!(VERDICT_WAIT, Duration::from_secs(60));
+        let signed_in = || -> Verdict { Ok(("alice".to_string(), "psibase.example".to_string())) };
+        // A verdict that is there already.
+        let (verdict, answer) = mpsc::channel::<Verdict>();
+        verdict.send(signed_in()).unwrap();
+        assert_eq!(verdict_within(&answer, VERDICT_WAIT), Some(signed_in()));
+        // One that another thread gives (the terminal's loop), told to when this one is about to wait.
+        let (verdict, answer) = mpsc::channel::<Verdict>();
+        let (go, told) = mpsc::channel::<()>();
+        let terminal = std::thread::spawn(move || {
+            let _ = told.recv();
+            verdict.send(Err("expired".to_string())).unwrap();
+        });
+        go.send(()).unwrap();
+        assert_eq!(
+            verdict_within(&answer, VERDICT_WAIT),
+            Some(Err("expired".to_string()))
+        );
+        terminal.join().unwrap();
+        // The terminal dropped the delivery: no verdict, and the limit is not waited out.
+        let (verdict, answer) = mpsc::channel::<Verdict>();
+        drop(verdict);
+        let started = std::time::Instant::now();
+        assert_eq!(verdict_within(&answer, VERDICT_WAIT), None);
+        assert!(started.elapsed() < VERDICT_WAIT / 2);
+        // None comes: the wait is over at its limit, and not before.
+        let (_verdict, answer) = mpsc::channel::<Verdict>();
+        let (started, limit) = (std::time::Instant::now(), Duration::from_millis(60));
+        assert_eq!(verdict_within(&answer, limit), None);
+        assert!(started.elapsed() >= limit);
+    }
+
+    /// A LISTENER'S THREAD SAYS THAT THE TAB WAS ANSWERED WHEN THE TAB'S
+    /// PAGE IS WRITTEN, AND NOT BEFORE; THE TERMINAL'S WAIT FOR THAT WORD
+    /// ENDS WITH IT, OR AT ITS LIMIT, which is a second. (The tab is no
+    /// socket: this test opens no port.)
+    ///
+    /// FAULTS CAUGHT: a thread that never says so (the wait is over at
+    /// its limit then: it does not hang); a thread that says so before
+    /// the page is written; a wait with no limit; a wait that is over
+    /// before its limit; another limit than a second.
+    #[test]
+    fn a_listeners_thread_says_that_the_tab_was_answered_when_its_page_is_written_and_the_wait_for_that_has_a_limit(
+    ) {
+        assert_eq!(ANSWERED_WAIT, Duration::from_secs(1));
+        let limit = Duration::from_secs(5);
+        // THE VERDICT IS IN AND THE PAGE IS NOT WRITTEN (the tab takes nothing before it is let through):
+        // the thread does not say that the tab was answered.
+        let (tab, written, let_through) = HeldTab::new();
+        let delivery = Delivery::with_a_tab(tab);
+        let signed_in: Verdict = Ok(("alice".to_string(), "psibase.example".to_string()));
+        delivery.verdict.send(signed_in).unwrap();
+        let said_early = delivery.answered.recv_timeout(Duration::from_millis(300));
+        assert!(
+            said_early.is_err() && written.lock().unwrap().is_empty(),
+            "the tab is said to be answered and its page is not written"
+        );
+        // THE PAGE IS WRITTEN: the thread says so, and the wait ends with that.
+        let_through.send(()).unwrap();
+        assert!(
+            answered_within(&delivery.answered, limit),
+            "the tab's page is written and its thread did not say so"
+        );
+        let page = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(page.starts_with("HTTP/1.1 200 OK\r\n"), "{page}");
+        assert!(page.ends_with("</html>"), "{page}");
+        assert!(
+            page.contains("The terminal is signed in as alice on psibase.example."),
+            "{page}"
+        );
+
+        // A THREAD THAT NEVER SAYS SO, and is not gone: the wait is over at its limit, and not before.
+        // (It waits on a thread of its own: a wait with no limit is seen here, and hangs nothing.)
+        let (silent, answered) = mpsc::channel::<()>();
+        let (tx, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (started, short) = (std::time::Instant::now(), Duration::from_millis(60));
+            let said = answered_within(&answered, short);
+            let _ = tx.send((said, started.elapsed() >= short));
+        });
+        assert_eq!(
+            waited.recv_timeout(limit),
+            Ok((false, true)),
+            "what the wait for a thread that never says so came to, and whether it took its limit"
+        );
+        drop(silent);
+        // THE THREAD IS GONE without a word: nothing is waited for.
+        let (said, answered) = mpsc::channel::<()>();
+        drop(said);
+        let started = std::time::Instant::now();
+        assert!(!answered_within(&answered, limit));
+        assert!(started.elapsed() < limit / 2);
+    }
+
     #[test]
     fn the_listener_answers_one_post_with_the_right_nonce_on_loopback_and_then_is_gone() {
         let nonce: Vec<u8> = (0u8..16).collect();
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, deliveries) = listening(&nonce);
         let port = listener.port;
         assert!(port >= 1024);
         // Not reachable by this machine's other addresses: only 127.0.0.1 is bound.
@@ -1432,15 +1831,12 @@ mod tests {
         assert!(
             reply.starts_with("HTTP/1.1 403") && reply.contains("did not sign the terminal in")
         );
-        assert!(listener.deliveries.try_recv().is_err());
+        assert!(deliveries.try_recv().is_err());
         // The one that counts: the tab is answered from the verdict, which
         // names the account and network as the terminal read them.
         let n = b64(&nonce);
         let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVk", &n).unwrap());
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(delivery.sealed, "c2VhbGVk");
         delivery
             .verdict
@@ -1466,7 +1862,9 @@ mod tests {
     ) {
         let nonce = vec![9u8; 16];
         let (lines_tx, lines) = mpsc::channel::<String>();
-        let listener = Listener::start_saying(0, &nonce, move |line| {
+        let (hand, deliveries) = mpsc::channel();
+        let hand = move |delivery| hand.send(delivery).is_ok();
+        let listener = Listener::start_saying(0, &nonce, hand, move |line| {
             let _ = lines_tx.send(line.to_string());
         })
         .unwrap();
@@ -1482,10 +1880,7 @@ mod tests {
         // This sign-in's: a line that says it matched.
         let n = b64(&nonce);
         let poster = std::thread::spawn(move || post(port, PATH, "c2VhbGVkLXNlY3JldA", &n));
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         let line = lines.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(line, "sign-in: hand-off received; its nonce matched");
         delivery
@@ -1502,13 +1897,10 @@ mod tests {
     fn a_failed_verdict_is_a_page_that_says_to_look_at_the_terminal_and_a_stopped_listener_is_closed(
     ) {
         let nonce = vec![7u8; 16];
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, deliveries) = listening(&nonce);
         let (port, n) = (listener.port, b64(&nonce));
         let poster = std::thread::spawn(move || post(port, PATH, "eA", &n).unwrap());
-        let delivery = listener
-            .deliveries
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
+        let delivery = deliveries.recv_timeout(Duration::from_secs(5)).unwrap();
         delivery.verdict.send(Err("expired".to_string())).unwrap();
         let reply = poster.join().unwrap();
         assert!(
@@ -1516,7 +1908,7 @@ mod tests {
                 && reply.contains("Look at the terminal")
                 && !reply.contains("expired")
         );
-        let listener = Listener::start(0, &nonce).unwrap();
+        let (listener, _deliveries) = listening(&nonce);
         let port = listener.port;
         listener.stop();
         std::thread::sleep(Duration::from_millis(200));

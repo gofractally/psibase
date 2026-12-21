@@ -11,12 +11,13 @@ use crate::node::Node;
 use crate::vaultd::VaultClient;
 use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
-use psibase::{AccountNumber, MethodNumber, Tapos, TimePointSec, Transaction};
+use psibase::{AccountNumber, MethodNumber, TimePointSec, Transaction};
 use psibase_broker::broker::{
-    Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
+    Asker, Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
 };
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::host::{self, api::args, Evidence};
+use psibase_client_plugin::names;
 use psibase_client_plugin::store::Store;
 use psibase_client_plugin::term::{self, Frame};
 use psibase_client_plugin::{failure, kind};
@@ -73,7 +74,7 @@ async fn describe_actions(node: &Node, actions: &[psibase::Action]) -> Vec<Strin
     let mut schemas: psibase::SchemaMap = HashMap::new();
     for action in actions {
         if !schemas.contains_key(&action.service) {
-            if let Ok(schema) = node.schema(&action.service.to_string()).await {
+            if let Ok(schema) = node.schema(action.service).await {
                 schemas.insert(action.service, std::sync::Arc::new(schema));
             }
         }
@@ -169,6 +170,14 @@ fn out_of_fuel(error: &str) -> String {
     format!("{who} is out of fuel: the network bills every transaction, and nothing is left to pay for this one")
 }
 
+/// NO LIMIT OF THE CALLER'S, for [`Driver::step`] and what steps on it:
+/// the step ends when something came, or at a time somebody set (a
+/// deadline of the broker's, a wake a view or a screen asked for, the
+/// module check), and for nothing else. A loop somebody sits at waits
+/// like this: it has no clock of its own, and does not turn while
+/// nothing happens.
+pub const NO_LIMIT: Duration = Duration::MAX;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -183,6 +192,13 @@ pub enum Msg {
     Done {
         id: u64,
         result: Result<Vec<u8>>,
+    },
+    /// What the Accounts service said of the stored spellings a plugin's
+    /// `account_names` or `account_of` waits for ([`Naming`]): one entry
+    /// for each number asked, none where no row is stored.
+    Names {
+        id: u64,
+        said: Result<Vec<Option<String>>>,
     },
     /// The tapos a transaction waited for.
     Tapos {
@@ -212,7 +228,7 @@ pub enum Msg {
     /// chain says (or why that could not be read).
     Verifiers {
         app: String,
-        list: Result<Vec<String>>,
+        list: Result<Vec<AccountNumber>>,
     },
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
@@ -223,17 +239,107 @@ pub enum Msg {
         app: String,
         turn: u64,
     },
+    /// The timer of a plugin's wake came ([`Driver::set_wake`], `wake_at`):
+    /// the app, and which of its wakes this was.
+    PluginWake {
+        app: String,
+        turn: u64,
+    },
+    /// WHAT A BROWSER DELIVERED TO THE LISTENER OF A TERMINAL'S SIGN-IN
+    /// SCREEN, and the number of the hand-off it listened for. It comes
+    /// from the listener's thread ([`Driver::hand_over`]): the loop, which
+    /// waits on this channel, is woken by the delivery itself.
+    HandedOver {
+        seat: SeatId,
+        handoff: u64,
+        delivery: crate::handoff::Delivery,
+    },
+}
+
+/// THE WAKE OF THE CLIENT'S OWN SIGN-IN SCREEN on a terminal is kept under
+/// this name ([`Driver::wake`]). No app has it (an account's name has no
+/// space), and no view is told of it: as with the home screen's (the empty
+/// name), the driver's step ends when it is due, and the terminal looks at
+/// its screen.
+pub const SIGN_IN_WAKE: &str = "sign in";
+
+/// A plugin's `account_names` or `account_of` that waits for the node: the
+/// one request it made, and what its answer is made of when the node's
+/// comes ([`Msg::Names`]).
+pub(crate) struct Naming {
+    /// The app whose plugin asked, as the broker says: the part of the
+    /// names ([`names::Directory`]) that is read and that the answer is
+    /// kept in. Never another app's.
+    pub(crate) app: String,
+    /// The numbers the node is asked for, in one request.
+    pub(crate) numbers: Vec<u64>,
+    /// The block the read is made at or after ([`Driver::floor`]).
+    pub(crate) at_least: u32,
+    what: NamingOf,
+}
+
+enum NamingOf {
+    /// `account_names`: what was asked and what was known already.
+    Names(names::Asked),
+    /// `account_of`: the spelling a person typed.
+    Spelling(String),
+}
+
+/// What the Accounts service answered to [`names::names_query`], read:
+/// `{"data":{"accountNames":[...]}}`, an entry a spelling or null. Whatever
+/// else an entry is (a node that answers a number, a list) is read as no
+/// spelling. An answer that has no such list is a failure: nothing was read.
+fn names_said(body: &[u8]) -> Result<Vec<Option<String>>> {
+    let unreadable = |why: &str| {
+        anyhow!(
+            "{}",
+            failure(kind::HOST, format!("the names could not be read: {why}"))
+        )
+    };
+    let answer: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| unreadable("the answer is no JSON"))?;
+    match answer.pointer("/data/accountNames") {
+        Some(serde_json::Value::Array(entries)) => Ok(entries
+            .iter()
+            .map(|entry| entry.as_str().map(str::to_string))
+            .collect()),
+        _ => Err(unreadable(match answer.pointer("/errors/0/message") {
+            Some(serde_json::Value::String(said)) => said,
+            _ => "the answer has no accountNames",
+        })),
+    }
 }
 
 /// An installed package, as the chain's `packages` service records it
 /// (`InstalledPackage`): who installed it (the sender of `postinstall`,
 /// which lists only accounts that sender controls), every account it
 /// NAMES, and the accounts it installs AS SERVICES.
+///
+/// ACCOUNTS ARE HELD BY NUMBER, here and in everything below. The chain
+/// gives an account as the text of its number, which for a hashed account
+/// (`#...`) is not what a person typed for it, nor what a plugin names;
+/// the three are one account and one number ([`account_said`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
-    pub owner: String,
-    pub accounts: Vec<String>,
-    pub services: Vec<String>,
+    pub owner: AccountNumber,
+    pub accounts: Vec<AccountNumber>,
+    pub services: Vec<AccountNumber>,
+}
+
+/// The account a text names, where the text is the chain's (a query's
+/// answer: the text of a number, or a name) or an app's name: its number.
+/// None: no account's text, and the empty text (the null account).
+pub fn account_said(text: &str) -> Option<AccountNumber> {
+    AccountNumber::from_exact(text)
+        .ok()
+        .filter(|account| account.value != 0)
+}
+
+/// Whether `account` is one of the chain's key verifiers ([`host::KEY_VERIFIERS`]).
+fn key_verifier(account: AccountNumber) -> bool {
+    host::KEY_VERIFIERS
+        .iter()
+        .any(|name| account_said(name) == Some(account))
 }
 
 /// The most services of an app's package(s) whose owners are read for
@@ -254,26 +360,29 @@ pub const MAX_PACKAGE_SERVICES: usize = 64;
 /// app's verifier among them, and installs none of them as a service: read
 /// as "the package that installed the app", it would make every account in
 /// it one package with every other, and the rule would mean nothing.
-pub fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) -> Vec<String> {
+pub fn package_services(
+    app: AccountNumber,
+    owner: Option<AccountNumber>,
+    packages: &[Installed],
+) -> Vec<AccountNumber> {
     let mut services = Vec::new();
     if let Some(owner) = owner {
         for package in packages {
-            let lists = |account: &str| {
-                package.services.iter().any(|s| s == account)
-                    && package.accounts.iter().any(|a| a == account)
+            let lists = |account: AccountNumber| {
+                package.services.contains(&account) && package.accounts.contains(&account)
             };
             if package.owner == owner && lists(app) {
                 services.extend(
                     package
                         .services
                         .iter()
-                        .filter(|service| *service != app && lists(service))
-                        .cloned(),
+                        .copied()
+                        .filter(|service| *service != app && lists(*service)),
                 );
             }
         }
     }
-    services.retain(|service| !host::KEY_VERIFIERS.contains(&service.as_str()));
+    services.retain(|service| !key_verifier(*service));
     services.sort();
     services.dedup();
     services
@@ -281,7 +390,7 @@ pub fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) 
 
 /// Why no list is made for `app`, if its package(s) install more services
 /// than a host reads the owners of: nothing is dropped silently.
-pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
+pub fn too_many_services(app: &str, services: &[AccountNumber]) -> Option<String> {
     (services.len() > MAX_PACKAGE_SERVICES).then(|| {
         format!(
             "the package of {app} installs {} services beside it, more than the {MAX_PACKAGE_SERVICES} a client reads: no verify service is taken to be {app}'s",
@@ -305,21 +414,21 @@ pub fn too_many_services(app: &str, services: &[String]) -> Option<String> {
 /// account with no owner on `auth-delg` is not allowed (except `app`
 /// itself). The chain's key verifiers are never among them.
 pub fn allowed_verifiers(
-    app: &str,
-    owner: Option<&str>,
+    app: AccountNumber,
+    owner: Option<AccountNumber>,
     packages: &[Installed],
-    owners: &[(String, String)],
-) -> Vec<String> {
-    let mut allowed = vec![app.to_string()];
+    owners: &[(AccountNumber, AccountNumber)],
+) -> Vec<AccountNumber> {
+    let mut allowed = vec![app];
     if let Some(owner) = owner {
         let services = package_services(app, Some(owner), packages);
         allowed.extend(
             services
                 .into_iter()
-                .filter(|service| owners.iter().any(|(a, o)| a == service && o == owner)),
+                .filter(|service| owners.iter().any(|(a, o)| a == service && *o == owner)),
         );
     }
-    allowed.retain(|account| !host::KEY_VERIFIERS.contains(&account.as_str()));
+    allowed.retain(|account| !key_verifier(*account));
     allowed.sort();
     allowed.dedup();
     allowed
@@ -338,16 +447,17 @@ pub const OWNED_UNDER: &str = "auth-delg";
 /// nothing of who controls the account. An account whose auth service is
 /// anything else, or could not be read, has no owner here.
 pub fn owners_in_control(
-    owners: &[(String, String)],
-    auth: &[(String, String)],
-) -> Vec<(String, String)> {
+    owners: &[(AccountNumber, AccountNumber)],
+    auth: &[(AccountNumber, AccountNumber)],
+) -> Vec<(AccountNumber, AccountNumber)> {
+    let owned_under = account_said(OWNED_UNDER);
     owners
         .iter()
         .filter(|(account, _)| {
             auth.iter()
-                .any(|(a, service)| a == account && service == OWNED_UNDER)
+                .any(|(a, service)| a == account && Some(*service) == owned_under)
         })
-        .cloned()
+        .copied()
         .collect()
 }
 
@@ -358,7 +468,7 @@ pub fn owners_in_control(
 /// that installs the app's own service, within a bound), and then the
 /// owner, now, of each service of that package (one request; more than
 /// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut).
-async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
+async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<AccountNumber>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
         async move {
@@ -372,12 +482,30 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             Ok(answer["data"].clone())
         }
     };
+    verifiers_asked(ask, app).await
+}
+
+/// [`verifiers_of`], with the chain asked through `ask` (a service and a
+/// GraphQL query; the answer's `data`).
+///
+/// `app` is the app's NAME, as its address has it. Its number is what the
+/// chain is asked about and what the chain's answers are compared with:
+/// an account is written into a query as the text of its number, which
+/// every one of these queries takes, and which has no character a GraphQL
+/// string must escape.
+async fn verifiers_asked<Ask, Answer>(ask: Ask, app: &str) -> Result<Vec<AccountNumber>>
+where
+    Ask: Fn(&'static str, String) -> Answer,
+    Answer: std::future::Future<Output = Result<serde_json::Value>>,
+{
+    let name = app;
+    let app = account_said(name).ok_or_else(|| anyhow!("{name:?} is not an account's name"))?;
     let owner = ask(
         "auth-delg",
         format!(r#"query {{ owner(account: "{app}") {{ owner }} }}"#),
     )
     .await?;
-    let owner = owner["owner"]["owner"].as_str().map(str::to_string);
+    let owner = owner["owner"]["owner"].as_str().and_then(account_said);
     // The app's own row counts only while `auth-delg` IS its auth service
     // (see `owners_in_control`): otherwise the app has no owner here and
     // names no verify service but itself.
@@ -390,9 +518,9 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             .await?;
             let service = account["getAccount"]["authService"]
                 .as_str()
-                .unwrap_or_default()
-                .to_string();
-            owners_in_control(&[(app.to_string(), owner)], &[(app.to_string(), service)])
+                .and_then(account_said);
+            let auth: Vec<_> = service.map(|service| (app, service)).into_iter().collect();
+            owners_in_control(&[(app, owner)], &auth)
                 .pop()
                 .map(|(_, owner)| owner)
         }
@@ -404,9 +532,9 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     // packages than that lists an app's package among the first, or the
     // app names no verify service but itself.
     for _ in 0..20 {
-        if owner.is_none() {
+        let Some(owner) = owner else {
             break;
-        }
+        };
         let query = format!(
             r#"query {{ installed(first: 100{}) {{ edges {{ node {{ owner accounts services }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#,
             if after.is_empty() {
@@ -419,28 +547,27 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         let installed = &page["installed"];
         for edge in installed["edges"].as_array().into_iter().flatten() {
             let node = &edge["node"];
-            let names = |field: &str| {
+            let accounts = |field: &str| {
                 node[field]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|a| a.as_str().map(str::to_string))
-                    .collect::<Vec<String>>()
+                    .filter_map(|a| a.as_str().and_then(account_said))
+                    .collect::<Vec<AccountNumber>>()
             };
-            packages.push(Installed {
-                owner: node["owner"].as_str().unwrap_or_default().to_string(),
-                accounts: names("accounts"),
-                services: names("services"),
-            });
+            // (A package whose owner is no account's text is nobody's: it is not read.)
+            if let Some(owner) = node["owner"].as_str().and_then(account_said) {
+                packages.push(Installed {
+                    owner,
+                    accounts: accounts("accounts"),
+                    services: accounts("services"),
+                });
+            }
         }
         // (Found: a package of its owner's that INSTALLS the app's service. One that only names the app is read past.)
-        let found = owner.as_deref().map_or(false, |owner| {
-            packages.iter().any(|p| {
-                p.owner == owner
-                    && p.services.iter().any(|s| s == app)
-                    && p.accounts.iter().any(|a| a == app)
-            })
-        });
+        let found = packages
+            .iter()
+            .any(|p| p.owner == owner && p.services.contains(&app) && p.accounts.contains(&app));
         if found
             || !installed["pageInfo"]["hasNextPage"]
                 .as_bool()
@@ -457,31 +584,25 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
         }
     }
     // Who owns each of those accounts NOW: one request, a field for each.
-    let accounts = package_services(app, owner.as_deref(), &packages);
+    let accounts = package_services(app, owner, &packages);
     // More than a client reads: no list, and the words say why. Nothing is cut.
-    if let Some(why) = too_many_services(app, &accounts) {
+    if let Some(why) = too_many_services(name, &accounts) {
         return Err(anyhow!("{why}"));
     }
     let mut owners = Vec::new();
-    // (A name is put into the query's text only if it is an account's: the chain wrote it, and it is checked all the same.)
-    let plain = |name: &str| {
-        !name.is_empty()
-            && name.len() <= 20
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'+')
-    };
-    let asked: Vec<&String> = accounts.iter().filter(|account| plain(account)).collect();
-    if !asked.is_empty() {
-        let fields: Vec<String> = asked
+    if !accounts.is_empty() {
+        let fields: Vec<String> = accounts
             .iter()
             .enumerate()
             .map(|(n, account)| format!(r#"a{n}: owner(account: "{account}") {{ owner }}"#))
             .collect();
         let answer = ask("auth-delg", format!("query {{ {} }}", fields.join(" "))).await?;
-        for (n, account) in asked.iter().enumerate() {
-            if let Some(now) = answer[format!("a{n}")]["owner"].as_str() {
-                owners.push(((*account).clone(), now.to_string()));
+        for (n, account) in accounts.iter().enumerate() {
+            if let Some(now) = answer[format!("a{n}")]["owner"]
+                .as_str()
+                .and_then(account_said)
+            {
+                owners.push((*account, now));
             }
         }
     }
@@ -490,7 +611,7 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
     // `auth-delg` of an account that no longer uses it is not an owner.
     let mut auth = Vec::new();
     if !owners.is_empty() {
-        let fields: Vec<String> = asked
+        let fields: Vec<String> = accounts
             .iter()
             .enumerate()
             .map(|(n, account)| {
@@ -498,15 +619,18 @@ async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<String>> {
             })
             .collect();
         let answer = ask("accounts", format!("query {{ {} }}", fields.join(" "))).await?;
-        for (n, account) in asked.iter().enumerate() {
-            if let Some(service) = answer[format!("a{n}")]["authService"].as_str() {
-                auth.push(((*account).clone(), service.to_string()));
+        for (n, account) in accounts.iter().enumerate() {
+            if let Some(service) = answer[format!("a{n}")]["authService"]
+                .as_str()
+                .and_then(account_said)
+            {
+                auth.push((*account, service));
             }
         }
     }
     Ok(allowed_verifiers(
         app,
-        owner.as_deref(),
+        owner,
         &packages,
         &owners_in_control(&owners, &auth),
     ))
@@ -727,9 +851,24 @@ async fn read_at_least(
     at_least: u32,
     why: &str,
 ) -> Result<psibase_client_plugin::stamp::Stamped> {
-    let mut answer = node
-        .read(service, &request.content_type, request.body.clone())
-        .await?;
+    answer_at_least(service, at_least, why, || {
+        node.read(service, &request.content_type, request.body.clone())
+    })
+    .await
+}
+
+/// [`read_at_least`], whichever way the node is asked (`read`).
+async fn answer_at_least<Read, Answer>(
+    service: &str,
+    at_least: u32,
+    why: &str,
+    read: Read,
+) -> Result<psibase_client_plugin::stamp::Stamped>
+where
+    Read: Fn() -> Answer,
+    Answer: std::future::Future<Output = Result<psibase_client_plugin::stamp::Stamped>>,
+{
+    let mut answer = read().await?;
     for _ in 0..ASK_AGAIN.0 {
         match &answer.block {
             Some(block) if block.number < at_least => {
@@ -737,9 +876,7 @@ async fn read_at_least(
                 // answered as of an earlier one.)
                 crate::dev_log(&format!("{service}: a read for block {at_least} ({why}) was answered as of block {}: asked again", block.number));
                 tokio::time::sleep(ASK_AGAIN.1).await;
-                answer = node
-                    .read(service, &request.content_type, request.body.clone())
-                    .await?;
+                answer = read().await?;
             }
             _ => break,
         }
@@ -845,6 +982,16 @@ pub enum QuestionKind {
     /// clpsi's own question before it finishes transfers on another
     /// network as the person's account there ([`crate::across`]).
     Across { id: u64 },
+    /// `host.background_ask` of an app the person was never asked about
+    /// ([`crate::background`]): clpsi's own question. Allow and Not now
+    /// are kept as the app's switch; closed with neither, nothing is.
+    /// `waiting`: the plugin's calls it answers, each with the view's
+    /// request it was made in (a second ask joins the question that is up).
+    Background {
+        app: String,
+        reason: String,
+        waiting: Vec<(u64, u64)>,
+    },
 }
 
 impl Question {
@@ -858,6 +1005,7 @@ impl Question {
             QuestionKind::Across { .. } => {
                 vec!["Yes, from now on".to_string(), "Not now".to_string()]
             }
+            QuestionKind::Background { .. } => vec!["Allow".to_string(), "Not now".to_string()],
             QuestionKind::Passphrase { .. }
             | QuestionKind::Pick { .. }
             | QuestionKind::Save { .. } => vec![],
@@ -881,6 +1029,9 @@ impl Question {
             | QuestionKind::Save { call, .. }
             | QuestionKind::Outside { call, .. } => *call,
             QuestionKind::Across { id } => *id,
+            QuestionKind::Background { waiting, .. } => {
+                waiting.first().map_or(0, |(call, _)| *call)
+            }
         }
     }
     pub fn is_secret(&self) -> bool {
@@ -919,7 +1070,7 @@ pub enum Answer {
 /// transaction it was about is forgotten whole, as one the plugin never
 /// submitted). And it LEAVES THE REQUEST ASKABLE: the same call, made
 /// again for a terminal that is there, is asked there.
-pub use psibase_client_plugin::{no_terminal, NO_TERMINAL};
+pub use psibase_client_plugin::no_terminal;
 
 struct Sub {
     call: u64,
@@ -1009,10 +1160,19 @@ pub struct Terminal {
     pub key_replaced: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
+    /// WHAT THIS TERMINAL'S PERSON IS TOLD OF TRANSACTIONS SENT IN THE
+    /// BACKGROUND ([`Driver::acted`]): one for each, the oldest first,
+    /// until the terminal's screen takes them for its bars. (A terminal
+    /// with no screen has each written to its error stream at once.)
+    pub acted: VecDeque<crate::background::Told>,
     /// The one pending wake of each view here ([`Driver::wake`]): which it
     /// is, and its timer.
     wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
     wake_turn: u64,
+    /// What a browser delivered for this terminal's sign-in screen, with
+    /// the number of the hand-off it came for ([`Msg::HandedOver`]): until
+    /// the terminal takes it, at its next turn ([`Driver::handed_over`]).
+    handed: Vec<(u64, crate::handoff::Delivery)>,
     pub quit: bool,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
@@ -1101,9 +1261,16 @@ pub struct Driver {
     /// The user's lock, held while this session lasts.
     broker_lock: Option<std::fs::File>,
     /// The home's session (who is signed in, with which token and key) as
-    /// it was when this session began, and when it was last looked at.
+    /// it was when this session began. None: this process does not look
+    /// at it (nobody sits at it), or it found it changed.
     session_seen: Option<(Option<String>, Option<String>, Option<String>)>,
-    session_looked: Instant,
+    /// ANOTHER PROCESS CHANGED THE HOME'S SESSION, as this one found when
+    /// it looked ([`Driver::look_at_session`]): what the home says now,
+    /// and how a terminal would go on, in words. It stays: nothing is
+    /// signed for a session that is over. And whether the terminals were
+    /// told of it ([`Driver::session_moved`]).
+    session_over: Option<(String, String)>,
+    session_over_said: bool,
     /// The last transaction of this session that was applied: its block
     /// where the node named it, and what this session reads from since.
     pub last_applied: Option<LastApplied>,
@@ -1126,9 +1293,41 @@ pub struct Driver {
     /// ([`crate::files`]). The session's: gone with it.
     grants: crate::files::Grants,
     /// Transactions that wait for the user, the passphrase or the tapos.
-    /// Each with the terminal it is asked of (none: nobody's, see
-    /// [`Driver::whose`]).
-    waiting: HashMap<u64, (Option<SeatId>, String, Vec<psibase::Action>, Vec<Evidence>)>,
+    /// Each with the terminal it is asked of: the one whose view asked for
+    /// it ([`Driver::view_that_asked`]), or, for one no view asked for that
+    /// is sent in the background ([`Driver::in_background`]), a terminal
+    /// that has the app's view open. The last member says which: `Some`
+    /// is one SENT IN THE BACKGROUND, for which nobody is asked anything,
+    /// its key's passphrase included, and holds THE APP'S WORDS for it (what
+    /// its plugin gave `submit_under`), which the person is told when it has
+    /// been sent ([`Driver::acted`]).
+    waiting: HashMap<
+        u64,
+        (
+            Option<SeatId>,
+            String,
+            Vec<psibase::Action>,
+            Vec<Evidence>,
+            Option<String>,
+        ),
+    >,
+    /// TRANSACTIONS SENT IN THE BACKGROUND WHOSE ANSWER IS NOT KNOWN YET:
+    /// signed and handed to the node (`push`), by the broker's number of
+    /// the call, each with the terminal it was signed for, its app, and the
+    /// app's words. The person is told of each ONCE: when its answer comes
+    /// (`Msg::Done`), or when this run ends first ([`Driver::run_ended`]).
+    acting: HashMap<u64, (Option<SeatId>, String, String)>,
+    /// Where a line for a person at a terminal WITH NO SCREEN goes (a
+    /// command's run: `clpsi <app> <command>`, `call`, `session`): this
+    /// process's error stream, behind `clpsi: `. A test has its own.
+    pub(crate) to_error_stream: Box<dyn FnMut(&str) + Send>,
+    /// The stored spellings of accounts this session has read, KEPT APART
+    /// FOR EACH ASKING APP ([`names::Directory`] says why): what answers a
+    /// plugin's `account_names` without a request.
+    pub(crate) names: names::Directory,
+    /// The `account_names` and `account_of` that wait for the node, by the
+    /// host call each answers.
+    pub(crate) naming: HashMap<u64, Naming>,
     /// Since when (on this driver's clock, [`Driver::now`]) a question is
     /// open on ANY terminal and the broker has not been told of the time
     /// yet, and the time spent on questions that it has not been told of.
@@ -1160,7 +1359,39 @@ pub struct Driver {
     views: Option<Views>,
     /// The apps whose plugin's events are also handed outside the broker.
     listened: std::collections::HashSet<String>,
+    /// With a broker of its own: the apps whose VIEW THIS RUN STANDS IN
+    /// FOR ([`Driver::stand_in`]): `clpsi <app> <command>`, `clpsi call`
+    /// and `clpsi session` make the requests the app's view would, with no
+    /// view module. For such an app "a view of the app is open" holds for
+    /// as long as the command runs ([`Driver::view_open`]).
+    stands_in: std::collections::HashSet<String>,
+    /// THE WAKES (`wake_at`; [`crate::background`]): for an app, the one
+    /// that is pending.
+    plugin_wakes: HashMap<String, PluginWake>,
+    plugin_wake_turn: u64,
 }
+
+/// An app's pending wake: the plugin's call it answers, the time on this
+/// driver's clock (ms), which of the driver's wakes it is, and its timer.
+struct PluginWake {
+    call: u64,
+    at_ms: u64,
+    turn: u64,
+    timer: tokio::task::AbortHandle,
+}
+
+/// How a transaction is refused that reached the key after another
+/// process changed the home's session (`what`: what the home says now).
+pub(crate) fn session_is_over(what: &str) -> String {
+    failure(
+        kind::HOST,
+        format!("{what}: nothing is signed for the session that is over"),
+    )
+}
+
+/// How a `background_ask` ends whose question was never answered.
+const ASK_ENDED: &str =
+    "background_ask: the request this was asked in ended before the person answered";
 
 impl Driver {
     /// For a clpsi that somebody sits at (`open`, not `call`): takes the
@@ -1272,6 +1503,311 @@ impl Driver {
         }
     }
 
+    /// THE VIEW A TRANSACTION IS SIGNED FOR: the terminal whose view's own
+    /// request, still open, is at the root of the chain of requests the
+    /// broker says the transaction belongs to (`HostCall::root`). Or why
+    /// there is none, in a sentence: THEN NOTHING IS SIGNED, asked about or
+    /// not, under a standing permission or with other plugins' word. The
+    /// same rule as the browser host's (`pageThatAsked`, host.ts), and the
+    /// same as `outside` keeps here.
+    ///
+    /// What this host can tell:
+    ///   - `root` 0: the broker found no open request of a view at the
+    ///     root when the plugin submitted. The plugin acted of its own
+    ///     accord (an event, a timer, its login), or the view's request it
+    ///     once served has ended since: the two are not told apart;
+    ///   - a broker process keeps ITS OWN record of which terminal's view
+    ///     made which request ([`Views`]): a `root` that is no longer in it
+    ///     (answered, let go of, its view or terminal gone while the
+    ///     transaction waited, say for the fuel app) is refused, and so is
+    ///     one whose view is of another app than the broker names as the
+    ///     origin;
+    ///   - with a broker of its own the views are the broker's members and
+    ///     `root` is the view's own number: there is no second record, and
+    ///     a `root` that is not 0 is taken on the broker's word.
+    fn view_that_asked(&self, call: &HostCall) -> std::result::Result<SeatId, String> {
+        let none = || crate::background::NO_VIEW_ASKED.to_string();
+        if call.root == 0 {
+            return Err(none());
+        }
+        let Some(views) = &self.views else {
+            return self.whose(call.root).ok_or_else(none);
+        };
+        match views.asked_by(call.root) {
+            Some((seat, app)) if self.terminals.contains_key(&seat) => {
+                if app != call.origin {
+                    return Err(format!(
+                        "a view of {app} asked, and the transaction is said to start at {}",
+                        call.origin
+                    ));
+                }
+                Ok(seat)
+            }
+            _ => Err(
+                "the request of a view that this transaction answers is no longer open".to_string(),
+            ),
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Sending in the background ([`crate::background`];
+    // packages/user/Supervisor/BACKGROUND-SEND.md is the rule)
+
+    /// This run's own command makes the requests `app`'s view would
+    /// (`crate::reflect`): from now on it stands in for that view.
+    pub fn stand_in(&mut self, app: &str) {
+        self.stands_in.insert(app.to_string());
+    }
+
+    /// A VIEW OF `app` THAT IS OPEN at a terminal of this run: the terminal
+    /// (the first there is). None: no view of the app is open here.
+    ///   - a broker process: a terminal that is attached and has the app's
+    ///     view running, by this process's own record ([`Views`]);
+    ///   - a clpsi with a broker of its own: its one terminal, 0, where the
+    ///     app's view is a member of the broker, or this run's command
+    ///     stands in for it ([`Driver::stand_in`]: the person's own command
+    ///     for the app, for as long as it runs).
+    fn view_open(&self, app: &str) -> Option<SeatId> {
+        match &self.views {
+            Some(views) => self.seats().into_iter().find(|seat| views.has(*seat, app)),
+            None => (self.terminals.contains_key(&0)
+                && (self
+                    .broker
+                    .has(&psibase_client_plugin::envelope::view_address(app))
+                    || self.stands_in.contains(app)))
+            .then_some(0),
+        }
+    }
+
+    /// A TRANSACTION NO VIEW ASKED FOR (`root` 0: its plugin acts of its own
+    /// accord, from an event, a timer, a wake): whether it is one that is
+    /// SENT IN THE BACKGROUND, and then the terminal it is signed for; or
+    /// WHICH CONDITION FAILED, in the sentence a plugin is told after "no
+    /// view asked for this transaction: ". The rule every host keeps, on
+    /// the broker's own fields of the call (no plugin can set any of them):
+    ///   - not `confirm`: a plain `submit` nobody's view asked for comes
+    ///     with it, and nobody is asked here;
+    ///   - no `joined`, no evidence;
+    ///   - `under` is the plugin's own app: the plugin sent it by
+    ///     `submit_under` and built every action itself;
+    ///   - `from` and `origin` are that app too: its own plugin, on a chain
+    ///     of requests its own plugin started;
+    ///   - `fuel` is 0. NO FUEL IS BOUGHT IN THE BACKGROUND: the broker's
+    ///     fuel prefix is the first `fuel` actions of what is handed here
+    ///     and would be signed with the rest, so one with a prefix is
+    ///     refused whole, before the switch is read or anything is packed;
+    ///   - `words` (the broker's `permission_of` the call): the plugin's
+    ///     words for it, plain, at most `WORDS_MAX` characters;
+    /// on what this host knows itself:
+    ///   - A VIEW OF THE APP IS OPEN at a terminal of this run
+    ///     ([`Driver::view_open`]): the transaction is THAT terminal's, as
+    ///     its own would be (what its person gave beforehand opens the
+    ///     key; nobody is asked anything, see [`Driver::approved`]). It is
+    ///     also WHERE THE PERSON IS TOLD of it ([`Driver::acted`]): the
+    ///     browser's condition that the person can be told of what is sent
+    ///     holds here by this one;
+    ///   - somebody is signed in, and THE SWITCH is on for (this network,
+    ///     that account, the app), read now from the person's own file;
+    /// and on the actions about to be signed:
+    ///   - the app is not an account-control service
+    ///     (`psibase_broker::broker::guarded`);
+    ///   - every action is the app's OWN service's, or a service's whose
+    ///     front the app is (`owner_of`).
+    /// A script's `--yes` is not asked about and changes nothing: the
+    /// switch alone decides, attended or not. This host has no role in
+    /// use, and publishes nothing with a transaction (`app_publish`): the
+    /// browser's conditions about those hold here by themselves.
+    fn in_background(
+        &self,
+        call: &HostCall,
+        actions: &[TxAction],
+        evidence: bool,
+        words: Option<&str>,
+    ) -> std::result::Result<SeatId, String> {
+        use crate::background::{switch_off, words_fault, Switches, NEEDS_FUEL, WORDS_MAX};
+        let app = call.app.as_str();
+        if call.confirm {
+            return Err(format!("{app}'s plugin sent it with `submit`, which would have the person asked: in the background a plugin sends with `submit_under`, with words that say what it is"));
+        }
+        if !call.joined.is_empty() {
+            return Err(
+                "a transaction several apps' plugins built is not sent in the background"
+                    .to_string(),
+            );
+        }
+        if evidence {
+            return Err("a transaction with evidence is not sent in the background".to_string());
+        }
+        if call.under.as_deref() != Some(app) {
+            return Err(format!("it is not {app}'s own plugin's alone: in the background a plugin sends its own service's actions, with `submit_under`"));
+        }
+        if call.from != app || call.origin != app {
+            return Err(format!(
+                "{} started this: in the background an app sends only what its own plugin started",
+                call.origin
+            ));
+        }
+        if call.fuel != 0 {
+            return Err(NEEDS_FUEL.to_string());
+        }
+        if let Some(fault) = words_fault(words.unwrap_or_default(), WORDS_MAX) {
+            return Err(format!("the words it is sent under: {fault}"));
+        }
+        let Some(seat) = self.view_open(app) else {
+            return Err(format!("no view of {app} is open"));
+        };
+        if self.user.is_empty() {
+            return Err("nobody is signed in".to_string());
+        }
+        if !Switches::of(&self.home, &self.chain, &self.user).on(app) {
+            return Err(switch_off(app, &self.user));
+        }
+        if psibase_broker::broker::guarded(app) {
+            return Err(format!("an action of {app} is sent from its own view with the person there, never in the background"));
+        }
+        if actions
+            .iter()
+            .any(|action| psibase_broker::broker::owner_of(&action.service) != app)
+        {
+            return Err(format!(
+                "an action of another service is not sent in the background for {app}"
+            ));
+        }
+        Ok(seat)
+    }
+
+    /// The terminal whose view of the plugin's OWN app made the request,
+    /// still open, that the plugin serves directly when it makes `call`.
+    /// None: the plugin acts of its own accord, serves another app's
+    /// plugin, or the request has ended. (A clpsi with a broker of its own
+    /// has no second record of its views' requests: there it is the
+    /// broker's word, as for a transaction.)
+    fn own_view_asking(&self, call: &HostCall) -> Option<SeatId> {
+        if call.asker != Asker::OwnView
+            || call.from != call.app
+            || call.origin != call.app
+            || call.root == 0
+        {
+            return None;
+        }
+        match &self.views {
+            Some(views) => views
+                .asked_by(call.root)
+                .filter(|(_, app)| *app == call.app)
+                .map(|(seat, _)| seat),
+            None => self.whose(call.root),
+        }
+    }
+
+    /// Whether the view's request `root`, in which the plugin's call `call`
+    /// was made, is still open, as far as this host can tell: the plugin
+    /// still waits for the call, and, in a broker process, the view's
+    /// request is still on this process's own record.
+    fn asked_in_open(&self, call: u64, root: u64) -> bool {
+        self.broker.is_open(call)
+            && self
+                .views
+                .as_ref()
+                .is_none_or(|views| views.asked_by(root).is_some())
+    }
+
+    /// `app`'s wake for `at_ms` on this driver's clock, for the plugin's
+    /// call `call`: answered now if the time has come, else a timer is set
+    /// for what is left. The timer only says "look at the clock"
+    /// ([`Driver::wake_due`]): nothing is answered before the time.
+    fn set_wake(&mut self, app: &str, call: u64, at_ms: u64) {
+        let left = at_ms.saturating_sub(self.now());
+        if left == 0 {
+            return self.broker.host_reply(call, OK, vec![]);
+        }
+        self.plugin_wake_turn += 1;
+        let (turn, tx, woken) = (self.plugin_wake_turn, self.tx.clone(), app.to_string());
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(left)).await;
+            let _ = tx.send(Msg::PluginWake { app: woken, turn });
+        });
+        self.plugin_wakes.insert(
+            app.to_string(),
+            PluginWake {
+                call,
+                at_ms,
+                turn,
+                timer: timer.abort_handle(),
+            },
+        );
+    }
+
+    /// The timer of `app`'s wake came, if it is still the one it waits
+    /// for: the clock is read, and what is left (a timer may come early)
+    /// is waited for again.
+    fn wake_due(&mut self, app: &str, turn: u64) {
+        let Some(wake) = self.plugin_wakes.get(app).filter(|wake| wake.turn == turn) else {
+            return;
+        };
+        let (call, at_ms) = (wake.call, wake.at_ms);
+        self.plugin_wakes.remove(app);
+        self.set_wake(app, call, at_ms);
+    }
+
+    /// The app's pending wake, if it has one, ends with `why`.
+    fn wake_over(&mut self, app: &str, why: &str) {
+        if let Some(wake) = self.plugin_wakes.remove(app) {
+            wake.timer.abort();
+            self.broker
+                .host_fail(wake.call, &failure(kind::HOST, format!("wake_at: {why}")));
+        }
+    }
+
+    /// What of sending in the background is over by itself, looked at
+    /// whenever the modules have settled (never on a timer): a wake whose
+    /// app has no view open any more, and a question's call whose view's
+    /// request has ended ([`ASK_ENDED`]; a question nobody waits for is
+    /// taken down, and NOTHING IS KEPT). Whether anything ended.
+    fn background_over(&mut self) -> bool {
+        let mut moved = false;
+        let closed: Vec<String> = self
+            .plugin_wakes
+            .keys()
+            .filter(|app| self.view_open(app).is_none())
+            .cloned()
+            .collect();
+        for app in closed {
+            self.wake_over(&app, &format!("the last view of {app} closed"));
+            moved = true;
+        }
+        let ended: Vec<u64> = self
+            .terminals
+            .values()
+            .flat_map(|terminal| terminal.questions.iter())
+            .filter_map(|question| match &question.kind {
+                QuestionKind::Background { waiting, .. } => Some(waiting),
+                _ => None,
+            })
+            .flatten()
+            .filter(|(call, root)| !self.asked_in_open(*call, *root))
+            .map(|(call, _)| *call)
+            .collect();
+        if ended.is_empty() {
+            return moved;
+        }
+        for terminal in self.terminals.values_mut() {
+            terminal
+                .questions
+                .retain_mut(|question| match &mut question.kind {
+                    QuestionKind::Background { waiting, .. } => {
+                        waiting.retain(|(call, _)| !ended.contains(call));
+                        !waiting.is_empty()
+                    }
+                    _ => true,
+                });
+        }
+        self.question_taken_down();
+        for call in ended {
+            self.broker.host_fail(call, &failure(kind::HOST, ASK_ENDED));
+        }
+        true
+    }
+
     /// How a question of `seat`'s is answered without asking. None: it is
     /// asked. Nobody's terminal: nobody is there, and nothing is approved.
     fn unattended_of(&self, seat: Option<SeatId>) -> Option<Unattended> {
@@ -1284,6 +1820,73 @@ impl Driver {
     fn at_least_of(&self, seat: Option<SeatId>) -> u32 {
         seat.and_then(|seat| self.terminals.get(&seat))
             .map_or(0, |terminal| terminal.at_least)
+    }
+
+    /// What the node made of the pushed transaction `id` is handed to the
+    /// plugin that sent it.
+    fn done(&mut self, id: u64, result: Result<Vec<u8>>) {
+        match result {
+            Ok(body) => self.broker.host_reply(id, OK, body),
+            Err(error) => {
+                let text = format!("{error:#}");
+                // The account's key was replaced: the session cannot
+                // act any more. The terminal says so and leads to
+                // signing in again (see `key_replaced`).
+                if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
+                    self.key_replaced();
+                }
+                self.broker.host_fail(id, &text)
+            }
+        }
+    }
+
+    /// AN APP SENT A TRANSACTION IN THE BACKGROUND, and what became of it is
+    /// known: THE PERSON IS TOLD, in clpsi's own sentence
+    /// ([`crate::background::Told`]: the app, applied or refused; and the
+    /// app's words for it, set apart as the app's).
+    ///   - WHO: the terminal it was signed for (the one whose open view of
+    ///     the app let it through, `in_background`). That terminal gone
+    ///     since: every terminal that is attached now. None is: nobody is
+    ///     here to be told, and the developer's log has the line.
+    ///   - WHERE: a terminal with a screen has it on its bars, in clpsi's
+    ///     colour, until its person lets it go (`tui.rs` takes it from
+    ///     `Terminal::acted`); a terminal with no screen (a command's run)
+    ///     as one line on its error stream, at once.
+    /// Called ONCE for a transaction: by `Msg::Done` for what `acting` held,
+    /// or by [`Driver::run_ended`].
+    fn acted(
+        &mut self,
+        seat: Option<SeatId>,
+        app: &str,
+        words: &str,
+        outcome: crate::background::Acted,
+    ) {
+        let told = crate::background::Told::of(app, outcome, words);
+        crate::dev_log(&told.line());
+        let seats = match seat.filter(|seat| self.terminals.contains_key(seat)) {
+            Some(seat) => vec![seat],
+            None => self.seats(),
+        };
+        for seat in seats {
+            if self.term(seat).can_present {
+                self.terminal(seat).acted.push_back(told.clone());
+            } else {
+                (self.to_error_stream)(&told.line());
+            }
+        }
+    }
+
+    /// THIS RUN IS OVER (a command's: `clpsi <app> <command>`, `call`,
+    /// `session`). A transaction that was sent in the background and that
+    /// the network has not answered yet will have no answer here: the
+    /// person is told so now, once for each (the oldest first). Nothing is
+    /// waited for.
+    pub fn run_ended(&mut self) {
+        let mut unanswered: Vec<_> = self.acting.drain().collect();
+        unanswered.sort_by_key(|(id, _)| *id);
+        for (_, (seat, app, words)) in unanswered {
+            self.acted(seat, &app, &words, crate::background::Acted::RunEnded);
+        }
     }
 
     /// The network no longer takes this client's key: said to every
@@ -1321,20 +1924,28 @@ impl Driver {
         self.settle();
     }
 
-    /// Whether another process changed the home's session since this one
-    /// began (looked at once a second): what the home says now, and how
-    /// this terminal would go on, in words. Said once. Nothing ends here:
-    /// the terminal shows it and the user says when to go on.
-    pub fn session_moved(&mut self) -> Option<(String, String)> {
-        let seen = self.session_seen.as_ref()?;
-        if self.session_looked.elapsed() < Duration::from_secs(1) {
-            return None;
-        }
-        self.session_looked = Instant::now();
+    /// THE HOME'S SESSION FILE IS READ HERE, AND ON NO CLOCK: whoever
+    /// calls this knows of a reason to look.
+    ///
+    /// - A broker process was told that the file was written, by its
+    ///   writer, over the socket (`brokerd::kind::SESSION`).
+    /// - A terminal whose session runs in its own process (`--private`,
+    ///   nobody signed in, a second view) has no socket to be told on: it
+    ///   looks when a key or a press of the pointer arrives.
+    /// - A transaction is about to reach the key ([`Driver::push`]), in
+    ///   either.
+    ///
+    /// `true`: another process changed the home's session since this one
+    /// began. That is found once and stays ([`Driver::session_moved`]
+    /// tells the terminals); the file is not read again after it.
+    pub fn look_at_session(&mut self) -> bool {
+        let Some(seen) = self.session_seen.as_ref() else {
+            return self.session_over.is_some();
+        };
         let session = crate::config::Session::load(&self.home);
         let now = (session.user, session.token, session.key);
         if now == *seen {
-            return None;
+            return false;
         }
         let said = match (&now.0, &seen.0) {
             (None, _) => (
@@ -1357,7 +1968,23 @@ impl Driver {
             ),
         };
         self.session_seen = None;
-        Some(said)
+        self.session_over = Some(said);
+        true
+    }
+
+    /// Another process changed the home's session, as was found when the
+    /// file was looked at ([`Driver::look_at_session`]: this reads
+    /// nothing): what the home says now, and how a terminal would go on,
+    /// in words. Said once. Nothing ends here: the terminal shows it and
+    /// the user says when to go on.
+    pub fn session_moved(&mut self) -> Option<(String, String)> {
+        match (&self.session_over, self.session_over_said) {
+            (Some(said), false) => {
+                self.session_over_said = true;
+                Some(said.clone())
+            }
+            _ => None,
+        }
     }
 
     pub fn new(
@@ -1416,7 +2043,8 @@ impl Driver {
             second_view: false,
             broker_lock: None,
             session_seen: None,
-            session_looked: Instant::now(),
+            session_over: None,
+            session_over_said: false,
             last_applied: None,
             told_of: 0,
             break_queries: std::env::var("CLPSI_BREAK_QUERY")
@@ -1436,6 +2064,10 @@ impl Driver {
             tables: HashMap::new(),
             grants: crate::files::Grants::default(),
             waiting: HashMap::new(),
+            acting: HashMap::new(),
+            to_error_stream: Box::new(|line| eprintln!("clpsi: {line}")),
+            names: names::Directory::new(),
+            naming: HashMap::new(),
             question_since: None,
             paused_ms: 0,
             ahead_ms: 0,
@@ -1452,6 +2084,9 @@ impl Driver {
             tapos_from_socket: None,
             views: None,
             listened: std::collections::HashSet::new(),
+            stands_in: std::collections::HashSet::new(),
+            plugin_wakes: HashMap::new(),
+            plugin_wake_turn: 0,
         }
     }
 
@@ -1537,6 +2172,39 @@ impl Driver {
         terminal
             .wakes
             .insert(app.to_string(), (turn, timer.abort_handle()));
+    }
+
+    /// Which wake `app`'s view (or one of the terminal's own screens) has
+    /// pending on the terminal `seat`; none: it has none.
+    pub fn wake_pending(&self, seat: SeatId, app: &str) -> Option<u64> {
+        let terminal = self.terminals.get(&seat)?;
+        terminal.wakes.get(app).map(|(turn, _)| *turn)
+    }
+
+    /// WHERE THE LISTENER OF `seat`'S SIGN-IN SCREEN HANDS WHAT THE BROWSER
+    /// DELIVERED ([`crate::signin::Hand`]): into this driver's own channel.
+    /// The loop waits on that channel, so the delivery itself wakes it; no
+    /// screen looks for one from time to time.
+    pub fn hand_over(&self, seat: SeatId) -> crate::signin::Hand {
+        let tx = self.tx.clone();
+        std::sync::Arc::new(move |handoff, delivery| {
+            let handed = Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            };
+            tx.send(handed).is_ok()
+        })
+    }
+
+    /// What was handed over for `seat`'s sign-in screen since it last
+    /// asked: its to take, or to drop (the tab of a delivery that is
+    /// dropped is told that nobody was signed in).
+    pub fn handed_over(&mut self, seat: SeatId) -> Vec<(u64, crate::handoff::Delivery)> {
+        match self.terminals.get_mut(&seat) {
+            Some(terminal) => std::mem::take(&mut terminal.handed),
+            None => Vec::new(),
+        }
     }
 
     /// A message to `app`'s view on the terminal `seat`, from the host
@@ -1638,7 +2306,10 @@ impl Driver {
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
-        let user = AccountNumber::from_exact(account)
+        // An account's NAME, as at `clpsi login`: never a number's text.
+        let user = account
+            .parse::<psibase::AccountName>()
+            .map(|name| name.number())
             .map_err(|_| anyhow!("`{account}` is not an account name"))?;
         let mut node = self.node.clone();
         node.token = None;
@@ -1744,6 +2415,7 @@ impl Driver {
                 self.host_call(call);
             }
             moved |= self.carry_views();
+            moved |= self.background_over();
             if !moved {
                 break;
             }
@@ -1775,14 +2447,18 @@ impl Driver {
             ),
         };
         let now = self.now();
-        // (With a question open the next deadline is not known here: a
-        // wait moves with the question, an expiry does not. Every caller's
-        // `limit` is a second at most, and the clock is looked at then.)
-        let until_deadline = self
-            .broker
-            .next_deadline()
-            .filter(|_| !self.questions_open())
-            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
+        // THE NEXT DEADLINE IS WAITED FOR, whatever limit the caller gave,
+        // and also while a question is open. A wait has no end then: it
+        // moves with the question (`tick`), so only what is HELD counts,
+        // which ends on real time. (When the question is answered the
+        // loop turns for that answer, and the next step counts the waits
+        // again.)
+        let next = match self.questions_open() {
+            true => self.broker.next_held_deadline(),
+            false => self.broker.next_deadline(),
+        };
+        let until_deadline =
+            next.map(|deadline| Duration::from_millis(deadline.saturating_sub(now) + 1));
         let wait = until_deadline.map_or(limit, |d| d.min(limit));
         let got = tokio::time::timeout(wait, self.rx.recv()).await;
         let handled = match got {
@@ -1833,23 +2509,51 @@ impl Driver {
                     }
                     due
                 });
-                if due && !app.is_empty() {
+                // (The terminal's own screens are told nothing: its step ends, and it looks.)
+                if due && !app.is_empty() && app != SIGN_IN_WAKE {
                     self.tell_view(seat, &app, term::TICK, psio::to_pssz(&()));
                 }
             }
-            Msg::Done { id, result } => match result {
-                Ok(body) => self.broker.host_reply(id, OK, body),
-                Err(error) => {
-                    let text = format!("{error:#}");
-                    // The account's key was replaced: the session cannot
-                    // act any more. The terminal says so and leads to
-                    // signing in again (see `key_replaced`).
-                    if psibase_client_plugin::failure_parts(&text).0 == kind::KEY_REPLACED {
-                        self.key_replaced();
-                    }
-                    self.broker.host_fail(id, &text)
+            // For a terminal's sign-in screen: the terminal takes it when it acts, after this step.
+            // (A terminal that is gone: dropped, and the tab is told that nobody was signed in.)
+            Msg::HandedOver {
+                seat,
+                handoff,
+                delivery,
+            } => {
+                if let Some(terminal) = self.terminals.get_mut(&seat) {
+                    terminal.handed.push((handoff, delivery));
                 }
-            },
+            }
+            Msg::PluginWake { app, turn } => self.wake_due(&app, turn),
+            Msg::Done { id, result } => {
+                // ONE SENT IN THE BACKGROUND: its answer is known now (or
+                // that none will come), and THE PERSON IS TOLD, once.
+                if let Some((seat, app, words)) = self.acting.remove(&id) {
+                    use crate::background::Acted;
+                    let outcome = match &result {
+                        Ok(_) => Acted::Applied,
+                        Err(error)
+                            if psibase_client_plugin::failure_parts(&format!("{error:#}")).0
+                                == kind::UNKNOWN_OUTCOME =>
+                        {
+                            Acted::NoAnswer
+                        }
+                        Err(_) => Acted::NotApplied,
+                    };
+                    self.acted(seat, &app, &words, outcome);
+                }
+                self.done(id, result)
+            }
+            // The node's answer to a plugin's `account_names` or
+            // `account_of`. (None waits: the answer of a lookup that is
+            // over, which nobody is told.)
+            Msg::Names { id, said } => {
+                if let Some(naming) = self.naming.remove(&id) {
+                    let result = said.and_then(|said| self.named(naming, &said));
+                    self.handle(Msg::Done { id, result });
+                }
+            }
             Msg::AppliedAt(applied) => self.last_applied = Some(applied),
             Msg::Across(event) => crate::across::event(self, event),
             Msg::KeyChecked(still_this_accounts) => {
@@ -1864,9 +2568,17 @@ impl Driver {
                         if list.is_empty() {
                             "(none)".to_string()
                         } else {
-                            list.join(", ")
+                            list.iter()
+                                .map(|account| account.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         }
                     ));
+                    // (The broker's own type for the same number: it cannot name `psibase`'s.)
+                    let list = list
+                        .iter()
+                        .map(|account| names::AccountNumber::new(account.value))
+                        .collect();
                     self.broker.set_allowed_verifiers(&app, list);
                 }
                 Err(error) => {
@@ -1940,6 +2652,9 @@ impl Driver {
                     // what it will say on the next (a reset: another
                     // branch): the next answers say where it is.
                     self.told_of = 0;
+                    // And an account's row may not be there on another
+                    // branch: the spellings are read again, for every app.
+                    self.names.forget();
                 }
                 self.connection = state;
             }
@@ -2091,6 +2806,11 @@ impl Driver {
                 }
             }
             events::Event::Ended { sub, reason } => {
+                // The chain switched forks (or the node cannot say what
+                // happened since): the spellings read are another chain's.
+                if psibase_client_plugin::failure_parts(&reason).0 == kind::RESET {
+                    self.names.forget();
+                }
                 if let Some(entry) = self.subs.remove(&sub) {
                     self.broker.host_fail(entry.call, &reason);
                 }
@@ -2563,6 +3283,111 @@ impl Driver {
                     let _ = tx.send(Msg::Verifiers { app, list });
                 });
             }
+            // SENDING IN THE BACKGROUND ([`crate::background`]): the three
+            // calls a plugin has. What is sent is judged in `submit`.
+            //
+            // Whether the person's switch is on for the asking plugin's own
+            // app (the broker's stamp of it, and nothing in the arguments),
+            // for who is signed in. Nobody is asked, nothing is written.
+            "background" => {
+                let on = !self.user.is_empty()
+                    && crate::background::Switches::of(&self.home, &self.chain, &self.user)
+                        .on(&call.app);
+                self.broker.host_reply(id, OK, psio::to_pssz(&on));
+            }
+            // THE APP ASKS THE PERSON, ONCE. Taken only inside a request the
+            // app's OWN view made that is still open; then, by the person's
+            // row: on, true; off, false; NO QUESTION either way. Never
+            // asked: clpsi's own question at the terminal whose view asked
+            // (`decide` keeps the answer). A run nobody sits at is not
+            // asked, `--yes` or not: `--yes` answers a plugin's questions,
+            // and this one is not the plugin's.
+            "background_ask" => {
+                use crate::background::{question_lines, words_fault, Switches, NAME, REASON_MAX};
+                let app = call.app.clone();
+                let refuse = |why: String| {
+                    anyhow!("{}", failure(kind::HOST, format!("background_ask: {why}")))
+                };
+                let Some(seat) = self.own_view_asking(&call) else {
+                    return Err(refuse(format!("{app} asks this from its own open view, inside a request that view made: nobody is asked otherwise")));
+                };
+                if self.user.is_empty() {
+                    return Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, "sign in first")));
+                }
+                let a: args::background_ask = psio::from_pssz(&call.body).map_err(bad)?;
+                if let Some(fault) = words_fault(&a.reason, REASON_MAX) {
+                    return Err(refuse(format!("the reason: {fault}")));
+                }
+                // ASKED BEFORE: the answer that is kept.
+                if let Some(row) = Switches::of(&self.home, &self.chain, &self.user).get(&app) {
+                    self.broker.host_reply(id, OK, psio::to_pssz(&row.on));
+                    return Ok(());
+                }
+                if self.unattended_of(Some(seat)).is_some() {
+                    return Err(refuse(format!(
+                        "nobody is here to be asked: open {app} at a terminal to be asked"
+                    )));
+                }
+                // The question is up already: this call waits for the same answer.
+                for question in self
+                    .terminals
+                    .values_mut()
+                    .flat_map(|terminal| terminal.questions.iter_mut())
+                {
+                    if let QuestionKind::Background {
+                        app: asked,
+                        waiting,
+                        ..
+                    } = &mut question.kind
+                    {
+                        if *asked == app {
+                            waiting.push((id, call.root));
+                            return Ok(());
+                        }
+                    }
+                }
+                self.ask(
+                    Some(seat),
+                    // THE QUESTION IS CLPSI'S OWN: its fixed sentences, and
+                    // the app's reason set apart as what the app says
+                    // (`question_lines`). Nothing of the reason words what
+                    // is approved: clpsi cannot check it against what the
+                    // plugin sends later.
+                    Question {
+                        app: app.clone(),
+                        title: NAME.to_string(),
+                        lines: question_lines(&app, &a.reason),
+                        kind: QuestionKind::Background {
+                            app,
+                            reason: a.reason,
+                            waiting: vec![(id, call.root)],
+                        },
+                    },
+                );
+            }
+            // ONE WAKE: answered AT the time by this driver's clock, never
+            // before it; a time that has passed, at once. ONE IS PENDING
+            // FOR AN APP: a later one replaces it, and the one replaced
+            // ends with a failure that says so. It is kept WHILE A VIEW OF
+            // THE APP IS OPEN (`background_over` ends it with the last).
+            // Nothing repeats, and it is not tied to the switch: a wake is
+            // only a clock.
+            "wake_at" => {
+                let refuse =
+                    |why: String| anyhow!("{}", failure(kind::HOST, format!("wake_at: {why}")));
+                let a: args::wake_at = psio::from_pssz(&call.body).map_err(bad)?;
+                if a.unix_seconds > crate::background::WAKE_LATEST_S {
+                    return Err(refuse("the time is whole seconds since 1970".to_string()));
+                }
+                if self.view_open(&call.app).is_none() {
+                    return Err(refuse(format!(
+                        "a wake is kept while a view of {} is open: none is",
+                        call.app
+                    )));
+                }
+                self.wake_over(&call.app, "replaced by a later wake");
+                self.set_wake(&call.app, id, a.unix_seconds * 1000);
+            }
             "ask" => {
                 let a: args::ask = psio::from_pssz(&call.body).map_err(bad)?;
                 if a.question.choices.is_empty() {
@@ -2618,6 +3443,60 @@ impl Driver {
                         },
                     },
                 );
+            }
+            // What accounts are called (`psibase_client_plugin::names`
+            // has the rule every host answers by). A readable number and
+            // one whose spelling THIS APP's askings brought before need no
+            // request: answered here. More than 64 are refused, and nothing
+            // is asked. Otherwise ONE read of the Accounts service, as the
+            // signed-in user and at the session's floor like every read.
+            "account_names" => {
+                let a: args::account_names = psio::from_pssz(&call.body).map_err(bad)?;
+                // (Said with nobody to answer: nothing is read.)
+                if call.notification {
+                    return Ok(());
+                }
+                let asked = self
+                    .names
+                    .ask(&call.app, &a.numbers)
+                    .map_err(|why| anyhow!("{why}"))?;
+                if asked.unknown().is_empty() {
+                    let names = self
+                        .names
+                        .answer(&call.app, asked, &[])
+                        .map_err(|why| anyhow!("{why}"))?;
+                    self.broker.host_reply(id, OK, psio::to_pssz(&names));
+                } else {
+                    let naming = Naming {
+                        app: call.app.clone(),
+                        numbers: asked.unknown().to_vec(),
+                        at_least: self.floor(self.whose(call.root)),
+                        what: NamingOf::Names(asked),
+                    };
+                    self.read_names(id, naming);
+                }
+            }
+            // The account a person means by a name they typed: its number
+            // where a row is stored under exactly that spelling, none
+            // otherwise. Text that is no name is none with nothing asked;
+            // a name is one read each time (nothing of it is kept).
+            "account_of" => {
+                let a: args::account_of = psio::from_pssz(&call.body).map_err(bad)?;
+                if call.notification {
+                    return Ok(());
+                }
+                match names::typed_number(&a.spelling) {
+                    None => self.broker.host_reply(id, OK, psio::to_pssz(&None::<u64>)),
+                    Some(number) => {
+                        let naming = Naming {
+                            app: call.app.clone(),
+                            numbers: vec![number],
+                            at_least: self.floor(self.whose(call.root)),
+                            what: NamingOf::Spelling(a.spelling),
+                        };
+                        self.read_names(id, naming);
+                    }
+                }
             }
             "sleep" => {
                 let a: args::sleep = psio::from_pssz(&call.body).map_err(bad)?;
@@ -2869,6 +3748,45 @@ impl Driver {
         Ok(())
     }
 
+    /// Asks the Accounts service for the stored spellings `naming` waits
+    /// for: one request, as the signed-in user, whose answer comes as
+    /// [`Msg::Names`] for the host call `id`. The query's text goes to the
+    /// service as it is ([`Node::read_text_as_is`]): what the session
+    /// knows of services' doors, which all apps share, is neither used nor
+    /// added to, so the request is the same whichever app it is for.
+    fn read_names(&mut self, id: u64, naming: Naming) {
+        let (node, tx) = (self.node.clone(), self.tx.clone());
+        let (query, at_least) = (names::names_query(&naming.numbers), naming.at_least);
+        self.naming.insert(id, naming);
+        tokio::spawn(async move {
+            let said = answer_at_least(
+                names::ACCOUNTS,
+                at_least,
+                "the session's own last transaction, or --at-least-block",
+                || node.read_text_as_is(names::ACCOUNTS, &query),
+            )
+            .await
+            .and_then(|answer| names_said(&answer.body));
+            let _ = tx.send(Msg::Names { id, said });
+        });
+    }
+
+    /// The packed answer to the call `naming` was, given what the node
+    /// said for its numbers.
+    fn named(&mut self, naming: Naming, said: &[Option<String>]) -> Result<Vec<u8>> {
+        match naming.what {
+            NamingOf::Names(asked) => self
+                .names
+                .answer(&naming.app, asked, said)
+                .map(|names| psio::to_pssz(&names)),
+            NamingOf::Spelling(spelling) => {
+                names::account_of_answer(&spelling, naming.numbers[0], said)
+                    .map(|number| psio::to_pssz(&number))
+            }
+        }
+        .map_err(|why| anyhow!("{why}"))
+    }
+
     /// A running module is no longer what its app has. A client plugin is
     /// started again from the new bytes: a new instance, which gets its
     /// `login` and rebuilds what it holds from the node (linear memory is
@@ -3067,19 +3985,74 @@ impl Driver {
         else {
             return;
         };
+        self.question_taken_down();
+        self.decide(Some(seat), question, answer);
+        self.settle();
+    }
+
+    /// A question was taken down. If none is open any more, the time one
+    /// was open is counted for the waits it paused ([`Driver::tick`]).
+    fn question_taken_down(&mut self) {
         if !self.questions_open() {
             if let Some(since) = self.question_since.take() {
                 self.paused_ms += self.now().saturating_sub(since);
             }
         }
-        self.decide(Some(seat), question, answer);
-        self.settle();
     }
 
     fn decide(&mut self, seat: Option<SeatId>, question: Question, answer: Answer) {
         match (question.kind, answer) {
             (QuestionKind::Across { id }, answer) => {
                 crate::across::answered(self, id, matches!(answer, Answer::Choice(0)))
+            }
+            // The terminal left with the question open: nobody answered,
+            // and nothing is kept.
+            (QuestionKind::Background { waiting, .. }, Answer::Gone) => {
+                for (call, _) in waiting {
+                    self.broker.host_fail(call, &failure(kind::HOST, ASK_ENDED));
+                }
+            }
+            // ALLOW is kept as on and answered true; NOT NOW is kept as off
+            // and answered false, and from then on only `clpsi background`
+            // turns it on. Closed with neither: NOTHING IS KEPT, the answer
+            // is no, and the app may ask again.
+            (
+                QuestionKind::Background {
+                    app,
+                    reason,
+                    waiting,
+                },
+                answer,
+            ) => {
+                let said = match answer {
+                    Answer::Choice(0) => Some(true),
+                    Answer::Choice(1) => Some(false),
+                    _ => None,
+                };
+                let kept =
+                    match said {
+                        Some(on) => {
+                            crate::background::Switches::of(&self.home, &self.chain, &self.user)
+                                .set(&app, on, Some(&reason), self.now())
+                        }
+                        None => Ok(()),
+                    };
+                for (call, _) in waiting {
+                    match &kept {
+                        Ok(()) => self.broker.host_reply(
+                            call,
+                            OK,
+                            psio::to_pssz(&(said == Some(true))),
+                        ),
+                        Err(error) => self.broker.host_fail(
+                            call,
+                            &failure(
+                                kind::HOST,
+                                format!("background_ask: the answer could not be kept on this device: {error:#}"),
+                            ),
+                        ),
+                    }
+                }
             }
             // Yes: on the list from now on, and the request is made.
             (
@@ -3249,6 +4222,32 @@ impl Driver {
         evidence: Vec<Evidence>,
         by: Vec<String>,
     ) -> Result<()> {
+        // WHICH VIEW ASKED, before anything else: a transaction that no
+        // view's open request accounts for (one a plugin starts from an
+        // event or a timer) is refused here, whatever it is sent with.
+        // Nothing of it is packed, approved or kept. ONE WAY THROUGH for
+        // one with no view's request at its root at all (`root` 0): the
+        // app's own, SENT IN THE BACKGROUND by the rule every host keeps
+        // ([`Driver::in_background`]), for a terminal that has the app's
+        // view open. What that rule refuses is refused in the same words
+        // as ever, and then which condition failed.
+        // (THE WORDS of one sent in the background: what its plugin gave
+        // `submit_under`, by the broker's word. They go with it to where it
+        // is sent, and are what the person is told then.)
+        let background: Option<String> = (call.root == 0).then(|| {
+            self.broker
+                .permission_of(call.id)
+                .unwrap_or_default()
+                .to_string()
+        });
+        let seat = match &background {
+            Some(words) => self
+                .in_background(&call, &actions, !evidence.is_empty(), Some(words))
+                .map_err(|why| anyhow!("{}", crate::background::not_in_background(&why)))?,
+            None => self
+                .view_that_asked(&call)
+                .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?,
+        };
         // The broker checked the evidence; the host checks once more what
         // it is about to sign: the bounds, never a key verifier, and never
         // on a transaction the user would have to be asked about.
@@ -3296,9 +4295,7 @@ impl Driver {
                     .join(", ")
             );
             crate::dev_log(&said);
-            let seat = self.whose(call.root);
-            if self.unattended_of(seat).is_some() && !seat.is_some_and(|seat| self.term(seat).quiet)
-            {
+            if self.unattended_of(Some(seat)).is_some() && !self.term(seat).quiet {
                 eprintln!("clpsi: {said}");
             }
         }
@@ -3358,9 +4355,13 @@ impl Driver {
         ));
         // Whose transaction it is: the terminal whose view's request led
         // to it. Its `--yes`, its passphrase, its question; nobody else's.
-        let seat = self.whose(call.root);
-        self.waiting
-            .insert(id, (seat, call.app.clone(), packed.clone(), evidence));
+        // (One sent in the background: a terminal that has the app's view
+        // open; nothing is asked there.)
+        let seat = Some(seat);
+        self.waiting.insert(
+            id,
+            (seat, call.app.clone(), packed.clone(), evidence, background),
+        );
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
         // per run). What crosses apps is asked.
@@ -3370,10 +4371,8 @@ impl Driver {
         }
         match &self.unattended_of(seat) {
             Some(unattended) if unattended.approve => self.approved(id),
-            Some(_) if seat.is_none() => {
-                self.waiting.remove(&id);
-                return Err(anyhow!("{}", no_terminal("a transaction that crosses apps needs your approval, and nobody is here to be asked")));
-            }
+            // (A terminal that leaves from here on, with the question open
+            // or before it is put: `decide`, `Answer::Gone`.)
             Some(_) => {
                 self.waiting.remove(&id);
                 return Err(anyhow!(
@@ -3404,10 +4403,10 @@ impl Driver {
 
     /// The user said yes: the key, then the tapos, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((seat, app, _, _)) = self.waiting.get(&id) else {
+        let Some((seat, app, _, _, background)) = self.waiting.get(&id) else {
             return;
         };
-        let (seat, app) = (*seat, app.clone());
+        let (seat, app, background) = (*seat, app.clone(), background.is_some());
         let Some(key) = self.key.clone() else {
             self.waiting.remove(&id);
             return self.broker.host_fail(
@@ -3438,6 +4437,16 @@ impl Driver {
                     self.waiting.remove(&id);
                     return self.broker.host_fail(id, &format!("{error:#}"));
                 }
+            } else if background {
+                // SENT IN THE BACKGROUND: nobody is asked anything for it,
+                // the passphrase of its key included.
+                self.waiting.remove(&id);
+                return self.broker.host_fail(
+                    id,
+                    &crate::background::not_in_background(
+                        "the key is locked: its passphrase is not asked for in the background",
+                    ),
+                );
             } else if seat.is_none() {
                 self.waiting.remove(&id);
                 return self.broker.host_fail(
@@ -3504,9 +4513,39 @@ impl Driver {
     /// sender (`psibase::next_sequence`); it is good for 120 blocks after
     /// `head`. This computer's clock is not read.
     fn push(&mut self, id: u64, head: psibase::HeadTapos) {
-        let Some((seat, _, actions, evidence)) = self.waiting.remove(&id) else {
+        let Some((seat, app, actions, evidence, background)) = self.waiting.remove(&id) else {
             return;
         };
+        // THE HOME'S SESSION IS LOOKED AT HERE, where the key is reached,
+        // before anything is prepared or signed: another process may have
+        // signed this home out, or in as somebody else, and this one not
+        // know yet (a terminal with a broker of its own is told by nobody:
+        // it looks at a key, and here). NOTHING IS SIGNED FOR A SESSION
+        // THAT IS OVER, by the key of who was signed in; its terminals are
+        // told what the home says now, at their next turn.
+        if self.look_at_session() {
+            let (what, _) = self.session_over.clone().unwrap_or_default();
+            return self.broker.host_fail(id, &session_is_over(&what));
+        }
+        // SENT IN THE BACKGROUND: what let it through is looked at again
+        // here, where the key is reached (the chain's head may have been
+        // fetched meanwhile): a view of the app is still open, and the
+        // switch, read again, is still on.
+        if background.is_some() {
+            let why = if self.view_open(&app).is_none() {
+                Some(format!("no view of {app} is open"))
+            } else if !crate::background::Switches::of(&self.home, &self.chain, &self.user).on(&app)
+            {
+                Some(crate::background::switch_off(&app, &self.user))
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return self
+                    .broker
+                    .host_fail(id, &crate::background::not_in_background(&why));
+            }
+        }
         // The account the sequence is of.
         let first = actions.first().map(|action| action.sender);
         let signed = (|| -> Result<(Vec<u8>, String)> {
@@ -3555,6 +4594,13 @@ impl Driver {
             Ok(signed) => signed,
             Err(error) => return self.broker.host_fail(id, &format!("{error:#}")),
         };
+        // SENT IN THE BACKGROUND, AND SIGNED: from here it is sent, and the
+        // person is told of it when its answer is known (`Msg::Done`), or
+        // that this run ended first. What was refused above was not signed,
+        // and is not told.
+        if let Some(words) = background {
+            self.acting.insert(id, (seat, app, words));
+        }
         let (node, tx) = (self.node.clone(), self.tx.clone());
         // What `transact` says when the sender's auth service refuses the claim.
         let refused_key = format!("Authorization for {} -> ", self.user);
@@ -3605,6 +4651,7 @@ fn gone_with_the_terminal(passphrase: &mut Option<String>, kept: &mut crate::kee
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use psibase_client_plugin::NO_TERMINAL;
 
     #[test]
     fn a_subscriber_is_told_of_a_block_once() {
@@ -3655,29 +4702,92 @@ pub(crate) mod tests {
         );
     }
 
+    /// The number of an account these tests name (the null account for the empty text).
+    fn number(name: &str) -> AccountNumber {
+        AccountNumber::from_exact(name).unwrap()
+    }
+
+    fn numbers(names: &[&str]) -> Vec<AccountNumber> {
+        names.iter().map(|name| number(name)).collect()
+    }
+
+    /// Accounts, which a test says BY NAME: equal to a list of names that
+    /// are the same accounts, in whatever order. (A hashed account's own
+    /// text is not its name: `r-ethbridge` is `#oteeqas6isnaa`.)
+    #[derive(Clone, PartialEq)]
+    struct Accounts(Vec<AccountNumber>);
+
+    /// (Shown as the texts of the numbers.)
+    impl std::fmt::Debug for Accounts {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_list()
+                .entries(self.0.iter().map(|account| account.to_string()))
+                .finish()
+        }
+    }
+
+    impl Accounts {
+        fn of(mut accounts: Vec<AccountNumber>) -> Accounts {
+            accounts.sort();
+            Accounts(accounts)
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    impl<const N: usize> PartialEq<[&str; N]> for Accounts {
+        fn eq(&self, names: &[&str; N]) -> bool {
+            *self == Accounts::of(numbers(names))
+        }
+    }
+
+    /// [`super::allowed_verifiers`], asked by name.
+    fn allowed_verifiers(
+        app: &str,
+        owner: Option<&str>,
+        packages: &[Installed],
+        owners: &[(AccountNumber, AccountNumber)],
+    ) -> Accounts {
+        Accounts::of(super::allowed_verifiers(
+            number(app),
+            owner.map(number),
+            packages,
+            owners,
+        ))
+    }
+
+    /// [`super::package_services`], asked by name.
+    fn package_services(app: &str, owner: Option<&str>, packages: &[Installed]) -> Accounts {
+        Accounts::of(super::package_services(
+            number(app),
+            owner.map(number),
+            packages,
+        ))
+    }
+
     /// A package that installs every account it lists as a service.
     fn package(owner: &str, accounts: &[&str]) -> Installed {
-        let accounts: Vec<String> = accounts.iter().map(|a| a.to_string()).collect();
         Installed {
-            owner: owner.to_string(),
-            services: accounts.clone(),
-            accounts,
+            owner: number(owner),
+            services: numbers(accounts),
+            accounts: numbers(accounts),
         }
     }
 
     /// A package that only NAMES accounts (as `ReservedNames` does): it installs no service.
     fn reserving(owner: &str, accounts: &[&str]) -> Installed {
         Installed {
-            owner: owner.to_string(),
-            accounts: accounts.iter().map(|a| a.to_string()).collect(),
+            owner: number(owner),
+            accounts: numbers(accounts),
             services: Vec::new(),
         }
     }
 
-    fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    fn owned(pairs: &[(&str, &str)]) -> Vec<(AccountNumber, AccountNumber)> {
         pairs
             .iter()
-            .map(|(account, owner)| (account.to_string(), owner.to_string()))
+            .map(|(account, owner)| (number(account), number(owner)))
             .collect()
     }
 
@@ -3729,8 +4839,8 @@ pub(crate) mod tests {
         );
         // An app that IS a key verifier does not get to name itself.
         assert_eq!(
-            allowed_verifiers("verify-sig", Some("root"), &[], &[]),
-            Vec::<String>::new()
+            allowed_verifiers("verify-sig", Some("root"), &[], &[]).len(),
+            0
         );
 
         // The package's row is of the day it was installed. An account
@@ -3787,9 +4897,9 @@ pub(crate) mod tests {
             // A verifier whose name sorts after everything else.
             package("root", &["zz-last", "verify-zz"]),
         ];
-        let mut now: Vec<(String, String)> = reserved
+        let mut now: Vec<(AccountNumber, AccountNumber)> = reserved
             .iter()
-            .map(|name| (name.to_string(), "root".to_string()))
+            .map(|name| (number(name), number("root")))
             .collect();
         now.sort();
         // Relay may name verify-rly: its own package installs it. Nothing of the reserving package comes with it.
@@ -3835,9 +4945,9 @@ pub(crate) mod tests {
         // A service the package says it installs but does not list among its accounts (which is what
         // `postinstall` checks the ownership of) is not taken.
         let unlisted = [Installed {
-            owner: "root".into(),
-            accounts: vec!["relay".into()],
-            services: vec!["relay".into(), "verify-rly".into()],
+            owner: number("root"),
+            accounts: numbers(&["relay"]),
+            services: numbers(&["relay", "verify-rly"]),
         }];
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &unlisted, &now),
@@ -3845,9 +4955,9 @@ pub(crate) mod tests {
         );
         // And the app itself must be INSTALLED by the package, not only named by it.
         let named = [Installed {
-            owner: "root".into(),
-            accounts: vec!["relay".into(), "verify-rly".into()],
-            services: vec!["verify-rly".into()],
+            owner: number("root"),
+            accounts: numbers(&["relay", "verify-rly"]),
+            services: numbers(&["verify-rly"]),
         }];
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &named, &now),
@@ -3863,15 +4973,12 @@ pub(crate) mod tests {
         let mut listed: Vec<&str> = names.iter().map(String::as_str).collect();
         listed.push("big");
         let installed = [package("owner", &listed)];
-        let services = package_services("big", Some("owner"), &installed);
-        // All of them, in order: the app itself is not counted.
+        let services = super::package_services(number("big"), Some(number("owner")), &installed);
+        // All of them: the app itself is not counted.
         assert_eq!(services.len(), MAX_PACKAGE_SERVICES + 1);
         assert_eq!(
-            (
-                services.first().unwrap().as_str(),
-                services.last().unwrap().as_str()
-            ),
-            ("svc000", "svc064")
+            Accounts::of(services.clone()),
+            Accounts::of(numbers(&listed[..MAX_PACKAGE_SERVICES + 1]))
         );
         let why = too_many_services("big", &services).expect("refused");
         assert_eq!(why, "the package of big installs 65 services beside it, more than the 64 a client reads: no verify service is taken to be big's");
@@ -3880,9 +4987,9 @@ pub(crate) mod tests {
             too_many_services("big", &services[..MAX_PACKAGE_SERVICES]),
             None
         );
-        let now: Vec<(String, String)> = names
+        let now: Vec<(AccountNumber, AccountNumber)> = names
             .iter()
-            .map(|name| (name.clone(), "owner".to_string()))
+            .map(|name| (number(name), number("owner")))
             .collect();
         assert_eq!(
             allowed_verifiers(
@@ -3914,15 +5021,12 @@ pub(crate) mod tests {
             "bridgeco",
             &["ethbridge", "r-ethbridge", "ethrelay", "verify-eth"],
         )];
-        let rows: Vec<(String, String)> = ["r-ethbridge", "ethrelay", "verify-eth"]
+        let rows: Vec<(AccountNumber, AccountNumber)> = ["r-ethbridge", "ethrelay", "verify-eth"]
             .iter()
-            .map(|a| (a.to_string(), "bridgeco".to_string()))
+            .map(|a| (number(a), number("bridgeco")))
             .collect();
-        let auth = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs
-                .iter()
-                .map(|(a, s)| (a.to_string(), s.to_string()))
-                .collect()
+        let auth = |pairs: &[(&str, &str)]| -> Vec<(AccountNumber, AccountNumber)> {
+            pairs.iter().map(|(a, s)| (number(a), number(s))).collect()
         };
         // All three still under auth-delg: all three are allowed.
         let all = auth(&[
@@ -3988,11 +5092,11 @@ pub(crate) mod tests {
         );
         // The app itself is always allowed; but ITS owner row counts by the
         // same rule: moved to auth-sig, it has no owner, so no package speaks for it.
-        let app_row = [("ethbridge".to_string(), "bridgeco".to_string())];
+        let app_row = [(number("ethbridge"), number("bridgeco"))];
         let owner_of = |service: &str| {
             owners_in_control(&app_row, &auth(&[("ethbridge", service)]))
                 .pop()
-                .map(|(_, owner)| owner)
+                .map(|(_, owner)| owner.to_string())
         };
         assert_eq!(owner_of("auth-delg").as_deref(), Some("bridgeco"));
         assert_eq!(owner_of("auth-sig"), None);
@@ -4007,6 +5111,144 @@ pub(crate) mod tests {
         );
     }
 
+    /// A chain for [`verifiers_asked`], answering as the three services
+    /// do. `auth-delg` (packages/system/AuthDelegate/src/RAuthDelegate.cpp,
+    /// `owner`) and `packages` (packages/user/Packages/src/RPackages.cpp,
+    /// `installed`) give an account as the text of its number. `accounts`
+    /// (packages/system/Accounts/src/RAccounts.cpp, `getAccount`) gives an
+    /// auth service by its NAME, and finds an account by the text of its
+    /// number or by the very name it is registered under.
+    struct Played {
+        /// The accounts: the name each is registered under, its owner on
+        /// `auth-delg` (empty: none) and its auth service.
+        accounts: Vec<(&'static str, &'static str, &'static str)>,
+        /// The installed packages: the owner, and the accounts, each of
+        /// which the package installs as a service.
+        packages: Vec<(&'static str, Vec<&'static str>)>,
+    }
+
+    impl Played {
+        fn answer(&self, service: &str, query: &str) -> Result<serde_json::Value> {
+            use serde_json::{json, Value};
+            let said = |name: &str| number(name).to_string();
+            if service == "packages" {
+                let edges: Vec<Value> = self
+                    .packages
+                    .iter()
+                    .map(|(owner, accounts)| {
+                        let accounts: Vec<String> = accounts.iter().map(|a| said(a)).collect();
+                        json!({"node": {"owner": said(owner), "accounts": accounts, "services": accounts}})
+                    })
+                    .collect();
+                return Ok(json!({"installed": {
+                    "edges": edges,
+                    "pageInfo": {"hasNextPage": false, "endCursor": ""}
+                }}));
+            }
+            let (field, opening) = match service {
+                "auth-delg" => ("owner", "owner(account: \""),
+                "accounts" => ("getAccount", "getAccount(accountName: \""),
+                other => return Err(anyhow!("no service {other} is played")),
+            };
+            let mut data = serde_json::Map::new();
+            let mut rest = query;
+            while let Some(at) = rest.find(opening) {
+                // (`aN: ` before a field names its answer; without, the field's own name does.)
+                let alias = rest[..at]
+                    .trim_end()
+                    .strip_suffix(':')
+                    .and_then(|before| before.rsplit(' ').next())
+                    .unwrap_or(field)
+                    .to_string();
+                rest = &rest[at + opening.len()..];
+                let text = &rest[..rest.find('"').unwrap()];
+                let row = self
+                    .accounts
+                    .iter()
+                    .find(|(name, _, _)| account_said(text) == Some(number(name)));
+                let answer = match (service, row) {
+                    ("auth-delg", Some((_, owner, _))) if !owner.is_empty() => {
+                        json!({"owner": said(owner)})
+                    }
+                    ("accounts", Some((name, _, auth)))
+                        if text.starts_with('#') || text == *name =>
+                    {
+                        json!({"authService": auth})
+                    }
+                    _ => Value::Null,
+                };
+                data.insert(alias, answer);
+            }
+            Ok(Value::Object(data))
+        }
+
+        /// What [`verifiers_asked`] makes of this chain for the app a
+        /// person named.
+        async fn verifiers(&self, app: &str) -> Accounts {
+            let ask = |service: &'static str, query: String| {
+                let answer = self.answer(service, &query);
+                async move { answer }
+            };
+            Accounts::of(verifiers_asked(ask, app).await.unwrap())
+        }
+    }
+
+    /// Hashed, as every name of 24 characters is.
+    const LONG: &str = "abcdefghijklmnopqrstuvwx";
+
+    // An app whose name is hashed (`tkbznonku`): a person and a plugin
+    // call it by its name, and the chain's rows by the text of its number
+    // (`#lahl5g6q6hxia`). One account: its package is the one that lists
+    // its NUMBER, and that package's verify service is the app's.
+    #[tokio::test]
+    async fn a_hashed_apps_package_is_found_by_the_apps_number() {
+        assert_eq!(number("tkbznonku").to_string(), "#lahl5g6q6hxia");
+        assert!(!number("tkaghnhqw").is_hashed());
+        let chain = Played {
+            accounts: vec![
+                ("tkaghnhqw", "", "auth-sig"),
+                ("tkbznonku", "tkaghnhqw", "auth-delg"),
+                ("verify-tkb", "tkaghnhqw", "auth-delg"),
+                ("shop", "tkaghnhqw", "auth-delg"),
+                ("verify-shop", "tkaghnhqw", "auth-delg"),
+            ],
+            packages: vec![
+                ("tkaghnhqw", vec!["shop", "verify-shop"]),
+                ("tkaghnhqw", vec!["tkbznonku", "verify-tkb"]),
+            ],
+        };
+        assert_eq!(
+            chain.verifiers("tkbznonku").await,
+            ["tkbznonku", "verify-tkb"]
+        );
+        // (And an app with a readable name, as before.)
+        assert_eq!(chain.verifiers("shop").await, ["shop", "verify-shop"]);
+    }
+
+    // A verify service whose name is hashed is asked about like any
+    // other: its owner now, and its auth service now. Owned by the app's
+    // owner under auth-delg it is the app's; sold, or moved to another
+    // auth service, it is not. None is dropped for what its text looks like.
+    #[tokio::test]
+    async fn a_hashed_verify_service_is_asked_about_like_any_other() {
+        let (sold, moved) = ("abcdefghijklmnopqrstuvwy", "abcdefghijklmnopqrstuvwz");
+        for name in [LONG, sold, moved, "tkbznonku"] {
+            assert!(number(name).is_hashed(), "{name}");
+        }
+        let chain = Played {
+            accounts: vec![
+                ("tkaghnhqw", "", "auth-sig"),
+                ("shop", "tkaghnhqw", "auth-delg"),
+                (LONG, "tkaghnhqw", "auth-delg"),
+                ("tkbznonku", "tkaghnhqw", "auth-delg"),
+                (sold, "mallory", "auth-delg"),
+                (moved, "tkaghnhqw", "auth-sig"),
+            ],
+            packages: vec![("tkaghnhqw", vec!["shop", LONG, "tkbznonku", sold, moved])],
+        };
+        assert_eq!(chain.verifiers("shop").await, ["shop", LONG, "tkbznonku"]);
+    }
+
     #[test]
     fn every_verifier_of_every_key_type_is_a_key_verifier_no_evidence_names() {
         use psibase::KeyType;
@@ -4018,8 +5260,7 @@ pub(crate) mod tests {
             }
             for verifier in key_type.allowed_verifiers() {
                 assert!(
-                    psibase_client_plugin::host::KEY_VERIFIERS
-                        .contains(&verifier.to_string().as_str()),
+                    key_verifier(*verifier),
                     "{verifier} verifies keys ({key_type:?}) and is not in KEY_VERIFIERS"
                 );
             }
@@ -4031,7 +5272,9 @@ pub(crate) mod tests {
     // -----------------------------------------------------------------
     // Several terminals on one driver (a broker process)
 
+    use crate::events::Head;
     use crate::views::tests::Fake;
+    use psibase_broker::broker::{Asker, Joined};
     use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, VIEWS};
 
     /// A home in a directory of this test's own, removed with it.
@@ -4044,9 +5287,80 @@ pub(crate) mod tests {
 
     /// The driver of alice's broker process with the plugin of `shop`,
     /// and its views. Nothing here reaches a node or a vault.
+    /// A FUTURE, AND HOW OFTEN IT WAS POLLED. Run as a task of its own
+    /// (`spawn_local`), it is polled when something wakes it and at no
+    /// other time: a loop that waits for what can come is not polled
+    /// while nothing happens, and one that wakes on a clock is.
+    pub(crate) struct Polled<F> {
+        inner: std::pin::Pin<Box<F>>,
+        polls: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<F: std::future::Future> Polled<F> {
+        pub(crate) fn of(inner: F) -> (Self, std::rc::Rc<std::cell::Cell<u64>>) {
+            let polls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let polled = Polled {
+                inner: Box::pin(inner),
+                polls: polls.clone(),
+            };
+            (polled, polls)
+        }
+    }
+
+    impl<F: std::future::Future> std::future::Future for Polled<F> {
+        type Output = F::Output;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<F::Output> {
+            self.polls.set(self.polls.get() + 1);
+            self.inner.as_mut().poll(cx)
+        }
+    }
+
+    /// Whether the task `polls` counts for CAME TO REST: for a second and
+    /// a half nothing woke it. (Time has to pass to see that nothing
+    /// happens in it. Looked for up to four times: what the task's start
+    /// left behind may wake it once more.)
+    pub(crate) async fn at_rest(polls: &std::rc::Rc<std::cell::Cell<u64>>) -> bool {
+        at_rest_within(polls, 4).await
+    }
+
+    /// The same, looked for `times` times at most: for a task that has
+    /// only so long before something is due to wake it.
+    pub(crate) async fn at_rest_within(
+        polls: &std::rc::Rc<std::cell::Cell<u64>>,
+        times: u32,
+    ) -> bool {
+        for _ in 0..times {
+            let before = polls.get();
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            if polls.get() == before {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn a_driver(name: &str, outside: bool) -> (Driver, Fake, OwnHome) {
+        a_driver_of(name, outside, "alice", "shop")
+    }
+
+    /// The same for `user`, with the plugin of `app`.
+    fn a_driver_of(name: &str, outside: bool, user: &str, app: &str) -> (Driver, Fake, OwnHome) {
         let dir =
             std::env::temp_dir().join(format!("clpsi-driver-test-{}-{name}", std::process::id()));
+        a_driver_at(dir, outside, user, app)
+    }
+
+    /// The same on the home `dir` (for a test that binds a socket in it:
+    /// a socket's path has a small bound, and the test gives a short one).
+    pub(crate) fn a_driver_at(
+        dir: PathBuf,
+        outside: bool,
+        user: &str,
+        app: &str,
+    ) -> (Driver, Fake, OwnHome) {
         std::fs::create_dir_all(&dir).unwrap();
         let home = Home(dir.clone());
         let api = "http://psibase.localhost:1/";
@@ -4067,7 +5381,7 @@ pub(crate) mod tests {
             apps,
             Node::new(api, None, None, false).unwrap(),
             home,
-            "alice",
+            user,
             "c0ffee",
             None,
         );
@@ -4075,7 +5389,7 @@ pub(crate) mod tests {
             driver.run_views_outside();
         }
         let plugin = Fake::default();
-        assert!(driver.broker.add_plugin("shop", Box::new(plugin.clone())));
+        assert!(driver.broker.add_plugin(app, Box::new(plugin.clone())));
         driver.settle();
         (driver, plugin, OwnHome(dir))
     }
@@ -4100,8 +5414,21 @@ pub(crate) mod tests {
         view: &Fake,
         seat: SeatId,
     ) -> u64 {
-        view.will_send("shop", 7, "buy", b"");
-        driver.tell_view(seat, "shop", "poke", vec![]);
+        a_view_asks(driver, plugin, view, seat, "shop", 7)
+    }
+
+    /// `seat`'s view of `app` asks its plugin something, as the view's
+    /// number `local`; the plugin's number for that request.
+    fn a_view_asks(
+        driver: &mut Driver,
+        plugin: &Fake,
+        view: &Fake,
+        seat: SeatId,
+        app: &str,
+        local: u64,
+    ) -> u64 {
+        view.will_send(app, local, "buy", b"");
+        driver.tell_view(seat, app, "poke", vec![]);
         driver.settle();
         plugin.got().last().unwrap().request
     }
@@ -4127,11 +5454,28 @@ pub(crate) mod tests {
         driver.settle();
     }
 
+    #[track_caller]
     fn refusal(plugin: &Fake, number: u64) -> String {
         let replies = plugin.replies(number);
         assert_eq!(replies.len(), 1, "answered once");
         assert_eq!(replies[0].0, ERROR);
         psio::from_pssz::<String>(&replies[0].1).unwrap()
+    }
+
+    /// The sign-in screen's question to the node is for an account's name,
+    /// as `clpsi login` is: tkbznonku's number's text is refused, and
+    /// neither the vault nor the node is asked.
+    #[tokio::test]
+    async fn the_trial_sign_in_is_for_an_accounts_name_and_not_for_a_numbers_text() {
+        let (mut driver, _plugin, _home) = a_driver("trial-name", false);
+        let refused = driver
+            .try_sign_in("#lahl5g6q6hxia", "k1")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{refused:#}"),
+            "`#lahl5g6q6hxia` is not an account name"
+        );
     }
 
     #[test]
@@ -4277,16 +5621,13 @@ pub(crate) mod tests {
         let (mut driver, plugin, _one, _two, _home) = two_terminals("consumes");
         let mall = a_mall(&mut driver);
         // Terminal 1's request leads to a transaction that crosses apps;
-        // the terminal has left when the plugin submits it.
+        // the terminal has left when the plugin submits it. No view's open
+        // request is behind it any more: the host's refusal of that (see
+        // `a_transaction_no_view_asked_for_…`), and nobody's "no".
         let serving = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, serving, 51);
-        let why = as_error(refusal(&plugin, 51));
-        assert!(
-            why.kind() == kind::NEEDS_USER && why.is_no_terminal(),
-            "{}",
-            why.text()
-        );
+        assert_eq!(refusal(&plugin, 51), not_sent(&plain_submit("shop")));
         // Nothing is kept of it: no transaction waits for a word, a key
         // or a tapos; none is open in the broker; no host call of it is
         // open, so the vault cannot be asked to sign for it; the key and
@@ -4330,14 +5671,14 @@ pub(crate) mod tests {
         );
         driver.answer(2, Answer::Choice(0));
         assert_eq!(plugin.replies(42), [(OK.to_string(), psio::to_pssz(&0u32))]);
-        // A transaction that crosses apps: for a terminal that left it is
-        // nobody's; the same transaction for terminal 2 is put before
-        // the person there (the node is not reached in this test: the
-        // action is shown as what it is).
+        // A transaction that crosses apps: for a terminal that left no
+        // view asks any more; the same transaction for terminal 2 is put
+        // before the person there (the node is not reached in this test:
+        // the action is shown as what it is).
         let gone = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 1, 11);
         driver.detach(1);
         the_plugin_submits(&mut driver, &plugin, gone, 51);
-        assert!(as_error(refusal(&plugin, 51)).is_no_terminal());
+        assert_eq!(refusal(&plugin, 51), not_sent(&plain_submit("shop")));
         let here = the_mall_asks_the_shop(&mut driver, &mall, &plugin, 2, 12);
         the_plugin_submits(&mut driver, &plugin, here, 52);
         let end = Instant::now() + Duration::from_secs(60);
@@ -4354,6 +5695,1942 @@ pub(crate) mod tests {
         // And that person's own no is theirs: `declined`.
         driver.answer(2, Answer::Dismiss);
         assert_eq!(as_error(refusal(&plugin, 52)).kind(), kind::DECLINED);
+    }
+
+    // -----------------------------------------------------------------
+    // A transaction no view asked for (`Driver::view_that_asked`)
+
+    const NO_LONGER_OPEN: &str =
+        "host: the request of a view that this transaction answers is no longer open";
+
+    /// How a transaction no view asked for is refused: in the words it was
+    /// always refused in, and then which condition of sending in the
+    /// background failed.
+    fn not_sent(why: &str) -> String {
+        format!("host: no view asked for this transaction: {why}")
+    }
+    /// Condition 1: a plain `submit` nobody's view asked for.
+    fn plain_submit(app: &str) -> String {
+        format!("{app}'s plugin sent it with `submit`, which would have the person asked: in the background a plugin sends with `submit_under`, with words that say what it is")
+    }
+    /// Condition 8: the switch.
+    fn switched_off(app: &str, user: &str) -> String {
+        format!("\"Background transactions\" is not switched on for {app} as {user} on this device")
+    }
+
+    /// From here on the driver CAN sign: alice's key is in a vault of this
+    /// test's own and unlocked (an unlocked key is the user's, whichever
+    /// terminal asks, and nobody's transaction finds it open too), and the
+    /// chain's head is known, so a transaction that is approved is signed
+    /// at once. Nothing is pushed: the push is a task, and these tests
+    /// never let one run.
+    fn alice_can_sign(driver: &mut Driver, home: &OwnHome) {
+        has_a_locked_key(driver, home);
+        let key = driver.user.clone();
+        driver.vault.unlock(&key, "a passphrase").unwrap();
+        assert!(driver.vault.is_unlocked(&key));
+    }
+
+    /// The driver's user has a key in a vault of this test's own, LOCKED
+    /// (its passphrase: "a passphrase"), and the chain's head is known.
+    fn has_a_locked_key(driver: &mut Driver, home: &OwnHome) {
+        let key = driver.user.clone();
+        driver.vault = VaultClient::of_a_test(&Home(home.0.clone()));
+        driver.vault.generate(&key, "a passphrase").unwrap();
+        // (Locked and opened again with its password, the vault holds no key open.)
+        driver.vault.lock_now().unwrap();
+        driver.vault.unlock_vault("a test's own password").unwrap();
+        assert!(!driver.vault.is_unlocked(&key), "the key is locked");
+        driver.key = Some(key);
+        driver.head = Some(Head {
+            block: 7,
+            time: 1_800_000_000,
+            ref_block_suffix: 0,
+            ref_block_index: 0,
+        });
+    }
+
+    /// Whether the plugin's request `number` was SIGNED and handed to be
+    /// pushed, since this was last asked: it got past the key to the tapos
+    /// (`tapos_from_socket`), nothing of it waits, and the plugin has no
+    /// answer yet (a signature that was not made is answered at once, with
+    /// why; the push's answer never comes here).
+    fn was_signed(driver: &mut Driver, plugin: &Fake, number: u64) -> bool {
+        driver.tapos_from_socket.take() == Some(true)
+            && driver.waiting.is_empty()
+            && plugin.replies(number).is_empty()
+    }
+
+    /// That nothing reached a key, and nothing is kept to reach one later.
+    #[track_caller]
+    fn nothing_was_signed(driver: &Driver) {
+        assert!(
+            driver.tapos_from_socket.is_none(),
+            "a transaction went to the key and the tapos"
+        );
+        assert!(driver.waiting.is_empty(), "a transaction waits");
+    }
+
+    fn pay() -> Vec<host::Action> {
+        vec![host::Action {
+            method: "pay".to_string(),
+            data: vec![],
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_transaction_no_view_asked_for_is_refused_whole_and_one_a_view_asked_for_is_signed_as_before(
+    ) {
+        let (mut driver, shop, one, _two, home) = two_terminals("unasked");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        // OF ITS OWN ACCORD (an event, a timer, a sleep that ended): under a standing permission the plugin
+        // keeps, which nobody would have been asked about; and plainly, which somebody would have been.
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            60,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        asks_host(&mut driver, &shop, "shop", None, 61, "submit", &(pay(),));
+        // (Shop's view is open on both terminals, and alice never switched "Background transactions" on.)
+        assert_eq!(refusal(&shop, 60), not_sent(&switched_off("shop", "alice")));
+        assert_eq!(refusal(&shop, 61), not_sent(&plain_submit("shop")));
+        nothing_was_signed(&driver);
+        // THE SAME, WITH A VIEW'S OPEN REQUEST BEHIND IT, is signed as it was. The app's own view asked its
+        // own plugin for its own action: nobody is asked.
+        let serving = the_view_asks(&mut driver, &shop, &one, 1);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            62,
+            "submit",
+            &(pay(),),
+        );
+        assert!(was_signed(&mut driver, &shop, 62));
+        // Under the standing permission, for another app's view (mall's view asked mall's plugin, which asked
+        // shop's): the transaction of the first refusal above, and now a view asked.
+        let through = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(through),
+            63,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        assert!(was_signed(&mut driver, &shop, 63));
+    }
+
+    #[tokio::test]
+    async fn with_a_broker_of_its_own_yes_given_beforehand_signs_nothing_that_no_view_asked_for() {
+        // `clpsi open --yes`, `clpsi call --yes`: one terminal, 0, whose view is the broker's member.
+        let (mut driver, shop, home) = a_driver("unasked-own", false);
+        driver.broker.set_fuel_app("");
+        alice_can_sign(&mut driver, &home);
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        asks_host(&mut driver, &shop, "shop", None, 60, "submit", &(pay(),));
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            None,
+            61,
+            "submit_under",
+            &(pay(), "kept".to_string()),
+        );
+        assert_eq!(refusal(&shop, 60), not_sent(&plain_submit("shop")));
+        assert_eq!(refusal(&shop, 61), not_sent(&switched_off("shop", "alice")));
+        nothing_was_signed(&driver);
+        // The view's own request is signed as it was.
+        let serving = the_view_asks(&mut driver, &shop, &view, 0);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            62,
+            "submit",
+            &(pay(),),
+        );
+        assert!(was_signed(&mut driver, &shop, 62));
+    }
+
+    /// The home's session file as ANOTHER PROCESS leaves it (`clpsi
+    /// login`, `clpsi logout` in another terminal): `user` signed in, with
+    /// a token and a key of their own, or nobody. Written as every writer
+    /// writes it (`Session::save`, which tells the home's broker
+    /// processes: here none runs unless the test started one).
+    pub(crate) fn another_process_writes_the_session(home: &OwnHome, user: Option<&str>) {
+        the_session_is_written(&Home(home.0.clone()), user)
+    }
+
+    /// The same, on a home by its path (for a writer on a thread of its own).
+    pub(crate) fn the_session_is_written(home: &Home, user: Option<&str>) {
+        crate::config::Session {
+            api: Some("http://psibase.localhost:1/".to_string()),
+            chain: Some("c0ffee".to_string()),
+            user: user.map(str::to_string),
+            token: user.map(|user| format!("the-token-of-{user}")),
+            key: user.map(str::to_string),
+            ..Default::default()
+        }
+        .save(home)
+        .unwrap();
+    }
+
+    /// THE HOME'S SESSION FILE IS READ WHEN SOMEBODY HAS A REASON TO LOOK
+    /// (`look_at_session`), AND NOT BY ITSELF. What it then says is found
+    /// once, told the terminals once, and stays.
+    ///
+    /// FAULTS CAUGHT: the file read by whoever asks what was found (as it
+    /// was, once a second); a file that says what it said taken for a
+    /// change; what was found said again and again; a session that is
+    /// over forgotten at the next look.
+    #[test]
+    fn the_homes_session_file_is_read_when_somebody_looks_and_what_it_says_then_is_told_once() {
+        let (mut driver, _plugin, home) = a_driver("session-look", false);
+        let said = |what: &str, how: &str| Some((what.to_string(), how.to_string()));
+        // NOBODY SITS AT THIS PROCESS (`clpsi call`): it noted no session, and a look reads nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(!driver.look_at_session());
+        another_process_writes_the_session(&home, None);
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // SOMEBODY SITS AT IT, signed in as alice. The file says what it said: a look finds nothing.
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        assert!(!driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. Nobody looked yet: nothing is known here, and asking what
+        // was found reads nothing.
+        another_process_writes_the_session(&home, None);
+        assert_eq!(
+            driver.session_moved(),
+            None,
+            "the file was read with nobody looking"
+        );
+        // A LOOK finds it; the terminals are told once.
+        assert!(driver.look_at_session());
+        assert_eq!(
+            driver.session_moved(),
+            said(
+                "this home is now signed out (changed in another terminal)",
+                "signed out"
+            )
+        );
+        assert_eq!(driver.session_moved(), None, "said again");
+        // IT STAYS, whatever the file says later: the session this process began with is over.
+        another_process_writes_the_session(&home, Some("alice"));
+        assert!(driver.look_at_session());
+        assert_eq!(driver.session_moved(), None);
+
+        // What is found, by what the file says then. (A session noted anew each time.)
+        let mut found = |before: Option<&str>, key: Option<&str>, now: Option<&str>| {
+            another_process_writes_the_session(&home, before);
+            (driver.session_over, driver.session_over_said) = (None, false);
+            driver.note_session();
+            another_process_writes_the_session(&home, now);
+            if let Some(key) = key {
+                // (The same account, signed in again with another key of the vault.)
+                let home = Home(home.0.clone());
+                let mut session = crate::config::Session::load(&home);
+                session.key = Some(key.to_string());
+                session.save(&home).unwrap();
+            }
+            assert!(driver.look_at_session());
+            driver.session_moved()
+        };
+        assert_eq!(
+            found(Some("alice"), None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(None, None, Some("bob")),
+            said(
+                "this home is now signed in as bob (changed in another terminal)",
+                "as bob"
+            )
+        );
+        assert_eq!(
+            found(Some("alice"), Some("another"), Some("alice")),
+            said(
+                "alice signed in again on this home with another key (in another terminal)",
+                "as alice"
+            )
+        );
+    }
+
+    /// NOTHING IS SIGNED FOR A SESSION THAT ANOTHER PROCESS ENDED. A
+    /// terminal with a broker of its own is told of it by nobody; where
+    /// its transaction reaches the key, the home's session file is read
+    /// first, and the key of who WAS signed in is not used. Its terminal
+    /// is told what the home says now.
+    ///
+    /// FAULTS CAUGHT: no look where the key is reached; a look whose
+    /// finding the transaction goes on after; a session that is over
+    /// signing its next transaction.
+    #[tokio::test]
+    async fn a_transaction_that_reaches_the_key_after_another_process_signed_the_home_out_is_not_signed(
+    ) {
+        // `clpsi open --private`: one terminal, 0, whose view is the broker's member.
+        let (mut driver, shop, home) = a_driver("session-send", false);
+        driver.broker.set_fuel_app("");
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.note_session();
+        alice_can_sign(&mut driver, &home);
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        let sends = |driver: &mut Driver, number: u64| {
+            let serving = a_view_asks(driver, &shop, &view, 0, "shop", number);
+            asks_host(
+                driver,
+                &shop,
+                "shop",
+                Some(serving),
+                number,
+                "submit",
+                &(pay(),),
+            );
+        };
+        // AS LONG AS THE HOME SAYS ALICE, her view's transaction is signed as ever.
+        sends(&mut driver, 62);
+        assert!(was_signed(&mut driver, &shop, 62));
+        assert_eq!(driver.session_moved(), None);
+        // ANOTHER PROCESS SIGNS THE HOME OUT. No key is pressed here. The view's next transaction is
+        // refused where it reaches the key, in the words of what the home says now.
+        another_process_writes_the_session(&home, None);
+        let over = "host: this home is now signed out (changed in another terminal): nothing is signed for the session that is over";
+        sends(&mut driver, 63);
+        assert_eq!(refusal(&shop, 63), over);
+        assert!(!was_signed(&mut driver, &shop, 63));
+        // Its terminal is told, at its next turn.
+        assert_eq!(
+            driver.session_moved(),
+            Some((
+                "this home is now signed out (changed in another terminal)".to_string(),
+                "signed out".to_string()
+            ))
+        );
+        // AND NO LATER ONE IS SIGNED, whatever the home says by then (alice signed in again elsewhere:
+        // that is another session, with another token).
+        another_process_writes_the_session(&home, Some("alice"));
+        sends(&mut driver, 64);
+        assert_eq!(refusal(&shop, 64), over);
+        assert!(!was_signed(&mut driver, &shop, 64));
+    }
+
+    #[tokio::test]
+    async fn a_transaction_that_waited_while_its_terminal_left_is_not_signed_for_nobody() {
+        // A shared transaction that needs no question (shop's plugin said the user allowed its action) waits
+        // for the fuel app's plugin; terminal 1, whose view asked for it, leaves meanwhile. The broker hands
+        // it out with the view's request it was stamped with: this process's own record says that is over.
+        let (mut driver, shop, _one, _two, home) = two_terminals("unasked-left");
+        let mall = a_mall(&mut driver);
+        let fuel = Fake::default();
+        assert!(driver.broker.add_plugin("vserver", Box::new(fuel.clone())));
+        driver.broker.set_fuel_app("vserver");
+        driver.settle();
+        alice_can_sign(&mut driver, &home);
+        let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
+        let at_mall = mall
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == "checkout")
+            .unwrap()
+            .request;
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            10,
+            "tx_open",
+            &(),
+        );
+        let handle: u64 = answer_of(&mall, 10);
+        let receive = vec![host::Action {
+            method: "receive".to_string(),
+            data: vec![],
+        }];
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            11,
+            "tx_add",
+            &(handle, receive),
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(at_shop),
+            12,
+            "tx_add_allowed",
+            &(handle, pay(), host::Allowed::Once as u8),
+        );
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            13,
+            "tx_submit",
+            &(handle,),
+        );
+        // It waits for the fuel app's plugin: nothing is handed out yet.
+        let top_up = fuel
+            .got()
+            .iter()
+            .rev()
+            .find(|e| e.method == psibase_broker::broker::TOP_UP)
+            .expect("the fuel app's plugin is asked")
+            .request;
+        assert!(mall.replies(13).is_empty());
+        driver.detach(1);
+        fuel.will_say(Envelope {
+            instance: fuel.instance(),
+            in_reply_to: Some(top_up),
+            method: OK.to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("vserver", "poke", vec![]);
+        driver.settle();
+        assert_eq!(refusal(&mall, 13), NO_LONGER_OPEN);
+        nothing_was_signed(&driver);
+    }
+
+    /// The broker's number of the one request `seat`'s views have open (a host call's `root`).
+    fn open_request_of(driver: &Driver, seat: SeatId) -> u64 {
+        let views = driver.views.as_ref().expect("a broker process");
+        let open: Vec<u64> = (1..10_000)
+            .filter(|number| views.seat_of(*number) == Some(seat))
+            .collect();
+        assert_eq!(open.len(), 1, "terminal {seat} has one open request");
+        open[0]
+    }
+
+    /// A `submit` host call of `app`'s plugin as the broker stamps one: no view asked its plugin (`asker`),
+    /// `root` at its root, not to be confirmed, under nothing.
+    fn a_submit_of(app: &str, root: u64) -> HostCall {
+        HostCall {
+            id: 9_000,
+            from: app.to_string(),
+            app: app.to_string(),
+            kind: Kind::Plugin,
+            origin: app.to_string(),
+            root,
+            asker: Asker::Nobody,
+            method: psibase_broker::broker::SUBMIT.to_string(),
+            body: Vec::new(),
+            notification: false,
+            confirm: false,
+            under: None,
+            joined: Vec::new(),
+            fuel: 0,
+        }
+    }
+
+    fn actions_of(services: &[&str]) -> Vec<TxAction> {
+        services
+            .iter()
+            .map(|service| TxAction {
+                service: service.to_string(),
+                method: "pay".to_string(),
+                data: vec![],
+            })
+            .collect()
+    }
+
+    /// What `submit` makes of `call` with one action of each of `services`: "taken", or its refusal.
+    fn tried(driver: &mut Driver, call: HostCall, services: &[&str]) -> String {
+        match driver.submit(call, actions_of(services), Vec::new(), Vec::new()) {
+            Ok(()) => "taken".to_string(),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn which_view_asked_is_this_hosts_own_finding_on_whatever_the_broker_hands_out() {
+        // `submit` is handed calls here as the broker makes them, and as it does not: the rule is kept on
+        // the fields, not on what today's broker happens to send.
+        let (mut driver, shop, one, _two, home) = two_terminals("unasked-fields");
+        alice_can_sign(&mut driver, &home);
+        let a_submit = |root: u64| a_submit_of("shop", root);
+        // NO VIEW'S REQUEST AT THE ROOT, in every shape a transaction is not asked about in, and in the one
+        // it is: each is refused in the words it always was, and then with the condition of sending in the
+        // background that it fails first (nobody switched that on here, and none comes to the switch).
+        let shapes = [
+            (
+                "under a standing permission, with no words",
+                HostCall {
+                    under: Some("shop".to_string()),
+                    ..a_submit(0)
+                },
+                "the words it is sent under: no words".to_string(),
+            ),
+            (
+                "its own app's, nobody asked",
+                a_submit(0),
+                "it is not shop's own plugin's alone: in the background a plugin sends its own service's actions, with `submit_under`".to_string(),
+            ),
+            (
+                "allowed by the plugins that joined",
+                HostCall {
+                    joined: vec![Joined {
+                        service: "mall".to_string(),
+                        how: "once".to_string(),
+                    }],
+                    ..a_submit(0)
+                },
+                "a transaction several apps' plugins built is not sent in the background".to_string(),
+            ),
+            (
+                "to be confirmed",
+                HostCall {
+                    confirm: true,
+                    ..a_submit(0)
+                },
+                plain_submit("shop"),
+            ),
+        ];
+        for (shape, call, why) in shapes {
+            assert_eq!(
+                tried(&mut driver, call, &["shop"]),
+                not_sent(&why),
+                "{shape}"
+            );
+        }
+        nothing_was_signed(&driver);
+        // (What `view_that_asked` itself says of a transaction with no request at its root is what every such
+        // refusal begins with: the two are one text.)
+        assert_eq!(
+            driver
+                .view_that_asked(&a_submit(0))
+                .map_err(|why| format!("host: {why}: x")),
+            Err(crate::background::not_in_background("x"))
+        );
+        // A REQUEST OF A VIEW, by this process's own record. One it never made; one of a view of another
+        // app than the transaction is said to start at: refused.
+        the_view_asks(&mut driver, &shop, &one, 1);
+        let root = open_request_of(&driver, 1);
+        assert_eq!(
+            tried(&mut driver, a_submit(root + 1_000), &["shop"]),
+            NO_LONGER_OPEN
+        );
+        assert_eq!(
+            tried(
+                &mut driver,
+                HostCall {
+                    origin: "mall".to_string(),
+                    ..a_submit(root)
+                },
+                &["shop"]
+            ),
+            "host: a view of shop asked, and the transaction is said to start at mall"
+        );
+        nothing_was_signed(&driver);
+        // The view's open request itself: taken, and it goes to the key.
+        assert_eq!(tried(&mut driver, a_submit(root), &["shop"]), "taken");
+        assert_eq!(driver.tapos_from_socket.take(), Some(true));
+        // And no longer once its terminal has left.
+        driver.detach(1);
+        assert_eq!(
+            tried(&mut driver, a_submit(root), &["shop"]),
+            NO_LONGER_OPEN
+        );
+        nothing_was_signed(&driver);
+    }
+
+    // -----------------------------------------------------------------
+    // Sending in the background (`Driver::in_background`, `background`,
+    // `background_ask`, `wake_at`; packages/user/Supervisor/BACKGROUND-SEND.md).
+    // The cases of the browser host's host-background.test.ts, where they
+    // apply to a terminal. Nothing waits on a clock but the one test that
+    // is about the run's own timer.
+
+    const EX: &str = "exchange1";
+    const WORDS: &str = "cancel order 7 at its time";
+    const REASON: &str = "Cancel your orders when they expire";
+
+    /// The switches of the driver's user on its network.
+    fn switches(driver: &Driver) -> crate::background::Switches {
+        crate::background::Switches::of(&driver.home, &driver.chain, &driver.user)
+    }
+
+    /// The rows that are kept: (app, on, reason).
+    fn kept(driver: &Driver) -> Vec<(String, bool, String)> {
+        switches(driver)
+            .list()
+            .into_iter()
+            .map(|row| (row.app, row.on, row.reason))
+            .collect()
+    }
+
+    /// `user`'s broker process with exchange1's plugin and no terminal yet.
+    /// (No fuel app: the broker asks no plugin for a refill before it hands
+    /// a transaction out.)
+    fn an_exchange_of(name: &str, user: &str) -> (Driver, Fake, OwnHome) {
+        let (mut driver, plugin, home) = a_driver_of(name, true, user, EX);
+        driver.broker.set_fuel_app("");
+        (driver, plugin, home)
+    }
+
+    /// alice7's broker process with exchange1's plugin, two terminals
+    /// attached, and exchange1's VIEW OPEN AT TERMINAL 1 and at no other.
+    fn an_exchange(name: &str) -> (Driver, Fake, Fake, OwnHome) {
+        let (mut driver, plugin, home) = an_exchange_of(name, "alice7");
+        let view = Fake::default();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, EX, Box::new(view.clone()));
+        driver.settle();
+        (driver, plugin, view, home)
+    }
+
+    /// Exchange1's plugin sends one action of its own OF ITS OWN ACCORD (it
+    /// serves no request), by `submit_under` with `words`, as its request
+    /// `number`.
+    fn sends_unasked(driver: &mut Driver, plugin: &Fake, number: u64, words: &str) {
+        asks_host(
+            driver,
+            plugin,
+            EX,
+            None,
+            number,
+            "submit_under",
+            &(pay(), words.to_string()),
+        );
+    }
+
+    /// A `submit` as the broker hands out one that `app`'s plugin sent by
+    /// `submit_under` of its own accord: no request at its root, under the
+    /// plugin's own app.
+    fn sent_under(app: &str) -> HostCall {
+        HostCall {
+            under: Some(app.to_string()),
+            ..a_submit_of(app, 0)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transaction_no_view_asked_for_is_sent_in_the_background_when_the_switch_is_on_and_the_apps_view_is_open(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-sent");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+    }
+
+    #[tokio::test]
+    async fn refused_the_switch_is_off_and_it_is_read_at_each_send() {
+        let (mut driver, ex, _view, home) = an_exchange("bg-off");
+        alice_can_sign(&mut driver, &home);
+        let off = not_sent(&switched_off(EX, "alice7"));
+        // Never asked.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), off);
+        // Asked, and not allowed: a row is not a yes.
+        switches(&driver).set(EX, false, Some(REASON), 1).unwrap();
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert_eq!(refusal(&ex, 61), off);
+        nothing_was_signed(&driver);
+        // Read at each send: on, sent; switched off, the next is refused.
+        switches(&driver).set(EX, true, None, 2).unwrap();
+        sends_unasked(&mut driver, &ex, 62, WORDS);
+        assert!(was_signed(&mut driver, &ex, 62));
+        switches(&driver).set(EX, false, None, 3).unwrap();
+        sends_unasked(&mut driver, &ex, 63, WORDS);
+        assert_eq!(refusal(&ex, 63), off);
+        nothing_was_signed(&driver);
+    }
+
+    #[tokio::test]
+    async fn refused_the_switch_is_another_accounts_another_apps_or_another_networks() {
+        // Who is signed in now is not who allowed it.
+        let (mut driver, ex, home) = an_exchange_of("bg-whose", "bob8");
+        alice_can_sign(&mut driver, &home);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, EX, Box::new(Fake::default()));
+        driver.settle();
+        let on = |chain: &str, user: &str, app: &str| {
+            crate::background::Switches::of(&driver.home, chain, user)
+                .set(app, true, Some(REASON), 1)
+                .unwrap()
+        };
+        on("c0ffee", "alice7", EX);
+        on("c0ffee", "bob8", "chat2");
+        on("beef", "bob8", EX);
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), not_sent(&switched_off(EX, "bob8")));
+        nothing_was_signed(&driver);
+        // Nobody is signed in: there is nobody whose switch it could be, whatever a file says.
+        let (mut nobody, _nex, _nobodys) = an_exchange_of("bg-whose-nobody", "");
+        nobody.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        nobody.open_view(1, EX, Box::new(Fake::default()));
+        nobody.settle();
+        switches(&nobody).set(EX, true, Some(REASON), 1).unwrap();
+        assert_eq!(
+            judged(&nobody, &sent_under(EX), &[EX]),
+            Err("nobody is signed in".to_string())
+        );
+    }
+
+    /// The chain's head, as the node gives it when it is asked.
+    fn a_head() -> psibase::HeadTapos {
+        psibase::HeadTapos {
+            block_num: 7,
+            time: TimePointSec::from_ticks(1_800_000_000),
+            ref_block_suffix: 0,
+            ref_block_index: 0,
+        }
+    }
+
+    /// Exchange1's plugin sends in the background while the chain's head is
+    /// not known: the transaction waits for it. Its number in the broker.
+    #[track_caller]
+    fn sends_and_waits_for_the_head(driver: &mut Driver, plugin: &Fake, number: u64) -> u64 {
+        driver.head = None;
+        sends_unasked(driver, plugin, number, WORDS);
+        assert_eq!(driver.tapos_from_socket.take(), Some(false));
+        assert_eq!(driver.waiting.len(), 1, "it waits for the chain's head");
+        *driver.waiting.keys().next().unwrap()
+    }
+
+    #[tokio::test]
+    async fn refused_where_the_key_is_reached_if_the_switch_went_off_or_the_view_closed_while_it_waited(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-again");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let head = |driver: &mut Driver, id: u64| {
+            driver.handle(Msg::Tapos {
+                id,
+                result: Ok(a_head()),
+            });
+            driver.settle();
+        };
+        // With nothing changed meanwhile it is signed: nothing waits, and the plugin has no refusal.
+        let id = sends_and_waits_for_the_head(&mut driver, &ex, 60);
+        head(&mut driver, id);
+        assert!(driver.waiting.is_empty() && ex.replies(60).is_empty());
+        // The switch is turned off while it waits: read again, it is refused.
+        let id = sends_and_waits_for_the_head(&mut driver, &ex, 61);
+        switches(&driver).set(EX, false, None, 2).unwrap();
+        head(&mut driver, id);
+        assert_eq!(refusal(&ex, 61), not_sent(&switched_off(EX, "alice7")));
+        // The terminal that had the app's view leaves while it waits.
+        switches(&driver).set(EX, true, None, 3).unwrap();
+        let id = sends_and_waits_for_the_head(&mut driver, &ex, 62);
+        driver.detach(1);
+        head(&mut driver, id);
+        assert_eq!(refusal(&ex, 62), not_sent("no view of exchange1 is open"));
+    }
+
+    #[tokio::test]
+    async fn refused_no_view_of_the_app_is_open_at_a_terminal_of_this_run() {
+        let (mut driver, ex, home) = an_exchange_of("bg-view", "alice7");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let none = not_sent("no view of exchange1 is open");
+        // No terminal is attached.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), none);
+        // Two are, and another app's view is open on one: that is not a view of exchange1.
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "chat2", Box::new(Fake::default()));
+        driver.settle();
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert_eq!(refusal(&ex, 61), none);
+        nothing_was_signed(&driver);
+        // Its view is opened at terminal 2: sent.
+        driver.open_view(2, EX, Box::new(Fake::default()));
+        driver.settle();
+        sends_unasked(&mut driver, &ex, 62, WORDS);
+        assert!(was_signed(&mut driver, &ex, 62));
+        // That terminal leaves: none again.
+        driver.detach(2);
+        sends_unasked(&mut driver, &ex, 63, WORDS);
+        assert_eq!(refusal(&ex, 63), none);
+        nothing_was_signed(&driver);
+    }
+
+    #[tokio::test]
+    async fn a_background_transaction_is_the_terminals_that_has_the_apps_view_open_and_nobody_is_asked_for_the_key(
+    ) {
+        // The key is LOCKED. Terminal 1 gave its passphrase beforehand, and exchange1's view is open at
+        // terminal 2, which gave none: the transaction is terminal 2's, so what terminal 1 gave is not used;
+        // and nobody is asked for the passphrase of a transaction nobody asked for.
+        let (mut driver, ex, home) = an_exchange_of("bg-seat", "alice7");
+        has_a_locked_key(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        driver.attach(
+            1,
+            None,
+            Some("a passphrase".to_string()),
+            crate::keep::Kept::Nothing,
+            0,
+        );
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(2, EX, Box::new(Fake::default()));
+        driver.settle();
+        assert_eq!(judged(&driver, &sent_under(EX), &[EX]), Ok(2));
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(
+            driver.question(2).is_none(),
+            "nobody is asked for the passphrase"
+        );
+        assert!(
+            !driver.vault.is_unlocked("alice7"),
+            "another terminal's passphrase opened the key"
+        );
+        assert_eq!(
+            refusal(&ex, 60),
+            not_sent("the key is locked: its passphrase is not asked for in the background")
+        );
+        nothing_was_signed(&driver);
+        // The view is open at terminal 1 alone: the transaction is that terminal's, and what its person gave
+        // beforehand opens the key, as for that terminal's own transaction.
+        driver.detach(2);
+        driver.open_view(1, EX, Box::new(Fake::default()));
+        driver.settle();
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert!(was_signed(&mut driver, &ex, 61));
+    }
+
+    #[tokio::test]
+    async fn with_a_broker_of_its_own_the_view_is_the_brokers_member_or_the_command_that_stands_in_for_it(
+    ) {
+        let own = |name: &str| {
+            let (mut driver, ex, home) = a_driver_of(name, false, "alice7", EX);
+            driver.broker.set_fuel_app("");
+            alice_can_sign(&mut driver, &home);
+            switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+            (driver, ex, home)
+        };
+        // `clpsi open --yes`, with no view of exchange1 opened: `--yes` is not what sends anything.
+        let (mut driver, ex, _home) = own("bg-own");
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), not_sent("no view of exchange1 is open"));
+        nothing_was_signed(&driver);
+        // `clpsi exchange1 <command>`, `clpsi call`, `clpsi session`: the run stands in for the app's view
+        // for as long as it lasts. The switch alone decides: it is sent without `--yes`...
+        driver.terminal(0).unattended = Some(Unattended { approve: false });
+        driver.stand_in(EX);
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert!(was_signed(&mut driver, &ex, 61));
+        // ...and with `--yes` and the switch off it is not.
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        switches(&driver).set(EX, false, None, 2).unwrap();
+        sends_unasked(&mut driver, &ex, 62, WORDS);
+        assert_eq!(refusal(&ex, 62), not_sent(&switched_off(EX, "alice7")));
+        nothing_was_signed(&driver);
+        // A terminal with the app's view open, the broker's member.
+        let (mut driver, ex, _home) = own("bg-own-view");
+        driver.open_view(0, EX, Box::new(Fake::default()));
+        driver.settle();
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        // (Its one terminal gone, nothing is anybody's here: none again.)
+        driver.detach(0);
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert_eq!(refusal(&ex, 61), not_sent("no view of exchange1 is open"));
+    }
+
+    #[tokio::test]
+    async fn refused_no_words_blank_too_long_or_not_plain_and_at_the_limit_it_is_sent() {
+        let (mut driver, ex, _view, home) = an_exchange("bg-words");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let long = "w".repeat(121);
+        for (number, words, fault) in [
+            (59, "", "no words"),
+            (60, "   ", "no words"),
+            (61, long.as_str(), "more than 120 characters"),
+            (
+                62,
+                "cancel\norder",
+                "not plain text (one line, no control characters)",
+            ),
+        ] {
+            sends_unasked(&mut driver, &ex, number, words);
+            assert_eq!(
+                refusal(&ex, number),
+                not_sent(&format!("the words it is sent under: {fault}")),
+            );
+        }
+        // No words at all (what the broker hands out for a call it has no words of).
+        assert_eq!(
+            driver.in_background(&sent_under(EX), &actions_of(&[EX]), false, None),
+            Err("the words it is sent under: no words".to_string())
+        );
+        sends_unasked(&mut driver, &ex, 63, &"w".repeat(120));
+        assert!(was_signed(&mut driver, &ex, 63));
+    }
+
+    /// What the rule makes of `call` with one action of each of `services`,
+    /// sent under [`WORDS`]: the terminal it is signed for, or which
+    /// condition failed.
+    fn judged(
+        driver: &Driver,
+        call: &HostCall,
+        services: &[&str],
+    ) -> std::result::Result<SeatId, String> {
+        driver.in_background(call, &actions_of(services), false, Some(WORDS))
+    }
+
+    #[tokio::test]
+    async fn refused_the_broker_put_a_fuel_prefix_on_it_whatever_the_switch_says() {
+        let (mut driver, _ex, _view, home) = an_exchange("bg-fuel");
+        alice_can_sign(&mut driver, &home);
+        let with_fuel = |fuel: u32| HostCall {
+            fuel,
+            ..sent_under(EX)
+        };
+        let needs_fuel = "it needs fuel: a refill is not bought in the background";
+        // (As the broker hands it out: the fuel app's actions first, counted in `fuel`.) The switch is on,
+        // the view open, the words there: with no prefix it would be sent.
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        assert_eq!(judged(&driver, &with_fuel(0), &[EX]), Ok(1));
+        assert_eq!(
+            judged(&driver, &with_fuel(2), &["tokens", "vserver", EX]),
+            Err(needs_fuel.to_string())
+        );
+        assert_eq!(
+            judged(&driver, &with_fuel(1), &["vserver", EX]),
+            Err(needs_fuel.to_string())
+        );
+        // Said from the broker's count alone, before the switch is read: with the switch off it is still
+        // what the plugin is told.
+        switches(&driver).set(EX, false, None, 2).unwrap();
+        assert_eq!(
+            tried(&mut driver, with_fuel(2), &["tokens", "vserver", EX]),
+            not_sent(needs_fuel)
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_evidence_a_plain_submit_a_joined_service_and_what_is_not_the_apps_own_plugins_of_its_own_accord(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-fields");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        // As the broker says it of a `submit_under` of the plugin's own accord it is sent, for the terminal
+        // that has the view open; with any ONE thing otherwise, it is not.
+        assert_eq!(judged(&driver, &sent_under(EX), &[EX]), Ok(1));
+        let alone = "it is not exchange1's own plugin's alone: in the background a plugin sends its own service's actions, with `submit_under`";
+        let cases = [
+            (
+                HostCall {
+                    confirm: true,
+                    ..sent_under(EX)
+                },
+                plain_submit(EX),
+            ),
+            (
+                HostCall {
+                    joined: vec![Joined {
+                        service: "tokens".to_string(),
+                        how: "standing".to_string(),
+                    }],
+                    ..sent_under(EX)
+                },
+                "a transaction several apps' plugins built is not sent in the background"
+                    .to_string(),
+            ),
+            (a_submit_of(EX, 0), alone.to_string()),
+            (
+                HostCall {
+                    under: Some("chat2".to_string()),
+                    ..sent_under(EX)
+                },
+                alone.to_string(),
+            ),
+            (
+                HostCall {
+                    origin: "chat2".to_string(),
+                    ..sent_under(EX)
+                },
+                "chat2 started this: in the background an app sends only what its own plugin started"
+                    .to_string(),
+            ),
+            (
+                HostCall {
+                    from: "exchange1/view".to_string(),
+                    ..sent_under(EX)
+                },
+                "exchange1 started this: in the background an app sends only what its own plugin started"
+                    .to_string(),
+            ),
+        ];
+        for (call, why) in cases {
+            assert_eq!(judged(&driver, &call, &[EX]), Err(why));
+        }
+        assert_eq!(
+            driver.in_background(&sent_under(EX), &actions_of(&[EX]), true, Some(WORDS)),
+            Err("a transaction with evidence is not sent in the background".to_string())
+        );
+        // Through the broker and `submit`: a plain `submit` of the plugin's own accord; and evidence.
+        asks_host(&mut driver, &ex, EX, None, 60, "submit", &(pay(),));
+        assert_eq!(refusal(&ex, 60), not_sent(&plain_submit(EX)));
+        let proof = vec![Evidence {
+            verify_service: EX.to_string(),
+            claim: vec![1],
+            proof: vec![2],
+        }];
+        assert_eq!(
+            driver
+                .submit(
+                    sent_under(EX),
+                    actions_of(&[EX]),
+                    proof,
+                    vec![EX.to_string()]
+                )
+                .map_err(|error| format!("{error:#}")),
+            Err(not_sent(
+                "a transaction with evidence is not sent in the background"
+            ))
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_an_action_of_another_service_and_an_account_control_service_whatever_its_switch_says(
+    ) {
+        let (mut driver, _ex, _view, _home) = an_exchange("bg-services");
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        assert_eq!(judged(&driver, &sent_under(EX), &[EX, EX]), Ok(1));
+        for services in [["tokens", EX], [EX, "tokens"]] {
+            assert_eq!(
+                judged(&driver, &sent_under(EX), &services),
+                Err(
+                    "an action of another service is not sent in the background for exchange1"
+                        .to_string()
+                )
+            );
+        }
+        // An account-control service, though its switch were on and its view open.
+        for app in ["accounts", "auth-sig", "staged-tx"] {
+            switches(&driver).set(app, true, Some(REASON), 1).unwrap();
+            driver.open_view(1, app, Box::new(Fake::default()));
+            driver.settle();
+            assert_eq!(
+                judged(&driver, &sent_under(app), &[app]),
+                Err(format!("an action of {app} is sent from its own view with the person there, never in the background"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transaction_a_view_asked_for_is_as_it_was_whatever_the_switch_says() {
+        for (name, on) in [("never", None), ("off", Some(false)), ("on", Some(true))] {
+            let (mut driver, ex, view, home) = an_exchange(&format!("bg-asked-{name}"));
+            alice_can_sign(&mut driver, &home);
+            if let Some(on) = on {
+                switches(&driver).set(EX, on, Some(REASON), 1).unwrap();
+            }
+            let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+            asks_host(&mut driver, &ex, EX, Some(serving), 60, "submit", &(pay(),));
+            assert!(was_signed(&mut driver, &ex, 60), "{name}");
+        }
+    }
+
+    // ------------------------------------------------ the person is told
+    //
+    // EVERY TRANSACTION SENT IN THE BACKGROUND IS TOLD TO THE PERSON, ONCE,
+    // when the network's answer is known. (These tests hand the answer in
+    // as the push's task would: `Msg::Done`. No push runs.)
+
+    /// What the driver's terminals WITH NO SCREEN are told on their error
+    /// stream, from here on.
+    fn error_stream(driver: &mut Driver) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = lines.clone();
+        driver.to_error_stream = Box::new(move |line| to.lock().unwrap().push(line.to_string()));
+        lines
+    }
+
+    /// The network's answer to THE ONE transaction sent in the background
+    /// that is on its way comes. Its number in the broker.
+    #[track_caller]
+    fn the_answer_comes(driver: &mut Driver, result: Result<Vec<u8>>) -> u64 {
+        let on_their_way: Vec<u64> = driver.acting.keys().copied().collect();
+        assert_eq!(on_their_way.len(), 1, "one waits for its answer");
+        driver.handle(Msg::Done {
+            id: on_their_way[0],
+            result,
+        });
+        driver.settle();
+        on_their_way[0]
+    }
+
+    /// What a person is told of one that exchange1 sent under [`WORDS`].
+    fn told(became: &str) -> crate::background::Told {
+        crate::background::Told {
+            host: format!("exchange1 sent a background transaction. {became}"),
+            app_says: format!("exchange1 says: {WORDS}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_sent_in_the_background_is_told_once_when_its_answer_is_known_at_the_terminal_it_was_signed_for(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        // (Both terminals have a screen.)
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let stream = error_stream(&mut driver);
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        // Signed and on its way: what became of it is not known, and nobody is told yet.
+        assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
+        let id = the_answer_comes(&mut driver, Ok(b"applied".to_vec()));
+        // Terminal 1, where exchange1's view is open, is told: clpsi's sentence, and the app's words apart
+        // from it, as its plugin gave them.
+        assert_eq!(driver.term(1).acted, [told("It was applied.")]);
+        // No other terminal is; and a terminal with a screen has nothing on its error stream.
+        assert!(driver.term(2).acted.is_empty());
+        assert!(stream.lock().unwrap().is_empty());
+        // The plugin has its answer as ever.
+        let answers = ex.replies(60);
+        assert!(
+            answers.len() == 1 && answers[0].1 == b"applied",
+            "{answers:?}"
+        );
+        // ONCE: an answer handed in again tells nothing more.
+        driver.handle(Msg::Done {
+            id,
+            result: Ok(vec![]),
+        });
+        driver.settle();
+        assert_eq!(driver.term(1).acted.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn one_that_was_sent_and_not_applied_or_has_no_answer_is_told_as_that_without_the_networks_words(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told-not");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        driver.terminal(1).can_present = true;
+        for (number, answer, became) in [
+            (
+                60,
+                failure(kind::CHAIN, "order 7 is not open"),
+                "It was not applied.",
+            ),
+            (
+                61,
+                failure(kind::OUT_OF_FUEL, "alice7 has no fuel"),
+                "It was not applied.",
+            ),
+            (
+                62,
+                failure(kind::UNKNOWN_OUTCOME, "the connection ended"),
+                "No answer: it may still be applied.",
+            ),
+        ] {
+            sends_unasked(&mut driver, &ex, number, WORDS);
+            assert!(was_signed(&mut driver, &ex, number));
+            the_answer_comes(&mut driver, Err(anyhow!("{answer}")));
+            assert_eq!(
+                driver.terminal(1).acted.pop_front(),
+                Some(told(became)),
+                "{answer}"
+            );
+            assert!(driver.term(1).acted.is_empty(), "told once");
+            // (The plugin has the network's own words, as ever.)
+            assert_eq!(refusal(&ex, number), answer);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_refused_before_it_was_signed_is_not_told_and_a_transaction_a_view_asked_for_never_is(
+    ) {
+        let (mut driver, ex, view, home) = an_exchange("bg-told-never");
+        alice_can_sign(&mut driver, &home);
+        driver.terminal(1).can_present = true;
+        let stream = error_stream(&mut driver);
+        #[track_caller]
+        fn nobody_was_told(driver: &mut Driver, stream: &std::sync::Mutex<Vec<String>>) {
+            // (Nor when the run ends: nothing of it is on its way.)
+            driver.run_ended();
+            assert!(
+                driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty(),
+                "{:?}",
+                driver.term(1).acted
+            );
+            assert!(stream.lock().unwrap().is_empty());
+        }
+        // The switch is off: refused, not signed, not told.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), not_sent(&switched_off(EX, "alice7")));
+        nobody_was_told(&mut driver, &stream);
+        // On, and no words: refused for that.
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        sends_unasked(&mut driver, &ex, 61, " ");
+        assert_eq!(
+            refusal(&ex, 61),
+            not_sent("the words it is sent under: no words")
+        );
+        nobody_was_told(&mut driver, &stream);
+        // It passed, and waits for the chain's head; the switch goes off meanwhile: refused where the key is
+        // reached. It was never signed.
+        let id = sends_and_waits_for_the_head(&mut driver, &ex, 62);
+        switches(&driver).set(EX, false, None, 2).unwrap();
+        driver.handle(Msg::Tapos {
+            id,
+            result: Ok(a_head()),
+        });
+        driver.settle();
+        assert_eq!(refusal(&ex, 62), not_sent(&switched_off(EX, "alice7")));
+        nobody_was_told(&mut driver, &stream);
+        // A TRANSACTION EXCHANGE1'S VIEW ASKED FOR (the person's own request), with the switch on: signed,
+        // sent, applied. The person asked for it: it is not told.
+        switches(&driver).set(EX, true, None, 3).unwrap();
+        driver.head = None;
+        let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        asks_host(&mut driver, &ex, EX, Some(serving), 63, "submit", &(pay(),));
+        let id = *driver.waiting.keys().next().expect("it waits for the head");
+        driver.handle(Msg::Tapos {
+            id,
+            result: Ok(a_head()),
+        });
+        driver.settle();
+        assert!(
+            driver.waiting.is_empty() && ex.replies(63).is_empty(),
+            "signed"
+        );
+        driver.handle(Msg::Done {
+            id,
+            result: Ok(b"applied".to_vec()),
+        });
+        driver.settle();
+        assert_eq!(ex.replies(63).len(), 1, "the plugin has its answer");
+        nobody_was_told(&mut driver, &stream);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_with_no_screen_has_the_line_on_its_error_stream_and_when_the_terminal_left_the_others_are_told(
+    ) {
+        let (mut driver, ex, _view, home) = an_exchange("bg-told-where");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let stream = error_stream(&mut driver);
+        let line = "exchange1 sent a background transaction. It was applied. exchange1 says: cancel order 7 at its time";
+        // Terminal 1, where exchange1's view is open, has NO SCREEN: one line on its error stream, clpsi's
+        // part first; and not before the answer.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        assert!(stream.lock().unwrap().is_empty());
+        the_answer_comes(&mut driver, Ok(vec![]));
+        assert_eq!(*stream.lock().unwrap(), [line]);
+        assert!(driver.term(1).acted.is_empty() && driver.term(2).acted.is_empty());
+        // THE TERMINAL IT WAS SIGNED FOR LEFT before the answer: every terminal that is attached now is told,
+        // each in its own way (2 has a screen, 3 has none).
+        stream.lock().unwrap().clear();
+        driver.terminal(2).can_present = true;
+        driver.attach(3, None, None, crate::keep::Kept::Nothing, 0);
+        sends_unasked(&mut driver, &ex, 61, WORDS);
+        assert!(was_signed(&mut driver, &ex, 61));
+        driver.detach(1);
+        the_answer_comes(&mut driver, Ok(vec![]));
+        assert_eq!(driver.term(2).acted, [told("It was applied.")]);
+        assert_eq!(*stream.lock().unwrap(), [line]);
+    }
+
+    #[tokio::test]
+    async fn when_a_commands_run_ends_before_the_answer_the_person_is_told_that_once() {
+        // `clpsi exchange1 <command>`, with a broker of its own: one terminal, 0, with no screen, and the
+        // command stands in for exchange1's view.
+        let (mut driver, ex, home) = a_driver_of("bg-told-run", false, "alice7", EX);
+        driver.broker.set_fuel_app("");
+        alice_can_sign(&mut driver, &home);
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        driver.terminal(0).unattended = Some(Unattended { approve: false });
+        driver.stand_in(EX);
+        let stream = error_stream(&mut driver);
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+        let first = *driver.acting.keys().next().expect("on its way");
+        sends_unasked(&mut driver, &ex, 61, "cancel order 8 at its time");
+        assert!(was_signed(&mut driver, &ex, 61));
+        // The first is answered while the command runs.
+        driver.handle(Msg::Done {
+            id: first,
+            result: Ok(vec![]),
+        });
+        driver.settle();
+        assert_eq!(
+            *stream.lock().unwrap(),
+            ["exchange1 sent a background transaction. It was applied. exchange1 says: cancel order 7 at its time"]
+        );
+        // THE RUN ENDS: the other has no answer here, and the person is told that of it.
+        driver.run_ended();
+        assert_eq!(
+            stream.lock().unwrap()[1..],
+            ["exchange1 sent a background transaction. This run ended before the answer: it may still be applied. exchange1 says: cancel order 8 at its time"]
+        );
+        // Once.
+        driver.run_ended();
+        assert_eq!(stream.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_has_closed_since_is_refused_as_before_though_all_else_were_as_for_the_background(
+    ) {
+        let (mut driver, _ex, _view, _home) = an_exchange("bg-closed");
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        let closed = HostCall {
+            root: 9_999,
+            ..sent_under(EX)
+        };
+        assert_eq!(tried(&mut driver, closed, &[EX]), NO_LONGER_OPEN);
+    }
+
+    // ---- `background`: a plugin can know whether the person's switch is on for its app
+
+    #[tokio::test]
+    async fn background_is_true_only_when_the_switch_is_on_for_who_is_signed_in_for_the_asking_plugins_own_app(
+    ) {
+        let (mut driver, ex, _view, _home) = an_exchange("bg-is");
+        let (chat, tokens) = (Fake::default(), Fake::default());
+        assert!(driver.broker.add_plugin("chat2", Box::new(chat.clone())));
+        assert!(driver.broker.add_plugin("tokens", Box::new(tokens.clone())));
+        driver.settle();
+        switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+        switches(&driver)
+            .set("chat2", false, Some(REASON), 1)
+            .unwrap();
+        asks_host(&mut driver, &ex, EX, None, 70, "background", &());
+        assert!(answer_of::<bool>(&ex, 70));
+        // (Whose it is asked for is the broker's stamp of the asking plugin's app, and nothing in the arguments.)
+        asks_host(
+            &mut driver,
+            &chat,
+            "chat2",
+            None,
+            71,
+            "background",
+            &(EX.to_string(),),
+        );
+        assert!(!answer_of::<bool>(&chat, 71));
+        asks_host(&mut driver, &tokens, "tokens", None, 72, "background", &());
+        assert!(!answer_of::<bool>(&tokens, 72));
+        // Nothing was written: the app that never asked has no row.
+        assert_eq!(kept(&driver).len(), 2);
+        // Another account on this home: alice7's switch is not bob8's.
+        let (mut bob, bex, _bobs) = an_exchange_of("bg-is-bob", "bob8");
+        crate::background::Switches::of(&bob.home, "c0ffee", "alice7")
+            .set(EX, true, Some(REASON), 1)
+            .unwrap();
+        asks_host(&mut bob, &bex, EX, None, 70, "background", &());
+        assert!(!answer_of::<bool>(&bex, 70));
+        // Nobody is signed in: nothing is sent in the background, so it is not on.
+        let (mut nobody, nex, _nobodys) = an_exchange_of("bg-is-nobody", "");
+        switches(&nobody).set(EX, true, Some(REASON), 1).unwrap();
+        asks_host(&mut nobody, &nex, EX, None, 70, "background", &());
+        assert!(!answer_of::<bool>(&nex, 70));
+    }
+
+    // ---- `background_ask`: the app asks the person, once
+
+    /// Exchange1's plugin, serving `serving` (None: of its own accord),
+    /// asks the person whether it may send in the background, as its
+    /// request `number`.
+    fn asks_to_send(
+        driver: &mut Driver,
+        plugin: &Fake,
+        serving: Option<u64>,
+        number: u64,
+        reason: &str,
+    ) {
+        asks_host(
+            driver,
+            plugin,
+            EX,
+            serving,
+            number,
+            "background_ask",
+            &(reason.to_string(),),
+        );
+    }
+
+    /// Exchange1's view at `seat` asks its plugin (the view's number
+    /// `local`), and the plugin, serving that, asks the person, as its
+    /// request `number`. The plugin's number of the view's request.
+    fn the_app_asks(
+        driver: &mut Driver,
+        plugin: &Fake,
+        view: &Fake,
+        seat: SeatId,
+        local: u64,
+        number: u64,
+    ) -> u64 {
+        let serving = a_view_asks(driver, plugin, view, seat, EX, local);
+        asks_to_send(driver, plugin, Some(serving), number, REASON);
+        serving
+    }
+
+    /// The plugin answers the request `serving` of its view: that request is over.
+    fn the_plugin_answers(driver: &mut Driver, plugin: &Fake, serving: u64) {
+        plugin.will_say(Envelope {
+            instance: plugin.instance(),
+            in_reply_to: Some(serving),
+            method: OK.to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify(EX, "poke", vec![]);
+        driver.settle();
+    }
+
+    const NOT_ITS_VIEW: &str = "host: background_ask: exchange1 asks this from its own open view, inside a request that view made: nobody is asked otherwise";
+
+    /// A `background_ask` of exchange1's plugin as a host call: `root` at its root, asked for `asker`.
+    fn an_ask(root: u64, asker: Asker) -> HostCall {
+        HostCall {
+            root,
+            asker,
+            method: "background_ask".to_string(),
+            body: psio::to_pssz(&(REASON.to_string(),)),
+            ..a_submit_of(EX, 0)
+        }
+    }
+
+    #[tokio::test]
+    async fn background_ask_is_refused_outside_a_request_the_apps_own_view_made_and_nobody_is_asked(
+    ) {
+        let (mut driver, ex, view, _home) = an_exchange("ask-outside");
+        // Of its own accord (an event, a timer, a wake): no view's request is at its root.
+        asks_to_send(&mut driver, &ex, None, 80, REASON);
+        assert_eq!(refusal(&ex, 80), NOT_ITS_VIEW);
+        // Another app's view began it, and exchange1's plugin serves that app's plugin.
+        let (mall, mall_view) = (Fake::default(), Fake::default());
+        assert!(driver.broker.add_plugin("mall", Box::new(mall.clone())));
+        driver.open_view(1, "mall", Box::new(mall_view.clone()));
+        driver.settle();
+        mall_view.will_send("mall", 9, "checkout", b"");
+        driver.tell_view(1, "mall", "poke", vec![]);
+        driver.settle();
+        let at_mall = mall.got().last().unwrap().request;
+        mall.will_say(Envelope {
+            instance: mall.instance(),
+            request: 11,
+            to: EX.to_string(),
+            method: "pay".to_string(),
+            on_behalf_of: Some(at_mall),
+            ..Envelope::default()
+        });
+        driver.broker.notify("mall", "poke", vec![]);
+        driver.settle();
+        let for_mall = ex.got().last().unwrap().request;
+        asks_to_send(&mut driver, &ex, Some(for_mall), 81, REASON);
+        assert_eq!(refusal(&ex, 81), NOT_ITS_VIEW);
+        // On the fields, as today's broker does not hand them out: the app's own view's open request at the
+        // root, but the plugin serves another module now; and a request of its view that has closed since.
+        a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        let open: Vec<u64> = (1..10_000)
+            .filter(|root| driver.views.as_ref().unwrap().asked_by(*root) == Some((1, EX)))
+            .collect();
+        assert_eq!(
+            open.len(),
+            1,
+            "exchange1's view at terminal 1 has one open request"
+        );
+        let malls: Vec<u64> = (1..10_000)
+            .filter(|root| driver.views.as_ref().unwrap().asked_by(*root) == Some((1, "mall")))
+            .collect();
+        assert_eq!(
+            malls.len(),
+            1,
+            "mall's view at terminal 1 has one open request"
+        );
+        let said = |driver: &mut Driver, call: HostCall| {
+            driver
+                .plugin_call(call)
+                .map_err(|error| format!("{error:#}"))
+        };
+        assert_eq!(
+            said(&mut driver, an_ask(open[0], Asker::Another)),
+            Err(NOT_ITS_VIEW.to_string())
+        );
+        assert_eq!(
+            said(&mut driver, an_ask(open[0] + 1_000, Asker::OwnView)),
+            Err(NOT_ITS_VIEW.to_string())
+        );
+        // Said to start at another app; asked by another module than the plugin; and another app's view's
+        // open request at the root, whatever the call says of itself.
+        assert_eq!(
+            said(
+                &mut driver,
+                HostCall {
+                    origin: "mall".to_string(),
+                    ..an_ask(open[0], Asker::OwnView)
+                }
+            ),
+            Err(NOT_ITS_VIEW.to_string())
+        );
+        assert_eq!(
+            said(
+                &mut driver,
+                HostCall {
+                    from: "exchange1/view".to_string(),
+                    ..an_ask(open[0], Asker::OwnView)
+                }
+            ),
+            Err(NOT_ITS_VIEW.to_string())
+        );
+        assert_eq!(
+            said(&mut driver, an_ask(malls[0], Asker::OwnView)),
+            Err(NOT_ITS_VIEW.to_string())
+        );
+        // The same call for the view's open request, which the plugin serves for its own view: asked.
+        assert_eq!(said(&mut driver, an_ask(open[0], Asker::OwnView)), Ok(()));
+        assert!(driver.question(1).is_some());
+    }
+
+    #[tokio::test]
+    async fn background_ask_is_answered_from_the_row_that_is_kept_with_no_question() {
+        for on in [true, false] {
+            let (mut driver, ex, view, _home) = an_exchange(&format!("ask-kept-{on}"));
+            switches(&driver).set(EX, on, Some(REASON), 1).unwrap();
+            let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+            asks_to_send(&mut driver, &ex, Some(serving), 80, "another reason");
+            assert!(driver.question(1).is_none());
+            assert_eq!(answer_of::<bool>(&ex, 80), on);
+            // (And the row is as it was: the reason first given, the switch.)
+            assert_eq!(kept(&driver), [(EX.to_string(), on, REASON.to_string())]);
+        }
+    }
+
+    #[tokio::test]
+    async fn never_asked_the_person_is_asked_at_the_terminal_whose_view_asked_and_allow_is_kept_as_on(
+    ) {
+        let (mut driver, ex, view, home) = an_exchange("ask-allow");
+        alice_can_sign(&mut driver, &home);
+        // (Exchange1's view is open at terminal 2 as well: the question is the asking terminal's.)
+        let other = Fake::default();
+        driver.open_view(2, EX, Box::new(other.clone()));
+        driver.settle();
+        let serving = a_view_asks(&mut driver, &ex, &other, 2, EX, 7);
+        asks_to_send(&mut driver, &ex, Some(serving), 80, REASON);
+        let _ = view;
+        let question = driver.question(2).expect("asked at terminal 2");
+        assert_eq!(question.app, EX);
+        // THE QUESTION IS CLPSI'S OWN: the setting's name, clpsi's sentence of what the app would like,
+        // the app's reason set apart as what the app says, and what switching it on means.
+        assert_eq!(question.title, "Background transactions");
+        assert_eq!(
+            question.lines,
+            [
+                "exchange1 would like to submit transactions in the background",
+                "for the following purposes:",
+                "",
+                "  exchange1 says:",
+                "  │ Cancel your orders when they expire",
+                "",
+                "These may use your fuel.",
+                "You will be notified each time it acts.",
+                "You can change this at any time with `clpsi background`.",
+            ]
+        );
+        assert_eq!(question.choices(), ["Allow", "Not now"]);
+        assert!(
+            ex.replies(80).is_empty() && kept(&driver).is_empty(),
+            "the call waits, and nothing is kept before the answer"
+        );
+        driver.answer(2, Answer::Choice(0));
+        assert!(answer_of::<bool>(&ex, 80));
+        assert_eq!(kept(&driver), [(EX.to_string(), true, REASON.to_string())]);
+        // From now on a background transaction of exchange1 is sent.
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert!(was_signed(&mut driver, &ex, 60));
+    }
+
+    #[tokio::test]
+    async fn not_now_is_kept_as_off_and_asked_again_it_is_no_with_no_question() {
+        let (mut driver, ex, view, home) = an_exchange("ask-not-now");
+        alice_can_sign(&mut driver, &home);
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        driver.answer(1, Answer::Choice(1));
+        assert!(!answer_of::<bool>(&ex, 80));
+        assert_eq!(kept(&driver), [(EX.to_string(), false, REASON.to_string())]);
+        the_app_asks(&mut driver, &ex, &view, 1, 8, 81);
+        assert!(driver.question(1).is_none());
+        assert!(!answer_of::<bool>(&ex, 81));
+        sends_unasked(&mut driver, &ex, 60, WORDS);
+        assert_eq!(refusal(&ex, 60), not_sent(&switched_off(EX, "alice7")));
+    }
+
+    #[tokio::test]
+    async fn closed_with_nothing_chosen_is_no_and_nothing_is_kept_and_the_next_ask_is_put_to_the_person_again(
+    ) {
+        let (mut driver, ex, view, _home) = an_exchange("ask-closed");
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        driver.answer(1, Answer::Dismiss);
+        assert!(!answer_of::<bool>(&ex, 80));
+        assert!(kept(&driver).is_empty());
+        the_app_asks(&mut driver, &ex, &view, 1, 8, 81);
+        assert!(driver.question(1).is_some() && ex.replies(81).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_second_ask_while_the_question_is_up_joins_it_one_question_and_every_call_answered() {
+        let (mut driver, ex, view, _home) = an_exchange("ask-join");
+        let other = Fake::default();
+        driver.open_view(2, EX, Box::new(other.clone()));
+        driver.settle();
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        the_app_asks(&mut driver, &ex, &view, 1, 8, 81);
+        // (Also from the app's view at another terminal: the person has one question before them.)
+        the_app_asks(&mut driver, &ex, &other, 2, 7, 82);
+        assert_eq!(driver.term(1).questions.len(), 1);
+        assert!(driver.question(2).is_none());
+        driver.answer(1, Answer::Choice(0));
+        for number in [80, 81, 82] {
+            assert!(answer_of::<bool>(&ex, number), "{number}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_request_it_was_asked_in_ended_before_the_person_answered_refused_and_nothing_kept()
+    {
+        let (mut driver, ex, view, _home) = an_exchange("ask-ended");
+        let serving = the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        assert!(driver.question(1).is_some());
+        the_plugin_answers(&mut driver, &ex, serving);
+        assert_eq!(
+            refusal(&ex, 80),
+            "host: background_ask: the request this was asked in ended before the person answered"
+        );
+        assert!(driver.question(1).is_none(), "the question is taken down");
+        assert!(
+            driver.question_since.is_none(),
+            "no question is open: no wait is paused any more"
+        );
+        assert!(kept(&driver).is_empty());
+    }
+
+    #[tokio::test]
+    async fn of_two_calls_that_wait_the_one_whose_request_ended_is_refused_and_the_question_stays_for_the_other(
+    ) {
+        let (mut driver, ex, view, _home) = an_exchange("ask-two");
+        let first = the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        the_app_asks(&mut driver, &ex, &view, 1, 8, 81);
+        the_plugin_answers(&mut driver, &ex, first);
+        assert_eq!(refusal(&ex, 80), format!("host: {ASK_ENDED}"));
+        assert!(ex.replies(81).is_empty() && driver.question(1).is_some());
+        driver.answer(1, Answer::Choice(0));
+        assert!(answer_of::<bool>(&ex, 81));
+        assert_eq!(kept(&driver), [(EX.to_string(), true, REASON.to_string())]);
+    }
+
+    #[tokio::test]
+    async fn the_view_closed_or_its_terminal_left_before_the_person_answered_refused_and_nothing_kept(
+    ) {
+        let (mut driver, ex, view, _home) = an_exchange("ask-left");
+        // The view is started again (closed, and opened): what the one before it asked is over.
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        let again = Fake::default();
+        driver.open_view(1, EX, Box::new(again.clone()));
+        driver.settle();
+        assert_eq!(refusal(&ex, 80), format!("host: {ASK_ENDED}"));
+        assert!(driver.question(1).is_none() && kept(&driver).is_empty());
+        // The terminal leaves.
+        the_app_asks(&mut driver, &ex, &again, 1, 7, 81);
+        driver.detach(1);
+        assert_eq!(refusal(&ex, 81), format!("host: {ASK_ENDED}"));
+        assert!(kept(&driver).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_plugin_that_asked_no_longer_waits_the_question_is_taken_down_and_nothing_kept() {
+        // A clpsi with a broker of its own, a person at its terminal, exchange1's view open there. (It has
+        // no second record of its views' requests: a question is over when the plugin's call is.)
+        let (mut driver, ex, _home) = a_driver_of("ask-restart", false, "alice7", EX);
+        let view = Fake::default();
+        driver.open_view(0, EX, Box::new(view.clone()));
+        driver.settle();
+        the_app_asks(&mut driver, &ex, &view, 0, 7, 80);
+        assert!(driver.question(0).is_some());
+        // The plugin is started again: what the one before it asked, nobody waits for.
+        assert!(driver.broker.add_plugin(EX, Box::new(Fake::default())));
+        driver.settle();
+        assert!(driver.question(0).is_none(), "the question is taken down");
+        assert!(kept(&driver).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_run_nobody_sits_at_is_not_asked_yes_or_not_and_a_row_once_there_is_answered_from() {
+        const NOBODY: &str = "host: background_ask: nobody is here to be asked: open exchange1 at a terminal to be asked";
+        for approve in [false, true] {
+            // A script (`clpsi exchange1 <command>`, `clpsi call`): a broker of its own, and the run makes
+            // the request the app's view would.
+            let (mut driver, ex, _home) =
+                a_driver_of(&format!("ask-script-{approve}"), false, "alice7", EX);
+            driver.terminal(0).unattended = Some(Unattended { approve });
+            driver.stand_in(EX);
+            driver.broker.request_as(
+                &psibase_client_plugin::envelope::view_address(EX),
+                EX,
+                "cmd_run",
+                vec![],
+            );
+            driver.settle();
+            let serving = ex.got().last().unwrap().request;
+            // (With no view's request at its root nobody's view asked, whatever is said of the asker: this
+            // process has no record of its own to say otherwise.)
+            assert_eq!(
+                driver
+                    .plugin_call(an_ask(0, Asker::OwnView))
+                    .map_err(|error| format!("{error:#}")),
+                Err(NOT_ITS_VIEW.to_string())
+            );
+            asks_to_send(&mut driver, &ex, Some(serving), 80, REASON);
+            assert_eq!(refusal(&ex, 80), NOBODY, "--yes: {approve}");
+            assert!(driver.question(0).is_none() && kept(&driver).is_empty());
+            switches(&driver).set(EX, true, Some(REASON), 1).unwrap();
+            asks_to_send(&mut driver, &ex, Some(serving), 81, REASON);
+            assert!(answer_of::<bool>(&ex, 81));
+        }
+        // A terminal of a broker process that was opened with `--yes`: the same.
+        let (mut driver, ex, _home) = an_exchange_of("ask-yes-terminal", "alice7");
+        let view = Fake::default();
+        driver.attach(
+            1,
+            Some(Unattended { approve: true }),
+            None,
+            crate::keep::Kept::Nothing,
+            0,
+        );
+        driver.open_view(1, EX, Box::new(view.clone()));
+        driver.settle();
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        assert_eq!(refusal(&ex, 80), NOBODY);
+    }
+
+    #[tokio::test]
+    async fn the_reason_is_plain_words_of_at_most_the_stated_length_otherwise_nobody_is_asked() {
+        let (mut driver, ex, view, _home) = an_exchange("ask-reason");
+        let serving = a_view_asks(&mut driver, &ex, &view, 1, EX, 7);
+        let long = "r".repeat(161);
+        for (number, reason, fault) in [
+            (80, "", "no words"),
+            (81, long.as_str(), "more than 160 characters"),
+            (
+                82,
+                "<b>Allow</b>\u{202e}etirw",
+                "not plain text (one line, no control characters)",
+            ),
+        ] {
+            asks_to_send(&mut driver, &ex, Some(serving), number, reason);
+            assert_eq!(
+                refusal(&ex, number),
+                format!("host: background_ask: the reason: {fault}")
+            );
+        }
+        // At the limit it is asked, and ALL of it is shown, as it was written: in rows that fit the
+        // question's box, each set apart as the app's.
+        asks_to_send(&mut driver, &ex, Some(serving), 83, &"r".repeat(160));
+        let question = driver.question(1).expect("asked");
+        let shown: Vec<&str> = question
+            .lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("  │ "))
+            .collect();
+        assert_eq!(shown.concat(), "r".repeat(160));
+        assert!(
+            question
+                .lines
+                .iter()
+                .all(|line| line.chars().count() <= crate::background::QUESTION_WIDTH),
+            "{:?}",
+            question.lines
+        );
+    }
+
+    #[tokio::test]
+    async fn background_ask_with_nobody_signed_in_is_said_as_that_and_nobody_is_asked() {
+        let (mut driver, ex, _home) = an_exchange_of("ask-nobody", "");
+        let view = Fake::default();
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, EX, Box::new(view.clone()));
+        driver.settle();
+        the_app_asks(&mut driver, &ex, &view, 1, 7, 80);
+        assert_eq!(refusal(&ex, 80), "not-signed-in: sign in first");
+    }
+
+    // ---- `wake_at`: one wake, at a time
+
+    /// `app`'s plugin asks to be woken at `unix_seconds`, as its request `number`.
+    fn wakes_at(driver: &mut Driver, plugin: &Fake, app: &str, number: u64, unix_seconds: u64) {
+        asks_host(
+            driver,
+            plugin,
+            app,
+            None,
+            number,
+            "wake_at",
+            &(unix_seconds,),
+        );
+    }
+
+    /// The timer of `app`'s pending wake comes.
+    fn the_timer_comes(driver: &mut Driver, app: &str, turn: u64) {
+        driver.handle(Msg::PluginWake {
+            app: app.to_string(),
+            turn,
+        });
+        driver.settle();
+    }
+
+    /// The plugin was woken: its call was answered, with nothing.
+    fn woken(plugin: &Fake, number: u64) -> bool {
+        plugin.replies(number) == [(OK.to_string(), Vec::new())]
+    }
+
+    #[tokio::test]
+    async fn a_wake_is_answered_at_the_time_and_never_before_it_whenever_its_timer_comes() {
+        let (mut driver, ex, _view, _home) = an_exchange("wake-at");
+        let at = driver.now() / 1000 + 100;
+        wakes_at(&mut driver, &ex, EX, 90, at);
+        let turn = driver.plugin_wakes[EX].turn;
+        // The timer comes early (by the clock about a minute is left): nothing is answered, and what is
+        // left is waited for.
+        driver.ahead_ms += 40_000;
+        the_timer_comes(&mut driver, EX, turn);
+        assert!(ex.replies(90).is_empty());
+        let again = driver
+            .plugin_wakes
+            .get(EX)
+            .expect("it is still pending")
+            .turn;
+        // At the time: answered. ONE wake: nothing is set again.
+        driver.ahead_ms += 61_000;
+        the_timer_comes(&mut driver, EX, again);
+        assert!(woken(&ex, 90));
+        assert!(driver.plugin_wakes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_time_that_has_passed_or_is_now_is_answered_at_once() {
+        let (mut driver, ex, _view, _home) = an_exchange("wake-past");
+        let now = driver.now() / 1000;
+        for (number, at) in [(90, now - 5), (91, now), (92, 0)] {
+            wakes_at(&mut driver, &ex, EX, number, at);
+            assert!(woken(&ex, number), "{at}");
+        }
+        assert!(driver.plugin_wakes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_wake_is_pending_for_an_app_a_later_one_replaces_it_and_another_apps_is_its_own() {
+        let (mut driver, ex, _view, _home) = an_exchange("wake-one");
+        let chat = Fake::default();
+        assert!(driver.broker.add_plugin("chat2", Box::new(chat.clone())));
+        driver.open_view(2, "chat2", Box::new(Fake::default()));
+        driver.settle();
+        let at = driver.now() / 1000 + 100;
+        wakes_at(&mut driver, &ex, EX, 90, at);
+        let first = driver.plugin_wakes[EX].turn;
+        wakes_at(&mut driver, &chat, "chat2", 91, at);
+        wakes_at(&mut driver, &ex, EX, 92, at + 50);
+        assert_eq!(refusal(&ex, 90), "host: wake_at: replaced by a later wake");
+        assert!(chat.replies(91).is_empty() && ex.replies(92).is_empty());
+        // The first one's timer, should it come all the same, answers nothing: not even past the later
+        // one's time. That one is answered when its own timer comes.
+        let second = driver.plugin_wakes[EX].turn;
+        driver.ahead_ms += 151_000;
+        the_timer_comes(&mut driver, EX, first);
+        assert!(ex.replies(92).is_empty());
+        let chats = driver.plugin_wakes["chat2"].turn;
+        the_timer_comes(&mut driver, "chat2", chats);
+        assert!(woken(&chat, 91));
+        the_timer_comes(&mut driver, EX, second);
+        assert!(woken(&ex, 92));
+    }
+
+    #[tokio::test]
+    async fn a_wake_is_kept_while_a_view_of_the_app_is_open_refused_with_none_and_ends_with_the_last(
+    ) {
+        let (mut driver, ex, _home) = an_exchange_of("wake-view", "alice7");
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        driver.attach(3, None, None, crate::keep::Kept::Nothing, 0);
+        driver.open_view(1, "chat2", Box::new(Fake::default()));
+        driver.settle();
+        let at = driver.now() / 1000 + 100;
+        wakes_at(&mut driver, &ex, EX, 90, at);
+        assert_eq!(
+            refusal(&ex, 90),
+            "host: wake_at: a wake is kept while a view of exchange1 is open: none is"
+        );
+        driver.open_view(2, EX, Box::new(Fake::default()));
+        driver.open_view(3, EX, Box::new(Fake::default()));
+        driver.settle();
+        wakes_at(&mut driver, &ex, EX, 91, at);
+        // It ends when the last one closes, not when another does.
+        driver.detach(2);
+        assert!(ex.replies(91).is_empty() && driver.plugin_wakes.contains_key(EX));
+        driver.detach(3);
+        assert_eq!(
+            refusal(&ex, 91),
+            "host: wake_at: the last view of exchange1 closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wakes_time_is_no_later_than_the_stated_one_and_what_is_refused_replaces_nothing() {
+        let (mut driver, ex, _view, _home) = an_exchange("wake-latest");
+        let at = driver.now() / 1000 + 100;
+        wakes_at(&mut driver, &ex, EX, 90, at);
+        wakes_at(&mut driver, &ex, EX, 91, 10_000_000_000);
+        assert_eq!(
+            refusal(&ex, 91),
+            "host: wake_at: the time is whole seconds since 1970"
+        );
+        assert!(
+            ex.replies(90).is_empty(),
+            "what was refused replaced nothing"
+        );
+        // The latest there is is a time.
+        wakes_at(&mut driver, &ex, EX, 92, 9_999_999_999);
+        assert_eq!(refusal(&ex, 90), "host: wake_at: replaced by a later wake");
+        assert!(ex.replies(92).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_wake_comes_by_the_runs_own_clock_with_nobody_asking_for_it() {
+        let (mut driver, ex, _view, _home) = an_exchange("wake-clock");
+        // (Two whole seconds on: between one and two seconds from now.)
+        let at = driver.now() / 1000 + 2;
+        wakes_at(&mut driver, &ex, EX, 90, at);
+        assert!(ex.replies(90).is_empty());
+        let end = Instant::now() + Duration::from_secs(30);
+        while ex.replies(90).is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(500)).await;
+        }
+        assert!(woken(&ex, 90));
     }
 
     /// The plugin, serving `serving`, has its app's view presented for
@@ -4525,6 +7802,57 @@ pub(crate) mod tests {
             driver.settle();
         }
         assert!(failures(&one).is_empty() && driver.question(1).is_some());
+    }
+
+    /// WITH A QUESTION OPEN, A STEP WAITS FOR THE NEXT DEADLINE THAT CAN
+    /// COME, whatever limit its caller gave. What a terminal was offered
+    /// ends on real time, and the step ends then. A WAIT has no end while
+    /// the question is open: no step ends for it.
+    ///
+    /// FAULTS CAUGHT: no deadline counted while a question is open (as it
+    /// was: the caller's limit, a second at most, stood in for it); a
+    /// wait's deadline counted with a question open (a wake for nothing,
+    /// again and again); what is held not counted.
+    #[tokio::test]
+    async fn with_a_question_open_a_step_ends_when_what_was_offered_ends_and_not_for_a_wait() {
+        use psibase_broker::broker::{PRESENTATION_TIMEOUT_MS, REQUEST_TIMEOUT_MS};
+        // A WAIT ALONE, and its terminal's question open. Were the wait timed, its time would be over
+        // in 200 ms. The step lasts as long as its caller said, and nothing is over.
+        let (mut driver, plugin, one, _two, _home) = two_terminals("f2-wait");
+        let waits = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 91);
+        assert!(driver.question(1).is_some());
+        driver.ahead_ms += REQUEST_TIMEOUT_MS - 200;
+        let (began, limit) = (Instant::now(), Duration::from_millis(700));
+        assert!(!driver.step(limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended for a wait that has no end, after {:?}",
+            began.elapsed()
+        );
+        assert!(failures(&one).is_empty() && driver.question(1).is_some());
+
+        // WHAT TERMINAL 1 WAS OFFERED ENDS IN 300 ms, while terminal 2 sits at a question (and its
+        // view's request waits). The step's caller gave it 6 s: it ends when the offer does, and
+        // the offer is over then. Terminal 2's wait is not.
+        let (mut driver, plugin, one, two, _home) = two_terminals("f2-offer");
+        driver.terminal(1).can_present = true;
+        let offered = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_needs_a_decision(&mut driver, &plugin, offered, "r1", 81);
+        assert_eq!(driver.term(1).presentations.len(), 1);
+        let waits = the_view_asks(&mut driver, &plugin, &two, 2);
+        the_plugin_asks(&mut driver, &plugin, Some(waits), 82);
+        assert!(driver.question(2).is_some() && failures(&one).is_empty());
+        driver.ahead_ms += PRESENTATION_TIMEOUT_MS - 300;
+        let began = Instant::now();
+        assert!(!driver.step(Duration::from_secs(6)).await);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "the step did not end when the offer did: it took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(failures(&one), ["timed out"]);
+        assert!(driver.question(2).is_some() && failures(&two).is_empty());
     }
 
     #[test]
@@ -4909,6 +8237,7 @@ pub(crate) mod tests {
         driver.settle();
     }
 
+    #[track_caller]
     pub(crate) fn answer_of<
         T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>,
     >(
@@ -4937,10 +8266,10 @@ pub(crate) mod tests {
         let mall = a_mall(&mut driver);
         driver
             .broker
-            .set_allowed_verifiers("shop", vec!["shop".into()]);
+            .set_allowed_verifiers("shop", vec![names::typed_number("shop").unwrap().into()]);
         driver
             .broker
-            .set_allowed_verifiers("mall", vec!["mall".into()]);
+            .set_allowed_verifiers("mall", vec![names::typed_number("mall").unwrap().into()]);
         let at_shop = the_mall_asks_the_shop(&mut driver, &mall, &shop, 1, 5);
         let at_mall = mall
             .got()
@@ -5283,7 +8612,7 @@ pub(crate) mod tests {
             .unwrap()
             .request;
         // Mall's plugin asks the other two as it asked shop's.
-        let mut asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
+        let asked = |driver: &mut Driver, to: &str, plugin: &Fake, number: u64| -> u64 {
             mall.will_say(Envelope {
                 instance: mall.instance(),
                 request: number,
@@ -6015,5 +9344,334 @@ pub(crate) mod tests {
             &(options(false),),
         );
         assert!(refusal(&plugin, 26).contains("one is asked for, and 2 were named"));
+    }
+
+    // -----------------------------------------------------------------
+    // What accounts are called (`account_names`, `account_of`)
+
+    /// The cases every host is held to: the SDK's played host and the
+    /// browser's host read the same file.
+    const NAME_VECTORS: &str =
+        include_str!("../../psibase_client_plugin/tests/data/host-account-names.json");
+
+    /// A runtime that is entered and never run: the driver's read of the
+    /// node is a task that never starts. Nothing here reaches a node, and
+    /// the test says what the node answers ([`node_answers`]).
+    fn never_run() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    }
+
+    /// The plugin of one more app on the driver.
+    fn plugin_of(driver: &mut Driver, app: &str) -> Fake {
+        let plugin = Fake::default();
+        assert!(driver.broker.add_plugin(app, Box::new(plugin.clone())));
+        driver.settle();
+        plugin
+    }
+
+    /// The node answers every request for names that waits, from `rows`
+    /// (what it says for a number; none: it has no row). The requests it
+    /// was made: (the app they are for, the numbers, the block to read at).
+    fn node_answers(
+        driver: &mut Driver,
+        rows: &HashMap<u64, String>,
+    ) -> Vec<(String, Vec<u64>, u32)> {
+        let mut waiting: Vec<u64> = driver.naming.keys().copied().collect();
+        waiting.sort();
+        let mut asked = Vec::new();
+        for id in waiting {
+            let naming = &driver.naming[&id];
+            asked.push((naming.app.clone(), naming.numbers.clone(), naming.at_least));
+            let said = naming
+                .numbers
+                .iter()
+                .map(|number| rows.get(number).cloned())
+                .collect();
+            driver.handle(Msg::Names { id, said: Ok(said) });
+        }
+        driver.settle();
+        asked
+    }
+
+    #[test]
+    fn the_driver_answers_every_case_of_the_shared_name_vectors() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let vectors: serde_json::Value = serde_json::from_str(NAME_VECTORS).unwrap();
+        let number = |digits: &serde_json::Value| digits.as_str().unwrap().parse::<u64>().unwrap();
+        let mut calls = 0;
+        for (n, case) in vectors["cases"].as_array().unwrap().iter().enumerate() {
+            let (mut driver, _shop, _home) = a_driver(&format!("names-{n}"), false);
+            let mut plugins: HashMap<String, Fake> = HashMap::new();
+            let mut rows: HashMap<u64, String> = HashMap::new();
+            for (at, step) in case["steps"].as_array().unwrap().iter().enumerate() {
+                let what = format!("{}: step {at}", case["name"]);
+                if let Some(node) = step.get("node") {
+                    for row in node.as_array().unwrap() {
+                        match row["said"].as_str() {
+                            Some(said) => rows.insert(number(&row["number"]), said.to_string()),
+                            None => rows.remove(&number(&row["number"])),
+                        };
+                    }
+                    continue;
+                }
+                calls += 1;
+                let app = step["app"].as_str().unwrap();
+                if !plugins.contains_key(app) {
+                    let plugin = plugin_of(&mut driver, app);
+                    plugins.insert(app.to_string(), plugin);
+                }
+                let plugin = plugins[app].clone();
+                let request = 100 + at as u64;
+                // What the node is asked for this call: each entry one request, for this app.
+                let asked: Vec<(String, Vec<u64>, u32)> = step["asked"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|batch| {
+                        let numbers = batch.as_array().unwrap().iter().map(number).collect();
+                        (app.to_string(), numbers, 0)
+                    })
+                    .collect();
+                if let Some(numbers) = step.get("names") {
+                    let numbers: Vec<u64> =
+                        numbers.as_array().unwrap().iter().map(number).collect();
+                    asks_host(
+                        &mut driver,
+                        &plugin,
+                        app,
+                        None,
+                        request,
+                        "account_names",
+                        &(numbers,),
+                    );
+                    assert_eq!(node_answers(&mut driver, &rows), asked, "{what}");
+                    if step["refused"] == true {
+                        let why = psibase_client_plugin::Error::new(refusal(&plugin, request));
+                        assert_eq!(why.kind(), kind::HOST, "{what}: {why}");
+                        assert!(!why.is_unknown_method(), "{what}: a plain failure");
+                    } else {
+                        let answer: Vec<String> = step["answer"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|name| name.as_str().unwrap().to_string())
+                            .collect();
+                        assert_eq!(answer_of::<Vec<String>>(&plugin, request), answer, "{what}");
+                    }
+                } else {
+                    let spelling = step["of"].as_str().unwrap().to_string();
+                    asks_host(
+                        &mut driver,
+                        &plugin,
+                        app,
+                        None,
+                        request,
+                        "account_of",
+                        &(spelling,),
+                    );
+                    assert_eq!(node_answers(&mut driver, &rows), asked, "{what}");
+                    let found = Some(number(&step["number"])).filter(|_| step["found"] == true);
+                    assert_eq!(answer_of::<Option<u64>>(&plugin, request), found, "{what}");
+                }
+                assert!(driver.naming.is_empty(), "{what}: nothing waits any more");
+            }
+        }
+        // The file was read as written: a step that was not read would be a call not made.
+        assert!(calls >= 55, "every call of the file was made ({calls})");
+    }
+
+    #[test]
+    fn a_name_is_read_at_the_sessions_floor_and_a_node_that_cannot_be_read_fails_the_call() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, _home) = a_driver("names-floor", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let long = names::typed_number(&spelling).unwrap();
+        let rows = HashMap::from([(long, spelling.clone())]);
+        let once_at_77 = [("shop".to_string(), vec![long], 77)];
+        // The session's own last transaction: no read of it is answered below that block.
+        driver.last_applied = Some(LastApplied {
+            block: psibase_client_plugin::stamp::Stamp {
+                number: 77,
+                id: String::new(),
+            },
+        });
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            1,
+            "account_of",
+            &(spelling.clone(),),
+        );
+        assert_eq!(node_answers(&mut driver, &rows), once_at_77);
+        assert_eq!(answer_of::<Option<u64>>(&plugin, 1), Some(long));
+
+        // The node cannot be read: the call fails with what went wrong, and nothing waits or is kept.
+        let names_of = (vec![long],);
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            2,
+            "account_names",
+            &names_of,
+        );
+        let id = *driver.naming.keys().next().expect("the node is asked");
+        assert_eq!(driver.naming[&id].at_least, 77);
+        driver.handle(Msg::Names {
+            id,
+            said: Err(anyhow!("the node is not there")),
+        });
+        driver.settle();
+        assert!(refusal(&plugin, 2).contains("the node is not there"));
+        assert!(driver.naming.is_empty());
+        // An answer that comes for a call that is over is nobody's: not told, not kept.
+        driver.handle(Msg::Names {
+            id,
+            said: Ok(vec![Some(spelling.clone())]),
+        });
+        driver.settle();
+        assert_eq!(plugin.replies(2).len(), 1);
+        assert_eq!(driver.names.kept("shop"), 0);
+        // An answer of the node that is not one entry for the one number asked: a failure too.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            3,
+            "account_names",
+            &names_of,
+        );
+        let id = *driver
+            .naming
+            .keys()
+            .next()
+            .expect("the node is asked again");
+        driver.handle(Msg::Names {
+            id,
+            said: Ok(vec![]),
+        });
+        driver.settle();
+        let why = psibase_client_plugin::Error::new(refusal(&plugin, 3));
+        assert_eq!(why.kind(), kind::HOST, "{why}");
+        // Asked again, the node is asked again, and its answer is the call's.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            4,
+            "account_names",
+            &names_of,
+        );
+        assert_eq!(node_answers(&mut driver, &rows), once_at_77);
+        assert_eq!(answer_of::<Vec<String>>(&plugin, 4), [spelling.clone()]);
+        // Said with nobody to answer, nothing is read.
+        let other = names::typed_number("another-long-name-12345").unwrap();
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            0,
+            "account_names",
+            &(vec![other],),
+        );
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            0,
+            "account_of",
+            &(spelling,),
+        );
+        assert!(driver.naming.is_empty());
+    }
+
+    #[test]
+    fn the_names_are_read_again_after_a_fork_and_when_the_socket_is_gone() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, _home) = a_driver("names-fork", false);
+        let spelling = "a-very-long-account-name".to_string();
+        let long = names::typed_number(&spelling).unwrap();
+        let rows = HashMap::from([(long, spelling.clone())]);
+        let mut request = 0;
+        // How many requests the node is made when the plugin asks the name once more.
+        let mut asked_again = |driver: &mut Driver| {
+            request += 1;
+            asks_host(
+                driver,
+                &plugin,
+                "shop",
+                None,
+                request,
+                "account_names",
+                &(vec![long],),
+            );
+            let requests = node_answers(driver, &rows).len();
+            assert_eq!(
+                answer_of::<Vec<String>>(&plugin, request),
+                [spelling.clone()]
+            );
+            requests
+        };
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+        // A subscription that ends for another reason says nothing of the chain.
+        driver.socket_event(events::Event::Ended {
+            sub: 999,
+            reason: failure(kind::HOST, "the service refused the query"),
+        });
+        assert_eq!(asked_again(&mut driver), 0);
+        // The chain switched forks: an account's row may not be there any more.
+        driver.socket_event(events::Event::Ended {
+            sub: 999,
+            reason: failure(kind::RESET, "the chain switched forks"),
+        });
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+        // The socket is gone: what the node says on the next may be another branch's.
+        driver.socket_event(events::Event::State(Connection::Reconnecting(
+            "the connection closed".to_string(),
+        )));
+        assert_eq!(asked_again(&mut driver), 1);
+        assert_eq!(asked_again(&mut driver), 0);
+    }
+
+    #[test]
+    fn the_accounts_services_answer_for_names_is_read_entry_by_entry_and_anything_else_fails() {
+        let read = |text: &str| names_said(text.as_bytes());
+        // A spelling, no row, and what is neither: no spelling.
+        assert_eq!(
+            read(r#"{"data":{"accountNames":["alice",null,5,["bob"],{"name":"bob"}]}}"#).unwrap(),
+            [Some("alice".to_string()), None, None, None, None]
+        );
+        assert!(read(r#"{"data":{"accountNames":[]}}"#).unwrap().is_empty());
+        for (answer, says) in [
+            (
+                r#"{"errors":[{"message":"no such field"}]}"#,
+                "no such field",
+            ),
+            (r#"{"data":{"accountNames":"alice"}}"#, ""),
+            (r#"{"data":null}"#, ""),
+            ("<html>", ""),
+        ] {
+            let why = format!("{:#}", read(answer).expect_err(answer));
+            assert_eq!(
+                psibase_client_plugin::failure_parts(&why).0,
+                kind::HOST,
+                "{answer}: {why}"
+            );
+            assert!(why.contains(says), "{answer}: {why}");
+        }
     }
 }

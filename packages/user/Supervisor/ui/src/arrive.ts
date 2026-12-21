@@ -32,21 +32,22 @@
 // the sign-in, not the session, not the account's name. An app's own page
 // that framed this and asked would at most have a visitor who has just made
 // an account for that very app entered a moment sooner.
+import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
 import { markSigned } from "./signed-mark";
+import { lifeOf } from "./token-life";
 import { vaultRequest } from "./vault-client";
 
-const APP = /^[a-z][a-z0-9-]{0,17}$/;
-const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+const APP = appNamePattern;
+const ACCOUNT = accountNamePattern;
 
 const fromB64Url = (value: string): Uint8Array => {
     const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
     return Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
 };
-
 /**
  * THE ACCOUNT'S KEYS ARE NOT UNDER THIS APP'S PAGES: the vault's frame here keeps its storage apart (`ks/held` says
  * `partition`) and holds no grant of `account`, because nothing of this app's pages had asked for one before the
@@ -74,13 +75,17 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     if (!reply.ok) return "nothing";
     const session = (await reply.json()) as { access_token?: unknown };
     if (typeof session.access_token !== "string" || !session.access_token) return "nothing";
+    // A SESSION WITH NO LIFE LEFT IS NO SESSION: a token that has run out, like one that does not say when it does,
+    // is not set as the host's cookie (the node is not asked), and the page is told nothing waited.
+    const maxAge = lifeOf(session.access_token);
+    if (maxAge === undefined || maxAge <= 0) return "nothing";
 
     // THE APP HOST'S SESSION, set by the node on this origin's request and no other's.
     const set = await fetch(`${appOrigin}/common/set-host-cookie`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "SESSION", value: session.access_token, maxAge: 30 * 24 * 3600, httpOnly: true }),
+        body: JSON.stringify({ name: "SESSION", value: session.access_token, maxAge, httpOnly: true }),
     });
     if (!set.ok) return "nothing";
 

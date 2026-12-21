@@ -136,6 +136,17 @@ pub fn user() -> String {
     RT.with(|rt| rt.borrow().user.clone())
 }
 
+/// The signed-in account's NUMBER: what a plugin compares an account with
+/// to know whether it is the user's ([`crate::names`]). Computed here from
+/// the name the host signed the module in with, by the names coder: no
+/// host is asked. For nobody it is the null account, 0
+/// (`AccountNumber::default()`), as [`user`] is empty: no account has that
+/// number, so nothing compares equal to it.
+#[inline]
+pub fn user_number() -> crate::names::AccountNumber {
+    crate::names::AccountNumber::from_text(&user()).unwrap_or_default()
+}
+
 /// The service this wasm was fetched from: the module's own name.
 pub fn service() -> String {
     RT.with(|rt| rt.borrow().service.clone())
@@ -360,7 +371,6 @@ pub fn spawn(future: impl Future<Output = Result<()>> + 'static) {
     );
 }
 
-/// Runs every task that can run until all of them wait.
 thread_local! {
     /// The module's tables were written since `card_changed` was last
     /// said, and when that was (ms).
@@ -403,6 +413,7 @@ fn run() {
     say_changed();
 }
 
+/// Runs every task that can run until all of them wait.
 fn run_tasks() {
     loop {
         let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else {
@@ -652,6 +663,7 @@ pub mod testing {
         LOG.with(|l| l.borrow_mut().clear());
         NOW.with(|n| n.set(1_000));
         crate::table::reset_transient();
+        crate::badge::forget();
     }
 
     pub fn set_now(ms: u64) {

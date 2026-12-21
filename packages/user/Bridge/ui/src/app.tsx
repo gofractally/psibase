@@ -102,6 +102,7 @@ import {
     openInBar,
     windowGone,
     saysNo,
+    sending,
     sentTo,
     sourceWords,
     waitingAnswer,
@@ -422,9 +423,25 @@ export const App = ({
     const amountField = useRef<HTMLInputElement>(null);
     // THE TOKEN IS A CHOICE where the plugin lists the person's tokens; a
     // wrapped one goes only home.
-    // (By its number, as a press on the list writes it; or by its name, as another app's link or a person names it.)
+    // By its number, as a press on the list writes it. TEXT THAT IS NOT A NUMBER (another app's link names a token
+    // by its name) IS READ BY THE PLUGIN, the one reader of a typed token here (`about`: one word is the bridge's
+    // own token of that name first): the page compares no names itself.
     const typedToken = form.token.trim();
-    const chosen = tokens?.find((token) => (String(token.token) === typedToken || (typedToken !== "" && token.token_name.toLowerCase() === typedToken.toLowerCase())) && token.can_send);
+    const [readAs, setReadAs] = useState<{ text: string; token: number } | null>(null);
+    const hasList = !!tokens && tokens.length > 0;
+    useEffect(() => {
+        if (!hasList || typedToken === "" || /^[1-9][0-9]{0,9}$/.test(typedToken)) return;
+        let stale = false;
+        plugin.call("about", { token: typedToken }).then(
+            (about) => !stale && setReadAs({ text: typedToken, token: about.exists ? about.token : 0 }),
+            () => undefined,
+        );
+        return () => {
+            stale = true;
+        };
+    }, [plugin, hasList, typedToken]);
+    const chosenNumber = /^[1-9][0-9]{0,9}$/.test(typedToken) ? Number(typedToken) : readAs?.text === typedToken ? readAs.token : 0;
+    const chosen = tokens?.find((token) => token.token === chosenNumber && token.can_send);
 
     // ---- where it goes: the other chain's window ----
 
@@ -455,7 +472,7 @@ export const App = ({
      * chain this device has not sent to before, which the person reads
      * (`named`).
      */
-    type Going = { receiver: string; provider: string; token: string; label: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
+    type Going = { receiver: string; provider: string; /** As typed or chosen: what the form is filled with again. */ token: string; /** The token the plugin read it as (`Preview`): its number, which is what is sent, and its own label, which is what is shown. */ id: number; label: string; amount: string; days: string; from: PaidFrom; body: string; stage: "confirm" | "asking" | "named"; chain: string; home: string };
     const [going, setGoing] = useState<Going | null>(null);
     // "More" opens by itself when there is a transfer to open there (the page was opened by a transfer's link).
     const more = useRef<HTMLDetailsElement>(null);
@@ -510,7 +527,7 @@ export const App = ({
     };
 
     /** One send: the plugin's `send`, with what the form holds (or what was kept of it). */
-    const sendNow = async (draft: { token: string; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; label: string }, again: boolean) => {
+    const sendNow = async (draft: { token: string; id: number; amount: string; chain: string; provider: string; receiver: string; days: string; from: PaidFrom; label: string }, again: boolean) => {
         let sentLink = "";
         const days = draft.days.trim() === "" ? String(DEFAULT_DAYS) : draft.days.trim();
         // (What is not a number is not sent as one: the plugin's own sentence for it.)
@@ -519,12 +536,14 @@ export const App = ({
             return;
         }
         await press("send", draft.chain, async () => {
-            const sentNow = await plugin.call("send", { token: draft.token, amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days), from: draft.from });
+            // THE TOKEN THE PERSON CONFIRMED, by its number: the typed text is not read a second time.
+            const sentNow = await plugin.call("send", { token: String(draft.id), amount: draft.amount, to_chain: draft.chain, receiver: draft.receiver, days: Number(days), from: draft.from });
             if (sentNow.link) setReceipt({ link: sentNow.link, chain: draft.chain.toLowerCase(), said: sentNow.text });
             bridge.name(draft.chain.toLowerCase());
             sentLink = sentNow.link;
             // (The plugin's own account of it is under "Details".)
-            return sentTo(`${draft.amount} ${draft.label}`.trim(), draft.receiver, draft.provider);
+            // (The token by its own label, as the plugin says what it sent.)
+            return sentTo(`${draft.amount} ${sentNow.token_name}`.trim(), draft.receiver, draft.provider);
         });
         // THE OTHER NETWORK'S WINDOW takes it from here: handed the transfer, it receives it there. Still open:
         // at once. This page came back from the wallet (a new document): the window is taken back when it
@@ -628,10 +647,12 @@ export const App = ({
         say("send", null);
         setBusy((was) => ({ ...was, send: true }));
         try {
-            const body = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
+            // WHICH TOKEN THE TYPED TEXT NAMES is the plugin's to say (`Preview`): its label is what is shown to
+            // confirm, never the text typed, and its number is what is sent.
+            const read = await plugin.call("preview", { token: form.token, amount: form.amount, receiver: to.receiver });
             const kept = used.find((row) => row.provider === to.provider)?.chain ?? "";
             if (kept) bridge.name(kept);
-            const next: Going = { ...to, token: form.token, label: chosen?.token_name ?? (/^[0-9]+$/.test(form.token.trim()) ? `#${form.token.trim()}` : form.token.trim().toLowerCase()), amount: form.amount, days, from: form.from, body, stage: "confirm", chain: kept, home: chosen?.home_chain ?? "" };
+            const next: Going = { ...to, token: form.token, id: read.token, label: read.token_name, amount: form.amount, days, from: form.from, body: read.body, stage: "confirm", chain: kept, home: tokens?.find((token) => token.token === read.token)?.home_chain ?? "" };
             setGoing(next);
             // A NETWORK SENT TO BEFORE: its window is opened by this very press, and asked.
             if (kept) await check(next);
@@ -725,7 +746,7 @@ export const App = ({
         } catch (error) {
             return say("send", { text: why(error), bad: true });
         }
-        await sendNow({ token: ready.token, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from, label: ready.label }, false);
+        await sendNow({ token: ready.token, id: ready.id, amount: ready.amount, chain: ready.chain, provider: ready.provider, receiver: ready.receiver, days: ready.days, from: ready.from, label: ready.label }, false);
     };
 
     const copy = (key: string, link: string) => {
@@ -978,6 +999,8 @@ export const App = ({
                         {/* WHERE THIS GOES: shown before anything is opened or sent. */}
                         {going && (
                             <div className="space-y-2 rounded-md border p-3" data-testid="where" data-stage={going.stage}>
+                                {/* WHAT IS SENT: the token by its own label, as the plugin read what was typed. */}
+                                <p className="text-sm font-medium" data-testid="where-what">{sending(going.amount, going.label, going.receiver)}</p>
                                 <p className="text-muted-foreground text-sm">{WHERE_TITLE}</p>
                                 <p className="break-all text-2xl font-semibold" data-testid="where-provider">{going.provider}</p>
                                 {going.chain ? (

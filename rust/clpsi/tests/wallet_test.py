@@ -74,6 +74,7 @@ before anything is booted.
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -914,7 +915,7 @@ def c4_issuer(alice, bob):
     check(a.call('find_token', {'name': 'alice.gold'})['id'] == token and a.call('find_token', {'name': 'Alice.GOLD'})['id'] == token,
           'find_token by the issuer\'s name of it, typed in either case')
     refusal = a.fails('create_named', {'name': 'GOLD', 'precision': 0, 'max_issued': '1', 'issuer_sees_all': False, 'may_proxy': 0})
-    check(refusal is not None and 'has a token of this name' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
+    check(refusal is not None and 'has used this name before' in str(refusal), 'an issuer has no two tokens of one name: %s' % refusal)
     refusal = a.fails('set_issuer_name', {'token': token, 'name': 'silver'})
     check(refusal is not None and 'named already' in str(refusal), 'a name is given once and never changed: %s' % refusal)
     a.call('mint', {'token': token, 'amount': '500', 'memo': 'first'})
@@ -1004,6 +1005,25 @@ def c4_issuer(alice, bob):
     check(theirs['issuer'] == 'bob' and theirs['issuer_sees_all'] is True and theirs['open_to_all'] is False and theirs['label'] == 'bob.club',
           'create_named: bob issues bob.club, which lets its issuer see all and choose its holders')
     check([e['node']['id'] for e in a.call('issued_tokens', PAGE)['edges']] == [token], 'alice issues her own token and not bob\'s')
+
+    # THE RECORD OF EVERY TRANSFER OF IT, kept for its issuer: a token
+    # created to let its issuer see all keeps it from its creation (the
+    # one action), and its issuer turns it off and on (`set_history`).
+    # Where it keeps none, that is an answer (`kept` false) and no failure.
+    check(theirs['keeps_history'] is True, 'create_named: a token that lets its issuer see all keeps a record of its transfers from the start')
+    check(b.call('token_history', {'token': theirs['id'], 'page': {'first': 5}})['kept'] is True,
+          'token_history: the record is kept, and is read')
+    b.drain()
+    b.call('set_history', {'token': theirs['id'], 'on': False})
+    b.wait('issued_changed', 20)
+    check(b.call('token', {'id': theirs['id']})['keeps_history'] is False, 'set_history: off, and the token says so')
+    none = b.call('token_history', {'token': theirs['id'], 'page': {'first': 5}})
+    check(none['kept'] is False and none['rows']['edges'] == [], 'token_history: a token that keeps no record answers that, with no rows: %r' % none)
+    check(a.fails('set_history', {'token': theirs['id'], 'on': True}) is not None, 'set_history is the issuer\'s alone')
+    b.drain()
+    b.call('set_history', {'token': theirs['id'], 'on': True})
+    b.wait('issued_changed', 20)
+    check(b.call('token', {'id': theirs['id']})['keeps_history'] is True, 'set_history: on again')
     check(a.fails('set_flag', {'token': theirs['id'], 'flag': 'unrecallable', 'enabled': True}) is not None,
           'a token\'s settings are its issuer\'s alone')
 
@@ -1197,6 +1217,41 @@ def show(title, text):
             out.write('=== %s ===\n%s\n' % (title, text.rstrip('\n')))
 
 
+def profiles_lists(screen):
+    """THE USER'S DECISIONS AS PROFILES' OWN VIEW LISTS THEM, read off a
+    screen of it: the apps let read profiles, the apps said no to, the apps
+    whose request waits. That view is how a client reads them: it keeps two
+    live queries open on Profiles' plugin and draws each answer, and the
+    plugin has no call that reads them once (nor can a driver open a live
+    query here: `clpsi call` and `clpsi session` carry one only as a
+    prepared request, in bytes).
+
+    The three lists are ONE answer of one query, so a screen that shows a
+    row of any of them shows all three as of that answer. A screen with no
+    row at all is also the view's before its first answer: a list is read
+    as empty only off a screen that shows another's row, or after one that
+    showed the row go (`gone:`, or a line only the empty list has)."""
+    heads = {'Apps you let read profiles': 'granted', 'Apps you said no to': 'declined', 'Waiting for your decision': 'waiting'}
+    lists = {'granted': [], 'declined': [], 'waiting': []}
+    at = None
+    for line in screen.splitlines():
+        text = line.strip()
+        head = [key for title, key in heads.items() if text.startswith(title)]
+        if head:
+            at = head[0]
+        elif not text:
+            at = None
+        elif at == 'waiting':
+            row = re.match(r'(\S+) asks to read profiles   \(r: decide\)$', text)
+            if row:
+                lists[at].append(row.group(1))
+        elif at:
+            row = re.match(r'(?:▸ )?(\S+) +since \d{4}-\d\d-\d\d', text)
+            if row:
+                lists[at].append(row.group(1))
+    return lists
+
+
 def c3b_profiles(alice, bob):
     print('C3b: one app asks another for the user\'s data, with permission')
     if SCREENS:
@@ -1207,9 +1262,15 @@ def c3b_profiles(alice, bob):
                             app='profiles')
     check('Display name   Alice Liddell' in screen and 'Saved' in screen, 'Profiles has a view of its own: alice sets her display name there')
     show('1. alice, in Profiles: her display name', screen.split('----\n')[0])
+    # bob has decided nothing about tokens, whatever was there (this run let
+    # it read; a run of this phase that stopped half way may have left a no,
+    # or a request that waits): `grant` ends a no and a request of the app,
+    # `revoke` takes the permission back. Neither needs anything read. The
+    # plugins of a session still running kept the old state in memory: the
+    # next terminal starts new ones.
+    bob.call('profiles', 'grant', {'app': 'tokens'})
     bob.call('profiles', 'revoke', {'app': 'tokens'})
-    for edge in bob.call('profiles', 'requests', PAGE)['edges']:
-        bob.call('profiles', 'answer_request', {'id': edge['node']['id'], 'allow': False})
+    bob.new_session()
     a = alice.session()
     a.call('send', {'token': 1, 'to': 'bob', 'amount': '1', 'memo': 'hello', 'require_ack': True})
     a.close()
@@ -1232,7 +1293,7 @@ def c3b_profiles(alice, bob):
           'the request is explained by PROFILES\' OWN VIEW: what would be read, and that it is remembered')
     check('It asked while you were in the app tokens (it wanted the profile of alice)' in asked,
           'with what the plugin recorded when it was asked: the origin, and whose profile')
-    check('a   Allow tokens' in asked and 'd   Decline' in asked and 'clpsi asks' not in asked,
+    check('a   Allow tokens to read profiles' in asked and 'd   Don\'t allow' in asked and 'clpsi asks' not in asked,
           'the decision is taken in that view (clpsi asks nothing itself)')
     colours = parts[2].splitlines()
     check(colours[0].startswith('####') and not any('#' in line for line in colours[1:]),
@@ -1241,10 +1302,11 @@ def c3b_profiles(alice, bob):
     show('4. bob allowed it: back in the wallet, the display name beside the account', named)
     check('alice (Alice Liddell)' in named and 'tokens │ bob' in named.splitlines()[0] and '⚠' not in named,
           'allowed: clpsi goes back to the wallet, and the name is there (the call was delivered again by the broker)')
-    granted = bob.call('profiles', 'permissions', PAGE)['edges']
-    check([e['node']['app'] for e in granted] == ['tokens'] and granted[0]['node']['what'] == 'profiles',
-          'the permission is a row of profiles\' own persistent table: tokens may read profiles')
-    check(bob.call('profiles', 'requests', PAGE)['edges'] == [], 'and the request is no longer waiting')
+    # What Profiles keeps of it, as its own view lists it (another run of the program).
+    lists = profiles_lists(bob.headless('until:Apps_you_let until:▸_tokens dump', app='profiles', size='110x30').split('----\n')[0])
+    check(lists['granted'] == ['tokens'] and lists['declined'] == [],
+          'the permission is kept by Profiles: its own view lists tokens among the apps let read profiles')
+    check(lists['waiting'] == [], 'and the request is no longer waiting')
 
     # Again: no redirect.
     screen = bob.headless(n('until:PSI 2 until:Alice_Liddell dump'), size='110x30')
@@ -1254,12 +1316,14 @@ def c3b_profiles(alice, bob):
     check('To alice: Alice Liddell' in screen, 'the send form says whose account the recipient\'s is')
 
     # bob sees what he granted, in Profiles, and takes it back.
-    screen = bob.headless('until:Apps_you_let until:tokens dump x until:may_no_longer_read dump', app='profiles', size='110x30')
+    # (The line the list has only when it is empty: the view's open query was answered anew.)
+    screen = bob.headless('until:Apps_you_let until:▸_tokens dump x until:may_no_longer_read until:None._An_app dump', app='profiles', size='110x30')
     parts = screen.split('----\n')
     show('6. bob, in Profiles: what was granted', parts[0])
     show('7. bob takes it back', parts[1])
     check('▸ tokens' in parts[0] and 'since 20' in parts[0], 'Profiles shows that tokens was given access')
-    check('tokens may no longer read profiles' in parts[1] and bob.call('profiles', 'permissions', PAGE)['edges'] == [], 'x takes it back')
+    check('tokens may no longer read profiles' in parts[1] and profiles_lists(parts[0])['granted'] == ['tokens']
+          and profiles_lists(parts[1])['granted'] == [], 'x takes it back: the list no longer has it')
 
     # The wallet's next visit is redirected again; this time bob declines.
     screen = bob.headless(n('until:PSI 2 until:asks_to_read_profiles dump d until:WAITS wait:1500 dump 3 until:WHEN wait:1500 dump'), size='110x30')
@@ -1270,44 +1334,75 @@ def c3b_profiles(alice, bob):
     check('Alice Liddell' not in parts[1] and 'Alice Liddell' not in parts[2], 'declined: the plain account names stay')
     check('asks to read profiles' not in parts[1] and 'asks to read profiles' not in parts[2] and 'tokens │ bob' in parts[2].splitlines()[0],
           'and Profiles is not presented again in this session')
-    check(bob.call('profiles', 'permissions', PAGE)['edges'] == [] and bob.call('profiles', 'requests', PAGE)['edges'] == [],
-          'a refusal grants nothing and leaves no request waiting')
+    lists = profiles_lists(bob.headless('until:Apps_you_said_no_to dump', app='profiles', size='110x30').split('----\n')[0])
+    check(lists['granted'] == [] and lists['waiting'] == [], 'a refusal grants nothing and leaves no request waiting')
     # THE NO IS KEPT, as a yes is (Profiles' persistent table `Declined`): a new
     # session of the plugins does not ask again, so that an app cannot ask
     # until it wears the user down.
-    refused = bob.call('profiles', 'declined', PAGE)['edges']
-    check([e['node']['app'] for e in refused] == ['tokens'], 'the no is kept: Profiles lists tokens among the apps refused')
+    check(lists['declined'] == ['tokens'], 'the no is kept: Profiles lists tokens among the apps refused')
     bob.new_session()
     screen = bob.headless(n('until:PSI 2 until:WAITS wait:2500 dump'), size='110x30')
     check('asks to read profiles' not in screen and 'Alice Liddell' not in screen and 'tokens │ bob' in screen.splitlines()[0],
           'and in a NEW session of the plugins the app is not asked about again')
 
     # Left undecided (F1): back in the wallet; the request stays on record.
-    # (The user takes the no back in Profiles, `ask_again`: the app is asked
-    # about the next time it wants a profile.)
-    bob.call('profiles', 'ask_again', {'app': 'tokens'})
-    check(bob.call('profiles', 'declined', PAGE)['edges'] == [], 'ask_again forgets the no')
+    # (The user takes the no back in Profiles, `g` on the app said no to,
+    # the plugin's `ask_again`: the app is asked about the next time it
+    # wants a profile.)
+    screen = bob.headless('until:Apps_you_said_no_to until:g:_ask_me_again dump g until:is_asked_about_again gone:Apps_you_said_no_to dump',
+                          app='profiles', size='110x30')
+    parts = screen.split('----\n')
+    check(profiles_lists(parts[0])['declined'] == ['tokens'] and 'tokens is asked about again the next time it wants to read profiles' in parts[1]
+          and profiles_lists(parts[1]) == {'granted': [], 'declined': [], 'waiting': []}, 'ask_again forgets the no')
     bob.new_session()
     screen = bob.headless(n('until:PSI 2 until:asks_to_read_profiles F1 until:WAITS wait:1000 dump'), size='110x30')
     check('tokens │ bob' in screen.split('----\n')[0].splitlines()[0] and 'Alice Liddell' not in screen, 'F1 leaves the presented view undecided')
-    waiting = bob.call('profiles', 'requests', PAGE)['edges']
-    check(len(waiting) == 1 and waiting[0]['node']['app'] == 'tokens' and waiting[0]['node']['origin'] == 'tokens'
-          and waiting[0]['node']['account'] == 'alice', 'the request is in profiles\' persistent table: who asked, from which view, for whose profile')
+    # (Profiles' own view in another run of the program: the list, and `r`,
+    # the request itself. The run ends there: nothing is decided.)
+    screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles dump', app='profiles', size='110x30')
+    parts = screen.split('----\n')
+    check(profiles_lists(parts[0]) == {'granted': [], 'declined': [], 'waiting': ['tokens']}
+          and 'It asked while you were in the app tokens (it wanted the profile of alice)' in parts[1],
+          'the request is on record in Profiles: who asked, from which view, for whose profile')
 
     # Where no view can be presented (and where presenting means leaving,
     # as in a browser): the caller is told needs-user at once; the user
     # decides in Profiles in ANOTHER run of the program; the caller asks
     # again and is answered. Nothing was kept in memory in between.
+    # (The request's id is on no screen: this refusal is where a client is
+    # told it.)
+    needs_user = r'clpsi: needs-user: profiles ([0-9a-f]{32}):'
     told = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
-    check(told.returncode != 0 and told.stderr.strip().startswith('clpsi: needs-user: profiles ' + waiting[0]['node']['id']),
-          'with no view to present, the caller is told at once: needs-user, the app and the request')
+    first = re.match(needs_user, told.stderr.strip())
+    check(told.returncode != 0 and first is not None,
+          'with no view to present, the caller is told at once: needs-user, the app and a request')
+    # (New plugins for the view: a session that was running holds the
+    # user's decisions as it read them, and would not list a request that
+    # another run of the program made since.)
+    bob.new_session()
     screen = bob.headless('until:Waiting_for_your_decision dump r until:asks_to_read_profiles a until:tokens_may_read_profiles dump',
                           app='profiles', size='110x30')
     show('10. the request decided later, in Profiles itself (another run of the program)', screen.split('----\n')[0])
-    check('tokens asks to read profiles   (r: decide)' in screen and 'tokens may read profiles' in screen,
-          'Profiles lists what waits for a decision; the user decides it there')
+    check(profiles_lists(screen.split('----\n')[0])['waiting'] == ['tokens'] and 'tokens may read profiles' in screen,
+          'Profiles lists what waits for a decision, the one request (the caller that asked again made no second); the user decides it there')
     again = bob.call('tokens', 'profile_of', {'account': 'alice'})
     check(again['display_name'] == 'Alice Liddell', 'and the caller, asking again, is answered: the permission is on record')
+    # A DECISION NAMES ITS REQUEST, by the id the caller was told (what
+    # Profiles' own page for one request sends, where no view is presented).
+    # Taken back, tokens asks anew and is told another request. The id of
+    # the request decided above decides nothing now; the id just told does.
+    bob.call('profiles', 'revoke', {'app': 'tokens'})
+    told = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
+    second = re.match(needs_user, told.stderr.strip())
+    check(told.returncode != 0 and second is not None and second.group(1) != first.group(1),
+          'taken back, the app asks anew: the caller is told another request')
+    over = bob.clpsi('call', 'profiles', 'answer_request', json.dumps({'id': first.group(1), 'allow': True}), ok=False)
+    still = bob.clpsi('call', 'tokens', 'profile_of', '{"account":"alice"}', ok=False)
+    check(over.returncode != 0 and 'not waiting any more' in over.stderr and still.returncode != 0 and re.match(needs_user, still.stderr.strip()),
+          'a decision that names the request decided before is refused, and decides nothing: the app is still not answered')
+    bob.call('profiles', 'answer_request', {'id': second.group(1), 'allow': True})
+    again = bob.call('tokens', 'profile_of', {'account': 'alice'})
+    check(again['display_name'] == 'Alice Liddell', 'the decision that names the request the caller was told is taken: asking again, it is answered')
 
     # Who may reach what.
     direct = bob.call('profiles', 'profile', {'account': 'alice'})
@@ -2263,12 +2358,12 @@ def c16_block_tags(alice):
     p = alice.session('profiles')
     for name in ('Alice One', 'Alice Two', 'Alice Three', 'Alice Liddell'):
         p.call('save', {'profile': {'display_name': name, 'bio': 'down the rabbit hole'}, 'provider': None})
-        got = p.call('my_profile')
+        got = p.call('profile', {'account': alice.name})
         check(got['display_name'] == name, 'set to %s, read at once: %s' % (name, got['display_name']))
         # The mirror goes stale after a minute; forced here by another
         # account's read in between, which changes nothing of alice's.
         p.call('profile', {'account': 'bob'})
-        check(p.call('my_profile')['display_name'] == name, 'and still so after another read')
+        check(p.call('profile', {'account': alice.name})['display_name'] == name, 'and still so after another read')
     p.close()
     # Another process reads this one's write: a token made by one call is
     # in the list the next call reads, no earlier than the block it is in.
@@ -2677,41 +2772,389 @@ def two_terminals_of_one_process(bob, terminal):
     # vault client). What one person is asked is asked at THAT terminal;
     # the passphrase the other terminal gave beforehand is the other's, and
     # does not sign this one's transaction.
-    def ended(process):
-        try:
-            return process.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            return process.communicate()
-
+    #
+    # NO CLOCK DECIDES THE ORDER (`Dumps`). The first terminal (it has
+    # $CLPSI_PASSPHRASE: it came with its hello) dumps its wallet and waits,
+    # no key pressed, for a later block on its title bar. The second is
+    # started when the driver HAS that dump, sends, and dumps its open
+    # question. The first had written nothing more when the driver had that
+    # (`untouched`): its second dump, at the later block, is of a terminal
+    # that was attached when the other sent and while the question was open
+    # there. And the second had not gone on when the driver had the first's
+    # second dump (`untouched` again): it waits ten blocks longer, dumps
+    # the question, still open, and only then gives up (Esc) and waits for
+    # the question to go from its screen.
+    question = 'Passphrase of your key'
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.lock_keys()
     log = lambda: open(bob.home + '/dev.log').read()
     runs = log().count('the broker process of bob runs')
-    env = bob.env
-    try:
-        # (This one has $CLPSI_PASSPHRASE: it came with its hello.)
-        gave = terminal(n('until:PSI dump wait:16000 dump'), app='tokens')
-        time.sleep(4)
-        bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
-        asked = terminal(n('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:12000 dump Esc wait:1500 dump'), app='tokens')
-        other, _ = ended(gave)
-        out, _ = ended(asked)
-    finally:
-        bob.env = env
-    mine, others = out.split('\n----\n'), other.split('\n----\n')
-    check(len(mine) >= 3 and 'Passphrase of your key' in mine[0] and 'Passphrase of your key' in mine[1],
-          'two terminals, one broker process: the terminal that sent is asked the passphrase of the key, and the question stays open there')
-    check(len(others) >= 2 and shows_net(others[0]) and 'Passphrase' not in other and 'Sign this' not in other,
-          'the other terminal, attached all the while, is asked nothing and shows its own screen')
-    check(log().count('the broker process of bob runs') <= runs + 1 and 'second view' not in out + other,
+
+    def play():
+        seen = head_of(bob)
+        bob.lock_keys()
+        env = bob.env
+        r = {'own': None, 'asked': None, 'still': None, 'stays': None, 'after': None, 'sure': False, 'open': False, 'out': '', 'other': '', 'errors': ''}
+        gave = asked = None
+        try:
+            # (This one has $CLPSI_PASSPHRASE: it came with its hello.)
+            gave = Dumps(terminal(n('until:PSI dump %s dump' % block_gate(seen)), app='tokens'))
+            r['own'] = gave.dump(0)
+            if r['own'] is not None:
+                bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+                asked = Dumps(terminal(n('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump %s %s dump '
+                                         'Esc gone:Passphrase_of_your_key dump' % (block_gate(seen), block_gate(seen, more=1))), app='tokens'))
+                r['asked'] = asked.dump(0)
+                r['sure'] = gave.untouched(1)
+                r['still'] = gave.dump(1)
+                r['open'] = asked.untouched(1)
+                r['stays'], r['after'] = asked.dump(1), asked.dump(2)
+                _, r['errors'] = asked.end()
+                r['out'] = asked.text()
+            gave.end()
+            r['other'] = gave.text()
+        finally:
+            bob.env = env
+            for each in (gave, asked):
+                if each is not None:
+                    each.stop()
+        r['verdict'] = r['own'] is None or r['asked'] is None or (r['sure'] and r['open'])
+        r['why not'] = ('the first had gone on when the second\'s question was seen' if not r['sure']
+                        else 'the second had gone on when the first\'s second dump was seen')
+        r['times'] = ('in seconds since each was started: the first dumped its wallet at %s and, at a later block, at %s (it had %s between them '
+                      'when the second\'s open question was seen); the second dumped its question at %s, again at %s (it had %s between them when '
+                      'the first\'s second dump was seen), and after Esc at %s'
+                      % (gave.when(0), gave.when(1), 'written nothing' if r['sure'] else 'WRITTEN, or may have,',
+                         asked.when(0) if asked else 'never', asked.when(1) if asked else 'never',
+                         'written nothing' if r['open'] else 'WRITTEN, or may have,', asked.when(2) if asked else 'never'))
+        r['screens'] = [('the first terminal (it gave its passphrase beforehand), before the second was started', r['own']),
+                        ('the second terminal, which sent: its question', r['asked']),
+                        ('the first terminal, at a later block, the question open at the second', r['still']),
+                        ('the second terminal, ten blocks later, no key pressed', r['stays']),
+                        ('the second terminal after Esc', r['after'])]
+        return r
+
+    r, said = by_what_is_seen('two terminals of one broker process', play)
+    asked, stays = r['asked'], r['stays']
+    said(r['verdict'] and asked is not None and stays is not None and r['after'] is not None and question in asked and question in stays
+         and (live_on(stays) or 0) > (live_on(asked) or 0) > 0,
+         'two terminals, one broker process: the terminal that sent is asked the passphrase of the key, and the question stays open there')
+    said(r['verdict'] and r['own'] is not None and r['still'] is not None and shows_net(r['own'])
+         and 'Passphrase' not in r['other'] and 'Sign this' not in r['other'],
+         'the other terminal, attached all the while, is asked nothing and shows its own screen')
+    check(log().count('the broker process of bob runs') <= runs + 1 and 'second view' not in r['out'] + r['other'],
           'both were terminals of one broker process (none is a second view)')
     w = bob.session('tokens')
-    check(balance_of(w) == before and 'Sent' not in out,
+    check(balance_of(w) == before and 'Sent' not in r['out'],
           'the passphrase the other terminal gave beforehand did not sign this terminal\'s transaction: nothing was sent (%s)' % before)
     w.close()
+
+
+class Dumps:
+    """A headless terminal's dumps AS THEY COME, each with the time it came
+    (seconds since the terminal was started), so that a driver can do
+    something between two of them: it waits for what the terminal shows,
+    and for no time to pass. It can also be asked whether the terminal has
+    written anything it has not read yet (`untouched`): that is how a
+    driver knows that what it just did came BEFORE the terminal's next
+    dump. The terminal's error output is taken too."""
+
+    def __init__(self, process):
+        self.process = process
+        self.began = time.monotonic()
+        self.dumps = []       # (the screen, when it came), in the order written
+        self.unread = b''     # what came after the last whole dump
+        self.rest = None      # what was written after the last dump, once the output ended
+        self.ended = None     # when the output ended
+        self.error = ''
+        self.came = threading.Condition()
+        # (The pipe itself, not the text reader over it: nothing is ever held where `untouched` cannot see it.)
+        self.pipe = process.stdout.fileno()
+        self.readers = [threading.Thread(target=self._output, daemon=True), threading.Thread(target=self._errors, daemon=True)]
+        for reader in self.readers:
+            reader.start()
+
+    def now(self):
+        return time.monotonic() - self.began
+
+    def _output(self):
+        while True:
+            select.select([self.pipe], [], [])
+            with self.came:
+                data = os.read(self.pipe, 65536)
+                if not data:
+                    self.rest, self.ended = self.unread.decode('utf-8', 'replace'), self.now()
+                    self.came.notify_all()
+                    return
+                self.unread += data
+                while b'\n----\n' in self.unread:
+                    screen, _, self.unread = self.unread.partition(b'\n----\n')
+                    self.dumps.append((screen.decode('utf-8', 'replace') + '\n', self.now()))
+                self.came.notify_all()
+
+    def _errors(self):
+        self.error = self.process.stderr.read()
+
+    def _until(self, there, bound):
+        # (`bound`: a terminal that has not got there by then is ended, so that no run waits for ever. It is
+        # no wait for something to happen: what is waited for is said by the reader, the moment it comes.)
+        with self.came:
+            if not self.came.wait_for(lambda: there() or self.ended is not None, timeout=bound):
+                self.process.kill()
+                self.came.wait_for(lambda: self.ended is not None, timeout=10)
+
+    def dump(self, index, bound=120):
+        """The screen of the dump number `index` (from 0), waited for. None: the terminal's output ended
+        without it."""
+        self._until(lambda: len(self.dumps) > index, bound)
+        with self.came:
+            return self.dumps[index][0] if len(self.dumps) > index else None
+
+    def untouched(self, count):
+        """Whether, NOW, the terminal has written nothing after its first `count` dumps: nothing more was
+        read, and nothing waits in the pipe (asked of the pipe while the reader is held off). What a driver
+        did before it asked this, it did before the terminal's next dump was written."""
+        with self.came:
+            return (len(self.dumps) == count and not self.unread and self.ended is None
+                    and not select.select([self.pipe], [], [], 0)[0])
+
+    def end(self, bound=120):
+        """The terminal's end, waited for: (what it wrote after its last dump, its error output)."""
+        self._until(lambda: False, bound)
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        for reader in self.readers:
+            reader.join(timeout=10)
+        return self.rest or '', self.error
+
+    def stop(self):
+        """A terminal that still runs is ended: a driver that failed leaves none behind."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+    def text(self):
+        """All that the terminal has written, as it wrote it: its dumps and what came after the last."""
+        with self.came:
+            rest = self.rest if self.rest is not None else self.unread.decode('utf-8', 'replace')
+            return ''.join(screen + '----\n' for screen, _ in self.dumps) + rest
+
+    def when(self, index):
+        return '%.2f' % self.dumps[index][1] if len(self.dumps) > index else 'never'
+
+
+def title_of(screen):
+    return ((screen or '').splitlines() or [''])[0]
+
+
+def live_on(screen):
+    """The head block a screen's title bar says (`live #<number>`: clpsi's
+    own frame, on every screen, and it moves with the chain while no key
+    is pressed), or None."""
+    found = re.search(r'live #(\d+)', title_of(screen))
+    return int(found.group(1)) if found else None
+
+
+def head_of(bob):
+    """The head block a terminal of this home shows now."""
+    return live_on(bob.headless('until:live_# dump', size='110x24', app=None))
+
+
+def block_gate(seen, more=0):
+    """A key script's wait, WITH NO KEY PRESSED, for a later block of the
+    chain on the terminal's own title bar: what a terminal does while the
+    driver does something, where a `wait:` once stood for the driver's
+    time. The text waited for is `live #<number>` without its last digit:
+    it is on the title bar for ten blocks and cannot be stepped over. It
+    comes 12 to 21 blocks after `seen` (`more`: ten blocks later for each).
+
+    That the driver was done before the terminal got there is not taken
+    for granted: `Dumps.untouched` says so, or the round has no verdict."""
+    return 'until:live_#%d' % ((seen + 21) // 10 + more) if seen is not None else 'until:live_#'
+
+
+def by_what_is_seen(scene, play, again=None):
+    """Plays a scene whose ORDER is told by what was seen (`Dumps`), and by
+    no clock, until a round has a verdict: at most three times. `play()`
+    gives a round: `verdict` (False: the order could not be told, because
+    a terminal had gone on before the driver had what it waited for: a
+    machine under load; nothing is asserted of such a round), `why not`,
+    `times` (said with the round), `screens` ((name, text or None), said
+    when a check is red) and `errors` (the terminals' error output).
+    `again()` puts back what a round changed, before the next.
+
+    Gives the last round, and a `check` that says what was seen in every
+    round when it is red."""
+    rounds = []
+    while True:
+        rounds.append(play())
+        r = rounds[-1]
+        if r['verdict'] or len(rounds) == 3:
+            break
+        print('  no verdict (%s): %s, played again. %s' % (r['why not'], scene, r['times']))
+        if again is not None:
+            again()
+    print('  %s: %s' % (scene, r['times']))
+
+    def saw():
+        lines = ['WHAT THE CHECK SAW, in %d round%s.' % (len(rounds), '' if len(rounds) == 1 else 's')]
+        for number, each in enumerate(rounds):
+            lines += ['ROUND %d%s. %s' % (number + 1, '' if each['verdict'] else ' (NO VERDICT: %s)' % each['why not'], each['times'])]
+            for name, text in each['screens']:
+                if text is None:
+                    lines += ['%s: NOT WRITTEN' % name]
+                else:
+                    lines += ['%s:' % name] + ['    | ' + line.rstrip() for line in text.splitlines() if line.strip()]
+            lines += ['the error output: ' + (each['errors'].strip() or '(nothing)')]
+        return '\n'.join(lines)
+
+    def said(condition, what):
+        check(condition, what if condition else what + '\n' + saw())
+    return r, said
+
+
+def signed_in_elsewhere(bob, terminal, signed_out):
+    """Signed in as somebody in another terminal: a terminal that sat there
+    (nobody signed in, the landing page, a row chosen) shows nothing new
+    while no key is pressed, says who the home is now at its next key, and
+    does not go on as them before Enter; the key is not theirs.
+    (Where nobody is signed in, a terminal has a broker of its own in
+    either mode: nobody tells it, and it reads the home on no clock.)
+    `signed_out`: this home's signed-out screen of a moment ago.
+
+    NO CLOCK DECIDES THE ORDER HERE. The check was once a race of two
+    clocks: the terminal typed its first key `wait:1500` after its opening
+    pause, which on the landing page lasts its whole 5 s, and the driver
+    signed bob in 4 s after starting it. So the key came AFTER the sign-in,
+    the terminal rightly said so at that key, and "nothing new with no key
+    pressed" was red with nothing wrong in clpsi. Now:
+
+      1. The terminal takes a key (Down) and dumps. The driver reads the
+         terminal's output as it comes, and signs bob in when it HAS that
+         dump: the key was before the sign-in.
+      2. The terminal then waits for its own screen to show a later block
+         of the chain (`until:`; the landing page shows the head block,
+         which ticks with no key pressed) and dumps again. When the
+         sign-in has returned, the driver asks whether the terminal has
+         written anything since its first dump (`Dumps.untouched`):
+         nothing, so that second dump, when it comes, was written AFTER
+         the sign-in, by a terminal that went on stepping and drawing
+         (its block is a later one) with no key pressed. THE NOTICE IS
+         NOT ON IT.
+      3. The key `1`: the notice, on the whole screen. A second later
+         Enter, which ends the session.
+
+    A round in which the order cannot be told is no verdict and is played
+    again, at most twice (the terminal had already written its second dump
+    when the sign-in returned; or it came to its `until:` after the block
+    it waits for had gone by: a machine under load). Nothing is asserted
+    of such a round.
+
+    The one `wait:` left is before the Enter and is clpsi's own rule, on
+    the terminal's own clock: an Enter counts 0.7 s after the notice came
+    up. Nothing of another process is waited for there.
+
+    A clpsi that reads the home's session at a step of its own shows the
+    notice in place of the landing page: the block the terminal waits for
+    never shows, its `until:` gives up, the notice is on what it wrote
+    last, and the check is red. (The first key was `2`, "a number half
+    typed": in a list of fewer than twenty apps a `2` opens the second
+    app at once. Down leaves the landing page, and its head block, in
+    front.)
+
+    A red check says what it saw: of every round the times, the screens
+    and the terminal's error output."""
+    notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
+
+    def block_on(screen):
+        found = re.search(r'block #(\d+)', screen or '')
+        return int(found.group(1)) if found else None
+
+    def top(screen):
+        return ((screen or '').splitlines() or [''])[0]
+
+    def played(seen):
+        # The block the terminal waits for: the landing page says `block #<number>`, and the text waited for
+        # is that without its last digit, so it is on the screen for ten blocks and cannot be stepped over.
+        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes 7 s after its start.
+        tens = (seen + 21) // 10 if seen is not None else None
+        waits_for = 'block_#%d' % tens if tens is not None else 'block_#'
+        other = terminal('Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
+        shown = Dumps(other)
+        r = {'shown': shown, 'waits for': waits_for.replace('_', ' '), 'at': {}, 'sure': False, 'idle': None, 'key': None, 'last': '', 'err': ''}
+        try:
+            r['before'] = shown.dump(0)
+            if r['before'] is not None:
+                r['at']['sign-in begun'] = shown.now()
+                bob.clpsi('login', 'bob')
+                r['at']['sign-in ended'] = shown.now()
+                r['sure'] = shown.untouched(1)
+            r['idle'] = shown.dump(1)
+            r['key'] = shown.dump(2)
+            r['last'], r['err'] = shown.end()
+        finally:
+            shown.stop()
+        # No verdict: the second dump was (or may have been) written before the sign-in returned; or the
+        # terminal gave up waiting for a block that had gone by before it looked, with no notice on its screen.
+        late = (r['idle'] is None and 'never showed' in r['err'] and notice not in r['last'] and tens is not None
+                and (block_on(r['last']) or 0) >= tens * 10 + 10)
+        r['verdict'] = r['before'] is None or (r['sure'] and not late)
+        r['why not'] = '' if r['verdict'] else ('the block it waits for had gone by when it looked' if late
+                                                else 'it had written past its first dump when the sign-in returned')
+        return r
+
+    def times(r):
+        def at(name):
+            return '%.2f' % r['at'][name] if name in r['at'] else 'never'
+        shown = r['shown']
+        return ('times, in seconds since the terminal was started: dumped after its key at %s; `clpsi login bob` from %s to %s (the terminal had '
+                '%s since that dump); it waited for `%s` and dumped, no key pressed, at %s; dumped after the key `1` at %s; its output ended at %s'
+                % (shown.when(0), at('sign-in begun'), at('sign-in ended'), 'written nothing' if r['sure'] else 'WRITTEN, or may have,',
+                   r['waits for'], shown.when(1), shown.when(2), 'never' if shown.ended is None else '%.2f' % shown.ended))
+
+    rounds = []
+    seen = block_on(signed_out)
+    while True:
+        rounds.append(played(seen))
+        r = rounds[-1]
+        if r['verdict'] or len(rounds) == 3:
+            break
+        # Again, from the signed-out home: the round signed bob in.
+        print('  no verdict (%s): played again. %s' % (r['why not'], times(r)))
+        bob.clpsi('logout')
+        seen = block_on(bob.headless('dump', size='110x24', app=None))
+    print('  ' + times(r))
+    before, idle, key, err = r['before'], r['idle'], r['key'], r['err']
+
+    def saw():
+        def screen(name, text):
+            if text is None:
+                return ['%s: NOT WRITTEN' % name]
+            return (['%s (%s):' % (name, 'THE NOTICE IS ON IT' if notice in text else 'no notice on it')]
+                    + ['    | ' + line.rstrip() for line in text.splitlines() if line.strip()])
+        lines = ['WHAT THE CHECK SAW, in %d round%s.' % (len(rounds), '' if len(rounds) == 1 else 's')]
+        for number, each in enumerate(rounds):
+            lines += ['ROUND %d%s. %s' % (number + 1, '' if each['verdict'] else ' (NO VERDICT: %s)' % each['why not'], times(each))]
+            lines += screen('the screen before the sign-in (one key was pressed: Down)', each['before'])
+            lines += screen('the screen after the sign-in, no key pressed since', each['idle'])
+            lines += screen('the screen after the key `1`', each['key'])
+            lines += screen('what the terminal wrote after its last dump', each['last'])
+            lines += ['the terminal\'s error output: ' + (each['err'].strip() or '(nothing)')]
+        return '\n'.join(lines)
+
+    def said(condition, what):
+        check(condition, what if condition else what + '\n' + saw())
+
+    said(r['verdict'] and before is not None and idle is not None and 'not signed in' in top(before) and notice not in before
+         and 'not signed in' in top(idle) and notice not in idle and (block_on(idle) or 0) > (block_on(before) or 0) > 0,
+         'signed in elsewhere as bob: a terminal where nobody is signed in reads the home on no clock: nothing new with no key pressed')
+    said(key is not None and notice in key and 'Press Enter to continue as bob.' in key and 'Wallet' not in key,
+         'its next key: said on the whole screen, with who, before anything goes on; a key that is not Enter opens nothing as the new user')
+    said('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
 
 
 def c18_two_terminals(bob):
@@ -2721,21 +3164,51 @@ def c18_two_terminals(bob):
         return subprocess.Popen([CLPSI, *bob.node, *bob.dev, 'open', *([app] if app else []), '--headless', '--size', '110x24', '--keys', keys],
                                 env=bob.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
+    def at(when):
+        return 'never' if when is None else '%.2f' % when
+
     # The first has the lock; a second, started while it runs, says on its
     # title bar that it is a second, separate view; when the first is gone
     # the next is the first again.
-    first = terminal('until:Your_apps dump wait:9000')
-    time.sleep(3)
-    second = bob.headless('until:Your_apps dump', size='110x24', app=None)
-    out, _ = first.communicate(timeout=60)
-    check('second view' not in out and 'Your apps' in out, 'the first clpsi of a user has the lock and says nothing of it')
+    # (That the second ran WHILE THE FIRST DID is seen, not timed: it is
+    # started when the driver HAS the first's dump of its home screen; the
+    # first then waits, no key pressed, for a later block on its own title
+    # bar, and it had written nothing more when the second had ended:
+    # `Dumps.untouched`.)
+    def first_and_second():
+        first = Dumps(terminal('until:Your_apps dump %s dump' % block_gate(head_of(bob))))
+        r = {'one': None, 'second': '', 'sure': False, 'out': '', 'errors': ''}
+        begun = ended = later = None
+        try:
+            r['one'] = first.dump(0)
+            if r['one'] is not None:
+                begun = first.now()
+                r['second'] = bob.headless('until:Your_apps dump', size='110x24', app=None)
+                ended, r['sure'] = first.now(), first.untouched(1)
+            later = first.dump(1)
+            _, r['errors'] = first.end()
+            r['out'] = first.text()
+        finally:
+            first.stop()
+        r['verdict'], r['why not'] = r['one'] is None or r['sure'], 'the first had gone on when the second had ended'
+        r['times'] = ('in seconds since the first was started: it dumped its home screen at %s; the second ran from %s to %s (the first had %s '
+                      'since that dump); the first dumped again, at a later block, at %s'
+                      % (first.when(0), at(begun), at(ended), 'written nothing' if r['sure'] else 'WRITTEN, or may have,', first.when(1)))
+        r['screens'] = [('the first, before the second was started', r['one']), ('the second', r['second']),
+                        ('the first, at a later block', later)]
+        return r
+
+    r, said = by_what_is_seen('the first two terminals', first_and_second)
+    out, second = r['out'], r['second']
+    said(r['one'] is not None and 'second view' not in out and 'Your apps' in out, 'the first clpsi of a user has the lock and says nothing of it')
     if PRIVATE:
-        check('bob (second view: separate from the first)' in second.splitlines()[0], 'a second one says on its title bar that it is a second, separate view: ' + second.splitlines()[0].strip()[:70])
+        said(r['verdict'] and 'bob (second view: separate from the first)' in title_of(second),
+             'a second one says on its title bar that it is a second, separate view: ' + title_of(second).strip()[:70])
     else:
         # One broker process for every terminal of the user: nobody is a second view.
         attached = [line for line in open(bob.home + '/dev.log').read().splitlines() if 'the broker process: terminal' in line and 'attached' in line]
-        check('second view' not in second and 'Your apps' in second and attached and attached[-1].endswith('attached (2 now)'),
-              'a second terminal while one is attached is a terminal of the same broker process (no second view): ' + (attached[-1][-40:] if attached else 'no line'))
+        said(r['verdict'] and 'second view' not in second and 'Your apps' in second and attached and attached[-1].endswith('attached (2 now)'),
+             'a second terminal while one is attached is a terminal of the same broker process (no second view): ' + (attached[-1][-40:] if attached else 'no line'))
     lock = [os.path.join(d, 'broker.lock') for d, _, files in os.walk(bob.home) if 'broker.lock' in files]
     check(len(lock) == 1 and lock[0].endswith('/bob/broker.lock'), 'the lock is one file of the user\'s on this home: %s' % [l[len(bob.home):] for l in lock])
     again = bob.headless('until:Your_apps dump', size='110x24', app=None)
@@ -2750,71 +3223,137 @@ def c18_two_terminals(bob):
     w = bob.session('tokens')
     w.call('revoke', {'app': 'shop', 'token': 1})
     w.close()
-    seen = terminal('6 until:Permissions wait:6000 dump 1 wait:500 6 wait:1500 dump', app='tokens')
-    time.sleep(3)
-    w = bob.session('tokens')
-    w.call('allow', {'app': 'shop', 'token': 1, 'each': '1', 'total': '2', 'days': 7})
-    w.close()
-    out, _ = seen.communicate(timeout=60)
-    parts = out.split('\n----\n')
-    stale, read_again = 'shop' not in parts[0], 'shop' in parts[-1]
-    print('  observed: a permission given in another process is %s on the open Permissions screen, and %s after the screen is left and entered again'
-          % ('NOT shown' if stale else 'shown', 'shown' if read_again else 'NOT shown'))
+    # (What the open screen shows AFTER the other process wrote is seen,
+    # not timed: the permission is given when the driver HAS the dump of
+    # the open Permissions screen; the terminal then waits, no key pressed,
+    # for a later block on its title bar, and it had written nothing more
+    # when the permission was given: `Dumps.untouched`. Then it leaves the
+    # screen, enters it again, and waits ten blocks more.)
+    def given_elsewhere():
+        seen = head_of(bob)
+        shown = Dumps(terminal(n('6 until:allow_an_app dump %s dump 1 until:PSI 6 until:allow_an_app %s dump'
+                                 % (block_gate(seen), block_gate(seen, more=1))), app='tokens'))
+        r = {'open': None, 'idle': None, 'again': None, 'sure': False, 'errors': ''}
+        begun = ended = None
+        try:
+            r['open'] = shown.dump(0)
+            if r['open'] is not None:
+                begun = shown.now()
+                w = bob.session('tokens')
+                w.call('allow', {'app': 'shop', 'token': 1, 'each': '1', 'total': '2', 'days': 7})
+                w.close()
+                ended, r['sure'] = shown.now(), shown.untouched(1)
+            r['idle'], r['again'] = shown.dump(1), shown.dump(2)
+            _, r['errors'] = shown.end()
+        finally:
+            shown.stop()
+        r['verdict'], r['why not'] = r['open'] is None or r['sure'], 'the terminal had gone on when the permission was given'
+        r['times'] = ('in seconds since the terminal was started: it dumped its Permissions screen at %s; the permission was given from %s to %s (the '
+                      'terminal had %s since that dump); it dumped again, no key pressed, at a later block, at %s, and, the screen left and entered '
+                      'again, ten blocks later at %s' % (shown.when(0), at(begun), at(ended), 'written nothing' if r['sure'] else 'WRITTEN, or may have,',
+                                                   shown.when(1), shown.when(2)))
+        r['screens'] = [('the Permissions screen before', r['open']), ('at a later block, no key pressed', r['idle']), ('left and entered again', r['again'])]
+        return r
+
+    def taken_back():
+        w = bob.session('tokens')
+        w.call('revoke', {'app': 'shop', 'token': 1})
+        w.close()
+
+    r, _ = by_what_is_seen('a permission given in another process', given_elsewhere, again=taken_back)
+    if r['verdict'] and r['open'] is not None and r['idle'] is not None:
+        print('  observed: a permission given in another process is %s on the open Permissions screen, and %s after the screen is left and entered again'
+              % ('NOT shown' if 'shop' not in r['idle'] else 'shown', 'shown' if 'shop' in (r['again'] or '') else 'NOT shown'))
+    else:
+        print('  NOT observed: what an open Permissions screen shows of a permission given in another process (%s)'
+              % (r['why not'] if not r['verdict'] else 'the terminal did not write its screens: ' + r['errors'].strip()[-80:]))
     listed = [e['node']['app'] for e in bob.call('tokens', 'permissions', PAGE)['edges']]
     check(listed == ['shop'], 'what one process wrote is what another process\'s plugin reads next (the table is the home\'s): %s' % listed)
     w = bob.session('tokens')
     w.call('revoke', {'app': 'shop', 'token': 1})
     w.close()
 
-    # A sign-out in one is noticed by the other at its next step. It is
-    # never silent and never mid-command: the whole screen says, in
-    # clpsi's own frame, what the home is now, and waits for Enter; what
-    # was open (here: the question for the key's passphrase, with a
-    # transaction behind it, and what is typed into it) is discarded.
-    def ended(process):
-        try:
-            return process.communicate(timeout=30)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            return process.communicate()
-
+    # A sign-out in one is noticed by the other: at once and with no key
+    # pressed where it is a terminal of the user's broker process (the
+    # one that signs out tells that process), at its person's next key
+    # where it has a broker of its own (--private: nobody tells it, and
+    # it reads the home's session on no clock). It is never silent and
+    # never mid-command: the whole screen says, in clpsi's own frame,
+    # what the home is now, and waits for Enter; what was open (here:
+    # the question for the key's passphrase, with a transaction behind
+    # it, and what is typed into it) is discarded.
+    # (An Enter counts 0.7 s after the notice came up: so the wait:1000.
+    # It is the terminal's own clock and clpsi's own rule, and the one
+    # `wait:` here: nothing of another process is waited for by it.)
+    #
+    # NO CLOCK DECIDES THE ORDER (`Dumps`). The driver signs out when it
+    # HAS the terminal's dump of its open question. A terminal of the
+    # user's broker process then waits, no key pressed, for the notice
+    # itself. A terminal with a broker of its own waits, no key pressed,
+    # for a later block on its title bar; it had written nothing more
+    # when the sign-out had returned (`Dumps.untouched`), so its next
+    # dump was written AFTER the sign-out: the question is still on it,
+    # and no notice.
+    question, notice = 'Passphrase of your key', 'clpsi: this home is now signed out (changed in another terminal).'
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.lock_keys()
-    env = bob.env
-    bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
-    try:
-        other = terminal(n('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump wait:7000 dump '
-                         'text:%s wait:300 dump Enter wait:5000 dump') % PASSPHRASE.replace(' ', '_'), app='tokens')
-        time.sleep(6)
-        bob.clpsi('logout')
-        out, err = ended(other)
-    finally:
-        bob.env = env
-    parts = out.split('\n----\n')
-    check(len(parts) >= 3 and 'Passphrase of your key' in parts[0], 'a transaction waits for the passphrase of its key (an open question)')
-    notice = 'clpsi: this home is now signed out (changed in another terminal).'
-    check(len(parts) >= 3 and notice in parts[1] and 'Press Enter to continue signed out.' in parts[1] and 'Passphrase' not in parts[1],
-          'signed out in another terminal: the whole screen says so and asks for Enter; the question is gone from it')
-    check(len(parts) >= 3 and notice in parts[2], 'what is typed then goes nowhere: the notice stands until Enter')
-    check('this home is now signed out (changed in another terminal)' in err and 'Sent' not in out,
-          'Enter ends the session, which says why; nothing was sent: ' + err.strip()[-70:])
-    signed_out = bob.headless('wait:1500 dump', size='110x24', app=None)
-    check('not signed in' in signed_out.splitlines()[0], 'and the next screen of this home is the signed-out one')
 
-    # Signed in as somebody in another terminal: a terminal that sat
-    # there (signed out, a number half typed) says who the home is now and
-    # does not go on as them before Enter; the half-typed keys are not theirs.
-    other = terminal('wait:1500 text:2 wait:9000 dump text:1 wait:300 dump Enter wait:5000 dump')
-    time.sleep(4)
-    bob.clpsi('login', 'bob')
-    out, err = ended(other)
-    parts = out.split('\n----\n')
-    notice = 'clpsi: this home is now signed in as bob (changed in another terminal).'
-    check(len(parts) >= 2 and notice in parts[0] and 'Press Enter to continue as bob.' in parts[0], 'signed in elsewhere as bob: said on the whole screen, with who, before anything goes on')
-    check(len(parts) >= 2 and notice in parts[1] and 'Wallet' not in parts[1], 'a key that is not Enter opens nothing as the new user')
-    check('this home is now signed in as bob (changed in another terminal)' in err, 'Enter ends the old session, which says why: ' + err.strip()[-70:])
+    def signed_out_elsewhere():
+        waits_for = block_gate(head_of(bob)) if PRIVATE else 'until:this_home_is_now_signed_out'
+        bob.lock_keys()
+        env = bob.env
+        bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
+        try:
+            shown = Dumps(terminal(n('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Passphrase_of_your_key dump %s dump '
+                                     'text:%s wait:1000 dump Enter') % (waits_for, PASSPHRASE.replace(' ', '_')), app='tokens'))
+        finally:
+            bob.env = env
+        r = {'asked': None, 'idle': None, 'typed': None, 'sure': False, 'last': '', 'out': '', 'errors': ''}
+        begun = ended = None
+        try:
+            r['asked'] = shown.dump(0)
+            if r['asked'] is not None:
+                begun = shown.now()
+                bob.clpsi('logout')
+                ended, r['sure'] = shown.now(), shown.untouched(1)
+            r['idle'], r['typed'] = shown.dump(1), shown.dump(2)
+            r['last'], r['errors'] = shown.end()
+            r['out'] = shown.text()
+        finally:
+            shown.stop()
+        # (Where the terminal is told, its second dump waits for the notice itself: the order is that. Where nobody tells it, the order is
+        # what it had written when the sign-out returned; and a terminal that came to its wait after the block had gone by says nothing.)
+        late = r['idle'] is None and 'never showed' in r['errors'] and notice not in r['last']
+        r['verdict'] = r['asked'] is None or not PRIVATE or (r['sure'] and not late)
+        r['why not'] = 'the block it waits for had gone by when it looked' if late else 'it had gone on when the sign-out returned'
+        r['times'] = ('in seconds since the terminal was started: it dumped its open question at %s; `clpsi logout` from %s to %s%s; it waited for %s '
+                      'and dumped, no key pressed, at %s; dumped after what was typed at %s; its output ended at %s'
+                      % (shown.when(0), at(begun), at(ended),
+                         ' (the terminal had %s since that dump)' % ('written nothing' if r['sure'] else 'WRITTEN, or may have,') if PRIVATE else '',
+                         '`%s`' % waits_for[len('until:'):].replace('_', ' ') if PRIVATE else 'the notice', shown.when(1), shown.when(2), at(shown.ended)))
+        r['screens'] = [('the screen before the sign-out', r['asked']), ('the screen after the sign-out, no key pressed since', r['idle']),
+                        ('the screen after what was typed', r['typed']), ('what the terminal wrote after its last dump', r['last'])]
+        return r
+
+    r, said = by_what_is_seen('a sign-out in another terminal', signed_out_elsewhere, again=lambda: bob.clpsi('login', 'bob'))
+    asked, idle, typed, err = r['asked'], r['idle'], r['typed'], r['errors']
+    said(asked is not None and question in asked and notice not in asked, 'a transaction waits for the passphrase of its key (an open question)')
+    if PRIVATE:
+        said(r['verdict'] and idle is not None and notice not in idle and question in idle and (live_on(idle) or 0) > (live_on(asked) or 0) > 0,
+             'signed out in another terminal: a terminal with a broker of its own is told by nobody and reads the home on no clock: nothing new with no key pressed')
+    else:
+        said(idle is not None and notice in idle and 'Press Enter to continue signed out.' in idle and 'Passphrase' not in idle,
+             'signed out in another terminal: with no key pressed the whole screen says so and asks for Enter; the question is gone from it')
+    said(typed is not None and notice in typed and 'Press Enter to continue signed out.' in typed and 'Passphrase' not in typed,
+         'what is typed then goes nowhere: the notice stands until Enter (it came up at the first key, where no key had been pressed)')
+    said('this home is now signed out (changed in another terminal)' in err and 'Sent' not in r['out'],
+         'Enter ends the session, which says why; nothing was sent: ' + err.strip()[-70:])
+    # (The landing page says the head block when it has come from the node: that is waited for, and no time.)
+    signed_out = bob.headless('until:block_# dump', size='110x24', app=None)
+    check('not signed in' in title_of(signed_out), 'and the next screen of this home is the signed-out one')
+
+    signed_in_elsewhere(bob, terminal, signed_out)
     back = bob.headless('until:Your_apps dump', size='110x24', app=None)
     check('bob @' in back.splitlines()[0] and 'second view' not in back, 'and bob is signed in on this home again, in a first view')
     w = bob.session('tokens')

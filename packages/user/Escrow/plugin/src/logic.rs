@@ -90,8 +90,24 @@ pub fn funding_tag(tag: u64) -> Result<u64, ErrorType> {
     Ok(tag)
 }
 
+/// WHETHER TWO TEXTS NAME THE SAME ACCOUNT: by NUMBER, never by their
+/// letters (gofractally/psibase#2718). The host says who is signed in by
+/// the NAME; a row and a ticket say an account as the text of its NUMBER,
+/// which for an account whose name does not fit the number (a hashed one)
+/// is `#...` and never that name. Both are the same number. A text that
+/// is no account's (and the empty text) is the same as nothing.
+pub fn same_account(a: &str, b: &str) -> bool {
+    let number = |text: &str| {
+        AccountNumber::from_exact(text)
+            .ok()
+            .filter(|account| account.value != 0)
+    };
+    matches!((number(a), number(b)), (Some(a), Some(b)) if a == b)
+}
+
 /// Whether a row the user holds for somebody is one it set aside for the
-/// escrow: `{user, escrow, FUNDING, a tag}`.
+/// escrow: `{user, escrow, FUNDING, a tag}`. `me` is the name the user
+/// signed in with; the row's accounts are the texts of their numbers.
 pub fn is_set_aside(
     me: &str,
     escrow: &str,
@@ -100,7 +116,10 @@ pub fn is_set_aside(
     kind: u8,
     tag: u64,
 ) -> bool {
-    trustee == me && beneficiary == escrow && kind == escrow_core::KIND_FUNDING && tag != 0
+    same_account(trustee, me)
+        && same_account(beneficiary, escrow)
+        && kind == escrow_core::KIND_FUNDING
+        && tag != 0
 }
 
 /// The three accounts of a deal: all different.
@@ -208,10 +227,12 @@ fn units(text: &Option<String>) -> Result<u64, ErrorType> {
         .ok_or(ErrorType::NoTicket)
 }
 
+/// `me` is the name the user signed in with; the ticket's accounts are the
+/// texts of their numbers ([`same_account`]).
 pub fn collecting(me: &str, ticket: &Ticket) -> Result<Collecting, ErrorType> {
-    let (waiting, seller) = if me == ticket.seller {
+    let (waiting, seller) = if same_account(me, &ticket.seller) {
         (units(&ticket.released_to_seller)?, true)
-    } else if me == ticket.buyer {
+    } else if same_account(me, &ticket.buyer) {
         (units(&ticket.released_to_buyer)?, false)
     } else {
         return Err(ErrorType::NothingToCollect);
@@ -397,6 +418,148 @@ mod tests {
                 finish: false
             })
         );
+    }
+
+    // ---------------------- an account whose name does not fit its number
+    //
+    // gofractally/psibase#2718 item 9. An account is a NUMBER. A name that
+    // does not fit the number is hashed: the number's own text is `#` and
+    // 13 characters, and is never the name. The host says who is signed in
+    // by the NAME; the wallet's rows and the escrow's ticket say an account
+    // as the text of its NUMBER. Whose a row or a ticket's part is, is
+    // therefore said by comparing numbers.
+
+    /// The names of issue 2718's rule: one that is hashed, one that reads back.
+    const HASHED: &str = "tkbznonku";
+    const READABLE: &str = "tkaghnhqw";
+    /// Another account whose name is hashed.
+    const OTHER_HASHED: &str = "mhcfhrdpw";
+
+    /// An account as a query writes it: the text of its number.
+    fn written(name: &str) -> String {
+        AccountNumber::from_exact(name).unwrap().to_string()
+    }
+
+    fn the_names_are_what_the_tests_take_them_for() {
+        for name in [HASHED, OTHER_HASHED] {
+            assert!(
+                written(name).starts_with('#') && written(name) != name,
+                "{name} is written {}",
+                written(name)
+            );
+        }
+        assert_eq!(written(READABLE), READABLE);
+        assert_ne!(written(HASHED), written(OTHER_HASHED));
+    }
+
+    /// A ticket of `buyer` and `seller` as the escrow's query answers it:
+    /// 10.00 waits for the seller, 2.50 for the buyer, nothing is held.
+    fn ticket_of(buyer: &str, seller: &str) -> Ticket {
+        let json = reply(true, "0", "1000", "250")
+            .replace(
+                r#""buyer":"alice""#,
+                &format!(r#""buyer":"{}""#, written(buyer)),
+            )
+            .replace(
+                r#""seller":"bob""#,
+                &format!(r#""seller":"{}""#, written(seller)),
+            );
+        let ticket = ticket_from_json(&json).unwrap();
+        assert_eq!(
+            (ticket.buyer.as_str(), ticket.seller.as_str()),
+            (written(buyer).as_str(), written(seller).as_str())
+        );
+        ticket
+    }
+
+    /// THE FAULT THIS CATCHES (`is_set_aside`): the row's trustee, which the
+    /// wallet writes as the text of its number, compared with the NAME the
+    /// user signed in with. For a user whose name is hashed none of its own
+    /// rows was its own: what it set aside for the escrow listed empty, and
+    /// taking it back answered that nothing is set aside.
+    #[test]
+    fn what_a_user_set_aside_is_its_own_whether_or_not_its_name_is_hashed() {
+        the_names_are_what_the_tests_take_them_for();
+        let tag = seed_tag(7);
+        for me in [READABLE, HASHED] {
+            assert!(
+                is_set_aside(me, "escrow", &written(me), "escrow", 16, tag),
+                "{me}'s own row, its trustee written {}",
+                written(me)
+            );
+            // Another account's row is not, hashed or not; nor a row the
+            // escrow holds for the user.
+            for other in [OTHER_HASHED, "alice"] {
+                assert!(
+                    !is_set_aside(me, "escrow", &written(other), "escrow", 16, tag),
+                    "{other}'s row is not {me}'s"
+                );
+            }
+            assert!(!is_set_aside(me, "escrow", "escrow", &written(me), 16, tag));
+            assert!(!is_set_aside(me, "escrow", &written(me), "escrow", 16, 0));
+            assert!(!is_set_aside(
+                me,
+                "escrow",
+                &written(me),
+                "exchange",
+                16,
+                tag
+            ));
+        }
+        // Nobody: no row is nobody's.
+        assert!(!is_set_aside("", "escrow", "", "escrow", 16, tag));
+    }
+
+    /// THE FAULT THIS CATCHES (`collecting`, the seller's side): the NAME
+    /// the user signed in with compared with the ticket's seller, which the
+    /// escrow's query writes as the text of its number. A seller whose name
+    /// is hashed could not collect what was released to it: "nothing to
+    /// collect".
+    #[test]
+    fn a_seller_collects_what_was_released_to_it_whether_or_not_its_name_is_hashed() {
+        the_names_are_what_the_tests_take_them_for();
+        for seller in [READABLE, HASHED] {
+            let t = ticket_of("alice", seller);
+            assert_eq!(
+                collecting(seller, &t),
+                Ok(Collecting {
+                    token: 7,
+                    amount: "10.00".into(),
+                    finish: true
+                }),
+                "the seller {seller}, written {}",
+                written(seller)
+            );
+            assert_eq!(
+                collecting(OTHER_HASHED, &t),
+                Err(ErrorType::NothingToCollect)
+            );
+        }
+    }
+
+    /// THE FAULT THIS CATCHES (`collecting`, the buyer's side): the same
+    /// comparison with the ticket's buyer. A buyer whose name is hashed
+    /// could not collect a refund released to it.
+    #[test]
+    fn a_buyer_collects_what_was_released_to_it_whether_or_not_its_name_is_hashed() {
+        the_names_are_what_the_tests_take_them_for();
+        for buyer in [READABLE, HASHED] {
+            let t = ticket_of(buyer, "bob");
+            assert_eq!(
+                collecting(buyer, &t),
+                Ok(Collecting {
+                    token: 7,
+                    amount: "2.50".into(),
+                    finish: false
+                }),
+                "the buyer {buyer}, written {}",
+                written(buyer)
+            );
+            assert_eq!(
+                collecting(OTHER_HASHED, &t),
+                Err(ErrorType::NothingToCollect)
+            );
+        }
     }
 
     #[test]

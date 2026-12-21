@@ -284,7 +284,8 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
         json!({
             "account": "board", "status": "ok", "definedBy": null, "approvalsNeeded": 2,
             "approvers": 2, "public": false, "controlNeeded": 2, "lifetime": DEFAULT_LIFETIME,
-            "changes": 1, "yourLevel": "view", "membersHidden": false,
+            // (set with its first key, four accepted, set as it is: `role_over`)
+            "changes": 6, "yourLevel": "view", "membersHidden": false,
             "members": [
                 {"account": "alice", "keyService": null, "key": null, "level": "approve", "label": ""},
                 {"account": "erin", "keyService": null, "key": null, "level": "approve", "label": ""},
@@ -391,6 +392,7 @@ fn the_queries_say_what_the_service_would_do(chain: psibase::Chain) -> Result<()
     assert_eq!(view["complete"], false);
     Wrapper::push_from(&chain, ERIN).approve(id).get()?;
     assert_eq!(proposal(&chain, ALICE, id)["complete"], true);
+    // (The board's own send: the history names nobody for it.)
     ok(send(&chain, BOARD, id));
     assert_eq!(proposals_of(&chain, ALICE, BOARD), json!([]));
 
@@ -881,7 +883,8 @@ fn the_registry_asks_whatever_auth_service_holds_the_role(
 // FAULT: "waiting for you" counts what the person cannot act on: a
 // proposal it already approved, or one that has all its approvals and
 // only waits to be sent; or the ready ones are told to nobody (or to
-// somebody who is no member), though anyone may send them.
+// somebody who is no member); or a member who may only view, who is
+// told them, may send one.
 #[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
 fn waiting_is_what_a_person_can_still_approve_and_ready_what_only_waits_to_be_sent(
     chain: psibase::Chain,
@@ -977,8 +980,13 @@ fn waiting_is_what_a_person_can_still_approve_and_ready_what_only_waits_to_be_se
     assert_eq!(counts(BOB), (1, 1));
     assert_eq!(counts(DAVE), (0, 1));
 
-    // The send needs no key: anyone pushes it. Then nothing is ready.
-    ok(send(&chain, BOARD, id));
+    // What is ready is told to the viewer, and is not the viewer's to
+    // send: it stays ready, for every member.
+    refused(send(&chain, DAVE, id), ONLY_VIEW);
+    assert_eq!(counts(DAVE), (0, 1));
+    assert_eq!(counts(BOB), (1, 1));
+    // Carol, who has not approved it, sends it. Then nothing is ready.
+    ok(send(&chain, CAROL, id));
     assert_eq!(issuer_of(&chain, 961), Some(BOARD));
     assert_eq!(counts(DAVE), (0, 0));
     assert_eq!(counts(BOB), (1, 0));

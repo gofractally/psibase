@@ -43,7 +43,8 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * is one of the dock's own two, or IT IS THE AUTH SERVICE OF THE ACCOUNT IN USE (`sessionAuth`: the person's, or the
  * role's while in a role, as the accounts service says it). That last is where the account's own "Sign-in &
  * security" page lives; it is in no list and named nowhere in the dock. ONLY THAT ONE: not another account's auth
- * service, and not known until the accounts service has answered for THIS account.
+ * service, and not known until the accounts service has answered for THIS account. OR IT IS ONE OF THE NETWORK'S OWN
+ * PAGES (`networksOwn`: `isNetworksOwn`, below).
  *
  * AND THE AUTH SERVICE OF EVERY ACCOUNT ON THE STACK IN USE, the person's own included (`stackAuth`: as the
  * supervisor's frame read them FROM THE CHAIN when it confirmed the stack). Each is asked in turn when something is
@@ -51,8 +52,66 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
  * service, and the chain is the authority: whether the store lists it, or the person has it in their list, is not
  * asked. Still not: the auth service of an account that is not on the stack.
  */
-export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[] }): boolean =>
-    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app);
+export const mayFrame = (app: { app: string; inDock: boolean; sessionAuth?: string | undefined; stackAuth?: readonly string[]; networksOwn?: boolean }): boolean =>
+    app.inDock || isOwn(app.app) || (!!app.sessionAuth && app.app === app.sessionAuth) || !!app.stackAuth?.includes(app.app) || app.networksOwn === true;
+
+/**
+ * THE NETWORK'S OWN PAGES (`networksOwn`, above; the owner, 2026-12-13: "If the producer account has authority to RW
+ * the app... you trust the app to the same extent you trust the producers"). An account THE STORE DOES NOT LIST is
+ * framed where the chain says that the producers speak for it: its account is owned, one owner above another, by an
+ * account of the producers' own (roles-hooks.ts `standingOf`). The accounts service's page is one such ("Account
+ * settings"): it is in nobody's list and needs no adding. No name decides it, and an account somebody else made, of
+ * whatever name, has another owner and gets the dock's plain line.
+ *
+ * ONLY FOR WHAT THE STORE DOES NOT LIST: an app the store lists is the person's to add or not, whoever speaks for it
+ * (README, decision 45), and this changes nothing for it. `standing`: the chain's answer about the account, as kept
+ * for the account the dock is open as; undefined: not asked, or it could not be asked, which is never "it is".
+ *
+ * EXCEPT AN APP A ROW OF THE DOCK'S OWN MENU OFFERS A PAGE OF (`offered`: roles-hooks.ts `menuOffers`). The store's
+ * list does not count for it: it is framed where the producers speak for its account, listed or not, as the accounts
+ * service's page is. WHY: the owner's rule has no test of the store's list. Holding a listed app to "add it first"
+ * is the dock's own narrowing, made so that a link to any app of the network still asks the person; a row the dock
+ * itself offers is no such link, and held to it the row led to the store's page and one transaction before the page
+ * it had offered. THE ROW ALONE FRAMES NOTHING: an account of that name the producers do not speak for is treated
+ * as any listed app, or any other account, is.
+ *
+ * BY APP, NOT BY THE PRESS AND NOT BY THE PAGE THE ROW NAMES. A frame is an app's, not a path's: the page moves on
+ * inside its frame once it is there, so a rule for one path cannot be kept once the frame exists. And the address
+ * of that page must come up again on a reload, from a bookmark, or for whoever it is sent to (README, "An address
+ * that loads"), where nobody pressed anything: a rule for the press alone would break the reload. The owner's
+ * sentence puts an app the producers speak for at the producers' trust, whichever page of it is asked for.
+ *
+ * AND ONLY A PAGE THAT COMES UP IN THE DOCK'S FRAME (`silent`: a frame was made for it and its page never announced
+ * itself; its site does not let the dock frame it). Such a site is not one of the dock's pages: its frame is taken
+ * away and the address gets what it had before this rule (main.ts `slotIs`): the dock's plain line, or, for an app
+ * the store lists, its page in the store (with the line that it is not one of the person's apps: `Carried`, "silent").
+ */
+export const isNetworksOwn = (app: { listed: boolean; offered?: boolean; standing: { there: boolean; producers: boolean } | undefined; silent?: boolean }): boolean =>
+    (!app.listed || app.offered === true) && !app.silent && app.standing?.there === true && app.standing.producers === true;
+
+/**
+ * WHETHER THE CHAIN IS ASKED WHERE AN ACCOUNT STANDS BEFORE ANYTHING IS SHOWN FOR IT (main.ts `show`: an app the dock
+ * may not frame as things are, once the store has said whether it lists it). `standing`: the chain's answer as kept;
+ * undefined while there is none. AN ACCOUNT THE STORE DOES NOT LIST: yes, as before (whether it is one of the
+ * network's own pages, and what the dock's line says of it, rest on the answer). AN APP THE STORE LISTS: only one a
+ * row of the dock's own menu offers a page of (`offered`), which is framed where the producers speak for it
+ * (`isNetworksOwn`). For any other listed app nothing is asked, and its page in the store is shown at once.
+ */
+export const asksStandingFirst = (app: { listed: boolean; offered: boolean; standing: { there: boolean; producers: boolean } | undefined }): boolean =>
+    app.standing === undefined && (!app.listed || app.offered);
+
+/**
+ * WHAT AN ACCOUNT GETS THAT THE CHAIN WAS JUST ASKED ABOUT AND THAT THE DOCK STILL MAY NOT FRAME (main.ts `show`).
+ * `answer`: what the chain said; undefined: it could not be asked. ANSWERED, AND THE STORE LISTS IT (an app the
+ * dock's menu offers, and the producers do not speak for its account: somebody else's account of that name on
+ * another network, or no account): "store", its page in the store with the dock's line, exactly as for any listed
+ * app the person has not added. NOT LISTED: the dock's plain line, by what the answer says there is (`strayKindOf`).
+ * COULD NOT BE ASKED CONCLUDES NOTHING, listed or not: "unread", the line that says only that, whose one press asks
+ * again. Not the store's page: that would ask the person to add, with a transaction, what may need no adding. And
+ * never a frame (`isNetworksOwn`: no answer is never "it is").
+ */
+export const unframedGets = (app: { listed: boolean }, answer: { there: boolean } | undefined): "store" | StrayKind =>
+    answer && app.listed ? "store" : strayKindOf(answer?.there);
 
 /**
  * WHETHER AN APP'S FRAME WAITS FOR THE STORE'S ANSWER (main.ts `show`). On a visit after the first the dock draws its
@@ -145,8 +204,12 @@ export type Carried = {
      * How it came about where no page asked and it was not an address: "pressed": THE PERSON PRESSED A ROW OF THE
      * DOCK'S OWN for it (Resources, the wallet, Profile, Invite on a network that does not pre-add them): nobody sent
      * them anywhere. "removed": the app was in front when it left the account's list (main.ts `dropGone`).
+     * "silent": it was in front as one of the network's own pages (`isNetworksOwn`: framed without being in the
+     * account's list), its page never came up in the dock's frame, and the frame was taken away (main.ts `slotIs`,
+     * `dropGone`). It was not in the list, so it is said as a pressed row is ("is not one of your apps", never "no
+     * longer"); but no press of the person's chose the moment, so the store's page holds presses (`holdsPresses`).
      */
-    how?: "pressed" | "removed";
+    how?: "pressed" | "removed" | "silent";
     /** The place asked for was too long to be shown whole and was NOT kept (`keptPlace`): how long it was, as text. `path` is then the app's first page. */
     cut?: number;
 };
@@ -295,10 +358,11 @@ export const unpublishedWords = (why: string): { said: string; hint: string; ok:
 export const carriedWords = (at: { app: string; path: string; name: string; asker?: { app: string; name: string }; how?: Carried["how"]; cut?: number }): { said: string; details: string; then: string; where: string; hidden: string; after: string; no: string } => {
     const name = namedApp(at.app, at.name);
     // WHO BROUGHT THE PERSON HERE, said as it was: another app's page; their own press on a row of the dock's (nobody
-    // "sent" them); the app leaving their list while it was in front; else an address (a link, a redirect, Back).
+    // "sent" them), or a page of the network's own that did not come up, which is not in their list ("silent": the
+    // same words); the app leaving their list while it was in front; else an address (a link, a redirect, Back).
     const said = at.asker
         ? `${namedApp(at.asker.app, at.asker.name)} wants to open ${name}, which is not one of your apps.`
-        : at.how === "pressed"
+        : at.how === "pressed" || at.how === "silent"
           ? `${name} is not one of your apps.`
           : at.how === "removed"
             ? `${name} is no longer one of your apps.`
@@ -344,8 +408,10 @@ export const knownWho = (answered: boolean, who: string | null): string | null |
 export const welcomeShown = (who: string | null | undefined, appInFront: boolean): boolean => who === null && !appInFront;
 
 /**
- * A VISITOR, AND THE APP'S PAGE SAID NO HELLO (the node sent it to the sign-in page: the app answers only somebody;
- * or it did not come up): the dock's words over its place. No press of their own: the call is the bar's.
+ * A VISITOR, AND THE APP'S PAGE IS NOT SHOWN, AND THE DOCK DOES NOT TAKE THEM TO SIGN IN: the dock's words over its
+ * place. Either the page said no hello and nothing says why (it did not come up: silence alone starts no round), or
+ * the node sent its frame to the sign-in page and they were taken from this place already and are back as nobody
+ * (`visitorRound` said "line"). No press of their own: the call is the bar's.
  */
 export const visitorWords = (name: string): { said: string; hint: string } => ({
     said: `${name} did not open here for somebody who is not signed in.`,
@@ -353,10 +419,105 @@ export const visitorWords = (name: string): { said: string; hint: string } => ({
 });
 
 /**
+ * A VISITOR'S APP ANSWERS ONLY SOMEBODY: THE DOCK TAKES THEM TO SIGN IN ITSELF, and they come back to this place. The
+ * owner, 2026-12-19, of the line above: "This should just take me to the signin page, not an error and after signin
+ * then redirect". The round is THE BAR'S OWN (main.ts `sendVisitor`: the same call, the same place to come back to,
+ * which is the dock's own address and nothing a link or a message chose).
+ *
+ * WHAT SAYS SO is not silence. The node sends the frame of an app that answers only somebody to the network's sign-in
+ * page, and that page, finding itself framed by the dock, shows nothing and asks the dock for the tab (Supervisor
+ * `sign-in/in-dock.ts` `leave`: `{ dock: 1, type: "account", want: "go", href }`). `signInAsksTab`: that message,
+ * AT THE SIGN-IN PAGE'S OWN ORIGIN as the browser reports it, for a slot whose app is another origin's (the slot of
+ * "Account & keys" is that page's own, and has its own rule). That it came from THE SLOT'S OWN FRAME WINDOW is held
+ * where the message is taken (main.ts). NOTHING THE MESSAGE CARRIES IS USED: not its `href`, which names the app's
+ * own host to come back to; only that it was said.
+ */
+export const signInAsksTab = (origin: string, signInOrigin: string, appOrigin: string, said: unknown): boolean => {
+    if (origin !== signInOrigin || appOrigin === signInOrigin) return false;
+    const m = said as { dock?: unknown; type?: unknown; want?: unknown } | null;
+    return !!m && typeof m === "object" && m.dock === 1 && m.type === "account" && m.want === "go";
+};
+
+/**
+ * AND AN APP'S OWN PAGE THAT DID COME UP MAY SAY IT ITSELF. An app whose own host answers nobody too is framed for a
+ * visitor and told at its hello that nobody is signed in. Where it is for somebody only, its page asks the dock for
+ * the round by the library's own call (common-lib `account.signIn()`, `signUp()`: `{ dock: 1, type: "account", want:
+ * "sign-in" }`; `switchTo()`: `want: "switch"`), with nobody's press. The words do not say whether anybody pressed, and
+ * the dock does not ask: `pageAsksSignIn` is that asking, by its one word. Heard, as everything a page says, FROM THE
+ * SLOT'S OWN FRAME WINDOW AT THE APP'S OWN ORIGIN (main.ts, where a frame's message is taken), and NOTHING ELSE THE
+ * MESSAGE CARRIES IS USED.
+ *
+ * WHAT IT GETS (`pageAskGets`), by who the dock KNOWS is there (`knownWho`):
+ *   - an account: "panel", its own panel in the bar, as before. Somebody signed in is never taken anywhere;
+ *   - a visitor known to be one: "round", THE SAME ROUND AS ABOVE, BY THE SAME RULE (main.ts `signInAsked`,
+ *     `sendVisitor`; `visitorRound`): the bar's own, once for a place. Back at the place as nobody, the page asks
+ *     again and the dock's line is over its place instead (`visitorWords`): a page cannot keep a tab from being left
+ *     by Back, pressed for or not;
+ *   - not known yet who is signed in: "nothing".
+ */
+export const pageAsksSignIn = (want: unknown): boolean => want === "sign-in" || want === "switch";
+export const pageAskGets = (who: string | null | undefined): "panel" | "round" | "nothing" => (who === undefined ? "nothing" : who ? "panel" : "round");
+
+/**
+ * WHEN the dock takes them: ONCE FOR A PLACE.
+ *
+ *   - "round": the dock starts the round, and the place it does so from is kept in this tab, with the time;
+ *   - "line": they were taken from this very place within ten minutes and are back as nobody (Back from the sign-in
+ *     page, or a round they left). They are NOT taken again: a tab that sent them back every time could not be left
+ *     by Back. The dock's line is shown (`visitorWords`), and the record is TAKEN: asked for again (a reload), the
+ *     round again.
+ *
+ * WITH NOTHING TO REMEMBER IN, NOBODY IS SENT (no storage in this tab, one that refuses, a place too long to keep):
+ * a round that cannot be remembered is one that could repeat.
+ *
+ * One record, in the tab's own storage (it is this tab's history that Back walks), on the dock's origin; never in a
+ * request. Nothing here touches the page: the storage is handed in.
+ */
+export const SENT_KEY = "psibase-home-visitor-sent";
+export const SENT_MS = 10 * 60 * 1000;
+/** The most of a place (path and query) that is kept; a longer one is not, and nobody is sent from it. */
+export const MAX_SENT_PLACE = 2048;
+type SentKeeper = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export const visitorRound = (keeper: SentKeeper | undefined, place: string, now: number): "round" | "line" => {
+    if (!keeper || place.length > MAX_SENT_PLACE) return "line";
+    try {
+        const raw = keeper.getItem(SENT_KEY);
+        let kept: { place?: unknown; at?: unknown } | null = null;
+        try {
+            kept = raw === null ? null : (JSON.parse(raw) as { place?: unknown; at?: unknown } | null);
+        } catch {
+            // Not a record: as if nothing were kept.
+        }
+        if (kept && typeof kept === "object" && kept.place === place && typeof kept.at === "number" && now >= kept.at && now - kept.at <= SENT_MS) {
+            keeper.removeItem(SENT_KEY);
+            return "line";
+        }
+        keeper.setItem(SENT_KEY, JSON.stringify({ place, at: now }));
+        // (A storage that took nothing and said nothing: read back, or nobody is sent.)
+        return keeper.getItem(SENT_KEY) === null ? "line" : "round";
+    } catch {
+        return "line";
+    }
+};
+/** SOMEBODY IS SIGNED IN, or the page is shown again as it was while leaving: nothing is kept. */
+export const forgetSent = (keeper: SentKeeper | undefined): void => {
+    try {
+        keeper?.removeItem(SENT_KEY);
+    } catch {
+        // No such storage: nothing was kept.
+    }
+};
+/** The dock's words over the app's place WHILE THE ROUND IS ON ITS WAY. No press: there is none to make. */
+export const sendingWords = (name: string): { said: string; hint: string } => ({
+    said: `${name} opens for somebody who is signed in.`,
+    hint: "Taking you to the sign-in page.",
+});
+
+/**
  * WHETHER THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT as it comes up with the dock's line (main.ts `CARRIED_HOLD`):
  * when something other than the person's own press on the dock brought it up (an address, another app's page, the
- * app leaving the list), whoever did chose the moment, and a press already on its way must not land on the store's
- * "Add". As for an approval page (`ASK_HOLD_MS`).
+ * app leaving the list, a page of the network's own that did not come up: "silent"), whoever did chose the moment,
+ * and a press already on its way must not land on the store's "Add". As for an approval page (`ASK_HOLD_MS`).
  */
 export const holdsPresses = (carried: Pick<Carried, "how">): boolean => carried.how !== "pressed";
 
@@ -385,6 +546,21 @@ export const askedOnce = <W>() => {
         clear: (): void => waiting.clear(),
     };
 };
+
+/**
+ * WHERE THE PERSON WAS WHEN AN APP WAS ASKED FOR, kept with the request while the store is asked about the app
+ * (main.ts `show`, `storeAsking`), AND WHETHER THEY ARE STILL THERE when the answer comes (`stillWhereAsked`). An
+ * answer that comes late must not take the person away from where they have gone since.
+ *   another app's page asked (`asker`): that app is still in front;
+ *   the person's own press on the dock ("pressed": a row of its menu, with an app in front or none): the app that
+ *     was in front at the press is in front still (`from.front`; undefined: the desktop);
+ *   anything else (an address): no app is in front.
+ * THE FAULT THIS HOLDS: a press on the dock's own menu was held to "no app is in front", so "Account settings"
+ * pressed with an app in front did nothing the first time (the answer was dropped) and worked the second.
+ */
+export type AskedFrom = { asker?: string; from?: { front: string | undefined } };
+export const askedFrom = (by: { asker?: string; how?: Carried["how"] }, front: string | undefined): AskedFrom => (by.asker ? { asker: by.asker } : by.how === "pressed" ? { from: { front } } : {});
+export const stillWhereAsked = (wanted: AskedFrom, front: string | undefined): boolean => (wanted.asker ? front === wanted.asker : wanted.from ? front === wanted.from.front : !front);
 
 /**
  * THE DOCK'S NOTE WHEN AN APPROVAL WAS REFUSED because the app whose answer is needed is not installed (main.ts
@@ -436,6 +612,8 @@ export const STORE_ASKS = 3;
  *   or the accounts service answered that there is none;
  * - "unasked": the store could not be asked whether it lists it; "unread": the store does not, and the accounts
  *   service could not be asked whether there is such an account. Nothing is concluded from either.
+ *   ("unread" also for an app the store lists that the dock's menu offers a page of, where the chain could not be
+ *   asked where its account stands: `unframedGets`.)
  */
 export type StrayKind = "page" | "none" | "unasked" | "unread";
 /** The kind once the accounts service has answered about an account the store does not list (`undefined`: it could not be asked). */

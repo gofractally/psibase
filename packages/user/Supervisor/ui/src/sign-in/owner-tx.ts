@@ -10,6 +10,7 @@ import { sha256 } from "@noble/hashes/sha256";
 
 // (This one module of the shared library, from its source: it imports nothing, and the sign-in pages take nothing else with it.)
 import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
+import { noteResponse, noteSending } from "../host/signed-log";
 import { requestFailed } from "./failed";
 import { bytesToHex, hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
@@ -127,6 +128,7 @@ export const pushSignedToBlock = async (
             transaction,
             proofs: [proof],
         });
+        const sent = noteSending(signed, { path: "owner" }, net.siblingOrigin("transact"));
         const res = await fetch(
             `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
             {
@@ -138,6 +140,7 @@ export const pushSignedToBlock = async (
                 body: new Blob([signed.buffer as ArrayBuffer]),
             },
         );
+        noteResponse(sent, res);
         try {
             await requireInBlock(res);
             return;

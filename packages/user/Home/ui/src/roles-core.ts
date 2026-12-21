@@ -6,6 +6,7 @@
 //
 // WHAT AN APP IS TOLD is the account in use and the level, and NEVER THE PERSON (`appSession`): an app presents the
 // same interface whichever member is browsing.
+import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import type { Action, Level } from "./roles-hooks";
 
 /** One role entered: the account, its name for people, and the level the step into it gave. */
@@ -214,17 +215,26 @@ export const MAX_SHOWN_BYTES = 256;
 export interface ApprovalSheet {
     /** "As <account>": the account in use. */
     title: string;
+    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs, where, as whom it is sent, and that it may wait. Nothing the app wrote is in it. */
+    says: string;
+    /** The dock's own line over the list: whose naming the lines under it are. */
+    named: string;
     /** EVERY action the app asked for, in order. */
     actions: { line: string; details: string }[];
     approve: string;
     cancel: string;
 }
 /**
- * WHAT THE SHEET SAYS: the account, and every action of `handed[0]` (WHAT THE APP ASKED FOR, never what a layer made
- * of it), in order, each as "<service> · <method>", its argument behind "Details": the size, and the bytes up to a bound.
+ * WHAT THE SHEET SAYS: the account; THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
+ * takes an approval says in its own fixed words what is approved); and every action of `handed[0]` (WHAT THE APP
+ * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
+ * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
+ * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
  */
 export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
+    says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
+    named: "What the app asked to send, as it named it:",
     actions: (relay.handed[0] ?? []).map((action) => {
         const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;
         const bytes = hex === undefined ? 0 : hex.length / 2;
@@ -279,12 +289,15 @@ export const settingsOwner = (person: string, path: RolePath): { person: string;
 /** The name a device keeps a person's settings in a role under: beside the person's own, never the same. */
 export const settingsSlot = (person: string, path: RolePath): string => (path.length ? `${person}/roles/${path[path.length - 1].account}` : person);
 
-/** The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. */
+/**
+ * The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. (A rung is an
+ * account, by the tree's one rule for its name, packages/shared-ui/lib/account-form.ts: it may begin with a digit.)
+ */
 export const keptPath = (text: string | null): Entered[] => {
     try {
         const kept: unknown = JSON.parse(text ?? "null");
         if (!Array.isArray(kept) || kept.length > MAX_PATH) return [];
-        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
+        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && accountNamePattern.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
         return ok ? (kept as Entered[]).map((s) => ({ account: s.account, name: s.name, level: s.level, ...(s.ownedBy ? { ownedBy: s.ownedBy } : {}) })) : [];
     } catch {
         return [];

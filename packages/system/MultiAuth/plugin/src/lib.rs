@@ -10,14 +10,22 @@
 //!   `render`, `working-on`, `page` and `level` are the service's own word
 //!   about its actions and accounts.
 //! - `api`: what the service's own pages do as the current user (approve,
-//!   reject, withdraw, propose a new record) and the unsigned send of an
-//!   approved proposal.
+//!   reject, withdraw, propose a new record), each the person's own
+//!   transaction, and THE SEND OF AN APPROVED PROPOSAL, which has two
+//!   roads: the ACCOUNT'S OWN unsigned send, billed to the account, which
+//!   is tried first (`send-pre-approved`: the host's `push-pre-approved`);
+//!   and, where that was refused because the account has no fuel (this
+//!   plugin's error of the kind `out-of-fuel`), the PERSON'S OWN signed
+//!   send, which they pay for (`pay-and-send`: a page calls it only after
+//!   the person pressed its offer).
 #[allow(warnings)]
 mod bindings;
 mod errors;
 mod logic;
 
-use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member, Rule};
+use bindings::exports::auth_multi::plugin::api::{
+    Described, Guest as Api, Invite, Line, Member, Rule, Section,
+};
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
 use bindings::host::client::api as Client;
 use bindings::host::http::api as Server;
@@ -249,19 +257,75 @@ impl Api for AuthMulti {
         Transact::add_action_to_transaction("propose", &args)
     }
 
+    fn propose_invite_members(
+        account: String,
+        invites: Vec<Invite>,
+        reason: String,
+    ) -> Result<(), Error> {
+        own_page_only("propose-invite-members")?;
+        let invites: Vec<(String, String)> = invites
+            .into_iter()
+            .map(|invite| (invite.account, invite.level))
+            .collect();
+        let args = invite_members_proposal(&account, &invites, &reason)
+            .map_err(|text| Error::from(ErrorType::Refused(text)))?;
+        Transact::add_action_to_transaction("propose", &args)
+    }
+
     fn pack_said(reason: String, lifetime: u32) -> Result<Vec<u8>, Error> {
         own_page_only("pack-said")?;
         logic::pack_said(&reason, lifetime).map_err(|text| ErrorType::Refused(text).into())
     }
 
-    fn describe(action: Action) -> Result<Rendered, Error> {
+    fn describe(action: Action) -> Result<Described, Error> {
         own_page_only("describe")?;
-        RolesHost::render_action(&action)
-    }
-
-    fn cautions(action: Action) -> Result<Vec<String>, Error> {
-        own_page_only("cautions")?;
-        Ok(logic::cautions(&act(&action)))
+        let act = act(&action);
+        // THE RECORD AS IT IS NOW, of the account whose record the action changes, as the service answers
+        // whoever is signed in. Where it is not answered, the action is described and nothing is compared.
+        let now = compared_account(&act).and_then(|account| {
+            let data = ask(format!(
+                "query {{ record(account: \"{account}\") {{ {RECORD_NOW_FIELDS} }} }}"
+            ))
+            .ok()?;
+            record_now(&account, &data["record"])
+        });
+        let said = logic::describe(&act, now.as_ref());
+        // ANOTHER SERVICE'S ACTION: what its own plugin says of it (the host's `render-action`) is passed on
+        // as that service's line. This plugin says nothing of it.
+        let says = if action.service == SERVICE {
+            None
+        } else {
+            RolesHost::render_action(&action)
+                .ok()
+                .and_then(|rendered| own_line(&act, &rendered.headline))
+        };
+        Ok(Described {
+            known: said.known,
+            title: said.title,
+            sections: said
+                .sections
+                .into_iter()
+                .map(|section| Section {
+                    title: section.title,
+                    lines: section
+                        .lines
+                        .into_iter()
+                        .map(|line| Line {
+                            name: line.name,
+                            value: line.value,
+                            now: line.now,
+                            change: line.change.word().to_string(),
+                            label: line.label,
+                            label_now: line.label_now,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            cautions: said.cautions,
+            quoted: said.quoted,
+            says,
+            compared: said.compared,
+        })
     }
 
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
@@ -292,8 +356,28 @@ impl Api for AuthMulti {
 
     fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
         own_page_only("send-pre-approved")?;
-        name(&account)?;
-        RolesHost::push_pre_approved(&account, "sendPreApproved", &psio::to_pssz(&(id,)))
+        let billed = name(&account)?;
+        let (method, data) = send_of(id);
+        // The account's own send: no claim, no signature, billed to the account. Where the node
+        // refuses it because the account cannot pay, the refusal is given this plugin's mark
+        // (`refused_for_fuel` is the one place that reads the node's words); any other refusal is
+        // passed on as it came.
+        RolesHost::push_pre_approved(&account, method, &data).map_err(|refused| {
+            if refused_for_fuel(billed, refused.code, &refused.message) {
+                ErrorType::OutOfFuel(account.clone()).into()
+            } else {
+                refused
+            }
+        })
+    }
+
+    fn pay_and_send(id: u64) -> Result<(), Error> {
+        own_page_only("pay-and-send")?;
+        // The current user's own transaction: signed and paid for like any other of theirs. THIS ONE
+        // ACTION AND NOTHING WITH IT: the service refuses a member's send that is not the only
+        // action of its transaction.
+        let (method, data) = send_of(id);
+        Transact::add_action_to_transaction(method, &data)
     }
 }
 

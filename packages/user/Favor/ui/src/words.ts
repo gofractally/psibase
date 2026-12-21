@@ -129,7 +129,7 @@ export const why = (error: unknown): string => {
 
 /** An account's name as a person types it: "@Alice " is "alice". */
 export const accountTyped = (text: string): string => text.trim().replace(/^@/, "").toLowerCase();
-export const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
+export const ACCOUNT = /^(?=.{1,24}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /** What the page says while the network has not finished setting Favor up. */
 export const NOT_READY = "Favors cannot be recorded on this network yet: its operator has not finished setting Favor up";

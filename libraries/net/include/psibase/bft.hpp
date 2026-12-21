@@ -1476,23 +1476,109 @@ namespace psibase::net
             std::ranges::sort(*result.nextPrepares, compareProducer);
          }
          // A producer that was restarted has the prepares it recorded, and
-         // possibly a few that arrived since: the recorded ones were a
-         // quorum.
-         if (_recorded_proof.id == state->blockId() &&
-             result.prepares.size() < _recorded_proof.prepares.size() &&
-             !!result.nextPrepares == !!_recorded_proof.nextPrepares)
+         // possibly a few that arrived since. The recorded lists are taken
+         // whenever they prove the block and the ones in memory do not,
+         // both lists: a quorum of the first set that arrived since can
+         // hold less than a quorum of the next set, and the record, which
+         // is written from this, must never have a proof replaced by less.
+         // (proves_prepared also says no to recorded lists of the wrong
+         // shape: the empty ones written while the block's state was not
+         // there, fill_consensus_record.)
+         if (_recorded_proof.id == state->blockId() && !proves_prepared(state, result))
          {
-            result.prepares     = _recorded_proof.prepares;
-            result.nextPrepares = _recorded_proof.nextPrepares;
+            auto recorded         = result;
+            recorded.prepares     = _recorded_proof.prepares;
+            recorded.nextPrepares = _recorded_proof.nextPrepares;
+            if (proves_prepared(state, recorded))
+            {
+               result = std::move(recorded);
+            }
          }
          return result;
+      }
+      // Whether the prepares of a view change are those of a quorum of
+      // the block's producers, and of the next set's too where the block
+      // has a BFT next set; what validate_view_change asks of it at the
+      // peers, without the signatures (they were verified when the
+      // prepares arrived).
+      static bool proves_prepared(const BlockHeaderState*  state,
+                                  const ViewChangeMessage& view_change)
+      {
+         // (sorted by producer: make_view_change(state))
+         auto distinct = [](const std::vector<ProducerConfirm>& confirms)
+         {
+            std::size_t n = 0;
+            for (std::size_t i = 0; i < confirms.size(); ++i)
+            {
+               if (i == 0 || confirms[i - 1].producer != confirms[i].producer)
+               {
+                  ++n;
+               }
+            }
+            return n;
+         };
+         if (distinct(view_change.prepares) < state->producers->threshold())
+         {
+            return false;
+         }
+         bool next_bft =
+             state->nextProducers && state->nextProducers->algorithm == ConsensusAlgorithm::bft;
+         if (next_bft && view_change.nextPrepares)
+         {
+            return distinct(*view_change.nextPrepares) >= state->nextProducers->threshold();
+         }
+         return !next_bft && !view_change.nextPrepares;
       }
       ViewChangeMessage make_view_change()
       {
          auto id = orderToXid(best_prepared);
          if (auto* state = chain().get_state(id.id()); state && state->blockId() != Checksum256{})
          {
-            return make_view_change(state);
+            auto view_change = make_view_change(state);
+            // The block is irreversible as far as this node knows: a
+            // quorum of commits for it is here, or it is at or below the
+            // commit point of this node's chain.
+            bool irreversible =
+                isCommitted(state) || (state->blockNum() <= chain().commit_index() &&
+                                       chain().get_block_id(state->blockNum()) == state->blockId());
+            if (proves_prepared(state, view_change) || !irreversible)
+            {
+               // (Not proven and not known irreversible: named as it is,
+               // with what there is. That is no block this node learned
+               // of from commits, so it may be one it has signed a commit
+               // for, with its proof lost; its claim must stand in the
+               // count of a ready view whether the peers can verify it or
+               // not.)
+               return view_change;
+            }
+            // best_prepared is also raised by a quorum of commits
+            // (on_commit, and the proof a later block carries,
+            // validate_aux_consensus_data), and a node that is sent the
+            // commits is not always sent the prepares: a node that was no
+            // producer holds those the peer that sent it the block had by
+            // then. A view change that names a block must carry the
+            // prepares of a quorum (validate_view_change at the peers), so
+            // this one names no block: a producer signs only what it can
+            // prove. Nothing is lost by that. The block is irreversible,
+            // so a quorum has seen it prepared and no view becomes ready
+            // below it without one of them; and every node starts a view
+            // from its own irreversible block at least. If this producer
+            // leads the view it takes the prepares from the first view
+            // change that proves them and announces again (set_root).
+            // (gofractally/psibase#2679)
+            //
+            // This is never a block this producer has itself seen
+            // prepared (and may have signed a commit for) without the
+            // commits of a quorum being here too. It holds those prepares
+            // as long as it holds the block, in confirmations (dropped
+            // with the block, on_erase_block) or, after a restart, in its
+            // record (make_view_change(state) takes them from there); and
+            // where they are lost all the same, the block is named as
+            // before unless it is known irreversible. The test is made on
+            // that list, both halves of it, as the peers make it. And only
+            // the message is changed: best_prepared and the record stay as
+            // they are.
+            return ViewChangeMessage{.term = current_term, .producer = self};
          }
          else
          {

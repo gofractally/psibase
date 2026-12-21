@@ -1,0 +1,68 @@
+type Query {
+  """
+  The Bitcoin relay: whether it is set up on this network, the
+  Bitcoin network it follows, the newest block of the chain it
+  selected (its height and its own time), the confirmations a proof
+  needs, the first block a proof may name, and whether it is
+  stopped. Anybody's to see. Answered again each time the relay
+  takes a new newest block, and when it is set up, stopped or told
+  another number of confirmations (the service says its state to
+  everybody; no read).
+  """
+  relay: Relay
+  """
+  The newest blocks of the chain the relay selected, newest first:
+  at most 100. Each with its height, its hash, its own time, how
+  deep it is, and whether a proof may name it yet. Anybody's to see.
+  Answered again as the relay takes each block, and when a fork with
+  more work puts other blocks in their place (the service says each
+  block to everybody; no read).
+  """
+  headers: [Header!]
+}
+
+"""
+The relay: which Bitcoin network it follows, the newest block of the
+chain it selected, and what a proof needs.
+"""
+type Relay {
+  "False until the relay is set up on this network: the rest is empty."
+  ready: Boolean!
+  "The Bitcoin network it follows: `bitcoin`, `signet` or `regtest`."
+  network: String!
+  """
+  The height of the newest block of the chain the relay selected
+  (the one with the most work from its trusted block).
+  """
+  height: Int!
+  "That block's own time, as its header says it (seconds since 1970)."
+  time: Int!
+  "The confirmations a block needs before a proof in it counts."
+  required: Int!
+  """
+  The height of the relay's trusted block: the first block a proof
+  may name.
+  """
+  first: Int!
+  "The relay is stopped: no header is taken and no proof counts."
+  paused: Boolean!
+  "Why it stopped, in the service's words; empty while it runs."
+  reason: String!
+}
+
+"A block of the chain the relay selected."
+type Header {
+  height: Int!
+  "The block's hash as Bitcoin shows it."
+  id: String!
+  "The block's own time, as its header says it (seconds since 1970)."
+  time: Int!
+  "How deep it is: 1 for the newest block."
+  confirmations: Int!
+  """
+  A proof may name it: it is the trusted block or after it, and it
+  has the confirmations a proof needs. (Whether the relay is
+  stopped is the relay's to say: `relay.paused`.)
+  """
+  provable: Boolean!
+}

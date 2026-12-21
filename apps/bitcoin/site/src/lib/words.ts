@@ -41,6 +41,9 @@ export const dateTime = (seconds: number) =>
         timeStyle: "short",
     });
 
+/** "14 Mar 2027": a day. */
+export const dateText = (seconds: number) => new Date(seconds * 1000).toLocaleDateString("en", { dateStyle: "medium" });
+
 export const confirmationsText = (n: number) =>
     n === 0 ? "Pending" : n === 1 ? "1 confirmation" : `${n > 999 ? "999+" : n} confirmations`;
 

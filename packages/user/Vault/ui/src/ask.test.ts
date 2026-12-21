@@ -26,17 +26,17 @@ const open = async (asker: typeof alice, asked: typeof bob, first: Uint8Array, a
 describe("the ask", () => {
     it("is the library's vector: the ask key, the ask, the answer of each kind, and what it opens to", async () => {
         expect(appNumber("key-roots")).toBe(KEY_ROOTS);
-        expect(hex(askKey(decodeXpub(alice.first)))).toBe("020688bbfa11c2aab3a7e19af1af013e6509c9eb187d4749b4f15b3d618e9f6726");
-        expect(hex(askKey(decodeXpub(bob.first)))).toBe("03e2dd8eeb65d7f1d7db13019b28ec9f73e1a9ad813286b0d4ef0373bf3e17b8ee");
+        expect(hex(askKey(decodeXpub(alice.first)))).toBe("022904448b3d6fab738f08b3afd0b8cce72487133b380dea715bc4b8eaa7ce054d");
+        expect(hex(askKey(decodeXpub(bob.first)))).toBe("038558d60b07baa5179eb8f03bb41743747be4193cf08c4cbeaddf4dcfb9fecd50");
         const asked = ask(alice.m, alice.whose, bob.whose.account, bob.first, chat, NONCE);
-        expect(hex(asked)).toBe(`${"5a".repeat(16)}032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6`);
+        expect(hex(asked)).toBe(`${"5a".repeat(16)}030db28dc537f100a8f0649f6d4062759d899d32221baedc92edfce1c40f058d1d`);
         const plain = await answer(bob.m, bob.whose, chat, 1, asked);
-        expect(hex(plain)).toBe(`${"5a".repeat(16)}70e08b9040bd8423eff454f6d5ace6b6bc118aeaa6d4562fc8ada4ef0baa49a70b0c972b38f6f7d5df9fa90a22c6bd943f40`);
+        expect(hex(plain)).toBe(`${"5a".repeat(16)}75b1887ce9747185c02fa21e58c89901bdef5e97facfbdf10cc049beb77cb7b1097657817566ac68c45bdb7604619088f3fa`);
         const e = extensionOf(bob.m, bob.whose, chat);
         expect(await open(alice, bob, bob.first, chat, plain)).toEqual({ kind: 1, key: publicKeyOf(plainPrivate(e, bob.whose, chat, "enc")) });
         const extended = await answer(bob.m, bob.whose, chat, 2, asked);
         expect(hex(extended)).toBe(
-            `${"5a".repeat(16)}f774a88aa9774ae35cc4fe29f9455a619409dba1c5332bfe23fc53ddd30e7c1b12a133e88cdbf50a73c67db8000dba19f85da4ab3c0ab156bbacfbbf18586a55fe1858350f67f8ced4445e79fb14700249c0`,
+            `${"5a".repeat(16)}575622e16fe39accbce89eb1b8d62db5f5d75387c50b0541e5599697ef3393911f95dff5d4e4b187508bbbd22208a86115f72fb227d98220385b03eab293585cee6bc10b6a99989465b11638f91bbce1c95d`,
         );
         expect(await open(alice, bob, bob.first, chat, extended)).toEqual({ kind: 2, key: encodeXpub(publicOf(extendedPrivate(e, bob.whose, chat, "enc"))) });
     });

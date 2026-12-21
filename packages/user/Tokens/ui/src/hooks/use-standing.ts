@@ -1,21 +1,20 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { z } from "zod";
 
-import { FIRST_PAGE, callWalletAs, camel } from "@/lib/plugin";
-import QueryKey from "@/lib/query-keys";
+import { permissionsQuery } from "@/generated/permissions.pql";
+import { numbered } from "@/lib/live";
+import { callWalletAs } from "@/lib/plugin";
 import { zStandingPermission } from "@/lib/schemas";
+
+import { useLiveQuery } from "./use-live-query";
 
 import { toast } from "@shared/shadcn/ui/sonner";
 
 // STANDING PERMISSIONS ARE KEPT BY THE WALLET'S CLIENT PLUGIN: the same
 // records a payment another app asks for is counted against
-// (`request_payment`). They are read and changed as the account the page
-// shows.
-
-/** A page of them, as the plugin answers a list. */
-const zPermissions = z.object({
-    edges: z.array(z.object({ node: z.unknown() })),
-});
+// (`request_payment`). They are read as a live query (the plugin answers
+// it again when a permission changed, whoever changed it) and changed as
+// the account the page shows.
 
 /** A change that makes no transaction: said by a toast, like the others. */
 const useChange = <P extends unknown[]>(
@@ -24,7 +23,6 @@ const useChange = <P extends unknown[]>(
     words: { loading: string; success: string; error: string },
     onSuccess?: () => void,
 ) => {
-    const queryClient = useQueryClient();
     return useMutation({
         mutationFn: (params: P) => {
             const done = change(...params);
@@ -38,31 +36,20 @@ const useChange = <P extends unknown[]>(
             });
             return done;
         },
-        onSuccess: () => {
-            void queryClient.invalidateQueries({
-                queryKey: QueryKey.standing(user),
-            });
-            onSuccess?.();
-        },
+        onSuccess: () => onSuccess?.(),
     });
 };
 
 /**
  * What the signed-in user lets apps take from their balance without being
- * asked each time: read when a page that shows it opens, and again after
- * this page changes it.
+ * asked each time: a live query, open while a page shows it.
  */
 export const useStanding = (user: string) =>
-    useQuery({
-        queryKey: QueryKey.standing(user),
-        queryFn: async () =>
-            z.array(zStandingPermission).parse(
-                zPermissions
-                    .parse(await callWalletAs(user, "permissions", { page: FIRST_PAGE }))
-                    .edges.map((edge) => camel(edge.node)),
-            ),
-        staleTime: 0,
-    });
+    useLiveQuery("permissions", permissionsQuery, user !== "" ? {} : undefined, user, (data) =>
+        data.permissions
+            ? z.array(zStandingPermission).parse(data.permissions.edges.map((edge) => numbered(edge.node)))
+            : undefined,
+    );
 
 /** Saves what the user allowed an app on the wallet's own page. */
 export const useAllowStanding = (user: string, onSuccess?: () => void) =>

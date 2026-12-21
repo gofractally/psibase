@@ -54,6 +54,7 @@
 // is kept here (held.ts). It means nothing to anyone but this origin, and
 // only Supervisor's own page can ask anything with it. A failure goes back
 // as `pk_error`.
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../session";
 import { here } from "../place";
 import * as store from "../store";
@@ -74,6 +75,7 @@ import { put, putFor, putOwnLogin, waitingOtk } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
+import { appOnTheWay } from "./app";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
 import {
@@ -88,7 +90,6 @@ import {
     onPasskeyWithoutSecret,
     readPasskey,
     unlockWith,
-    unlockWithSecretKey,
 } from "./passkey";
 import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
 
@@ -96,7 +97,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const query = new URLSearchParams(location.search);
 const what = query.get("do");
 const account = query.get("account") ?? "";
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
+const ACCOUNT_NAME = accountNamePattern;
 const rootName = rootHost().replace(/:\d+$/, "");
 
 /** Where to go back to: Supervisor's sign-in page, or for `vault` any page of this network. */
@@ -365,13 +366,13 @@ const withGesture = async <T>(label: string, request: () => Promise<T>, askFirst
 //
 // THE ACCOUNT'S SECRET KEY, TYPED (secret-key.ts): behind a small "Other options" link wherever this page waits for
 // a passkey, and asked for at once where whoever sent the visitor says they chose it there (`other=1`). What is
-// typed takes the place of the passkey's secret and everything after is the same. A visitor who never presses the
+// typed is this network's root itself (account-keys.ts) and everything after is the same. A visitor who never presses the
 // link is asked for their passkey exactly as before.
 
 /** A secret key was typed in place of a passkey in this visit: no passkey was made, and none is spoken of. */
 let keyUsed = false;
 
-/** What a passkey, or the key typed in its place, gave: unlocked once, by the way that belongs to it. */
+/** What a passkey, or the key typed in its place, gave: unlocked once. */
 type Obtained = { unlock(): Promise<Unlocked> };
 
 /** The link, under whatever the screen shows. Only on the vault's own page (never in a frame). */
@@ -431,9 +432,8 @@ const obtain = async (label: string, draw: () => void, request: (signal: AbortSi
         askFirst,
         userId,
     });
-    if (got.by === "passkey") return { unlock: () => unlockWith(got.prf) };
-    keyUsed = true;
-    return { unlock: () => unlockWithSecretKey(got.prf) };
+    if (got.by === "key") keyUsed = true;
+    return { unlock: () => unlockWith(got.prf) };
 };
 
 // ----------------------------------------------------------------- flows
@@ -519,9 +519,10 @@ const mayStartAgain = async (): Promise<boolean> => {
  * one could not be made; the visitor then goes by the vault's page as ever.
  */
 const grantForNew = async (unlocked: Unlocked): Promise<string | undefined> => {
-    const app = query.get("app") ?? "";
+    // (The app, as the one place that reads it gives it: app.ts. Nothing: no grant is wanted.)
+    const app = appOnTheWay(query.get("app"));
     const request = decodeRequest(query.get("enter"));
-    if (!request || request.shared || !ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor") return undefined;
+    if (!request || request.shared || !app) return undefined;
     if (await keepsAccountKey(account)) return undefined;
     let v: Uint8Array | undefined;
     try {
@@ -593,10 +594,10 @@ const dropPasskey = async (credentialId: string): Promise<boolean> => {
  * the sign-up stands and told the keys.
  */
 const signUp = async (via: Channel) => {
-    const app = query.get("app") ?? "";
+    // (The app, as the one place that reads it gives it: app.ts.)
+    const app = appOnTheWay(query.get("app"));
     const path = query.get("path") ?? "/";
-    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !path.startsWith("/") || path.startsWith("//"))
-        return stuck("Nothing to do here", "This page is reached from signing up.");
+    if (!app || !path.startsWith("/") || path.startsWith("//")) return stuck("Nothing to do here", "This page is reached from signing up.");
     const tellHost = back?.hostname ?? "";
     /** Who creates the account: asked where the sign-up stands (`body` without keys), or told the keys. */
     const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }): Promise<Outcome> =>

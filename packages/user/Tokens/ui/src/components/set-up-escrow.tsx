@@ -26,11 +26,9 @@ const NO_TERMS: TermsArg = {
 export const SetUpEscrow = ({
     tokenId,
     me,
-    onDone,
 }: {
     tokenId: number;
     me: string;
-    onDone: () => void;
 }) => {
     const [open, setOpen] = useState(false);
     const [beneficiary, setBeneficiary] = useState("");
@@ -45,10 +43,7 @@ export const SetUpEscrow = ({
             success: "The escrow is set up",
             error: "Could not set it up",
         },
-        onSuccess: () => {
-            setOpen(false);
-            onDone();
-        },
+        onSuccess: () => setOpen(false),
     });
 
     const who = beneficiary.trim();

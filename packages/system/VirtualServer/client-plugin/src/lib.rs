@@ -48,10 +48,11 @@
 use psibase_client_plugin::{
     self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table,
 };
-use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
 pub mod disk;
+pub mod live;
 
 pub const SERVICE: &str = "vserver";
 
@@ -64,7 +65,18 @@ pub const REFILL_MEMO: &str = "Refilling resource buffer";
 
 /// The user's fuel. Amounts are in the billing token's smallest unit, as
 /// digits, and as the service writes them (`*_text`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Fuel {
     /// Whether the network bills at all. Where it does not, the rest is 0.
     pub enabled: bool,
@@ -156,7 +168,18 @@ impl AutoFill {
 
 /// The setting as this app's own views read and write it. Amounts are in
 /// the billing token's smallest unit, as digits.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
 pub struct Setting {
     pub on: bool,
     pub threshold_percent: u32,
@@ -366,6 +389,20 @@ pub fn record_of(charge: &Charge, time: u64) -> disk::Record {
 interface! {
     pub trait Api = "vserver" {
         fn login(user: String, service: String, chain: String);
+        /// A LIVE QUERY of this app's own view: `query` is a request
+        /// prepared against the schema this plugin publishes
+        /// (`schema.bin`; [`live::Root`]); it is answered at once and
+        /// again whenever its answer changes (the service's billing and
+        /// block events, the plugin's own commands, the wallet's word of
+        /// the fuel escrow). Nothing is read because time passed. For
+        /// this app's own view.
+        fn live(query: Vec<u8>) -> pcp::live::Live;
+        /// THE PERSON'S "read again": everything the open live queries
+        /// select is read anew, the network's billing set-up included,
+        /// and each is answered again if its answer differs. An intent of
+        /// this app's own view, made on a press; it answers nothing, and
+        /// nothing calls it by itself.
+        fn read_again();
         /// The signed-in user's fuel, read from the node now.
         fn fuel() -> Fuel;
         /// The landing page's card: the user's fuel in a line.
@@ -411,14 +448,6 @@ interface! {
         /// answered to anybody, signed in or not. `billing` false: the
         /// network does not bill, and nothing has a price.
         fn overview() -> disk::Overview;
-        /// The overview as of a later block than `block` (some blocks on:
-        /// the node holds the question until it has that block, and the
-        /// client asks nothing meanwhile). For a view that is open to keep
-        /// its figures up while the service says nothing each block (its
-        /// `Summary` event is specified and not emitted yet,
-        /// gofractally/psibase#2451): it asks again with the block of each
-        /// answer, and stops when it is closed.
-        fn overview_after(block: u32) -> disk::Overview;
         /// The bars every chart draws over a range of `days` (7, 30, 90 or
         /// 365: 84 bars of 2 hours, 90 of 8 hours, 90 of a day, 92 of 4
         /// days), oldest first, the last one the bar still open: each
@@ -481,7 +510,7 @@ pub mod events {
             /// A transaction the signed-in account paid for was applied,
             /// as the service's billing event says it: the account's disk
             /// and fuel after it, to show with no query.
-            fn billed(live: disk::Live);
+            fn billed(live: disk::AfterBilled);
             /// The network's figures as of a new block, as the service
             /// says them once a block: the overview, to show with no query.
             fn network(overview: disk::Overview);
@@ -557,7 +586,7 @@ async fn own_account() -> Result<String> {
 }
 
 /// What was read, and when: a transaction does not cost two queries.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Held {
     /// Billing: (enabled, token), read at (ms).
     billing: Option<((bool, Option<u32>), u64)>,
@@ -580,16 +609,18 @@ struct Held {
     /// The billing token and the fee on giving back, as the holding was
     /// last read: a billing event is said with them.
     said_in: Option<(disk::Token, u64)>,
+    /// Who what is held here was read for.
+    user: String,
+    /// The billing token's decimal places, as the fuel was last read.
+    decimals: usize,
+    /// The wallet's live answer of the fuel escrow it holds for the
+    /// account, for as long as this is kept ([`watch_escrow`]).
+    escrow: Option<(String, pcp::live::Watch, Option<Vec<u8>>)>,
 }
 
 thread_local! {
     static HELD: RefCell<Held> = RefCell::new(Held::default());
 }
-
-/// How many blocks on from what a view shows the overview is read again
-/// for it (`overview_after`): the figures move a little each block, and a
-/// question every block would be one a second from every open view.
-const BLOCKS_ON: u32 = 5;
 
 /// The network's billing is set up once: asked again after five minutes.
 const BILLING_FRESH_MS: u64 = 300_000;
@@ -803,9 +834,13 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
     let least = units(&data["newAccountFuel"]).map_or(0, |(least, _)| least);
     // An answer of an earlier block than what is held (the user's own
     // fill, applied since) is dropped: what is held stands.
+    let decimals = balance_text
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
     let kept = HELD.with(|h| {
         let mut h = h.borrow_mut();
         h.least = least;
+        h.decimals = decimals;
         // (Fuel is used by every transaction, so an answer is never
         // compared with what was written: one of the write's block or
         // later replaces what is held, one below it is dropped.)
@@ -826,9 +861,6 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
         }
     });
     if let Some(held) = kept {
-        let decimals = balance_text
-            .split_once('.')
-            .map_or(0, |(_, fraction)| fraction.len());
         return Ok(((held, level, threshold), written(held, decimals)));
     }
     Ok((read, balance_text))
@@ -871,26 +903,126 @@ fn charged(charge: &Charge) {
     });
 }
 
+/// The user's fuel as the plugin holds it now (after a billing event was
+/// taken: [`charged`]), with no read; none: nothing is held of it.
+fn fuel_held() -> Option<Fuel> {
+    HELD.with(|h| {
+        let h = h.borrow();
+        let ((enabled, token), _) = h.billing?;
+        let ((balance, capacity, threshold), _) = h.resources?;
+        let token = token.filter(|_| enabled)?;
+        let waiting = h.waiting.min(balance);
+        let credit = balance - waiting;
+        let first = h.initial.as_ref().map_or(0, |(_, units)| *units);
+        let text = |units: u64| written(units, h.decimals);
+        Some(Fuel {
+            enabled,
+            token,
+            balance: balance.to_string(),
+            balance_text: text(balance),
+            capacity: capacity.to_string(),
+            capacity_text: text(capacity),
+            threshold_percent: threshold as u32,
+            credit: credit.to_string(),
+            credit_text: text(credit),
+            waiting: waiting.to_string(),
+            waiting_text: text(waiting),
+            initial: first.to_string(),
+            initial_text: text(first),
+            least: h.least.to_string(),
+            least_text: text(h.least),
+        })
+    })
+}
+
+/// The wallet's prepared query of what THIS app holds for the signed-in
+/// account in the billing token: the fuel escrow's row.
+mod escrow {
+    psio_pql_macros::pql_query! {
+        pub mod held,
+        schema = "../../../user/Tokens/client-plugin/api/schema.bin",
+        query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } }",
+    }
+}
+
+/// KEEPS THE WALLET'S LIVE ANSWER OF THE FUEL ESCROW OPEN for `user`
+/// (once): the escrow is a row of the token service, whose events the
+/// wallet's plugin follows; this service says nothing when somebody
+/// refills an account's fuel. An answer that differs from the one before
+/// says the escrow changed: what is held of the fuel is void, and the
+/// queries that select it read it again. If the wallet ends the query it
+/// stays ended (nothing retries on a clock); it is opened again with the
+/// next session.
+fn watch_escrow(user: &str, token: u32) {
+    if HELD.with(|h| {
+        h.borrow()
+            .escrow
+            .as_ref()
+            .is_some_and(|(of, _, _)| of == user)
+    }) {
+        return;
+    }
+    let Ok(request) = (escrow::held::Variables {
+        tokens: vec![token],
+    })
+    .request() else {
+        return;
+    };
+    let watch = pcp::live::watch(tokens_client_api::SERVICE, request, |item| {
+        let Ok(item) = item else {
+            return;
+        };
+        let changed = HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            let Some((_, _, last)) = h.escrow.as_mut() else {
+                return false;
+            };
+            let changed = last.as_ref().is_some_and(|was| *was != item.answer);
+            *last = Some(item.answer);
+            if changed {
+                h.resources = None;
+            }
+            changed
+        });
+        if changed {
+            live::own_changed();
+        }
+    });
+    HELD.with(|h| h.borrow_mut().escrow = Some((user.to_string(), watch, None)));
+}
+
 /// One subscription to the service as the user: every billing event it is
 /// sent is written into the statement and told to the views, and each
 /// block's figures of the network are told to the views. Returns when the
 /// stream ends.
-async fn listen(user: &str) -> Result<()> {
+async fn listen(user: &str, again: bool) -> Result<()> {
     // (The query is what a subscription starts with; its answer is the
     // fuel as of the block the events follow.)
     let mut updates = host::subscribe(format!(
         r#"query {{ userResources(account: "{user}") {{ balanceUnits }} }}"#
     ));
+    let mut first = true;
     while let Some(update) = updates.next().await {
         let update = update?;
+        live::at_block(update.block);
+        if std::mem::take(&mut first) {
+            // FOLLOWED from here on. After a subscription that was lost,
+            // events may have been missed: everything is read again.
+            live::followed(true);
+            if again {
+                HELD.with(|h| h.borrow_mut().resources = None);
+                live::all_changed();
+            }
+        }
         let mut n = 0;
         for body in &update.events {
             if let Some(figures) = event_data(body, SUMMARY).and_then(disk::summary) {
                 if let Some((scale, cpu_usage, net_usage)) = HELD.with(|h| h.borrow().scale.clone())
                 {
-                    emit().network(disk::overview_from(
-                        &figures, &scale, &cpu_usage, &net_usage,
-                    ));
+                    let overview = disk::overview_from(&figures, &scale, &cpu_usage, &net_usage);
+                    // (What an open query selects of the network follows, with no read.)
+                    live::network(overview.clone());
+                    emit().network(overview);
                 }
                 continue;
             }
@@ -900,15 +1032,25 @@ async fn listen(user: &str) -> Result<()> {
             n += 1;
             charged(&charge);
             Table::<Charge>::new().put(&charge).await?;
-            if let Some((token, fee_ppm)) = HELD.with(|h| h.borrow().said_in.clone()) {
-                if !charge.reserve {
-                    emit().billed(disk::live_of(
+            if charge.reserve {
+                continue;
+            }
+            // The account's disk and fuel after it, as the event says
+            // them: what an open query selects follows with no read, and
+            // the views that still listen are told.
+            let said = HELD
+                .with(|h| h.borrow().said_in.clone())
+                .map(|(token, fee_ppm)| {
+                    disk::live_of(
                         &record_of(&charge, pcp::now_ms() / 1000),
                         charge.credit,
                         fee_ppm,
                         &token,
-                    ));
-                }
+                    )
+                });
+            live::billed(update.block, said.as_ref(), fuel_held());
+            if let Some(said) = said {
+                emit().billed(said);
             }
         }
     }
@@ -919,13 +1061,19 @@ async fn listen(user: &str) -> Result<()> {
 /// signed in: subscribe, listen, and when the stream ends subscribe again
 /// (the host holds the next subscription until the node can be asked).
 async fn keep_statement() -> Result<()> {
+    let mut again = false;
     loop {
         let user = host::user();
         if user.is_empty() {
             HELD.with(|h| h.borrow_mut().listening = false);
+            live::followed(false);
             return Ok(());
         }
-        if let Err(error) = listen(&user).await {
+        let heard = listen(&user, again).await;
+        // (The stream ended: nothing is sent until it is made again.)
+        live::followed(false);
+        again = true;
+        if let Err(error) = heard {
             pcp::log(&format!("the billing events are not being heard: {error}"));
             // Refused (billing is not set up, or the query is not this
             // node's): nothing to listen to until the next sign-in.
@@ -949,12 +1097,45 @@ fn start() {
     }
 }
 
-struct Vserver;
+pub struct Vserver;
 
 impl ApiHandler for Vserver {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another account: what is held of the one before is nobody's
+        // now, and every open query is answered for who is signed in.
+        let user = host::user();
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            if h.user != user {
+                h.user = user;
+                h.resources = None;
+                h.waiting = 0;
+                h.stamp = None;
+                h.said_in = None;
+                h.escrow = None;
+            }
+        });
+        live::all_changed();
         start();
         Ok(())
+    }
+
+    async fn read_again(&self) -> Result<()> {
+        if !live::own_view() {
+            return Err(Error::new("this is for the Resources app's own view"));
+        }
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            h.billing = None;
+            h.resources = None;
+        });
+        live::all_changed();
+        Ok(())
+    }
+
+    async fn live(&self, query: Vec<u8>) -> Result<pcp::live::Live> {
+        start();
+        live::serve(query).await
     }
 
     async fn statement(&self, count: u32) -> Result<Vec<Charge>> {
@@ -995,6 +1176,9 @@ impl ApiHandler for Vserver {
             return Ok(Fuel::default());
         };
         start();
+        // (Before the fuel is read: a refill after this read changes the
+        // wallet's answer, and the fuel is read again.)
+        watch_escrow(&user, token);
         let ((balance, capacity, threshold), balance_text) = resources(&user, token, true).await?;
         let decimals = balance_text
             .split_once('.')
@@ -1090,25 +1274,6 @@ impl ApiHandler for Vserver {
         Ok(overview)
     }
 
-    async fn overview_after(&self, block: u32) -> Result<disk::Overview> {
-        let (enabled, token) = billing().await?;
-        if token.is_none() || !enabled {
-            return Ok(disk::Overview::default());
-        }
-        let answer = host::read_at(disk::OVERVIEW_QUERY, block.saturating_add(BLOCKS_ON)).await?;
-        let text = String::from_utf8(answer.body)
-            .map_err(|_| Error::new("the resource service's answer is not text"))?;
-        let (overview, scale) = disk::overview_of(&data(&text)?)?;
-        HELD.with(|h| {
-            h.borrow_mut().scale = Some((
-                scale,
-                overview.cpu_usage_pct.clone(),
-                overview.net_usage_pct.clone(),
-            ))
-        });
-        Ok(overview)
-    }
-
     async fn bars(&self, days: u32) -> Result<Vec<disk::Bar>> {
         let (enabled, token) = billing().await?;
         if token.is_none() || !enabled {
@@ -1179,6 +1344,7 @@ impl ApiHandler for Vserver {
         let mut transaction = host::transaction();
         transaction.add("set_billing_events", psio::to_pssz(&(on as u8,)));
         let applied = transaction.submit().await?;
+        live::own_changed();
         emit().disk_changed();
         Ok(applied.id)
     }
@@ -1231,6 +1397,7 @@ impl ApiHandler for Vserver {
         };
         // What was read of the fuel is no longer what is there.
         HELD.with(|h| h.borrow_mut().resources = None);
+        live::all_changed();
         emit().disk_changed();
         Ok(applied.id)
     }
@@ -1244,6 +1411,7 @@ impl ApiHandler for Vserver {
         transaction.add("sell_disk", psio::to_pssz(&(bytes,)));
         let applied = transaction.submit().await?;
         HELD.with(|h| h.borrow_mut().resources = None);
+        live::all_changed();
         emit().disk_changed();
         Ok(applied.id)
     }
@@ -1291,6 +1459,7 @@ impl ApiHandler for Vserver {
         wrote(&applied, |(balance, capacity, threshold)| {
             (balance.saturating_add(added), capacity, threshold)
         });
+        live::own_changed();
         Ok(applied.id)
     }
 
@@ -1357,6 +1526,8 @@ impl ApiHandler for Vserver {
                 at: at.max(1),
             })
             .await?;
+        // (The level and the percent are part of what `fuel` says.)
+        live::own_changed();
         Ok(())
     }
 
@@ -1402,6 +1573,8 @@ impl ApiHandler for Vserver {
 }
 
 psibase_client_plugin::export! {
+    // (It answers live queries: a request answered more than once.)
+    contract: 2,
     interfaces: [api::Tag, events::api::Tag],
     tables: [Charge, AutoFill],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },
@@ -1537,7 +1710,7 @@ mod tests {
         );
     }
 
-    const BILLED_BYTES: &str = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000";
+    const BILLED_BYTES: &str = "00000000008f170901710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000";
 
     /// A body as a subscriber is sent it: the service, the type, the data.
     fn body(ty: u64, data: &[u8]) -> Vec<u8> {
@@ -1569,7 +1742,7 @@ mod tests {
                 charge.block,
                 charge.reserve
             ),
-            (0x04dfae831b2ab800, u64::MAX - ((77 << 16) | 2), 77, true)
+            (0x09178f0000000000, u64::MAX - ((77 << 16) | 2), 77, true)
         );
         assert_eq!(
             (charge.net_bytes, charge.cpu_ns, charge.disk_bytes),

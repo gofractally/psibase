@@ -21,8 +21,12 @@ plugins = ["profiles-plugin"]
 postinstall = [
     # The dock (`home`, gofractally/psibase#2444, an experiment) may frame this
     # app's pages: the default policy (Sites) with `home.{{root}}` beside
-    # 'self' in `frame-ancestors`, and nothing else changed. A policy is set whole.
-    { sender = "profiles", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+    # 'self' in `frame-ancestors`. And these pages show a picture the person
+    # has just chosen from its bytes on the device until the network has it
+    # (an address the browser makes for them): `blob:` in `img-src`, without
+    # which the browser draws no such picture (../ui/e2e/preview-walk.mjs).
+    # Nothing else is changed. A policy is set whole.
+    { sender = "profiles", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: blob: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]
@@ -30,6 +34,7 @@ psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
 psibase_macros.workspace = true
+profiles-core = { path = "../core", version = "0.29.0" }
 async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true

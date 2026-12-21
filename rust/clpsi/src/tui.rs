@@ -63,14 +63,22 @@ impl Seat {
 
     fn key(&mut self, key: Key) {
         match self {
-            Seat::Local(app, driver) => app.key(driver, key),
+            Seat::Local(app, driver) => {
+                // (Nobody tells this process that the home's session was
+                // written: it looks now, before the key goes anywhere.)
+                app.looks_at_the_session(driver);
+                app.key(driver, key)
+            }
             Seat::Remote(remote) => remote.key(key),
         }
     }
 
     fn mouse(&mut self, kind: &str, x: u16, y: u16) {
         match self {
-            Seat::Local(app, driver) => app.mouse(driver, kind, x, y),
+            Seat::Local(app, driver) => {
+                app.looks_at_the_session(driver);
+                app.mouse(driver, kind, x, y)
+            }
             Seat::Remote(remote) => remote.mouse(kind, x, y),
         }
     }
@@ -159,6 +167,14 @@ pub struct App {
     home_offset: usize,
     /// What an app in the background said last, and which app.
     notice: String,
+    /// WHAT CLPSI TELLS THE PERSON OF TRANSACTIONS APPS SENT IN THE
+    /// BACKGROUND ([`crate::background::Told`]), the oldest first. The
+    /// oldest is on the bars, in clpsi's own colour, UNTIL THE PERSON LETS
+    /// IT GO with the client's own key (F1 or Ctrl-G) or a press on the
+    /// title bar; then the next is. Nothing else lets one go: not an app
+    /// that comes to the front, not a view a plugin has presented, not an
+    /// app's `notice`.
+    told: std::collections::VecDeque<crate::background::Told>,
     /// A view that is in front because its plugin asked for it, for a
     /// decision about its app's data that another app's call needs; and
     /// what was in front before.
@@ -232,6 +248,7 @@ impl App {
             home_due: None,
             home_offset: 0,
             notice: String::new(),
+            told: std::collections::VecDeque::new(),
             presenting: None,
             left: std::collections::HashSet::new(),
             network: network.to_string(),
@@ -417,8 +434,11 @@ impl App {
     /// For a broker process: the key whose kept passphrase THIS terminal
     /// is to be asked for now (its person chose that account on the
     /// sign-in screen, and its key is locked). Once for each asking.
-    pub fn wants_key(&mut self) -> Option<String> {
-        self.signin.as_mut().and_then(|signin| signin.wanted())
+    pub fn wants_key(&mut self, driver: &mut Driver) -> Option<String> {
+        let wanted = self.signin.as_mut().and_then(|signin| signin.wanted());
+        // (The wait for the terminal's answer began: the screen's wake is for its end.)
+        self.signin_wake(driver);
+        wanted
     }
 
     /// This terminal's answer to that: what it keeps for the key `name`.
@@ -454,6 +474,9 @@ impl App {
     /// was the terminal's in the driver is dropped.
     pub fn leave(mut self, driver: &mut Driver) {
         self.leave_presentation(driver);
+        // (Its sign-in screen goes with it, and that screen's wake.)
+        self.signin = None;
+        self.signin_wake(driver);
         driver.detach(self.seat);
     }
 
@@ -481,6 +504,7 @@ impl App {
             .given(terminal.passphrase.clone())
             .keeping(terminal.kept.clone())
             .opening(self.headless.map(|headless| !headless))
+            .delivering(driver.hand_over(self.seat))
             .at(&driver.root_authority())
             .on(&self.network, &driver.chain)
     }
@@ -549,6 +573,9 @@ impl App {
         driver.settle();
         self.home_waited(driver);
         self.sync_chooser(driver);
+        // An app sent a transaction in the background: what clpsi tells the
+        // person of each, kept for the bars.
+        self.told.extend(driver.terminal(self.seat).acted.drain(..));
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
                 continue;
@@ -703,19 +730,44 @@ impl App {
         }
     }
 
-    /// One step of a session that has the driver to itself.
-    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
-        // Another terminal signed out, or in as somebody: said on the
-        // whole screen, in clpsi's own colour; the user says when to go on.
+    /// THE PERSON AT A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS DID
+    /// SOMETHING (a key, a press of the pointer): the home's session file
+    /// is read now, before what they did goes anywhere. Such a process has
+    /// no socket on which a writer of the file could tell it (a broker
+    /// process has, and is told: `brokerd::kind::SESSION`), and it reads
+    /// the file on no clock: here, and where a transaction reaches the
+    /// key ([`Driver::look_at_session`]). Where another process changed
+    /// the session, this terminal says so on its whole screen, and what
+    /// was typed goes nowhere ([`App::key`]).
+    pub fn looks_at_the_session(&mut self, driver: &mut Driver) {
+        driver.look_at_session();
+        self.session_notice(driver);
+    }
+
+    /// What the driver found of the home's session, on this terminal:
+    /// another terminal signed out, or in as somebody. Said on the whole
+    /// screen, in clpsi's own colour; the user says when to go on.
+    /// (Nothing is read here.) `true`: the screen changed.
+    fn session_notice(&mut self, driver: &mut Driver) -> bool {
         if self.moved.is_none() && !self.over(driver) {
             if let Some((what, how)) = driver.session_moved() {
                 self.moved(what, how);
                 return true;
             }
         }
-        // (No step waits longer than the home's session is looked at
-        // again, however quiet the node and the user are.)
-        let handled = driver.step(limit.min(Duration::from_secs(1))).await;
+        false
+    }
+
+    /// One step of a session that has the driver to itself.
+    pub async fn step(&mut self, driver: &mut Driver, limit: Duration) -> bool {
+        // (What a transaction found when it reached the key, in the step
+        // before this one.)
+        if self.session_notice(driver) {
+            return true;
+        }
+        // (As long as the caller says: the driver's step ends by itself
+        // when a time somebody set is reached, with a question open too.)
+        let handled = driver.step(limit).await;
         self.after(driver).await || handled
     }
 
@@ -724,11 +776,19 @@ impl App {
     /// acts on what came up for it, and its sign-in screen goes on.
     pub async fn after(&mut self, driver: &mut Driver) -> bool {
         self.settle(driver);
-        // What the browser brought to the sign-in screen, and its countdown.
+        // What the browser brought for this terminal's sign-in screen: it
+        // came on the driver's channel, which the loop waited on. (With no
+        // screen that waits for it, it is dropped.) And what time did to
+        // that screen.
+        let handed = driver.handed_over(self.seat);
         let mut handled = false;
         if let Some(signin) = self.signin.as_mut() {
-            handled |= signin.poll(driver.vault());
+            for (handoff, delivery) in handed {
+                handled |= signin.delivered(handoff, delivery, driver.vault());
+            }
+            handled |= signin.time_passed();
         }
+        self.signin_wake(driver);
         // The sign-in screen has something to ask the node.
         if let Some(attempt) = self
             .signin
@@ -750,9 +810,29 @@ impl App {
                     Err(error) => signin.failed(format!("{error:#}"), driver.vault()),
                 }
             }
+            self.signin_wake(driver);
             return true;
         }
         handled
+    }
+
+    /// THE SIGN-IN SCREEN'S OWN WAKE. While it shows what changes with
+    /// time alone (the countdown of the wait for the browser; the wait
+    /// for this terminal's answer about a kept passphrase) it has ONE
+    /// wake pending, for the moment that next changes, as a view has
+    /// ([`Driver::wake`]): the loop turns then, and the screen is looked
+    /// at. A wake that is pending is left as it is: asked for again at
+    /// every turn of the loop, it would never come. When the screen
+    /// shows nothing of the kind, or is gone, its wake is taken back, and
+    /// nothing wakes the terminal for it.
+    fn signin_wake(&mut self, driver: &mut Driver) {
+        use crate::driver::SIGN_IN_WAKE;
+        let wanted = self.signin.as_ref().and_then(|signin| signin.wake_ms());
+        match (wanted, driver.wake_pending(self.seat, SIGN_IN_WAKE)) {
+            (Some(ms), None) => driver.wake(self.seat, SIGN_IN_WAKE, ms),
+            (None, Some(_)) => driver.wake(self.seat, SIGN_IN_WAKE, 0),
+            _ => {}
+        }
     }
 
     pub fn resize(&mut self, driver: &mut Driver, size: (u16, u16)) {
@@ -788,6 +868,8 @@ impl App {
                 if let crate::signin::Step::Leave = signin.key(&key, driver.vault()) {
                     self.signin = None;
                 }
+                // (A key may have begun the wait for the browser, or ended it.)
+                self.signin_wake(driver);
                 return;
             }
             // The client's own keys: F1 and Ctrl-G. Never sent to a view.
@@ -796,6 +878,12 @@ impl App {
                 // Out of the presented view, undecided.
                 self.leave_presentation(driver);
                 self.settle(driver);
+                return;
+            }
+            // What clpsi tells of a transaction sent in the background is
+            // on the bars: the key lets that one go, and does nothing else.
+            if home_key && self.told_shown().is_some() {
+                self.told.pop_front();
                 return;
             }
             if home_key {
@@ -1084,16 +1172,35 @@ impl App {
     /// A press on the bar: `clpsi` is the home key; the account opens the
     /// client's sign-in screen (another account, or signing in).
     fn bar_press(&mut self, driver: &mut Driver, x: u16) {
+        // The bar says what an app sent in the background: the press lets
+        // that one go, and does nothing else.
+        if self.told_shown().is_some() {
+            self.told.pop_front();
+            return;
+        }
         let app = self.bar_name();
         let (home, _, account) = screen::bar_regions(&app, &driver.user, &self.network);
         if home.contains(&x) {
             if self.signin.take().is_none() && !self.direct {
                 self.toggle_home(driver);
             }
+            self.signin_wake(driver);
         } else if account.contains(&x) && self.signin.is_none() {
             driver.terminal(self.seat).sign_in_request = Some(String::new());
             self.settle(driver);
         }
+    }
+
+    /// What clpsi tells of a transaction sent in the background that IS ON
+    /// THE BARS NOW: the oldest there is, unless the sign-in screen is up.
+    /// It waits behind that: the key that would let it go is that screen's,
+    /// and a press on the bar means that screen.
+    /// (It waits behind a question and behind a view presented for another
+    /// app's request too: the screen gives those the bars
+    /// (`screen::told_on_bars`), the keys are theirs before they are the
+    /// client's, and a press on the bar does nothing while they are up.)
+    fn told_shown(&self) -> Option<&crate::background::Told> {
+        self.told.front().filter(|_| self.signin.is_none())
     }
 
     /// What the bar calls what is in front.
@@ -1275,6 +1382,7 @@ impl App {
             block: driver.head.map(|h| h.block),
             hint,
             notice: &self.notice,
+            told: self.told_shown().map(|told| (told, self.told.len() - 1)),
             presenting: self
                 .presenting
                 .as_ref()
@@ -1478,6 +1586,21 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         .lock()
         .await;
 
+    attended(&mut app, &mut rx, &mut out).await
+}
+
+/// THE LOOP OF AN ATTENDED TERMINAL. The screen is painted where it
+/// changed, and then the loop WAITS FOR WHAT CAN COME: an event of the
+/// terminal (`events`), or the end of the session's step, which ends when
+/// the network, the socket or the broker process brought something, or
+/// at a time somebody set (a deadline, a wake a view or a screen asked
+/// for). It has NO CLOCK OF ITS OWN: while nothing happens it does not
+/// turn.
+pub(crate) async fn attended(
+    app: &mut Seat,
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<ct::Event>,
+    out: &mut impl Write,
+) -> Result<Outcome> {
     let mut shown: Option<Grid> = None;
     loop {
         if let Some(outcome) = app.over() {
@@ -1485,19 +1608,19 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         }
         let grid = app.grid();
         if shown.as_ref() != Some(&grid) {
-            paint(&mut out, &grid, shown.as_ref())?;
+            paint(&mut *out, &grid, shown.as_ref())?;
             shown = Some(grid);
         }
         // Whichever comes first: the terminal, or the network and the socket.
         tokio::select! {
-            _ = app.step(Duration::from_millis(250)) => {}
-            event = rx.recv() => {
+            _ = app.step(crate::driver::NO_LIMIT) => {}
+            event = events.recv() => {
                 let Some(event) = event else { return Ok(app.leave()) };
-                if terminal_event(&mut app, event) {
+                if terminal_event(app, event) {
                     return Ok(app.leave());
                 }
-                while let Ok(event) = rx.try_recv() {
-                    if terminal_event(&mut app, event) {
+                while let Ok(event) = events.try_recv() {
+                    if terminal_event(app, event) {
                         return Ok(app.leave());
                     }
                 }
@@ -1653,7 +1776,9 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
+    use crate::driver::tests::{
+        a_driver, another_process_writes_the_session, answer_of, asks_host, the_view_asks,
+    };
     use crate::views::tests::Fake;
     use psibase_client_plugin::host;
 
@@ -1668,6 +1793,411 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// What clpsi tells of a transaction an app sent in the background is
+    /// on this terminal's bars, the oldest first, until THE PERSON lets it
+    /// go with the client's own key or a press on the title bar. Nothing an
+    /// app does lets it go.
+    #[test]
+    fn what_an_app_sent_in_the_background_stays_on_the_bars_until_the_person_lets_it_go() {
+        use crate::background::{Acted, Told};
+        let (mut driver, _plugin, _home) = a_driver("tui-told", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        // (Not opened for one app by name: the home key leads home here.)
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let bars = |app: &App, driver: &Driver| {
+            let grid = app.grid(driver);
+            let text = grid.to_text();
+            let reserved = crate::screen::is_reserved(grid.at(50, 0).bg)
+                && crate::screen::is_reserved(grid.at(50, 19).bg);
+            let first = text.lines().next().unwrap().to_string();
+            (first, text.lines().last().unwrap().to_string(), reserved)
+        };
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(title.contains("shop") && status.contains("Ctrl-C leaves") && !reserved);
+
+        // The driver has three for this terminal (`Driver::acted`): the screen takes them, once.
+        for (order, outcome) in [
+            (7, Acted::Applied),
+            (8, Acted::NotApplied),
+            (9, Acted::NoAnswer),
+        ] {
+            let words = format!("cancel order {order} at its time");
+            driver
+                .terminal(1)
+                .acted
+                .push_back(Told::of("exchange1", outcome, &words));
+        }
+        app.settle(&mut driver);
+        assert!(driver.term(1).acted.is_empty());
+        let first = |app: &App, driver: &Driver| {
+            let (title, status, reserved) = bars(app, driver);
+            assert!(
+                title.starts_with(
+                    " clpsi  ⚠ exchange1 sent a background transaction. It was applied."
+                ) && title.ends_with(" F1: seen (2 more)"),
+                "{title}"
+            );
+            assert_eq!(status, " ⚠ exchange1 says: cancel order 7 at its time");
+            assert!(reserved, "both bars are in clpsi's colour");
+        };
+        first(&app, &driver);
+
+        // NOTHING AN APP DOES LETS IT GO: not a key that is a view's, not an app's notice, not an app that
+        // comes to the front (as when a plugin has its view presented).
+        let heard = view.got().len();
+        press(&mut app, &mut driver, &["x", "Enter", "Esc"]);
+        assert_eq!(view.got().len(), heard + 3, "the view has its keys");
+        app.notice = "exchange1: nothing was sent".to_string();
+        app.open(&mut driver, "shop").unwrap();
+        first(&app, &driver);
+        assert!(!app.grid(&driver).to_text().contains("nothing was sent"));
+
+        // THE CLIENT'S OWN KEY lets the one that is shown go, and does nothing else: the next is shown, and
+        // shop is still in front.
+        press(&mut app, &mut driver, &["F1"]);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.starts_with(
+                " clpsi  ⚠ exchange1 sent a background transaction. It was not applied."
+            ) && title.ends_with(" F1: seen (1 more)"),
+            "{title}"
+        );
+        assert_eq!(status, " ⚠ exchange1 says: cancel order 8 at its time");
+        assert!(reserved);
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // A press on the title bar does the same (on its `clpsi` too, which is the way home otherwise).
+        app.mouse(&mut driver, "down", 2, 0);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.starts_with(
+                " clpsi  ⚠ exchange1 sent a background transaction. No answer: it may still be applied."
+            ) && title.ends_with(" F1: seen"),
+            "{title}"
+        );
+        assert_eq!(status, " ⚠ exchange1 says: cancel order 9 at its time");
+        assert!(reserved);
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // The last is let go: the bars are the client's as ever...
+        press(&mut app, &mut driver, &["F1"]);
+        let (title, status, reserved) = bars(&app, &driver);
+        assert!(
+            title.contains("shop")
+                && !title.contains("background transaction")
+                && status.contains("Ctrl-C leaves")
+                && !reserved,
+            "{title}\n{status}"
+        );
+        assert_eq!(app.front.as_deref(), Some("shop"));
+        // ...and the key is the way home again.
+        press(&mut app, &mut driver, &["F1"]);
+        assert_eq!(app.front, None);
+    }
+
+    /// While a question is asked the bars are the question's: what is told
+    /// waits behind it, and the key that would let it go is the question's.
+    #[test]
+    fn what_is_told_waits_behind_a_question_and_is_not_let_go_unseen() {
+        use crate::background::{Acted, Told};
+        let (mut driver, plugin, _home) = a_driver("tui-told-question", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 20));
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.open.push("shop".to_string());
+        app.front = Some("shop".to_string());
+        app.settle(&mut driver);
+        let serving = the_view_asks(&mut driver, &plugin, &view, 1);
+        let question = host::Question {
+            title: "Really?".to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            Some(serving),
+            20,
+            "ask",
+            &(question,),
+        );
+        driver.terminal(1).acted.push_back(Told::of(
+            "exchange1",
+            Acted::Applied,
+            "cancel order 7 at its time",
+        ));
+        app.settle(&mut driver);
+        assert!(driver.question(1).is_some());
+        let text = app.grid(&driver).to_text();
+        assert!(
+            text.contains("Really?") && !text.contains("background transaction"),
+            "{text}"
+        );
+        // The home key and a press on the bar are not what lets it go now: it was not shown.
+        press(&mut app, &mut driver, &["F1"]);
+        app.mouse(&mut driver, "down", 40, 0);
+        // The question is answered, and the client's sign-in screen is up: likewise.
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(driver.question(1).is_none());
+        app.signin = Some(crate::signin::SignIn::new("alice", Vec::new(), ""));
+        let text = app.grid(&driver).to_text();
+        assert!(!text.contains("background transaction"), "{text}");
+        app.mouse(&mut driver, "down", 40, 0);
+        // That screen is left: there it is.
+        app.signin = None;
+        let text = app.grid(&driver).to_text();
+        assert!(
+            text.contains("exchange1 sent a background transaction. It was applied.")
+                && text.contains("exchange1 says: cancel order 7 at its time"),
+            "{text}"
+        );
+    }
+
+    /// THE SIGN-IN SCREEN LOOKS FOR NOTHING ON A CLOCK. What the browser
+    /// delivered comes to it from the loop, which waited for it on the
+    /// driver's channel. While it shows a countdown it has one wake
+    /// pending, its own; when it shows none, or is gone, it has none.
+    /// (The listener is one that listens nowhere: no port is opened.)
+    ///
+    /// FAULTS CAUGHT: a delivery the driver drops; one the terminal does
+    /// not give to its screen; a countdown with no wake; a wake asked for
+    /// again at every turn of the loop; a wake that stays when the
+    /// countdown is gone, at a turn and at a key.
+    #[tokio::test]
+    async fn the_sign_in_screen_gets_the_browsers_delivery_from_the_loop_and_is_woken_for_its_countdown_only(
+    ) {
+        use crate::driver::SIGN_IN_WAKE;
+        use crate::handoff::Delivery;
+        use crate::signin::SignIn;
+        let (mut driver, _plugin, _home) = a_driver("tui-signin-loop", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        let pending = |driver: &Driver| driver.wake_pending(1, SIGN_IN_WAKE);
+        let limit = Duration::from_secs(10);
+        let far = || Instant::now() + Duration::from_secs(300);
+        // (No record sealed to this terminal: the screen that takes it says so, to the tab too.)
+        let delivery = || {
+            let (delivery, answer, _said) = Delivery::of_a_test("bm90IGEgcmVjb3Jk");
+            (delivery, answer)
+        };
+
+        // The screen's list: nothing on it changes with time, and nothing is to wake the terminal.
+        app.show_sign_in(&driver);
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
+
+        // IT WAITS FOR THE BROWSER, with a countdown: one wake is pending, and it stays THAT one while
+        // the loop turns for other things.
+        let (screen, handoff) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        let first = pending(&driver).expect("a countdown is shown and no wake is pending");
+        app.after(&mut driver).await;
+        assert_eq!(
+            pending(&driver),
+            Some(first),
+            "the wake was asked for again"
+        );
+        // THE WAKE COMES (within the second): a step of the driver ends for it, and at the terminal's
+        // turn the next one is asked for.
+        let came = tokio::time::timeout(limit, async {
+            while pending(&driver) == Some(first) {
+                driver.step(Duration::from_secs(5)).await;
+            }
+        });
+        assert!(came.await.is_ok(), "the screen's wake did not come");
+        assert_eq!(pending(&driver), None);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some_and(|next| next != first));
+        assert!(app.waits_for_the_browser());
+
+        // THE BROWSER DELIVERS. The listener's thread hands it into the driver's channel; the next step
+        // of the driver takes it from there, and at the terminal's turn the screen has it.
+        let hand = driver.hand_over(1);
+        let (handed, answer) = delivery();
+        let taken = std::thread::spawn(move || hand(handoff, handed));
+        assert!(taken.join().unwrap());
+        assert!(app.waits_for_the_browser(), "nothing turned yet");
+        let turned = tokio::time::timeout(limit, async {
+            while app.waits_for_the_browser() {
+                driver.step(Duration::from_secs(5)).await;
+                app.after(&mut driver).await;
+            }
+        });
+        assert!(
+            turned.await.is_ok(),
+            "the delivery did not reach the screen"
+        );
+        assert!(matches!(answer.try_recv(), Ok(Err(_))), "the tab is told");
+        // The hand-off is over: no countdown, and no wake.
+        assert_eq!(pending(&driver), None);
+
+        // A DELIVERY FOR A TERMINAL WHOSE SCREEN IS GONE is dropped at its next turn: that tab's verdict
+        // is nobody's.
+        app.signin = None;
+        let (handed, answer) = delivery();
+        assert!(driver.hand_over(1)(handoff, handed));
+        driver.step(Duration::from_secs(5)).await;
+        app.after(&mut driver).await;
+        assert_eq!(
+            answer.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+
+        // THE WAIT IS CANCELLED WITH A KEY while it counts down: the wake goes with the countdown, at
+        // the key.
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(!app.waits_for_the_browser());
+        assert_eq!(
+            pending(&driver),
+            None,
+            "no countdown, and its wake is pending"
+        );
+        // And a countdown that is gone at a turn of the loop (the screen was taken away).
+        let (screen, _) = SignIn::waiting_for_a_test(far());
+        app.signin = Some(screen);
+        app.after(&mut driver).await;
+        assert!(pending(&driver).is_some());
+        app.signin = None;
+        app.after(&mut driver).await;
+        assert_eq!(pending(&driver), None);
+    }
+
+    /// WITH NOTHING HAPPENING, THE LOOP OF AN ATTENDED TERMINAL DOES NOT
+    /// TURN. It waits for the terminal's events and for its session's
+    /// step, which ends when something came or at a time somebody set;
+    /// it has no clock of its own. Seen as the loop's task: nothing wakes
+    /// it while nobody touches the terminal, and the key that leaves ends
+    /// it. (A terminal whose session runs in its own process, on its
+    /// home screen; its screen goes to a buffer.)
+    ///
+    /// FAULTS CAUGHT: a limit of the loop's own on its step (as it was:
+    /// 250 ms); the step's limit cut to a second.
+    #[tokio::test]
+    async fn the_loop_of_an_attended_terminal_does_not_turn_while_nothing_happens() {
+        use crate::driver::tests::{another_process_writes_the_session, at_rest, Polled};
+        let (mut driver, _plugin, home) = a_driver("tui-loop-rest", false);
+        another_process_writes_the_session(&home, Some("alice"));
+        driver.attend();
+        let mut seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+        let (terminal, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (looped, polls) = Polled::of(async move {
+            let mut out = Vec::new();
+            let outcome = attended(&mut seat, &mut events, &mut out).await;
+            outcome.map(|_| out)
+        });
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            // NOBODY TOUCHES THE TERMINAL: its loop comes to rest, and nothing wakes it.
+            assert!(at_rest(&polls).await, "the loop turns with nothing to do");
+            // The key that leaves (Ctrl-Q) wakes it and ends it; what it painted was the screen.
+            let leave = ct::KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+            terminal.send(ct::Event::Key(leave)).unwrap();
+            let painted = tokio::time::timeout(Duration::from_secs(10), looped)
+                .await
+                .expect("the loop did not end at the key that leaves")
+                .unwrap()
+                .unwrap();
+            assert!(!painted.is_empty(), "nothing was painted");
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A TERMINAL'S STEP WITH NOTHING TO DO LASTS AS LONG AS ITS CALLER
+    /// SAID: it is cut short by no second of its own. (That second stood
+    /// in for a deadline `Driver::step` did not compute with a question
+    /// open; it computes it now.)
+    ///
+    /// FAULT CAUGHT: the step's limit cut to a second.
+    #[tokio::test]
+    async fn a_terminals_step_with_nothing_to_do_lasts_as_long_as_its_caller_said() {
+        let (mut driver, _plugin, _home) = a_driver("tui-step-limit", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(&mut driver, 1, false, Vec::new(), "psibase.test", (100, 30));
+        app.after(&mut driver).await;
+        let (began, limit) = (Instant::now(), Duration::from_millis(1500));
+        assert!(!app.step(&mut driver, limit).await);
+        assert!(
+            began.elapsed() >= limit,
+            "the step ended by itself after {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A TERMINAL WHOSE SESSION RUNS IN ITS OWN PROCESS (`--private`,
+    /// nobody signed in, a second view) LEARNS THAT ANOTHER PROCESS
+    /// CHANGED THE HOME'S SESSION WHEN ITS PERSON NEXT DOES SOMETHING, a
+    /// key or a press of the pointer, AND NOT BY TIME. Nobody tells such a
+    /// process, and it reads the file on no clock. What was pressed goes
+    /// nowhere: the whole screen says what the home is now.
+    ///
+    /// FAULTS CAUGHT: the file read as time passes (once a second, as it
+    /// was); a key, or a press, at which nothing is read.
+    #[tokio::test]
+    async fn a_terminal_with_a_broker_of_its_own_reads_the_homes_session_at_its_persons_next_key_and_on_no_clock(
+    ) {
+        let key = |code: &str| Key {
+            code: code.to_string(),
+            ..Key::default()
+        };
+        let signed_out = "clpsi: this home is now signed out (changed in another terminal).";
+        let terminal = |name: &str| {
+            let (mut driver, _plugin, home) = a_driver(name, false);
+            another_process_writes_the_session(&home, Some("alice"));
+            driver.attend();
+            let seat = Seat::local(driver, None, Vec::new(), "psibase.test", (100, 30)).unwrap();
+            (seat, home)
+        };
+        // ANOTHER PROCESS SIGNS THE HOME OUT, and nobody touches this terminal. Its loop turns, for
+        // longer than the second after which the file was read before: nothing is read, nothing is said.
+        let (mut seat, home) = terminal("tui-session-key");
+        another_process_writes_the_session(&home, None);
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1300) {
+            seat.step(Duration::from_millis(100)).await;
+        }
+        assert!(
+            !seat
+                .grid()
+                .to_text()
+                .contains("changed in another terminal"),
+            "the file was read with no key pressed: {}",
+            seat.grid().to_text()
+        );
+        // THE PERSON PRESSES A KEY: the file is read before the key goes anywhere, and the whole screen
+        // says what the home is now. The session is not over: its person says when (Enter, later).
+        seat.key(key("Enter"));
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+        assert!(
+            text.contains("Press Enter to continue signed out."),
+            "{text}"
+        );
+        assert!(seat.over().is_none());
+
+        // The same at A PRESS OF THE POINTER.
+        let (mut seat, home) = terminal("tui-session-press");
+        another_process_writes_the_session(&home, None);
+        seat.mouse("down", 3, 3);
+        let text = seat.grid().to_text();
+        assert!(text.contains(signed_out), "{text}");
+
+        // AND WHERE THE FILE SAYS WHAT IT SAID, a key is a key: nothing is said.
+        let (mut seat, _home) = terminal("tui-session-same");
+        seat.key(key("Down"));
+        let text = seat.grid().to_text();
+        assert!(!text.contains("changed in another terminal"), "{text}");
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN

@@ -5,16 +5,27 @@
 //! replaced (the persistent tables `Asked` and `Trusted`, kept by the host
 //! for this device and this person). The whole contract is at the top of
 //! `accounts_client_api`.
+//!
+//! WHAT THE VIEW SHOWS OF THOSE DECISIONS IS A LIVE QUERY (`live`,
+//! `accounts_client_api::live`), answered from what the plugin HOLDS of its
+//! rows ([`Held`]): they are read once, and from then on every row this
+//! plugin writes or erases is folded into what is held as the host confirms
+//! it ([`wrote`]), and every open query is answered again. Nothing is read
+//! again because something changed, and no view is sent an event to read by.
 
 pub use accounts_client_api as api;
 
-use api::{events, ApiHandler, Asking, Chosen, TrustedApp};
+pub mod query;
+
+use api::{ApiHandler, Asking, Chosen, TrustedApp};
 use psibase::services::setcode::action_structs::setCode;
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Error, Page, Result, Signal, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+use query::Decisions;
+use std::cell::{Cell, RefCell};
 
 /// What became of a request.
 pub mod decision {
@@ -128,8 +139,171 @@ pub fn check_code(code: &[u8]) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn emit() -> events::api::Proxy<Notify> {
-    events::api::Proxy(Notify::views())
+/// The plugin's rows, as it holds them in memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Held {
+    asked: Vec<Asked>,
+    trusted: Vec<Trusted>,
+}
+
+thread_local! {
+    /// WHAT THE PLUGIN HOLDS OF ITS OWN ROWS; none: not read yet (or the
+    /// person changed). Read once ([`held`]), then kept by [`wrote`].
+    static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
+    /// How many rows this plugin wrote: a read that a write overtook is
+    /// not kept.
+    static WRITES: Cell<u64> = const { Cell::new(0) };
+    /// What is held changed: each open query is evaluated again.
+    static CHANGED: Signal = Signal::new();
+}
+
+/// Every open live query is evaluated again (and answered again if what it
+/// selects is not what it said last).
+fn announce() {
+    CHANGED.with(Signal::notify_all);
+}
+
+/// THE HOST CONFIRMED A WRITE of this plugin's rows: `fold` makes the same
+/// change in what is held, and every open query is answered again. Called
+/// after the host's answer and never before it: what is held is what the
+/// rows are, not what was asked for.
+fn wrote(fold: impl FnOnce(&mut Held)) {
+    WRITES.with(|w| w.set(w.get() + 1));
+    HELD.with(|h| {
+        if let Some(held) = h.borrow_mut().as_mut() {
+            fold(held)
+        }
+    });
+    announce();
+}
+
+/// The rows, from memory; read from the host's tables the first time.
+async fn held() -> Result<Held> {
+    loop {
+        if let Some(held) = HELD.with(|h| h.borrow().clone()) {
+            return Ok(held);
+        }
+        let at = WRITES.with(Cell::get);
+        let all = Page::first(pcp::page::MAX_PAGE);
+        let read = Held {
+            asked: Table::<Asked>::new()
+                .range(all.clone())
+                .await?
+                .nodes()
+                .cloned()
+                .collect(),
+            trusted: Table::<Trusted>::new()
+                .range(all)
+                .await?
+                .nodes()
+                .cloned()
+                .collect(),
+        };
+        // (A row written while this was read is in it or not: read again.)
+        if WRITES.with(Cell::get) == at {
+            HELD.with(|h| *h.borrow_mut() = Some(read));
+        }
+    }
+}
+
+async fn put_asked(row: &Asked) -> Result<()> {
+    Table::<Asked>::new().put(row).await?;
+    wrote(|held| {
+        held.asked.retain(|r| r.id != row.id);
+        held.asked.push(row.clone());
+    });
+    Ok(())
+}
+
+/// Written only if the row is still `expected`; whether it was.
+async fn put_asked_if(row: &Asked, expected: &Asked) -> Result<bool> {
+    let written = Table::<Asked>::new().put_if(row, Some(expected)).await?;
+    if written {
+        wrote(|held| {
+            held.asked.retain(|r| r.id != row.id);
+            held.asked.push(row.clone());
+        });
+    }
+    Ok(written)
+}
+
+async fn erase_asked(id: &String) -> Result<()> {
+    Table::<Asked>::new().erase(id).await?;
+    wrote(|held| held.asked.retain(|r| &r.id != id));
+    Ok(())
+}
+
+/// Erased only if the row is still `expected`; whether it was.
+async fn erase_asked_if(expected: &Asked) -> Result<bool> {
+    let erased = Table::<Asked>::new()
+        .erase_if(&expected.id, expected)
+        .await?;
+    if erased {
+        wrote(|held| held.asked.retain(|r| r.id != expected.id));
+    }
+    Ok(erased)
+}
+
+async fn put_trusted(row: &Trusted) -> Result<()> {
+    Table::<Trusted>::new().put(row).await?;
+    wrote(|held| {
+        held.trusted.retain(|r| r.key != row.key);
+        held.trusted.push(row.clone());
+    });
+    Ok(())
+}
+
+async fn erase_trusted(key: &String) -> Result<()> {
+    Table::<Trusted>::new().erase(key).await?;
+    wrote(|held| held.trusted.retain(|r| &r.key != key));
+    Ok(())
+}
+
+/// What a live query selects from, out of what is held: the requests that
+/// wait and are not past (oldest first), and the apps that are trusted.
+fn decisions(held: &Held) -> Decisions {
+    let mut asked: Vec<Asked> = held
+        .asked
+        .iter()
+        .filter(|row| waits(row))
+        .cloned()
+        .collect();
+    asked.sort_by(|a, b| (a.asked_at, &a.id).cmp(&(b.asked_at, &b.id)));
+    let mut trusted = held.trusted.clone();
+    trusted.sort_by(|a, b| a.key.cmp(&b.key));
+    Decisions {
+        asked: asked.into_iter().map(asking).collect(),
+        trusted: trusted
+            .into_iter()
+            .map(|row| TrustedApp {
+                account: row.account,
+                app: row.app,
+                since: row.since,
+            })
+            .collect(),
+    }
+}
+
+/// One answer of a live query: the query run over what is held, after it
+/// was read if it was not.
+async fn evaluate(query: &[u8]) -> Result<Live> {
+    let user = host::user();
+    let decisions = match user.is_empty() {
+        true => Decisions::default(),
+        false => decisions(&held().await?),
+    };
+    let root = query::Root { user, decisions };
+    let answer = psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    Ok(Live {
+        // (The person's decisions are this device's rows: of no block, and
+        // nothing of them waits for the chain.)
+        block: 0,
+        pending: false,
+        // Every change of the rows is this plugin's own write, said to
+        // every open query as the host confirms it ([`wrote`]).
+        followed: true,
+        answer,
+    })
 }
 
 fn own_view() -> bool {
@@ -213,7 +387,6 @@ async fn add_for_app(
     let table = Table::<Asked>::new();
     let rows = table.range(Page::first(pcp::page::MAX_PAGE)).await?;
     let mut waiting = None;
-    let mut changed = false;
     // 1. This very request, decided since it was asked.
     for row in rows
         .nodes()
@@ -222,16 +395,14 @@ async fn add_for_app(
         // Past, or of other bytes (a newer request takes the older one's
         // place: an approval is of the program that was shown, no other).
         if past(row, now) || row.code_hash != code_hash {
-            table.erase(&row.id).await?;
-            changed = true;
+            erase_asked(&row.id).await?;
             continue;
         }
         match row.status.as_str() {
             decision::ALLOWED => {
                 // Used up BEFORE the action is added, and only by the one
                 // call that finds it as it was.
-                if table.erase_if(&row.id, row).await? {
-                    emit().requests_changed();
+                if erase_asked_if(row).await? {
                     // ACCOUNTS' WORD: the person approved exactly this (this app, this account, these bytes) in
                     // accounts' own view, and that approval is now used up. The host signs on it, unasked.
                     return host::join_transaction(tx)
@@ -241,8 +412,7 @@ async fn add_for_app(
             }
             decision::DECLINED => {
                 // No, for this request: heard once.
-                table.erase(&row.id).await?;
-                emit().requests_changed();
+                erase_asked(&row.id).await?;
                 return Err(Error::of(
                     kind::DECLINED,
                     format!("You did not allow {app} to replace the program of {account}."),
@@ -258,11 +428,7 @@ async fn add_for_app(
         .is_some()
     {
         if let Some(id) = waiting {
-            table.erase(&id).await?;
-            changed = true;
-        }
-        if changed {
-            emit().requests_changed();
+            erase_asked(&id).await?;
         }
         // ACCOUNTS' WORD: a standing trust of the person's, for this app and this account, is on record.
         // (That row is the whole permission: the decision is this plugin's, read from its own table each
@@ -276,24 +442,19 @@ async fn add_for_app(
         Some(id) => id,
         None => {
             let id = hex(&random_bytes()?);
-            table
-                .put(&Asked {
-                    id: id.clone(),
-                    app: app.to_string(),
-                    account: account.to_string(),
-                    code_hash,
-                    size: code.len() as u32,
-                    status: decision::WAITING.to_string(),
-                    asked_at: now,
-                })
-                .await?;
-            changed = true;
+            put_asked(&Asked {
+                id: id.clone(),
+                app: app.to_string(),
+                account: account.to_string(),
+                code_hash,
+                size: code.len() as u32,
+                status: decision::WAITING.to_string(),
+                asked_at: now,
+            })
+            .await?;
             id
         }
     };
-    if changed {
-        emit().requests_changed();
-    }
     // Shown now, or not (nobody is there; a client where that means leaving
     // the page): the request is on record either way.
     let _ = host::present("request", id.clone()).await;
@@ -305,8 +466,16 @@ async fn add_for_app(
 }
 
 /// The signed-in account, if it is `account`: the chain takes `setCode`
-/// from the account itself.
-fn may_replace(account: &str) -> Result<AccountNumber> {
+/// from the account itself. Its number, and the NAME it signed in with.
+///
+/// WHETHER IT IS, IS SAID BY NUMBER. `account` is a caller's text: a name,
+/// or the text of a number (a plugin holds accounts as numbers). For an
+/// account whose name does not fit its number (a hashed one) the number's
+/// text is `#...` and never the name signed in with: the two texts are not
+/// compared (`psibase_client_plugin::names`, gofractally/psibase#2718).
+/// What is recorded and asked about the account (a request, a trust) is
+/// under the name signed in with, whichever text named it.
+fn may_replace(account: &str) -> Result<(AccountNumber, String)> {
     let user = host::user();
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
@@ -317,13 +486,13 @@ fn may_replace(account: &str) -> Result<AccountNumber> {
             format!("{account} is not an account's name."),
         )
     })?;
-    if account != user {
+    if service.value != pcp::rt::user_number().value {
         return Err(Error::of(
             kind::REFUSED,
             format!("You are signed in as {user}. Only {account} can replace its own program: sign in as {account} first."),
         ));
     }
-    Ok(service)
+    Ok((service, user))
 }
 
 /// `setcode::setCode`: its method's name and its packed arguments.
@@ -363,6 +532,9 @@ struct Accounts;
 
 impl ApiHandler for Accounts {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Another person's rows are other rows: nothing held is theirs.
+        HELD.with(|h| *h.borrow_mut() = None);
+        announce();
         Ok(())
     }
 
@@ -372,7 +544,7 @@ impl ApiHandler for Accounts {
         code: Vec<u8>,
         tx: Option<u64>,
     ) -> Result<Option<String>> {
-        let service = may_replace(&account)?;
+        let (service, account) = may_replace(&account)?;
         check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
 
         let (sender, origin) = (host::sender(), host::origin());
@@ -451,7 +623,7 @@ impl ApiHandler for Accounts {
         code_hash: String,
     ) -> Result<String> {
         own_view_only()?;
-        let service = may_replace(&account)?;
+        let (service, _) = may_replace(&account)?;
         let code = read_chosen(handle).await?;
         // What is sent is what the person was shown, or nothing is.
         if hex(psibase::sha256(&code).as_ref()) != code_hash {
@@ -464,43 +636,33 @@ impl ApiHandler for Accounts {
         send_own(service, code).await
     }
 
-    async fn requests(&self, page: Page) -> Result<Connection<Asking>> {
+    async fn live(&self, query: Vec<u8>) -> Result<Live> {
         own_view_only()?;
-        let mut rows = Table::<Asked>::new().range(page).await?;
-        rows.edges.retain(|edge| waits(&edge.node));
-        Ok(rows.map(asking))
-    }
-
-    async fn pending_request(&self, id: String) -> Result<Option<Asking>> {
-        own_view_only()?;
-        Ok(Table::<Asked>::new()
-            .get(&id)
-            .await?
-            .filter(waits)
-            .map(asking))
+        let changed = CHANGED.with(Signal::clone);
+        pcp::live::serve(&changed, || evaluate(&query)).await
     }
 
     async fn answer_request(&self, id: String, allow: bool, always: bool) -> Result<()> {
         // The decision is the person's, made in this app's own view: no
         // other app's plugin, and no other app's view, can give it.
         own_view_only()?;
-        let table = Table::<Asked>::new();
-        let Some(row) = table.get(&id).await?.filter(waits) else {
+        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(waits) else {
+            // (It may have run out as time passed, which no clock here
+            // says: the open queries are answered again, without it.)
+            announce();
             return Err(Error::new("that request is not waiting any more"));
         };
         if allow && always {
-            let trusted = Table::<Trusted>::new();
-            let written = Trusted {
+            // The row is the trust, all of it: nobody else is told.
+            put_trusted(&Trusted {
                 key: trusted_key(&row.account, &row.app),
                 account: row.account.clone(),
                 app: row.app.clone(),
                 since: now_seconds(),
-            };
-            // The row is the trust, all of it: nobody else is told.
-            trusted.put(&written).await?;
-            emit().trust_changed(row.app.clone());
+            })
+            .await?;
             // The call that waits is covered by the trust: no approval is left behind.
-            table.erase(&id).await?;
+            erase_asked(&id).await?;
         } else {
             let status = if allow {
                 decision::ALLOWED
@@ -511,40 +673,24 @@ impl ApiHandler for Accounts {
                 status: status.to_string(),
                 ..row.clone()
             };
-            if !table.put_if(&decided, Some(&row)).await? {
+            if !put_asked_if(&decided, &row).await? {
                 return Err(Error::new("that request is not waiting any more"));
             }
         }
-        emit().requests_changed();
         // Done: the client goes back to where the person was, and the call
         // that needed this is delivered once more.
         host::dismiss(id).await
     }
 
-    async fn trusted(&self, page: Page) -> Result<Connection<TrustedApp>> {
-        own_view_only()?;
-        Ok(Table::<Trusted>::new()
-            .range(page)
-            .await?
-            .map(|row| TrustedApp {
-                account: row.account,
-                app: row.app,
-                since: row.since,
-            }))
-    }
-
     async fn distrust(&self, account: String, app: String) -> Result<()> {
         own_view_only()?;
-        Table::<Trusted>::new()
-            .erase(&trusted_key(&account, &app))
-            .await?;
-        emit().trust_changed(app);
-        Ok(())
+        erase_trusted(&trusted_key(&account, &app)).await
     }
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::events::api::Tag],
+    contract: 2,
+    interfaces: [api::api::Tag],
     tables: [Asked, Trusted],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Accounts, &m.method, &m.body).await

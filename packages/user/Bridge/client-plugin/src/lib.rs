@@ -339,6 +339,29 @@ fn name_of(info: &TokenInfo) -> String {
     info.label.clone()
 }
 
+/// THE ONE READING OF A TYPED TOKEN on the bridge's host, for everything
+/// that takes one (`send`, `send_to`, `preview`, `about`; a link's token
+/// and the terminal view's reach here through them). The text is trimmed
+/// and put in small letters. ONE WORD that is a name is the bridge's own
+/// token of that name where it has one (`logic::named_by_bridge`:
+/// `open-gold` is `bridge.open-gold`). Anything else, and a word under
+/// which the bridge has no token, is read as the wallet reads what a
+/// person types. `None`: no such token; and text longer than any label
+/// (`tokens_core::name::MAX_LABEL`) is none, without anybody being
+/// asked: it is never cut to fit.
+async fn typed_token(text: &str) -> Result<Option<TokenInfo>> {
+    let named = text.trim().to_lowercase();
+    if named.is_empty() || named.len() > tokens_core::name::MAX_LABEL {
+        return Ok(None);
+    }
+    if let Some(label) = logic::named_by_bridge(&named) {
+        if let Some(info) = the_wallet().find_token(label).await? {
+            return Ok(Some(info));
+        }
+    }
+    the_wallet().find_token(named).await
+}
+
 /// A token of this chain by its number: its name and an amount of it as a
 /// person writes it. A token the wallet does not know is shown by its
 /// number, the amount in its smallest unit.
@@ -648,7 +671,7 @@ async fn receive_with(
         Some(token) => shown(token, units).await?,
         None => (first_name(&body), first_arrival(&body, units)),
     };
-    if said.receiver != user.to_string() {
+    if AccountNumber::from_exact(&said.receiver).ok() != Some(user) {
         return Ok(Received {
             text: format!(
                 "Received: {amount} {name} is waiting for {}, who takes it into their balance.",
@@ -951,7 +974,7 @@ impl ApiHandler for Bridge {
             return Err(Error::new(why));
         }
         // The token and the amount, as the wallet reads them.
-        let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
+        let Some(info) = typed_token(&token).await? else {
             return Err(Error::new(format!("there is no token {}", token.trim())));
         };
         sending.units = the_wallet()
@@ -1120,6 +1143,7 @@ impl ApiHandler for Bridge {
             None => text.push_str(" It is on its way; its number could not be read yet."),
         }
         receipt.text = text;
+        receipt.token_name = name;
         emit().transfers_changed();
         Ok(receipt)
     }
@@ -1364,7 +1388,12 @@ impl ApiHandler for Bridge {
         here_hex()
     }
 
-    async fn preview(&self, token: String, amount: String, receiver: String) -> Result<String> {
+    async fn preview(
+        &self,
+        token: String,
+        amount: String,
+        receiver: String,
+    ) -> Result<api::Preview> {
         let user = mine()?;
         if token.trim().is_empty() {
             return Err(Error::new("name the token to send"));
@@ -1373,7 +1402,7 @@ impl ApiHandler for Bridge {
         let Ok(to) = AccountNumber::from_exact(&receiver_name) else {
             return Err(Error::new(bridge_core::Error::NoReceiver.message()));
         };
-        let Some(info) = the_wallet().find_token(token.trim().to_string()).await? else {
+        let Some(info) = typed_token(&token).await? else {
             return Err(Error::new(format!("there is no token {}", token.trim())));
         };
         let units = the_wallet()
@@ -1424,7 +1453,11 @@ impl ApiHandler for Bridge {
         };
         let body = bridge_core::payload::pack(&payload)
             .ok_or_else(|| Error::new(bridge_core::Error::PayloadTooLong.message()))?;
-        Ok(logic::body_text(&body))
+        Ok(api::Preview {
+            body: logic::body_text(&body),
+            token: info.id,
+            token_name: name_of(&info),
+        })
     }
 
     async fn asked(&self, from_chain: String, body: String) -> Result<Asked> {
@@ -1650,24 +1683,10 @@ impl ApiHandler for Bridge {
 
     async fn about(&self, token: String) -> Result<About> {
         own()?;
-        // As typed: the wallet reads a number or a name (the longest
-        // name is `issuer.name`: 18 + 1 + 18 characters).
-        let named = token.trim().to_string();
-        if named.is_empty() || named.len() > 37 {
-            return Ok(About::default());
-        }
         // (A word in this address is the bridge's own name of a token
-        // first: `logic::named_by_bridge`.)
-        let of_the_bridge = match logic::named_by_bridge(&named) {
-            Some(label) => the_wallet().find_token(label).await?,
-            None => None,
-        };
-        let info = match of_the_bridge {
-            Some(info) => info,
-            None => match the_wallet().find_token(named).await? {
-                Some(info) => info,
-                None => return Ok(About::default()),
-            },
+        // first: the one reading, `typed_token`.)
+        let Some(info) = typed_token(&token).await? else {
+            return Ok(About::default());
         };
         let mut about = About {
             exists: true,
@@ -1852,7 +1871,8 @@ impl ApiHandler for Bridge {
             .first()
             .copied()
             .unwrap_or(0);
-        let wrapped = query::home(token).await?.is_some();
+        // Asked and not used: see the note to Bridge's owner.
+        let _wrapped = query::home(token).await?.is_some();
         if units == 0 {
             let (name, _) = shown(token, 0).await?;
             return Err(Error::new(format!(

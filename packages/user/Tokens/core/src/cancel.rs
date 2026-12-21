@@ -59,6 +59,7 @@ fn world(flags: u8, may_proxy: u8) -> (MemLedger, Tid) {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(
         ISSUER,
@@ -442,6 +443,7 @@ fn after_the_cancel_every_action_of_the_token_is_refused_for_everybody_the_issue
                 },
             )
             .unwrap()
+            .token()
             .unwrap();
         assert_eq!(next, t + 1);
         l.push(
@@ -861,6 +863,7 @@ fn each_row_swept_lowers_what_is_issued_and_the_record_goes_when_no_funds_are_le
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     assert_eq!(next, t + 1);
     assert_eq!(l.token(t), None);
@@ -881,6 +884,7 @@ fn a_token_with_nothing_issued_is_swept_to_its_record_at_once() {
             },
         )
         .unwrap()
+        .token()
         .unwrap();
     l.push(ISSUER, &Action::Cancel { token: t, days: 30 })
         .unwrap();
@@ -897,12 +901,20 @@ fn a_token_with_nothing_issued_is_swept_to_its_record_at_once() {
         &sweep(t, &[SweepItem::Record, SweepItem::Row(own(ISSUER))]),
     )
     .unwrap();
+    // (Nothing is left but the log, whose last entry says the record went.)
     assert_eq!(
-        l.state,
+        l.state.without_log(),
         crate::model::State {
             config: l.state.config,
             ..Default::default()
         }
     );
+    assert!(matches!(
+        l.state.log.values().last(),
+        Some(crate::log::Entry::Change {
+            what: crate::log::Change::Removed,
+            ..
+        })
+    ));
     assert_eq!(l.state.config.last_token, t);
 }

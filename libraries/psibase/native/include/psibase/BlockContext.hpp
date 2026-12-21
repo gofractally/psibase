@@ -32,6 +32,15 @@ namespace psibase
 
    // The low 24 bits of a sequence number (getSequence) are the count
    inline constexpr std::uint32_t maxSequenceCount = (std::uint32_t{1} << 24) - 1;
+   // How many sequence numbers one execution may take (a transaction, a
+   // trial run of one, an index request, a block-end call): its share. The
+   // count of a block is everybody's, and a call costs its caller little:
+   // without a share one transaction took every number of its block, and
+   // every later transaction of that block failed
+   // (gofractally/psibase#2655). The call past the share fails the caller's
+   // own execution. To use up a block's 2^24 numbers now takes
+   // 2^24 / 1024 = 16,384 executions in that block.
+   inline constexpr std::uint32_t sequenceShare = 1024;
 
    struct BlockContext
    {

@@ -109,6 +109,11 @@ mod service {
     }
 
     #[action]
+    fn newNamed(name: String) {
+        unimplemented!()
+    }
+
+    #[action]
     fn checkAuthSys(
         flags: u32,
         sender: AccountNumber,

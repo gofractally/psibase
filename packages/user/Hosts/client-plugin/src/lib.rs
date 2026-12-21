@@ -14,13 +14,26 @@ use serde_json::Value;
 
 struct Hosts;
 
-/// Only `a-z`, `0-9`, `-`: what an account's name is made of.
-pub fn is_account(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 18
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+/// The number of the account `text` says: a name, or the text of an
+/// account's number (`#` and 13 characters), either with `+N`. None: text
+/// that is no account's, and nothing.
+///
+/// AN ACCOUNT IS A NUMBER, AND IS COMPARED AS ONE. The registry writes an
+/// account as the text of its number, which for an account whose name
+/// does not fit the number (a hashed account) is `#…` and never the name:
+/// two texts of one account. So an account's text from the registry is
+/// never compared with the text a caller named it by, and never held to
+/// the rule for a NAME (`psibase_client_plugin::names`,
+/// gofractally/psibase#2718).
+pub fn account_number(text: &str) -> Option<u64> {
+    Some(psibase_names::account_number_from_str(text)).filter(|number| *number != 0)
+}
+
+/// Whether `text` says an account ([`account_number`]): what goes into a
+/// query's text, and what a list of the registry holds. (The names coder
+/// reads nothing with a quote, a space or a capital as an account.)
+pub fn is_account(text: &str) -> bool {
+    account_number(text).is_some()
 }
 
 /// A domain as the registry keeps one: lower case, labels of letters,
@@ -119,14 +132,17 @@ fn number(row: &Value, name: &str) -> Result<u64> {
 }
 
 /// The host of an answer to [`host_query`] for `account`. None: it is not
-/// a registered host.
+/// a registered host. Whether the row is the one asked about is said by
+/// the two accounts' NUMBERS ([`account_number`]); the host is answered
+/// under the text it was asked for by.
 pub fn read_host(account: &str, answer: &str) -> Result<Option<Host>> {
     let data = data(answer)?;
     let row = &data["host"];
     if row.is_null() {
         return Ok(None);
     }
-    if row["account"].as_str() != Some(account) {
+    let of = row["account"].as_str().and_then(account_number);
+    if of.is_none() || of != account_number(account) {
         return Err(bad("not the account that was asked about"));
     }
     let key = unhex(&text(row, "hostKey")?)
@@ -168,8 +184,9 @@ pub fn read_host(account: &str, answer: &str) -> Result<Option<Host>> {
     }))
 }
 
-/// The account names of an answer's list `field`; anything in it that is
-/// not an account's name is an error.
+/// The accounts of an answer's list `field`, each as the registry wrote
+/// it (the text of its number: `#…` for an account whose name does not
+/// fit it); anything in it that is no account's text is an error.
 pub fn read_accounts(field: &str, answer: &str) -> Result<Vec<String>> {
     let data = data(answer)?;
     let names = texts(&data, field)?;
@@ -258,11 +275,7 @@ impl ApiHandler for Hosts {
 
 /// An account's number, as an action takes it.
 fn number_of(name: &str) -> Result<u64> {
-    Some(name)
-        .filter(|name| is_account(name))
-        .map(psibase_names::account_number_from_str)
-        .filter(|n| *n != 0)
-        .ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+    account_number(name).ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
 }
 
 /// The packed arguments of the service's actions that name one host.

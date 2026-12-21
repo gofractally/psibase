@@ -33,7 +33,7 @@ const MAX_NAME = 40;
 const MAX_LINE = 100;
 const MAX_CARDS = 200;
 /** Only the store's own picture door, with the version it names: nothing else is ever asked of it for a picture. */
-const ICON = /^\/listing\/[a-z0-9-]{1,18}\/icon(\?v=[A-Za-z0-9]{1,80})?$/;
+const ICON = /^\/listing\/(?=[a-z0-9-]{1,24}(?:\/|$))[a-z0-9]+(?:-[a-z0-9]+)*\/icon(\?v=[A-Za-z0-9]{1,80})?$/;
 
 const line = (value: unknown, most: number) => (typeof value === "string" ? value.replace(/\p{Cc}/gu, " ").trim().slice(0, most) : "");
 
@@ -60,15 +60,6 @@ export const cardsOf = (raw: unknown): StoreCard[] => {
         if (card && !cards.some((c) => c.account === card.account)) cards.push(card);
     }
     return cards;
-};
-
-/** The cards of a page of the store's list (`apps`: a connection), and the cursor to go on from, if there is more. */
-export const pageOf = (raw: unknown): { cards: StoreCard[]; next: string | undefined } => {
-    const page = (raw ?? {}) as { edges?: unknown; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown }; page_info?: { has_next_page?: unknown; end_cursor?: unknown } };
-    const cards = cardsOf(Array.isArray(page.edges) ? page.edges.map((edge) => (edge as { node?: unknown } | null)?.node) : []);
-    const more = page.pageInfo?.hasNextPage ?? page.page_info?.has_next_page;
-    const cursor = page.pageInfo?.endCursor ?? page.page_info?.end_cursor;
-    return { cards, next: more === true && isApp(cursor) ? cursor : undefined };
 };
 
 /** An app of the dock: what it is called, its one line, and where its picture is (the dock's own host). */

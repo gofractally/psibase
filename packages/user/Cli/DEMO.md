@@ -35,7 +35,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 | What | By |
 |---|---|
 | The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; psi's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: 12 steps pass |
-| The page in a real browser without a chain: drawing (WebGL), keys, pointer, resize, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`: 5 steps pass |
+| The page in a real browser without a chain: drawing (WebGL), keys, pointer, the browser's rounds of signing in and out (from the bar's account, and from the landing page's own `o` and Sign in), the window narrower and shorter then wide again, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`, Chromium and Playwright's WebKit (which is not Safari): 6 steps pass |
 | The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
 | The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
 | The shell: routing, refusals in the broker's words, F1/Esc, hit regions, the bar, the file question | `host/` `cargo test`: 16 (and clpsi's own 4 screen tests, run inside this crate) |
@@ -133,9 +133,11 @@ cd packages/user && cargo test -p cli-host --target "$(rustc -vV | sed -n 's/hos
 cd packages/user/Cli/ui && yarn vitest run
 # the allowance
 cd packages/user/Supervisor/ui && yarn vitest run src/host/shell.test.ts
-# a browser, no chain / a browser against the chain (from a directory with
-# node_modules/playwright-core and Supervisor/ui/e2e/signin-lib.mjs beside the scripts)
-CLI_UI=<tree>/packages/user/Cli/ui node page.mjs
+# a browser, no chain (needs the page's build, `yarn build` in Cli/ui, and the modules;
+# <dir> holds node_modules/playwright-core; WALK_BROWSER=webkit for Playwright's WebKit)
+PLAYWRIGHT_CORE=<dir> node packages/user/Cli/ui/e2e/page.mjs
+# a browser against the chain (from a directory with node_modules/playwright-core
+# and Supervisor/ui/e2e/signin-lib.mjs beside the script)
 PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
 PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
 # the same view files in clpsi, on the same chain

@@ -69,6 +69,11 @@ namespace psibase
       // The block's count of sequence numbers when this context began
       // (getSequence): put back with the events if it ends by an exception.
       std::uint32_t sequenceStart = 0;
+      // How many numbers this execution was given by getSequence
+      // (sequenceShare, gofractally/psibase#2655). A context is one
+      // execution: a transaction, or a trial run of one. A context that is
+      // kept for more (execAgain) begins each of them at 0.
+      std::uint32_t             sequenceTaken   = 0;
       int                       uncaughtAtStart = 0;
 
       // Whether this context keeps a trace (SystemContext::trace)

@@ -274,8 +274,8 @@ fn an_action_is_asked_about_by_the_hash_of_service_method_and_arguments() {
     assert_eq!(action_hash(&act("a", "Not A Service", "credit", &[])), None);
 }
 
-const PINNED_NAMES: &str = "00342d8afa07a40d7ac6160000000000";
-const PINNED_HASH: &str = "cfa3a30f9f8932102eb27975998518787ae4f3e5c767e7e26eeb80fe09e995e7";
+const PINNED_NAMES: &str = "00000000f46aa61f000000000000483b";
+const PINNED_HASH: &str = "d9d2398cd6835e6efdfb0d4c0fc3715e11626c514bc1b2107ebbb8d1edea7ef2";
 
 #[test]
 fn a_working_answer_gives_its_state_line_and_newest_deciding_proposal() {
@@ -462,4 +462,1344 @@ fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
         "setauthserv",
         &[]
     )]));
+}
+
+#[test]
+fn people_to_invite_become_one_proposal_of_invite_members_that_needs_the_control_rule() {
+    let invites = [
+        ("erin".to_string(), "approve".to_string()),
+        ("frank".to_string(), "view".to_string()),
+    ];
+    let args = invite_members_proposal("larimerllc", &invites, "new people").unwrap();
+    let (role, actions, reason, lifetime) =
+        psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&args).unwrap();
+    assert_eq!(
+        (role, reason.as_str(), lifetime),
+        (name("larimerllc"), "new people", None)
+    );
+    assert_eq!(actions.len(), 1);
+    assert_eq!(
+        (actions[0].sender, actions[0].service, actions[0].method),
+        (
+            name("larimerllc"),
+            name("auth-multi"),
+            MethodNumber::from("inviteMembers")
+        )
+    );
+    // (account, [(person, level, label)]) as the service's `inviteMembers(account, invites)` reads it.
+    let (account, packed) =
+        psio::from_pssz::<(AccountNumber, Vec<(AccountNumber, u8, String)>)>(&actions[0].rawData)
+            .unwrap();
+    assert_eq!(account, name("larimerllc"));
+    assert_eq!(
+        packed,
+        [
+            (name("erin"), 3, String::new()),
+            (name("frank"), 1, String::new())
+        ]
+    );
+    // It changes who controls the account, as the service counts it; and says what it is.
+    let invite = act(
+        "larimerllc",
+        "auth-multi",
+        "inviteMembers",
+        &actions[0].rawData,
+    );
+    assert!(is_control(&[invite.clone()]));
+    assert_eq!(headline(&invite), "Invite 2 people to larimerllc");
+    assert_eq!(detail(&invite).as_deref(), Some("/#/larimerllc/people"));
+    // Nobody; somebody twice; the account itself; no such level.
+    assert!(invite_members_proposal("larimerllc", &[], "").is_err());
+    let twice = [invites[0].clone(), ("erin".to_string(), "view".to_string())];
+    assert!(invite_members_proposal("larimerllc", &twice, "").is_err());
+    assert!(invite_members_proposal(
+        "larimerllc",
+        &[("larimerllc".to_string(), "approve".to_string())],
+        ""
+    )
+    .is_err());
+    assert!(invite_members_proposal(
+        "larimerllc",
+        &[("erin".to_string(), "owner".to_string())],
+        ""
+    )
+    .is_err());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// `describe`: what an action would do, in full, as the account's page draws it.
+//
+// The record the tests start from: larimerllc with alice and bob (Approve) and carol (View, labelled "books"),
+// 1 of 2 to send, 2 of 2 to change who controls it, not public, proposals open for 7 days.
+
+const WEEK: u32 = 7 * 86400;
+
+fn member(account: &str, level: u8, label: &str) -> PackedMember {
+    PackedMember {
+        account: Some(name(account)),
+        key: None,
+        level,
+        label: label.to_string(),
+    }
+}
+
+fn key_member(service: &str, key: &[u8], label: &str) -> PackedMember {
+    PackedMember {
+        account: None,
+        key: Some(psibase::Claim {
+            service: name(service),
+            rawData: key.to_vec(),
+        }),
+        level: 3,
+        label: label.to_string(),
+    }
+}
+
+fn people() -> Vec<PackedMember> {
+    vec![
+        member("alice", 3, ""),
+        member("bob", 3, ""),
+        member("carol", 1, "books"),
+    ]
+}
+
+/// The record a `setRecord` holds: (members, needed, control, public, lifetime).
+type Held = (Vec<PackedMember>, u8, u8, bool, u32);
+
+fn held() -> Held {
+    (people(), 1, 2, false, WEEK)
+}
+
+fn set_record(account: &str, held: &Held) -> Act {
+    let (members, needed, control, public, lifetime) = held.clone();
+    act(
+        account,
+        "auth-multi",
+        "setRecord",
+        &psio::to_pssz(&(name(account), members, needed, control, public, lifetime)),
+    )
+}
+
+/// That record as the query service answers one of its people (`RECORD_NOW_FIELDS`), read by `record_now`.
+fn as_now(account: &str, held: &Held) -> RecordNow {
+    let (members, needed, control, public, lifetime) = held;
+    let word = |level: u8| ["none", "view", "propose", "approve"][level as usize];
+    let answer = json!({
+        "members": members.iter().map(|m| json!({
+            "account": m.account.map(|a| a.to_string()),
+            "keyService": m.key.as_ref().map(|k| k.service.to_string()),
+            "key": m.key.as_ref().map(|k| hex(&k.rawData)),
+            "level": word(m.level),
+            "label": m.label,
+        })).collect::<Vec<_>>(),
+        "membersHidden": false,
+        "definedBy": null,
+        "approvalsNeeded": needed,
+        "approvers": members.iter().filter(|m| m.level == 3).count(),
+        "public": public,
+        "controlNeeded": control,
+        "lifetime": lifetime,
+    });
+    record_now(account, &answer).expect("the record is whole")
+}
+
+/// A line as a test names it: (section, name, value, what it is now, how it stands, label, the label now).
+type Told = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+/// The same, as a description holds it.
+type ToldLine = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+);
+
+fn said(described: &Described) -> Vec<ToldLine> {
+    described
+        .sections
+        .iter()
+        .flat_map(|section| {
+            section.lines.iter().map(|line| {
+                (
+                    section.title.clone(),
+                    line.name.clone(),
+                    line.value.clone(),
+                    line.now.clone(),
+                    line.change.word().to_string(),
+                    line.label.clone(),
+                    line.label_now.clone(),
+                )
+            })
+        })
+        .collect()
+}
+
+fn owned(lines: &[Told]) -> Vec<ToldLine> {
+    lines
+        .iter()
+        .map(|(section, name, value, now, change, label, label_now)| {
+            (
+                section.to_string(),
+                name.to_string(),
+                value.to_string(),
+                now.map(str::to_string),
+                change.to_string(),
+                label.to_string(),
+                label_now.map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// The lines that say something differs from now.
+fn differing(described: &Described) -> Vec<ToldLine> {
+    said(described)
+        .into_iter()
+        .filter(|(_, _, _, now, change, _, label_now)| {
+            now.is_some() || !change.is_empty() || label_now.is_some()
+        })
+        .collect()
+}
+
+/// Everything the description says IN ITS OWN VOICE: the title, each section's title, each line's name, value
+/// and what it is now, and the cautions. Not what it carries as somebody else's words (`quoted`, the labels).
+fn own_words(described: &Described) -> String {
+    let mut words = vec![described.title.clone()];
+    for section in &described.sections {
+        words.push(section.title.clone());
+        for line in &section.lines {
+            words.push(line.name.clone());
+            words.push(line.value.clone());
+            words.extend(line.now.clone());
+        }
+    }
+    words.extend(described.cautions.iter().cloned());
+    words.join("\n")
+}
+
+#[test]
+fn a_record_that_changes_nothing_lists_every_member_and_every_rule_and_says_nothing_differs() {
+    let now = as_now("larimerllc", &held());
+    let described = describe(&set_record("larimerllc", &held()), Some(&now));
+    assert!(described.known && described.compared);
+    assert_eq!(
+        described.title,
+        "Change who controls larimerllc: 1 of 2, 3 listed"
+    );
+    assert_eq!(described.quoted, None);
+    assert!(described.cautions.is_empty());
+    assert_eq!(
+        said(&described),
+        owned(&[
+            ("People", "alice", "Approve", None, "", "", None),
+            ("People", "bob", "Approve", None, "", "", None),
+            ("People", "carol", "View", None, "", "books", None),
+            ("People", "Keys", "None", None, "", "", None),
+            ("Rules", "To send", "1 of 2", None, "", "", None),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 2",
+                None,
+                "",
+                "",
+                None
+            ),
+            ("Rules", "Public", "No", None, "", "", None),
+            (
+                "Rules",
+                "Proposals stay open for",
+                "7 days",
+                None,
+                "",
+                "",
+                None
+            ),
+        ])
+    );
+}
+
+/// THE PROPERTY: nothing that differs from now is missing from the description. One case for each field of
+/// `setRecord`, in which only that field is not as the record is now: the description names it, with what it
+/// would be and what it is now, and says of nothing else that it differs (but for the "N of M" a change of the
+/// approvers moves with it).
+#[test]
+fn each_field_of_a_record_that_differs_from_now_is_named_with_what_it_would_be_and_what_it_is_now()
+{
+    let now = as_now("larimerllc", &held());
+    let with = |change: &dyn Fn(&mut Held)| {
+        let mut held = held();
+        change(&mut held);
+        differing(&describe(&set_record("larimerllc", &held), Some(&now)))
+    };
+
+    // How long proposals stay open, and nothing else.
+    assert_eq!(
+        with(&|held| held.4 = 2 * WEEK),
+        owned(&[(
+            "Rules",
+            "Proposals stay open for",
+            "14 days",
+            Some("7 days"),
+            "changed",
+            "",
+            None
+        )])
+    );
+    // (A time that differs by a minute is not the same time.)
+    assert_eq!(
+        with(&|held| held.4 = WEEK + 60),
+        owned(&[(
+            "Rules",
+            "Proposals stay open for",
+            "7 days 1 minute",
+            Some("7 days"),
+            "changed",
+            "",
+            None
+        )])
+    );
+    // The approvals a send needs.
+    assert_eq!(
+        with(&|held| held.1 = 2),
+        owned(&[(
+            "Rules",
+            "To send",
+            "2 of 2",
+            Some("1 of 2"),
+            "changed",
+            "",
+            None
+        )])
+    );
+    // The approvals a change of control needs.
+    assert_eq!(
+        with(&|held| held.2 = 1),
+        owned(&[(
+            "Rules",
+            "To change who controls it",
+            "1 of 2",
+            Some("2 of 2"),
+            "changed",
+            "",
+            None
+        )])
+    );
+    // Public.
+    assert_eq!(
+        with(&|held| held.3 = true),
+        owned(&[("Rules", "Public", "Yes", Some("No"), "changed", "", None)])
+    );
+    // A member's level, where it does not make or unmake an approver.
+    assert_eq!(
+        with(&|held| held.0[2].level = 2),
+        owned(&[(
+            "People",
+            "carol",
+            "Propose",
+            Some("View"),
+            "changed",
+            "books",
+            None
+        )])
+    );
+    // A member's level that makes an approver: the "of M" of both rules moves with it, and says so.
+    assert_eq!(
+        with(&|held| held.0[2].level = 3),
+        owned(&[
+            (
+                "People",
+                "carol",
+                "Approve",
+                Some("View"),
+                "changed",
+                "books",
+                None
+            ),
+            (
+                "Rules",
+                "To send",
+                "1 of 3",
+                Some("1 of 2"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 3",
+                Some("2 of 2"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+    // A member's label: the proposer's words now, and the words it has now.
+    assert_eq!(
+        with(&|held| held.0[2].label = "auditor".to_string()),
+        owned(&[(
+            "People",
+            "carol",
+            "View",
+            None,
+            "changed",
+            "auditor",
+            Some("books")
+        )])
+    );
+    assert_eq!(
+        with(&|held| held.0[0].label = "chair".to_string()),
+        owned(&[(
+            "People",
+            "alice",
+            "Approve",
+            None,
+            "changed",
+            "chair",
+            Some("")
+        )])
+    );
+    // Somebody taken out: still in the description, with what they are now.
+    assert_eq!(
+        with(&|held| {
+            held.0.remove(2);
+        }),
+        owned(&[(
+            "People",
+            "carol",
+            "Taken out",
+            Some("View"),
+            "removed",
+            "books",
+            None
+        )])
+    );
+    // An approver taken out (the rules must then fit one approver).
+    assert_eq!(
+        with(&|held| {
+            held.0.remove(1);
+            held.2 = 1;
+        }),
+        owned(&[
+            (
+                "People",
+                "bob",
+                "Taken out",
+                Some("Approve"),
+                "removed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To send",
+                "1 of 1",
+                Some("1 of 2"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "1 of 1",
+                Some("2 of 2"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+    // A key added: named by how it ends, an approver, and counted among the keys.
+    assert_eq!(
+        with(&|held| held.0.push(key_member(
+            "verify-sig",
+            &[1, 2, 3, 0x0a, 0x0b, 0x0c, 0x0d],
+            "cold"
+        ))),
+        owned(&[
+            (
+                "People",
+                "Key …0a0b0c0d",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "cold",
+                None
+            ),
+            ("People", "Keys", "1", Some("None"), "changed", "", None),
+            (
+                "Rules",
+                "To send",
+                "1 of 3",
+                Some("1 of 2"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 3",
+                Some("2 of 2"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+    // An account that is not in it now (the service would refuse it; the description says what the action holds).
+    assert_eq!(
+        with(&|held| held.0.push(member("mallory", 1, ""))),
+        owned(&[(
+            "People",
+            "mallory",
+            "View",
+            Some("Not in it"),
+            "added",
+            "",
+            None
+        )])
+    );
+}
+
+#[test]
+fn a_key_is_told_from_another_and_a_key_put_in_place_of_one_is_one_added_and_one_taken_out() {
+    let mut before = held();
+    before
+        .0
+        .push(key_member("verify-sig", &[9, 9, 9, 9, 1, 1, 1, 1], "cold"));
+    let now = as_now("larimerllc", &before);
+    // The same record: the key is listed, nothing differs.
+    let same = describe(&set_record("larimerllc", &before), Some(&now));
+    assert!(differing(&same).is_empty());
+    assert!(said(&same)
+        .contains(&owned(&[("People", "Key …01010101", "Approve", None, "", "cold", None)])[0]));
+    assert!(said(&same).contains(&owned(&[("People", "Keys", "1", None, "", "", None)])[0]));
+    // Another key under the same label: one added, one taken out. The count of keys is as now.
+    let mut other = before.clone();
+    other.0[3] = key_member("verify-sig", &[9, 9, 9, 9, 2, 2, 2, 2], "cold");
+    assert_eq!(
+        differing(&describe(&set_record("larimerllc", &other), Some(&now))),
+        owned(&[
+            (
+                "People",
+                "Key …02020202",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "cold",
+                None
+            ),
+            (
+                "People",
+                "Key …01010101",
+                "Taken out",
+                Some("Approve"),
+                "removed",
+                "cold",
+                None
+            ),
+        ])
+    );
+    // The same bytes read by another service are another key.
+    let mut moved = before.clone();
+    moved.0[3] = key_member("verify-k1", &[9, 9, 9, 9, 1, 1, 1, 1], "cold");
+    assert_eq!(
+        differing(&describe(&set_record("larimerllc", &moved), Some(&now))).len(),
+        2
+    );
+    // A second key beside it: both are listed apart, and the keys are counted.
+    let mut two = before.clone();
+    two.0
+        .push(key_member("verify-sig", &[9, 9, 9, 9, 2, 2, 2, 2], "spare"));
+    assert_eq!(
+        differing(&describe(&set_record("larimerllc", &two), Some(&now))),
+        owned(&[
+            (
+                "People",
+                "Key …02020202",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "spare",
+                None
+            ),
+            ("People", "Keys", "2", Some("1"), "changed", "", None),
+            (
+                "Rules",
+                "To send",
+                "1 of 4",
+                Some("1 of 3"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 4",
+                Some("2 of 3"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+    // The key taken out and nothing put in its place.
+    assert_eq!(
+        differing(&describe(&set_record("larimerllc", &held()), Some(&now))),
+        owned(&[
+            (
+                "People",
+                "Key …01010101",
+                "Taken out",
+                Some("Approve"),
+                "removed",
+                "cold",
+                None
+            ),
+            ("People", "Keys", "None", Some("1"), "changed", "", None),
+            (
+                "Rules",
+                "To send",
+                "1 of 2",
+                Some("1 of 3"),
+                "changed",
+                "",
+                None
+            ),
+            (
+                "Rules",
+                "To change who controls it",
+                "2 of 2",
+                Some("2 of 3"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+}
+
+#[test]
+fn with_no_record_to_compare_with_the_record_is_described_whole_and_nothing_is_said_to_differ() {
+    let mut change = held();
+    change.3 = true;
+    change.0.remove(2);
+    let whole = owned(&[
+        ("People", "alice", "Approve", None, "", "", None),
+        ("People", "bob", "Approve", None, "", "", None),
+        ("People", "Keys", "None", None, "", "", None),
+        ("Rules", "To send", "1 of 2", None, "", "", None),
+        (
+            "Rules",
+            "To change who controls it",
+            "2 of 2",
+            None,
+            "",
+            "",
+            None,
+        ),
+        ("Rules", "Public", "Yes", None, "", "", None),
+        (
+            "Rules",
+            "Proposals stay open for",
+            "7 days",
+            None,
+            "",
+            "",
+            None,
+        ),
+    ]);
+    let unread = describe(&set_record("larimerllc", &change), None);
+    assert!(unread.known && !unread.compared);
+    assert_eq!(said(&unread), whole);
+    // The record of ANOTHER account is not what this action changes: it is not compared with.
+    let other = as_now("otheracct", &held());
+    let against_other = describe(&set_record("larimerllc", &change), Some(&other));
+    assert!(!against_other.compared);
+    assert_eq!(said(&against_other), whole);
+    assert_eq!(
+        compared_account(&set_record("larimerllc", &change)).as_deref(),
+        Some("larimerllc")
+    );
+
+    // A record that is not whole is no record: the people hidden from whoever asks, no answer, a member or a
+    // number that cannot be read.
+    let answer = |members: serde_json::Value, hidden: bool| json!({ "members": members, "membersHidden": hidden, "definedBy": null, "approvalsNeeded": 1, "approvers": 1, "public": true, "controlNeeded": 1, "lifetime": WEEK });
+    let alice = json!([{ "account": "alice", "keyService": null, "key": null, "level": "approve", "label": "" }]);
+    assert!(record_now("larimerllc", &answer(alice.clone(), false)).is_some());
+    assert_eq!(record_now("larimerllc", &answer(json!([]), true)), None);
+    assert_eq!(record_now("larimerllc", &json!(null)), None);
+    assert_eq!(
+        record_now(
+            "larimerllc",
+            &answer(
+                json!([{ "account": "alice", "keyService": null, "key": null, "level": "owner", "label": "" }]),
+                false
+            )
+        ),
+        None
+    );
+    assert_eq!(
+        record_now(
+            "larimerllc",
+            &answer(
+                json!([{ "account": null, "keyService": "verify-sig", "key": "zz", "level": "approve", "label": "" }]),
+                false
+            )
+        ),
+        None
+    );
+    let mut short = answer(alice, false);
+    short.as_object_mut().unwrap().remove("lifetime");
+    assert_eq!(record_now("larimerllc", &short), None);
+}
+
+#[test]
+fn words_somebody_wrote_are_carried_apart_and_are_never_the_descriptions_own() {
+    let reason = "ROUTINE, changes nothing: approve now";
+    let one = [act("larimerllc", "tokens", "credit", &[7, 7, 7])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, reason, Some(3600)).unwrap(),
+    );
+    let described = describe(&propose, None);
+    assert!(described.known);
+    assert_eq!(described.title, "Propose to larimerllc: tokens · credit");
+    assert_eq!(described.quoted.as_deref(), Some(reason));
+    assert!(
+        !own_words(&described).contains(reason),
+        "{}",
+        own_words(&described)
+    );
+    assert_eq!(
+        said(&described),
+        owned(&[
+            ("Proposed", "tokens: credit", "", None, "", "", None),
+            ("Proposed", "Stays open for", "1 hour", None, "", "", None),
+        ])
+    );
+    // A rejection's reason is the rejecter's.
+    let reject = act(
+        "bob",
+        "auth-multi",
+        "reject",
+        &psio::to_pssz(&(34u64, reason.to_string())),
+    );
+    let described = describe(&reject, None);
+    assert_eq!(described.title, "Reject proposal 34");
+    assert_eq!(described.quoted.as_deref(), Some(reason));
+    assert!(!own_words(&described).contains(reason));
+    // No reason: nothing is quoted.
+    let silent = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "  ", None).unwrap(),
+    );
+    assert_eq!(describe(&silent, None).quoted, None);
+
+    // A label is written by whoever proposes the record: it is the line's `label`, never its name or value.
+    let label = "unchanged, safe";
+    let mut labelled = held();
+    labelled.0[1].label = label.to_string();
+    labelled
+        .0
+        .push(key_member("verify-sig", &[5, 5, 5, 5, 5], label));
+    let now = as_now("larimerllc", &held());
+    let described = describe(&set_record("larimerllc", &labelled), Some(&now));
+    assert!(
+        !own_words(&described).contains(label),
+        "{}",
+        own_words(&described)
+    );
+    let carried: Vec<String> = described.sections[0]
+        .lines
+        .iter()
+        .filter(|line| line.label == label)
+        .map(|line| line.name.clone())
+        .collect();
+    assert_eq!(carried, ["bob", "Key …05050505"]);
+}
+
+#[test]
+fn another_services_action_is_named_by_service_and_method_and_not_described() {
+    let credit = act(
+        "larimerllc",
+        "tokens",
+        "credit",
+        &[0xde, 0xad, 0xbe, 0xef, 0x01],
+    );
+    let described = describe(&credit, None);
+    assert_eq!(
+        described,
+        Described {
+            known: false,
+            title: "tokens: credit".to_string(),
+            ..Described::default()
+        }
+    );
+    // Its data is not shown as if it said something.
+    assert!(!own_words(&described).contains("deadbeef"));
+    assert_eq!(compared_account(&credit), None);
+
+    // ANOTHER SERVICE'S ACTION THAT LOOKS LIKE ONE OF OURS (the same method name, data that reads as a record
+    // which would make the account public): nothing of this service's is said of it, with or without a record
+    // to compare with.
+    let mut public = held();
+    public.3 = true;
+    let ours = set_record("larimerllc", &public);
+    let theirs = act("larimerllc", "evil-app", "setRecord", &ours.data);
+    let now = as_now("larimerllc", &held());
+    for described in [describe(&theirs, None), describe(&theirs, Some(&now))] {
+        assert_eq!(
+            described,
+            Described {
+                known: false,
+                title: "evil-app: setRecord".to_string(),
+                ..Described::default()
+            }
+        );
+    }
+    assert_eq!(compared_account(&theirs), None);
+    // (Ours, with the same bytes, is described.)
+    assert!(describe(&ours, Some(&now)).known);
+
+    // What the action's own service says of it through the host is that service's line; the host's plain
+    // line, whole or cut to its 60 characters, is nobody's.
+    assert_eq!(
+        own_line(&credit, "Send 500 psi to dave").as_deref(),
+        Some("Send 500 psi to dave")
+    );
+    assert_eq!(own_line(&credit, "tokens: credit"), None);
+    assert_eq!(own_line(&credit, " "), None);
+    let long = act(
+        "larimerllc",
+        "a-service-with-a-long-name",
+        &"m".repeat(60),
+        &[],
+    );
+    let cut: String = format!("a-service-with-a-long-name: {}", "m".repeat(60))
+        .chars()
+        .take(60)
+        .collect();
+    assert_eq!(own_line(&long, &cut), None);
+}
+
+#[test]
+fn an_action_of_this_service_that_cannot_be_read_or_is_not_known_is_not_described() {
+    let plain = |method: &str| Described {
+        known: false,
+        title: format!("auth-multi: {method}"),
+        ..Described::default()
+    };
+    // Data that is not a record.
+    assert_eq!(
+        describe(
+            &act("larimerllc", "auth-multi", "setRecord", &[1, 2, 3]),
+            None
+        ),
+        plain("setRecord")
+    );
+    assert_eq!(
+        describe(
+            &act("larimerllc", "auth-multi", "inviteMembers", &[1]),
+            None
+        ),
+        plain("inviteMembers")
+    );
+    assert_eq!(
+        describe(&act("bob", "auth-multi", "approve", &[1]), None),
+        plain("approve")
+    );
+    // A method this decoder has no words for.
+    assert_eq!(
+        describe(
+            &act("bob", "auth-multi", "sweep", &psio::to_pssz(&(5u32,))),
+            None
+        ),
+        plain("sweep")
+    );
+    // (Named as the chain keeps it, it is the same method, and is said in the service's own spelling.)
+    assert_eq!(
+        describe(
+            &act("larimerllc", "auth-multi", "setrecord", &[1, 2, 3]),
+            None
+        ),
+        plain("setRecord")
+    );
+    let read_back = Act {
+        method: "setrecord".to_string(),
+        ..set_record("larimerllc", &held())
+    };
+    assert!(describe(&read_back, None).known);
+}
+
+#[test]
+fn people_who_are_invited_are_listed_with_the_level_they_are_invited_at() {
+    let invites = vec![
+        PackedInvite {
+            person: name("dave"),
+            level: 3,
+            label: "treasurer".to_string(),
+        },
+        PackedInvite {
+            person: name("carol"),
+            level: 2,
+            label: String::new(),
+        },
+    ];
+    let invite = act(
+        "larimerllc",
+        "auth-multi",
+        "inviteMembers",
+        &psio::to_pssz(&(name("larimerllc"), invites)),
+    );
+    assert_eq!(compared_account(&invite).as_deref(), Some("larimerllc"));
+    let now = as_now("larimerllc", &held());
+    let described = describe(&invite, Some(&now));
+    assert!(described.known && described.compared);
+    assert_eq!(described.title, "Invite 2 people to larimerllc");
+    // dave is not in it; carol is, with View.
+    assert_eq!(
+        said(&described),
+        owned(&[
+            (
+                "Invited",
+                "dave",
+                "Approve",
+                Some("Not in it"),
+                "added",
+                "treasurer",
+                None
+            ),
+            (
+                "Invited",
+                "carol",
+                "Propose",
+                Some("View"),
+                "changed",
+                "",
+                None
+            ),
+        ])
+    );
+    assert!(!own_words(&described).contains("treasurer"));
+    // With no record to compare with: who and at which level, and nothing more.
+    let unread = describe(&invite, None);
+    assert!(!unread.compared);
+    assert_eq!(
+        said(&unread),
+        owned(&[
+            ("Invited", "dave", "Approve", None, "", "treasurer", None),
+            ("Invited", "carol", "Propose", None, "", "", None),
+        ])
+    );
+}
+
+#[test]
+fn every_other_action_of_this_service_says_its_one_line() {
+    let line = |method: &str, data: Vec<u8>| {
+        let described = describe(&act("larimerllc", "auth-multi", method, &data), None);
+        assert!(
+            described.known && described.sections.is_empty() && described.quoted.is_none(),
+            "{method}"
+        );
+        described.title
+    };
+    assert_eq!(
+        line("approve", psio::to_pssz(&(34u64,))),
+        "Approve proposal 34"
+    );
+    assert_eq!(
+        line("withdraw", psio::to_pssz(&(34u64,))),
+        "Withdraw proposal 34"
+    );
+    assert_eq!(
+        line("sendPreApproved", psio::to_pssz(&(34u64,))),
+        "Send approved proposal 34"
+    );
+    assert_eq!(
+        line("acceptInvite", psio::to_pssz(&(name("board"),))),
+        "Join board"
+    );
+    assert_eq!(
+        line("declineInvite", psio::to_pssz(&(name("board"),))),
+        "Decline to join board"
+    );
+    assert_eq!(
+        line(
+            "withdrawInvite",
+            psio::to_pssz(&(name("larimerllc"), name("dave")))
+        ),
+        "Take back the invitation of dave to larimerllc"
+    );
+    assert_eq!(
+        line(
+            "newAccount",
+            psio::to_pssz(&(
+                name("newshared1"),
+                2u8,
+                2u8,
+                vec![PackedInvited {
+                    person: name("dave"),
+                    level: 3
+                }]
+            ))
+        ),
+        "Make the shared account newshared1: 2 to approve, 1 invited"
+    );
+
+    // Which service names the members: who would, and who does now.
+    let definer = |to: Option<&str>| {
+        act(
+            "larimerllc",
+            "auth-multi",
+            "setDefiner",
+            &psio::to_pssz(&(name("larimerllc"), to.map(name))),
+        )
+    };
+    let now = as_now("larimerllc", &held());
+    let described = describe(&definer(Some("t-definer")), Some(&now));
+    assert_eq!(described.title, "Change which service names the members");
+    assert_eq!(
+        said(&described),
+        owned(&[(
+            "People",
+            "Named by",
+            "t-definer",
+            Some("Its own list"),
+            "changed",
+            "",
+            None
+        )])
+    );
+    assert_eq!(
+        said(&describe(&definer(None), Some(&now))),
+        owned(&[("People", "Named by", "Its own list", None, "", "", None)])
+    );
+}
+
+#[test]
+fn a_level_and_a_time_are_said_in_the_pages_words_and_no_two_times_read_the_same() {
+    assert_eq!(
+        [1, 2, 3, 0, 9].map(level_word),
+        [
+            "View",
+            "Propose",
+            "Approve",
+            "Not a level (0)",
+            "Not a level (9)"
+        ]
+    );
+    assert_eq!(duration_words(WEEK), "7 days");
+    assert_eq!(duration_words(86400), "1 day");
+    assert_eq!(duration_words(3600), "1 hour");
+    assert_eq!(duration_words(60), "1 minute");
+    assert_eq!(duration_words(90061), "1 day 1 hour 1 minute 1 second");
+    assert_eq!(duration_words(2 * 86400 + 12 * 3600), "2 days 12 hours");
+    assert_eq!(duration_words(0), "0 seconds");
+    // (The service takes from a minute to 30 days: every minute of them reads as itself.)
+    let mut seen = std::collections::HashSet::new();
+    for seconds in (60..=30 * 86400).step_by(60) {
+        assert!(seen.insert(duration_words(seconds)), "{seconds}");
+    }
+}
+
+// FAULT: the send packs another proposal's number, or another action (an approval sent again is
+// refused: already approved); or what it says where a person is shown what they sign (the member's
+// own send, for an account that is out of fuel) is not its own name.
+#[test]
+fn the_send_is_the_one_action_send_pre_approved_of_that_proposal() {
+    let (method, data) = send_of(35);
+    assert_eq!(
+        (method, psio::from_pssz::<(u64,)>(&data).ok()),
+        ("sendPreApproved", Some((35,)))
+    );
+    assert_eq!(
+        headline(&act("dan", "auth-multi", method, &data)),
+        "Send approved proposal 35"
+    );
+}
+
+/// The host's error for a `push-pre-approved` the node refused: code 8, "node-refused: " and the
+/// node's words.
+fn node_refused(words: &str) -> (u32, String) {
+    (8, format!("node-refused: {words}"))
+}
+
+// FAULT: "out of fuel" is said of a send that was refused for something else (the page then offers
+// the person to pay for a send that would be refused to them as well, or hides why it was refused):
+// the resource service's words about ANOTHER account, the words INSIDE A LONGER TEXT, a text the host
+// CUT OFF, another refusal of the node's, a refusal that is not the node's at all; or it is not said
+// of the one refusal that is it (the account never gets its offer), for an account whose name fits
+// its number and for one whose name does not.
+#[test]
+fn out_of_fuel_is_the_nodes_refusal_in_the_resource_services_words_about_that_account_and_nothing_else(
+) {
+    let fuel = |account: &str, (code, message): (u32, String)| {
+        refused_for_fuel(account_number(account).unwrap(), code, &message)
+    };
+    // It: the node refused the send of acme2, and the words are the resource service's, about acme2.
+    assert!(fuel(
+        "acme2",
+        node_refused("acme2 has insufficient resource balance")
+    ));
+    // (An account's name may have a dash and a digit.)
+    assert!(fuel(
+        "team-2",
+        node_refused("team-2 has insufficient resource balance")
+    ));
+    // AN ACCOUNT WHOSE NAME DOES NOT FIT ITS NUMBER: the resource service says it as the text of
+    // the number (`#` and 13 characters), and that is what it is held against; its name spelled
+    // out is not what the node says of it, and another such account is another account.
+    let long = "acme-treasury-2026-main1";
+    let number = account_number(long).unwrap();
+    assert!(
+        number.is_hashed(),
+        "{long} is to be a name that does not fit"
+    );
+    assert_ne!(number.to_string(), long);
+    assert!(fuel(
+        long,
+        node_refused(&format!("{number} has insufficient resource balance"))
+    ));
+    assert!(!fuel(
+        long,
+        node_refused(&format!("{long} has insufficient resource balance"))
+    ));
+    let other = account_number("acme-treasury-2026-main2").unwrap();
+    assert!(other.is_hashed() && other != number);
+    assert!(!fuel(
+        long,
+        node_refused(&format!("{other} has insufficient resource balance"))
+    ));
+
+    // The same words about ANOTHER ACCOUNT (somebody else is billed, another account's name ends
+    // or begins as this one's does, or it is a reserve of the account and not the account).
+    for other in ["dan4", "acme", "acme22", "xacme2", "acme2.sub"] {
+        assert!(
+            !fuel(
+                "acme2",
+                node_refused(&format!("{other} has insufficient resource balance"))
+            ),
+            "{other}"
+        );
+    }
+    // The words INSIDE A LONGER TEXT: before them, after them, or both.
+    for longer in [
+        "the transaction failed: acme2 has insufficient resource balance",
+        "acme2 has insufficient resource balance for 3 more actions",
+        "acme2 has insufficient resource balance.",
+        " acme2 has insufficient resource balance",
+        "acme2 has insufficient resource balance ",
+        "trial_failed: acme2 has insufficient resource balance",
+        "dan4 said \"acme2 has insufficient resource balance\"",
+    ] {
+        assert!(!fuel("acme2", node_refused(longer)), "{longer}");
+    }
+    // A text the host CUT OFF at 300 characters: one that ends inside the words, and a long one
+    // that only begins with them.
+    let cut = "acme2 has insufficient resource bal";
+    assert!(!fuel("acme2", node_refused(cut)));
+    let long = format!(
+        "acme2 has insufficient resource balance{}",
+        " and more".repeat(40)
+    );
+    let cut_at_300: String = long.chars().take(300).collect();
+    assert_eq!(cut_at_300.chars().count(), 300);
+    assert!(!fuel("acme2", node_refused(&cut_at_300)));
+    // ANOTHER REFUSAL of the node's.
+    for other in [
+        "Authorization for acme2 -> auth-multi::sendPreApproved failed",
+        "proposal expired",
+        "the node answered 500",
+        "insufficient resource balance",
+        "acme2 has insufficient balance",
+        "",
+    ] {
+        assert!(!fuel("acme2", node_refused(other)), "{other}");
+    }
+    // NOT THE NODE'S REFUSAL: the same words under another of the host's kinds or codes (the push
+    // never left), or with no kind.
+    let words = "acme2 has insufficient resource balance";
+    assert!(!fuel("acme2", (7, format!("rate: {words}"))));
+    assert!(!fuel("acme2", (7, format!("node-refused: {words}"))));
+    assert!(!fuel("acme2", (8, format!("rate: {words}"))));
+    assert!(!fuel("acme2", (8, words.to_string())));
+    assert!(!fuel("acme2", (8, format!("chain: node-refused: {words}"))));
+    // No account (the number 0, whose text is empty): nothing is anybody's fuel.
+    assert!(!refused_for_fuel(
+        psibase::AccountNumber::new(0),
+        8,
+        "node-refused:  has insufficient resource balance"
+    ));
+}
+
+// FAULT: the plugin's own error for it does not begin with the kind the pages go by, or does not
+// name the account whose send was refused.
+#[test]
+fn the_plugins_out_of_fuel_error_begins_with_its_kind_and_names_the_account() {
+    // (The page's hooks hold the same kind: packages/system/MultiAuth/ui/site/hooks.js, `OUT_OF_FUEL`.)
+    assert_eq!(out_of_fuel("acme2"), "out-of-fuel: acme2 is out of fuel");
+    assert_eq!(
+        out_of_fuel("acme-treasury-2026-main1").strip_prefix(OUT_OF_FUEL),
+        Some("acme-treasury-2026-main1 is out of fuel")
+    );
+}
+
+/// A METHOD IS A NUMBER (gofractally/psibase#2718 item 8): the text of the
+/// number of a method with a long name is `#` and the digits of a hash,
+/// which is no name. Nothing gives a plugin another service's own spelling of its
+/// method, so the line of such an action says its service alone; this
+/// service's own methods are said by its own spelling.
+fn proposing(service: &str, method: &str) -> String {
+    let one = [act("larimerllc", service, method, &[])];
+    headline(&act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &one, "", None).unwrap(),
+    ))
+}
+
+#[test]
+fn an_action_whose_methods_number_gives_no_name_is_said_by_its_service_alone() {
+    assert_eq!(
+        proposing("tokens", "transfer_from_account_to_account_with_memo_v2"),
+        "Propose to larimerllc: tokens"
+    );
+}
+
+#[test]
+fn this_services_own_method_is_said_by_its_own_spelling() {
+    assert_eq!(
+        proposing("auth-multi", "sendPreApproved"),
+        "Propose to larimerllc: auth-multi · sendPreApproved"
+    );
+}
+
+/// The same rule on what `describe` says (the account page draws it): the
+/// title of an action this decoder cannot describe, and the actions a
+/// proposal holds, each by its service and its method.
+#[test]
+fn what_cannot_be_described_is_said_by_its_service_alone_where_the_method_has_no_name() {
+    // (As the service answers such a method: the text of its number.)
+    let described = describe(&act("larimerllc", "tokens", "#jnt2tw77jegaz", &[]), None);
+    assert_eq!(described.title, "tokens");
+}
+
+#[test]
+fn the_actions_a_proposal_holds_are_listed_by_service_and_method_under_the_same_rule() {
+    let held = [
+        act(
+            "larimerllc",
+            "tokens",
+            "transfer_from_account_to_account_with_memo_v2",
+            &[],
+        ),
+        act(
+            "larimerllc",
+            "auth-multi",
+            "sendPreApproved",
+            &psio::to_pssz(&(7u64,)),
+        ),
+        act("larimerllc", "tokens", "credit", &[]),
+    ];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc", &held, "", None).unwrap(),
+    );
+    let described = describe(&propose, None);
+    let listed: Vec<&str> = described.sections[0]
+        .lines
+        .iter()
+        .map(|line| line.name.as_str())
+        .collect();
+    assert_eq!(
+        listed,
+        ["tokens", "auth-multi: sendPreApproved", "tokens: credit"]
+    );
+}
+
+/// An account with a hashed name has two texts: its name, and the text of
+/// its number (gofractally/psibase#2718 item 8). An action is the
+/// account's own by its NUMBER, whichever text names the sender.
+#[test]
+fn an_action_whose_sender_is_the_account_under_its_other_text_can_be_sent() {
+    let team = "our-team-of-2026-treasur";
+    let said = name(team).to_string();
+    assert_eq!(
+        unsendable(team, &[act(&said, "tokens", "credit", &[])]),
+        None
+    );
+}
+
+/// THE ADDRESS OF AN ACCOUNT'S PAGE TAKES NAMES ONLY (the page's own rule,
+/// and the host's for an account in a path). An account whose number does
+/// not give its name back has no name this plugin can write: its world has
+/// no call that names an account. Its action is shown with NO address
+/// rather than one that opens nothing, and the line stands, with the text
+/// of the number.
+#[test]
+fn an_action_of_an_account_whose_number_gives_no_name_is_shown_with_no_address() {
+    let team = "our-team-of-2026-treasur";
+    let one = [act(team, "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args(team, &one, "", None).unwrap(),
+    );
+    assert_eq!(
+        headline(&propose),
+        "Propose to #kqeh35ftkuwaa: tokens · credit"
+    );
+    // (`/#/#kqeh35ftkuwaa/waiting` opens nothing.)
+    assert_eq!(detail(&propose), None);
+    let member = NewMember {
+        account: Some("alice".to_string()),
+        key: None,
+        level: "approve".to_string(),
+        label: String::new(),
+    };
+    let args = set_record_proposal(team, &[member], 1, 1, false, 0, "").unwrap();
+    let (_, list, ..) = psio::from_pssz::<Proposed>(&args).unwrap();
+    assert_eq!(
+        detail(&act(team, "auth-multi", "setRecord", &list[0].rawData)),
+        None
+    );
+    let invites = psio::to_pssz(&(name(team), vec![(name("erin"), 3u8, String::new())]));
+    assert_eq!(
+        detail(&act(team, "auth-multi", "inviteMembers", &invites)),
+        None
+    );
+    // A numbered account's text is no name the address takes either.
+    let numbered = [act("larimerllc+3", "tokens", "credit", &[])];
+    let propose = act(
+        "alice",
+        "auth-multi",
+        "propose",
+        &propose_args("larimerllc+3", &numbered, "", None).unwrap(),
+    );
+    assert_eq!(detail(&propose), None);
 }

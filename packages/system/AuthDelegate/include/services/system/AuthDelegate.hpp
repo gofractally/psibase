@@ -66,10 +66,14 @@ namespace SystemService
       /// * `authorizers`: The set of accounts that have already authorized the execution of the transaction.
       ///
       /// Returns:
-      /// * `true`: If the sender's owner is among the authorizers
+      /// * `true`: If the sender's owner is among the authorizers; or the
+      ///   sender itself is, and its owner's auth service says that the
+      ///   owner alone is enough for `method` (what the account sends is
+      ///   its owner's: its acceptance is its owner's acceptance)
       /// * `false`: Otherwise
       bool isAuthSys(psibase::AccountNumber              sender,
-                     std::vector<psibase::AccountNumber> authorizers);
+                     std::vector<psibase::AccountNumber> authorizers,
+                     std::optional<ServiceMethod>        method);
 
       /// Check whether a specified set of rejecter accounts are sufficient to reject (cancel) a
       /// transaction from a specified sender.
@@ -98,6 +102,9 @@ namespace SystemService
       bool newAccount(psibase::AccountNumber name,
                       psibase::AccountNumber owner,
                       NewAccountMode         mode);
+
+      /// Create a hash-backed primary account with its full spelling.
+      bool newNamed(std::string name, psibase::AccountNumber owner, NewAccountMode mode);
 
       /// Returns the owner of `account`, if any
       std::optional<psibase::AccountNumber> getOwner(psibase::AccountNumber owner);
@@ -138,16 +145,21 @@ namespace SystemService
                                                   std::uint16_t          most);
 
      private:
+      bool createAccount(psibase::AccountNumber     name,
+                         std::optional<std::string> spelling,
+                         psibase::AccountNumber     owner,
+                         NewAccountMode             mode);
       psibase::Actor<AuthInterface> authServiceOf(psibase::AccountNumber account);
    };
    PSIO_REFLECT(AuthDelegate,  //
                 method(checkAuthSys, flags, sender, action, claims),
                 method(canAuthUserSys, user),
                 method(getDlgsSys, sender),
-                method(isAuthSys, sender, authorizers),
+                method(isAuthSys, sender, authorizers, method),
                 method(isRejectSys, sender, rejecters),
                 method(setOwner, owner),
                 method(newAccount, name, owner, mode),
+                method(newNamed, attr(name, utf8), owner, mode),
                 method(getOwner, owner),
                 method(checkOwner, owner),
                 method(actAs, account, actions),

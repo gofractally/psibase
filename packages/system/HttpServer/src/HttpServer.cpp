@@ -9,6 +9,7 @@
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <services/local/XHttp.hpp>
+#include <services/system/Accounts.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
@@ -42,13 +43,38 @@ namespace SystemService
          return std::nullopt;
       }
 
+      // A debug spelling must never become an origin, a login name or a
+      // redirect. Direct spellings need no extra database access.
+      std::string registeredName(AccountNumber id)
+      {
+         if (!id.isHashed())
+            return id.str();
+         auto row = to<Accounts>().getAccount(id);
+         check(row.has_value(), "unknown account");
+         return row->displayName();
+      }
+
+      bool matchesHost(AccountNumber id, std::string_view label)
+      {
+         if (!isAccountName(label))
+            return false;
+         if (!id.isHashed())
+            return true;
+         auto row = to<Accounts>().getAccount(id);
+         return row && row->fullName == packAccountName(label);
+      }
+
       std::optional<AccountNumber> getTargetService(const HttpRequest& req,
                                                     std::string_view   rootHost)
       {
          if (!isSubdomain(req, rootHost))
             return std::nullopt;
 
-         return AccountNumber(req.host.substr(0, req.host.size() - rootHost.size() - 1));
+         auto label = std::string_view(req.host).substr(0, req.host.size() - rootHost.size() - 1);
+         AccountNumber id{label};
+         if (!matchesHost(id, label))
+            return std::nullopt;
+         return id;
       }
    }  // namespace
 
@@ -551,128 +577,23 @@ namespace SystemService
          return isPublicApp(app);
       }
 
-      constexpr auto             vaultService = AccountNumber{"vault"};
+      constexpr auto             vaultService = http_detail::vaultHost;
       // The one address the vault's pages ask through their own host (the
       // record of an account's keys, packages/user/Vault/ui/src/cli-login/
       // chain-record.ts). The vault's host holds every account's keys:
       // it answers nothing else under `/proxy/`.
       constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
       constexpr std::string_view enteringPath = "/common/enter";
-      constexpr std::string_view vaultFrame   = "/enter.html";
+      constexpr std::string_view vaultFrame   = http_detail::vaultEnterFramePath;
       // The supervisor's page that switches an app to another account
       // (gofractally/psibase#2390), and what it is told when the visitor
       // started the navigation to it.
       constexpr std::string_view switchPage     = "/switch.html";
       constexpr std::string_view switchByVisitor = "psibase-visitor";
-      constexpr std::string_view vaultOwnFrame = "/frame.html";
-      // The dock's account (packages/user/Home): the same name as
-      // common-lib's `DOCK_APP` (dock.ts).
-      constexpr std::string_view dockApp = "home";
-
-      // True for a top-level page load, where a redirect is the right answer.
-      bool isNavigation(const HttpRequest& req)
-      {
-         if (req.method != "GET")
-            return false;
-         if (auto mode = req.getHeader("sec-fetch-mode"))
-            return *mode == "navigate";
-         // Clients that do not send fetch metadata: go by what they accept.
-         if (auto accept = req.getHeader("accept"))
-            return accept->find("text/html") != std::string_view::npos;
-         return false;
-      }
-
-      // The host a browser says a request came from: the Origin header, or
-      // the origin part of Referer for requests that carry no Origin (an
-      // image, a script). A page's script can leave either out; it cannot
-      // set either to another origin.
-      std::optional<std::string_view> sourceHost(const HttpRequest& req)
-      {
-         auto hostOf = [](std::string_view url) -> std::optional<std::string_view>
-         {
-            auto pos = url.find("://");
-            if (pos == std::string_view::npos)
-               return std::nullopt;
-            auto host = url.substr(pos + 3);
-            host      = host.substr(0, host.find('/'));
-            host      = host.substr(0, host.find(':'));
-            if (host.empty())
-               return std::nullopt;
-            return host;
-         };
-         if (auto origin = req.getHeader("origin"))
-            if (auto host = hostOf(*origin))
-               return host;
-         if (auto referer = req.getHeader("referer"))
-            return hostOf(*referer);
-         return std::nullopt;
-      }
-
-      // A request made by a page of another subdomain of this network
-      // (gofractally/psibase#2328, 4.2). An app's page talks to its own
-      // host; what it wants of another service it asks for through its own
-      // host (`/proxy/<service>/...`), so that the request names the app's
-      // user and is recorded as made through that app. A request sent
-      // straight to another app's host carries that host's session or none.
-      //
-      // The browser says so: it labels every request with Sec-Fetch-Site,
-      // and a page's script can neither change nor remove the label. A
-      // request without the label was not made by a page (the command
-      // line tool, a script, another node) and is not what this is about:
-      // such a client has no session of the visitor's to misuse, and says
-      // who it is with a token of its own. Which subdomain the request
-      // came from is read from Origin, or Referer where there is no
-      // Origin; a page can leave those out, not set them to another's.
-      struct CrossSubdomain
-      {
-         bool             is = false;
-         std::string_view from;  // the other subdomain's label, when known
-      };
-      CrossSubdomain fromAnotherSubdomain(const HttpRequest& req, std::string_view root)
-      {
-         auto site = req.getHeader("sec-fetch-site");
-         if (!site || *site != "same-site")
-            return {};  // not a page; or this host's own page, another site, the address bar
-         std::string_view own = req.host;
-         own                  = own.substr(0, own.find(':'));
-         root                 = root.substr(0, root.find(':'));
-         auto source          = sourceHost(req);
-         if (!source)
-            return {.is = true};
-         if (iequal(*source, own))
-            return {};
-         if (iequal(*source, root))
-            return {.is = true};
-         if (source->size() > root.size() + 1 &&
-             iequal(source->substr(source->size() - root.size()), root) &&
-             (*source)[source->size() - root.size() - 1] == '.')
-            return {.is = true, .from = source->substr(0, source->size() - root.size() - 1)};
-         return {.is = true};
-      }
-
-      // The sources that may ask any app's host: the supervisor, which acts
-      // for the user in every app, and the node's own services (their names
-      // begin with "x-", which no ordinary account's can).
-      bool trustedSource(std::string_view label)
-      {
-         return iequal(label, "supervisor") || label.starts_with("x-") || label.starts_with("X-");
-      }
-
-      // True when the request names an origin other than its own host.
-      bool crossOrigin(const HttpRequest& req)
-      {
-         auto origin = req.getHeader("origin");
-         if (!origin)
-            return false;
-         auto pos = origin->find("://");
-         if (pos == std::string_view::npos)
-            return true;
-         auto host = origin->substr(pos + 3);
-         host      = host.substr(0, host.find(':'));
-         std::string_view own = req.host;
-         own                  = own.substr(0, own.find(':'));
-         return !iequal(host, own);
-      }
+      // Where a request comes from, who it is served as and whether a page
+      // of another app's host may make it: read from the request's headers
+      // by functions x-http goes by too (HttpServerRequest.hpp).
+      using http_detail::isNavigation;
 
       std::string percentEncode(std::string_view in)
       {
@@ -792,7 +713,7 @@ namespace SystemService
             std::string query = "{getConfig(account:\"" + account.str() + "\"){proxy}}";
             HttpRequest configQuery;
             // `sites` answers its query on its own host.
-            auto own                = account.str() + ".";
+            auto own                = registeredName(account) + ".";
             configQuery.host        = SystemService::Sites::service.str() + "." +
                                       (req.host.starts_with(own) ? req.host.substr(own.size()) : req.host);
             configQuery.method      = "POST";
@@ -1053,15 +974,14 @@ namespace SystemService
                     [](const auto& header) { return header.matches(XHttp::gateHeader); });
 
       auto session = sessionOf(req, recurse());
-      auto user    = session.user;
 
       // A page of one app asking another app's host. Browsers send this
       // host's cookies along when the page asks them to, so the app must
       // not take the cookie as the user speaking: it answers as it would
-      // an anonymous caller, and the request is only billed. A caller that
-      // attaches a token itself (the supervisor does) means it.
-      if (!session.bearer && crossOrigin(req))
-         user.reset();
+      // an anonymous caller. A caller that attaches a token itself (the
+      // supervisor does) means it. (x-http read the same before it called:
+      // such a request is charged to no account.)
+      auto user = http_detail::sessionUser(session.user, session.bearer, req);
 
       // A token being given up (gofractally/psibase#2328): kept as it
       // came, because no service is shown a token, and handed to the one
@@ -1079,7 +999,7 @@ namespace SystemService
       // by the cookie, which is this browser's and no script's.
       if (session.user && !session.bearer && req.method == "POST" && req.path() == enteringPath)
          req.headers.push_back(
-             {std::string{http_detail::hostSessionHeader}, session.user->str()});
+             {std::string{http_detail::hostSessionHeader}, registeredName(*session.user)});
 
       // Extract subdomain
       auto root        = to<XHttp>().rootHost(req.host);
@@ -1119,65 +1039,61 @@ namespace SystemService
       // is a page navigation and is let through; so is the supervisor's
       // frame, which every app embeds. Everything else a page asks of
       // another app's host is refused: it goes through the page's own host.
-      if (service_opt && *service_opt != supervisorService)
+      //
+      // WHICH requests those are is decided in one place
+      // (http_detail::betweenHosts), which x-http asks too, before this
+      // service is called: a request refused here is charged to no account.
+      // A page of another host is known by the browser's label
+      // (`Sec-Fetch-Site: same-site`) or by the Origin it names, either
+      // alone. What is let through, and why:
+      if (service_opt)
       {
-         auto cross = fromAnotherSubdomain(req, root);
-         if (cross.is && !trustedSource(cross.from))
+         // One more thing a page of another app may load: the vault's
+         // entering frame, as the document of a frame (the entering page
+         // on an app's host holds it, gofractally/psibase#2380). That one
+         // path of the vault's site and nothing else of it.
+         //
+         // And the vault's own frame (`/frame.html`), which the supervisor's
+         // frame holds under every app's page. It is the supervisor's
+         // request, but Safari sends no Referer with it where the
+         // supervisor's frame is itself under an app's page (seen on
+         // Safari 26: 403, the vault unreachable, the visitor left as a
+         // guest), so the source cannot be told there. The document
+         // answers only messages from the supervisor's origin, whoever
+         // frames it.
+         //
+         // AND THE DOCK (`home`, packages/user/Home; gofractally/psibase#2444,
+         // an experiment): the network's own page that shows each app's
+         // page in a frame beside itself. It asks an app's host for ONE
+         // thing: the document of that frame (a GET navigation whose
+         // destination is a frame). Why that does not weaken the rule:
+         // the rule keeps one app's page from reading or changing what
+         // the visitor has at another app's host with that host's
+         // session. The page that asks for a frame's document cannot
+         // read the answer (the frame is another origin's), a GET
+         // navigation changes nothing (a link from `www` to an app is
+         // the same request and has always been let through), and
+         // whether the browser then draws the document is the app's
+         // own word (`frame-ancestors` in its policy). Everything the
+         // framed page goes on to ask is asked by the app's own page of
+         // its own host. Only a page of the dock's host: a frame's
+         // document asked for by any other app's page is refused as
+         // before, whatever the app's policy says. (The dock's page
+         // sends a Referer for this reason: without one the source is
+         // not known, and the request is refused.)
+         auto between      = http_detail::betweenHosts(req, root, *service_opt);
+         dockFrameDocument = between.dockFrame;
+         if (between.refused)
          {
-            auto dest     = req.getHeader("sec-fetch-dest");
-            bool topLevel = isNavigation(req) && (!dest || *dest == "document");
-            // One more thing a page of another app may load: the vault's
-            // entering frame, as the document of a frame (the entering page
-            // on an app's host holds it, gofractally/psibase#2380). That one
-            // path of the vault's site and nothing else of it.
-            //
-            // And the vault's own frame (`/frame.html`), which the supervisor's
-            // frame holds under every app's page. It is the supervisor's
-            // request, but Safari sends no Referer with it where the
-            // supervisor's frame is itself under an app's page (seen on
-            // Safari 26: 403, the vault unreachable, the visitor left as a
-            // guest), so the source cannot be told there. The document
-            // answers only messages from the supervisor's origin, whoever
-            // frames it.
-            bool enterFrame = *service_opt == vaultService &&
-                              (req.method == "GET" || req.method == "HEAD") &&
-                              (req.path() == vaultFrame || req.path() == vaultOwnFrame) && dest &&
-                              *dest == "iframe";
-            // AND THE DOCK (`home`, packages/user/Home; gofractally/psibase#2444,
-            // an experiment): the network's own page that shows each app's
-            // page in a frame beside itself. It asks an app's host for ONE
-            // thing: the document of that frame (a GET navigation whose
-            // destination is a frame). Why that does not weaken the rule:
-            // the rule keeps one app's page from reading or changing what
-            // the visitor has at another app's host with that host's
-            // session. The page that asks for a frame's document cannot
-            // read the answer (the frame is another origin's), a GET
-            // navigation changes nothing (a link from `www` to an app is
-            // the same request and has always been let through), and
-            // whether the browser then draws the document is the app's
-            // own word (`frame-ancestors` in its policy). Everything the
-            // framed page goes on to ask is asked by the app's own page of
-            // its own host. Only a page of the dock's host: a frame's
-            // document asked for by any other app's page is refused as
-            // before, whatever the app's policy says. (The dock's page
-            // sends a Referer for this reason: without one the source is
-            // not known, and the request is refused.)
-            bool dockFrame = iequal(cross.from, dockApp) && isNavigation(req) && dest &&
-                             *dest == "iframe";
-            dockFrameDocument = dockFrame;
-            if (!topLevel && !enterFrame && !dockFrame)
-            {
-               std::string_view msg =
-                   R"({"error":"a page may not ask another app's host; use /proxy/<service>/ on its own host"})";
-               auto hdrs = allowCors();
-               hdrs.push_back({"Cache-Control", "no-store"});
-               sendReplyImpl(HttpServer::service, sock,
-                             {.status      = HttpStatus::forbidden,
-                              .contentType = "application/json",
-                              .body        = std::vector(msg.begin(), msg.end()),
-                              .headers     = std::move(hdrs)});
-               return;
-            }
+            std::string_view msg  = http_detail::betweenHostsRefusal;
+            auto             hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            sendReplyImpl(HttpServer::service, sock,
+                          {.status      = HttpStatus::forbidden,
+                           .contentType = "application/json",
+                           .body        = std::vector(msg.begin(), msg.end()),
+                           .headers     = std::move(hdrs)});
+            return;
          }
       }
 
@@ -1390,7 +1306,7 @@ namespace SystemService
                loc = getSiblingUrl(req, std::optional{sock}, supervisorService, false);
                loc.pop_back();  // getSiblingUrl ends with '/'
                loc += signInPath;
-               loc += "?app=" + service_opt->str() + "&path=" + percentEncode(req.target);
+               loc += "?app=" + registeredName(*service_opt) + "&path=" + percentEncode(req.target);
             }
             auto hdrs = allowCors();
             hdrs.push_back({"Location", loc});
@@ -1423,7 +1339,7 @@ namespace SystemService
       // never kept by a cache. It says nothing of a guest or a visitor.
       if (req.method == "GET" && req.path() == "/common/whoami")
       {
-         std::string body = user ? "{\"account\":\"" + user->str() + "\"}" : "{\"account\":null}";
+         std::string body = user ? "{\"account\":\"" + registeredName(*user) + "\"}" : "{\"account\":null}";
          auto        hdrs = allowCors();
          hdrs.push_back({"Cache-Control", "no-store"});
          sendReplyImpl(HttpServer::service, sock,
@@ -1473,7 +1389,7 @@ namespace SystemService
          // Not the node's own services (they are not routed here), and not
          // the paths every host answers for the platform itself: those
          // set and end sessions and are a host's own.
-         if (name.empty() || other == AccountNumber{} || other.str() != name ||
+         if (!matchesHost(other, name) ||
              name.starts_with("x-") || path.starts_with(HttpServer::commonApiPrefix) ||
              path.starts_with(proxyPrefix))
          {
@@ -1485,9 +1401,9 @@ namespace SystemService
          if (auto dest = getRedirect(other))
             other = *dest;
          req.headers.push_back(
-             {std::string{http_detail::viaHeader}, service_opt->str()});
+             {std::string{http_detail::viaHeader}, registeredName(*service_opt)});
          req.target = std::move(path);
-         req.host   = other.str() + "." + root;
+         req.host   = registeredName(other) + "." + root;
          service    = other;
          proxied    = true;
          picture    = http_detail::isProxiedPictureRequest(req);
@@ -1637,9 +1553,12 @@ namespace SystemService
       http_detail::stripViaHeader(req);
 
       // Who is asking: the token the query was sent with, or nobody. (A
-      // page's cookie is never here: the socket's owner attaches a token.)
+      // page's cookie is not expected here: the socket's owner attaches a
+      // token. Should a request ever arrive with one, it is read as serve
+      // reads it: a cookie on a request that names another origin is
+      // nobody's.)
       auto session = sessionOf(req, recurse());
-      auto user    = session.user;
+      auto user    = http_detail::sessionUser(session.user, session.bearer, req);
       http_detail::stripAuthenticationHeaders(req);
 
       auto root        = to<XHttp>().rootHost(req.host);
@@ -1706,7 +1625,7 @@ namespace SystemService
       check(iequal(req.host, rootHost) || isSubdomain(req, rootHost),
             "request host invalid: \"" + req.host + "\"");
 
-      std::string siblingUrlHost = destination.str();
+      std::string siblingUrlHost = registeredName(destination);
       siblingUrlHost.push_back('.');
       siblingUrlHost.append(rootHost);
 

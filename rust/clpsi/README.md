@@ -20,6 +20,7 @@ clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's 
 clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
+clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -175,6 +176,19 @@ Enter, Esc, F1, Ctrl-G, Ctrl-C, presses of the pointer), changes the window's si
 closes the window, and reads the screen back through a small terminal of its own. It
 waits for what the screen shows, never for time. It takes the same variables as
 `wallet_test.py` (its own port, 8778, and chain) and is not wired into ctest either.
+
+Its last phase, P11, is the only run of "Background transactions" on a chain
+(packages/user/Supervisor/BACKGROUND-SEND.md, "In the terminal host"). A test app
+(`tests/echo-plugin` with `tests/background-view`, given with `--dev` as the app `nft`)
+has its plugin send a transaction of its own accord when its view opens, and ask. The
+phase reads the screen for clpsi's question (the app's reason set apart under `nft
+says:`), answers "Not now", switches it on and off with `clpsi background on|off nft`,
+and signs a second person of the same home in, who is asked afresh. Whether a
+transaction was applied is asked of the chain (the NFT it minted, and whose it is), two
+blocks later where none should be; what the person is told is read from both bars. It
+prints the keys pressed in each step. It has a home and two people of its own, so it
+also runs alone: `pty_test.py --only p11` on a chain it boots, `--from p11` on the
+chain a run with `--keep` left.
 
 Known, found with it and NOT fixed: a key typed in the same instant as the window's size
 changes is held back until the next key. crossterm's reader (0.28, its default event
@@ -498,9 +512,40 @@ app's plugin to do on that app's own service: no question per transaction.
 The vault is unlocked once per run (its passphrase, when the key needs it).
 clpsi asks, in its reserved colour and naming the app, for what crosses
 apps (the plugin did not submit it for a request its own app's view sent
-it: it served another app's plugin, or nobody; or another app's plugin
+it: it served another app's plugin; or another app's plugin
 added to it; unattended that needs `--yes`) and for what a plugin itself
 asks (`host.ask`). The rule is the broker's (`must_confirm`), not clpsi's.
+
+What no view asked for (a plugin acting on an event, a timer or a wake) is
+not signed, with one way through: SENDING IN THE BACKGROUND
+(`packages/user/Supervisor/BACKGROUND-SEND.md` is the rule, the same in the
+browser). An app's own plugin has its OWN service's actions signed with no
+press when it sends them with `submit_under` and words that say what it is,
+a view of the app is open at a terminal of this run, and YOUR SWITCH for the
+app is on. The switch is called "Background transactions" and is off until
+you turn it on: the app asks once, from its own open view
+(`host::background_ask`; Allow / Not now). THE QUESTION IS CLPSI'S OWN: it
+says in fixed sentences that the app would like to submit transactions in
+the background, that these may use your fuel, that you will be notified
+each time it acts, and that `clpsi background` changes it; the app's reason
+is shown apart, as what the app says. `clpsi background` shows the apps
+that asked and turns one on or off. It is yours on this network
+(`<chain id>/<user>/background.json` under the home, 0600); no plugin
+writes it. `--yes` does not stand for it, and a script is never asked: a
+script's run sends in the background only with the switch on. Such a
+transaction buys no fuel, and nobody is asked for a passphrase for it.
+`host::wake_at` wakes a plugin once at a time, while a view of its app is
+open.
+
+YOU ARE TOLD OF EACH ONE, once, when the network's answer is known:
+`<app> sent a background transaction. It was applied. <app> says: <its
+words>` (or "It was not applied.", "No answer: it may still be applied.").
+A command's run prints that line on its error stream, and says so when it
+ends before the answer. A screen shows it on both bars in clpsi's colour
+(clpsi's sentence on the title bar, the app's words on the status bar)
+until you let it go with F1, Ctrl-G or a press on the title bar; no app can
+cover it or let it go. What is refused before it is signed is not told,
+and neither is a transaction you asked for.
 
 ## One transaction across plugins
 
@@ -635,15 +680,39 @@ warm: the same plugin instances, the same subscription at the node.
   signs nothing for it" therefore holds only for passphrases that are TYPED or given
   (`$CLPSI_PASSPHRASE`); for a key under a passphrase clpsi keeps, no terminal of this user
   is asked.
-- NOBODY TO ASK is not "no". What no terminal's view asked for (a plugin acting on an
-  event or a timer), or what was asked for by a terminal that has left, is never put
+- A TRANSACTION NO VIEW ASKED FOR IS NOT SIGNED (`driver.rs` `view_that_asked`; the
+  browser host's `pageThatAsked`). A transaction is signed for the terminal whose view's
+  own request, still open, is at the root of the chain of requests it belongs to (the
+  broker's `root`). With none (a plugin acting on an event, a timer or its login; or the
+  view's request has ended, its view or its terminal gone) it is refused before anything
+  is packed, whatever it was sent with: asked about or not, with other plugins' word,
+  with `--yes`; ONE kind is let through, by the next rule. The plugin gets
+  `host: no view asked for this transaction: ` and then which condition of sending in
+  the background failed (below); where the process's own record of the
+  views' requests says the request is over, `host: the request of a view that this
+  transaction answers is no longer open`. Nothing is packed, approved, kept or signed.
+- THE ONE WAY THROUGH FOR IT IS SENDING IN THE BACKGROUND (`driver.rs` `in_background`,
+  "When the user is asked" above). In a broker process the view that must be open is one
+  that an ATTACHED terminal runs, and the transaction is THAT terminal's (the first that
+  has the app's view): what its person gave or lent opens a locked key, as for its own
+  transaction, and no other terminal's does. Nobody is asked anything for it, at any
+  terminal: a key that stays locked refuses it. When its answer is known the person is
+  TOLD at that terminal (`driver.rs` `acted`); if it has left since, at every terminal
+  that is attached. The app's question
+  (`host::background_ask`) is put at the terminal whose view's request the plugin serves
+  when it asks, and at no other; it is over when that request ends or that terminal
+  leaves, and then nothing is kept. A wake (`host::wake_at`) ends when the last terminal
+  that has the app's view leaves.
+- NOBODY TO ASK is not "no". A question no terminal's view asked for (a plugin acting on
+  an event or a timer), or one asked for by a terminal that has left, is never put
   before another terminal. The plugin gets the host's OWN refusal, `needs-user:
   no-terminal: <sentence>` (kind `needs-user`; `Error::needed()` is none for it, which
   tells it from a decision that waits in an app's view), never `declined`: nobody was
   asked, so nobody said no. It consumes nothing (no question was shown, nothing was
-  approved or signed, the transaction is forgotten as if never submitted), and the same
+  approved or signed), and the same
   call made again for a terminal that is there is asked there. A terminal that leaves
-  with a question open is answered the same way. The word is ONE constant, the library's
+  with a question open is answered the same way (also the question of a transaction
+  that waits to be confirmed, and the passphrase of its key). The word is ONE constant, the library's
   `psibase_client_plugin::NO_TERMINAL`: clpsi builds the refusal with
   `psibase_client_plugin::no_terminal(..)` and a plugin reads it with
   `Error::is_no_terminal()`; neither spells it. It is a prefix of the text today and
@@ -673,3 +742,13 @@ that was already on its way (within 0.7 s) does not count. On Enter the old sess
 with everything that was open in it (a transaction waiting for approval or for its key,
 a half-typed command) and the terminal goes on as what the home says; `--headless` ends
 there and prints the sentence. Tested by `wallet_test.py` C18 with two processes.
+
+No clpsi reads the session file on a clock to notice this. Whoever writes it (`clpsi login`,
+`clpsi logout`, a terminal's own process after a sign-in or a sign-out) tells the home's
+broker processes over their sockets, with a first record `session` that carries nothing;
+each reads the file itself, and its terminals show the notice at once, with no key pressed.
+A clpsi with a broker of its own (`--private`, nobody signed in, a second view) has no socket
+to be told on: it reads the file when its person next presses a key or the pointer, and shows
+the notice then, before that key goes anywhere. A broker process does the same at a
+terminal's key, for a word that did not reach it. And either reads the file where a
+transaction reaches the key: nothing is signed for a session that is over.

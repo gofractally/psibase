@@ -9,6 +9,7 @@ This file says what is built. Where something is designed but not built, it says
 - [Addresses](#addresses)
 - [One rule moves funds](#one-rule-moves-funds)
 - [Memo and data](#memo-and-data)
+- [Numbers and the history log](#numbers-and-the-history-log)
 - [Layout](#layout)
 - [Tables](#tables)
 - [Actions](#actions)
@@ -32,15 +33,16 @@ Every amount of a token is at exactly one address, `{trustee, beneficiary, kind,
 | `{issuer, issuer, 3}` | Retired: what was destroyed. A burn deposits into it; nothing leaves |
 | `{exchange, alice, 16}` | What a trustee holds for alice under a kind of its own (16 up), on the terms it offers |
 
-The service knows no caller: it has no kind, rule or name for an exchange, a billing service or anybody else. In an action an address is `{trustee, beneficiary, kind, tag}`: two accounts, one byte (`Kind`) and one 64-bit number (`Tag`), 25 bytes, fixed for good. The tag is a number and never text: 0 is no tag, and a tag needs a kind other than 0. Written as text (a query sent as text, a cursor) it is its decimal digits; shown to a person it is nothing for 0, a name only at the user's own sub-account (where the tag is a name's code), and otherwise the number in decimal digits. The tag of a transfer that waits is made by the service: the first 8 bytes of a hash of the transaction's id and the transfer's particulars (0 made 1), until every transfer has a sequence number of the chain's, which will then be the tag.
+The service knows no caller: it has no kind, rule or name for an exchange, a billing service or anybody else. In an action an address is `{trustee, beneficiary, kind, tag}`: two accounts, one byte (`Kind`) and one 64-bit number (`Tag`), 25 bytes, fixed for good. The tag is a number and never text: 0 is no tag, and a tag needs a kind other than 0. Written as text (a query sent as text, a cursor) it is its decimal digits; shown to a person it is nothing for 0, a name only at the user's own sub-account (where the tag is a name's code), and otherwise the number in decimal digits. The tag of a transfer that waits is made by the service: it is the transfer's own number (`Seq`, one value of the chain's sequence), so two transfers alike in everything wait as two rows.
 
-An address has one row: `amount`, `terms` (what the address is, fixed when it opens) and `orders` (bits that change during its life). Absent means zero. Memo and data are in no row.
+An address has one row: `amount`, `terms` (what the address is, fixed when it opens) and `orders` (bits that change during its life). Absent means zero. Memo and data are in no address row: they are in the transfer's entry in the history log.
 
 | `terms` bit | Set means |
 |---|---|
 | 1 | The trustee may withdraw |
 | 2 | The beneficiary may withdraw |
 | 4 | Somebody other than the two may deposit. On an own balance: accept |
+| 8 | The trustee links the row's transfers by counterparty: each is on the chain of the trustee and each other account of the transfer (`transfersIn`). A trustee service's choice when the row opens |
 | 16 | Own balance only: a deposit by anybody else is refused. Reject |
 | 32 | The row stays when it is empty |
 | 64 | All or nothing: funds leave only as the whole amount |
@@ -78,7 +80,17 @@ An address has one row: `amount`, `terms` (what the address is, fixed when it op
 
 ## Memo and data
 
-A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved; the service checks that it is well formed (`psio::pjson::lazy::validate`) and does not check that it is the one canonical encoding. Both are in the transfer's history event and UI event and nowhere else. A transfer that waits and is then accepted is two transfers, each with its own memo and its own history event; the two are found together as the activity of the temporary escrow's address.
+A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of pjson, for the services involved; the service checks that it is well formed (`psio::pjson::lazy::validate`) and does not check that it is the one canonical encoding. Both are in the transfer's entry in the history log (a row of the service, under the transfer's number, kept 18 months) and in its UI event, and nowhere else. A transfer that waits and is then accepted is two transfers, each with its own memo and its own log entry; the entry that ended it names the one that sent it (`Transfer.waited`), and a waiting row is read with its sender's memo (`AddressRow.transfer`: the row's tag is the transfer's number).
+
+## Numbers and the history log
+
+Every transfer takes one number from the chain's sequence (`psibase::get_sequence`): `(the block's time in seconds << 32) | count in the block`. `transfer`, `baseTransfer`, `mint`, `burn` and `issuerEvent` return it (`Seq`). It is the transfer's id, the order of history and the cursor of every list of history; a later transfer has a larger one.
+
+Under its number each transfer has one entry in the history log (`core/src/log.rs`, `service/src/history.rs`): token, both addresses, amount, flags, the acting account, memo and data. A change to a token (created, a setting, proxies, cancelled, named, icon, history on or off, record removed) and a swept row that held funds are entries too. Each account of a transfer's two addresses has the entry in its own list and in its list of that token; the token's issuer has it in the token's list only where the token lets its issuer see all and the issuer turned its history on (`setHistory`).
+
+The rows are in the service's main state, written by the transfer (phase 1 of gofractally/psibase#2582; phase 2 moves them to an index service). A transfer between two own balances with no memo and no data writes 5 rows of 211 bytes, billed to the transaction's payer as 316. An entry is kept 18 months (548 days): each new entry removes up to two expired ones, and `cleanLog(n)`, which anyone may call, up to 64 more; the bytes freed are credited to the transaction that removes them. A waiting transfer older than that keeps its row and its funds and loses its memo.
+
+The query service reads the log: `transfer(user, seq)`, `transfers(user, seqs)`, `history`, `tokenHistory`, and for a party's own services the actions `transfersOf(party, seqs)` and `transfersIn(party, token_id, counterparty, before, limit)` (newest first; with a counterparty it walks the pair's chain, which holds the transfers of rows whose terms have bit 8, from the pair's head row and then record by record, with no scan; a pair with no chain is answered an empty page). `history` takes no filter: a row's Details and the Activity view keep what they show from the pages they read, and can show fewer rows per page. A transfer is read by its parties, and by the issuer of a token that lets its issuer see all; nobody else.
 
 ## Layout
 
@@ -86,8 +98,8 @@ A memo is text of at most 80 bytes, for people. `data` is at most 256 bytes of p
 |---|---|
 | `core/` (`tokens-core`) | The rules, the events and the view, with no dependency on the chain. Everything else is a binding of this. |
 | `service/` (`tokens`) | The service on chain: tables, calls to `accounts`, `transact` and (for a proxied action) the token's issuer, and events. It calls neither `nft` nor `sites`, and there is no `symbol` service. |
-| `query-service/` (`r-tokens`) | GraphQL on `tokens+1`: the query that starts a view, public token details, stored history. |
-| `plugin/` (`tokens-plugin`) | The legacy wit plugin, kept compiling; its `src/logic.rs` is shared with the client plugin. |
+| `query-service/` (`r-tokens`) | GraphQL on `tokens+1`: the query that starts a view, public token details, the history log. |
+| `plugin/` (`tokens-plugin`) | The legacy wit plugin, kept compiling for the plugins and pages that still import it (Config, Explorer, Invite, Escrow, VirtualServer; the terms page). It has no function that changes a token's icon: that is the client plugin's alone. Its `src/logic.rs` is shared with the client plugin. |
 | `client-plugin/` (`tokens-client-plugin`, API crate `tokens-client-api`) | The wallet's plugin: transactions, the live view, amounts and tokens as people write them (`client-plugin/README.md`). |
 | `cli-view/` | The wallet on a terminal. |
 | `terms/`, `terms-service/` | A token's terms page, and the service that serves it for an issuer that is a plain account (`TERMS-PAGE.md`). |
@@ -110,6 +122,10 @@ The rules are written once, in `core/src/actions.rs`, against a trait (`core/src
 | Issued | (issuer, token) | Nothing. A display index in the write-only database: the tokens an account issues, written once at creation |
 | Accepted | (token, account) | Nothing. A display index in the write-only database: who accepted a token whose issuer sees all |
 | ByTrustee | (trustee, token, beneficiary, kind, tag) | Nothing. A display index in the write-only database, written when an address row with trustee and beneficiary different is made or removed; read by queries, never by an action |
+| Day | (token, day) | The token's totals at the close of a day on which it moved; kept 18 months |
+| Log (100) | seq | One entry of the history log: a transfer with its memo and data, a change to a token, or a swept row. Written raw (`service/src/history.rs`); 19 bytes of key and 76 of value for a transfer with no memo and no data |
+| PairHead (104) | (a, b), a < b | The number of the newest transfer that links the two accounts: the head of the pair's chain. Written only by a transfer that touches a row whose terms have bit 8 (billed 51 once for a pair; a linked transfer is 339 billed bytes for 316); removed with the record it names |
+| ByAccount (101), ByAccountToken (102), ByToken (103) | (account, seq); (account, token, seq); (token, seq) | Nothing: the log's indexes. One of each of the first two for every account of the entry's addresses; the third only where the token's issuer keeps a history |
 
 No per-account totals are stored: a reader sums the rows it has read. The token's totals (authorized, issued, retired) are the only totals in objective state, and the transfer rule reads them.
 
@@ -122,23 +138,25 @@ For every token, at every moment: the sum of every address row equals issued les
 | `create(precision, max_issued)` | Anyone | A new token. The sender is its issuer, for good; it starts with no setting and can never be proxied, so it is open to all |
 | `createWith(precision, max_issued, settings, may_proxy)` | Anyone | The same, with its settings (`TokenSettings`: 1 unrecallable, 2 unfreezable, 4 uncancellable, 16 the issuer sees all, which is given here or never) and the groups of actions its issuer may come to proxy (1 transfer, 2 accept, 4 set-up, 8 read; given here or never). A token that may be proxied keeps the issuer's rights to take, freeze and cancel and lets its issuer see all |
 | `createNamed(precision, max_issued, settings, may_proxy, name)` | Anyone | `createWith` and `setName` as one action: a token that has its issuer's name from the start |
-| `transfer(token, from, to, amount, memo, data, flags, terms)` | See above | The one rule. Proxied where the token proxies transfers |
-| `mint(token, amount, memo)` | The issuer | The same as a transfer from its unissued address to its balance. Never proxied |
-| `burn(token, amount, memo)` | A holder | The same as a transfer from its balance to the retired address |
+| `transfer(token, from, to, amount, memo, data, flags, terms) -> Seq` | See above | The one rule. Returns the transfer's number. Proxied where the token proxies transfers |
+| `mint(token, amount, memo) -> Seq` | The issuer | The same as a transfer from its unissued address to its balance. Never proxied |
+| `burn(token, amount, memo) -> Seq` | A holder | The same as a transfer from its balance to the retired address |
 | `accept(token)` | Any account, for itself | Accepting the token: agreeing to its issuer's terms. Opens the sender's balance, which is the record of it and is never removed. Refused where the issuer rejected the account in advance; where accept is proxied and nothing is recorded, the issuer's service is asked |
 | `allowHolder(token, account)`, `denyHolder(token, account)`, `forgetHolder(token, account)` | The issuer | Records, in advance, that an account is approved or rejected, or takes the record away. The first two only while accept is among what the token may proxy; `forgetHolder` is never refused for an open token |
 | `setState(token, state)` | An account that has accepted the token | 0 ask, 1 accept, 2 reject: the arrival bits of its own balance |
 | `setOffer(token, kind, terms)` | A trustee | Offers a kind of escrow; no terms withdraws the offer |
-| `setOrder(token, address, on, terms)` | A party of the address | Sets or clears its own standing order. Where there is no row, its trustee's call opens it, empty: an escrow set up before it is funded |
+| `setOrder(token, address, on, terms)` | A party of the address | Sets or clears its own standing order. Where there is no row, its trustee's call opens it, empty: an escrow set up before it is funded. With `on` false and terms that keep the row at zero (32), it opens empty with no order on it |
 | `freeze(token, address, frozen)` | The issuer | Sets or clears the freeze bit. Setting is refused once the token is unfreezable |
-| `setTokenConf(token, setting)` | The issuer | Turns settings on, for good: `setting` is the bits to turn on, any of 1 unrecallable, 2 unfreezable, 4 uncancellable (the values `createWith` takes). Nothing turns one off; 16 is fixed at creation and refused here; none can be set while the token may still proxy anything |
+| `setTokenConf(token, setting)` | The issuer | Turns settings on, for good: `setting` is the bits to turn on, any of 1 unrecallable, 2 unfreezable, 4 uncancellable (the values `createWith` takes). Nothing turns one off; 16 is fixed at creation and refused here; 8 (the issuer's history) is refused here and goes on and off with `setHistory`; none can be set while the token may still proxy anything |
+| `setHistory(token, on)` | The issuer of a token whose issuer sees all | Turns the issuer's list of every transfer of the token on or off (setting 8; read with the query `tokenHistory`) |
+| `cleanLog(n) -> u32` | Anyone | Removes up to `n` (at most 64) entries of the history log older than 18 months; answers how many. The caller's transaction is credited the bytes |
 | `setProxies(token, proxies)`, `giveUpProxy(token, bits)` | The issuer | Which groups of actions ask the issuer's service first, within what the token may proxy; and giving that right up, for good |
 | `baseTransfer`, `baseSetOrder`, `baseSetOffer`, `baseGetEscrow` | The issuer, while the group is proxied | The built-in rule, never proxied: how an issuer's service acts on this service's ledger |
-| `issuerEvent(token, from, to, amount, memo, data)` | The issuer, while transfers are proxied | The issuer's own account of a movement in books it keeps: this service's transfer event with flag 128. Changes nothing stored; never a merkle event |
+| `issuerEvent(token, from, to, amount, memo, data)` | The issuer, while transfers are proxied | The issuer's own account of a movement in books it keeps: this service's transfer event with flag 128, and one log entry so marked; it returns the entry's number. Changes no address row; never a merkle event |
 | `cancel(token, days)` | The issuer, unless uncancellable | Cancels the issuance, for good: every action of the token is refused from then on, for everybody |
 | `sweep(token, rows, offers, holders, record)` | The issuer; anyone after the deadline | Removes what is stored of a cancelled token, at most 32 things a call; the record last, when no funds are left |
-| `setIcon(token, handle)`, `removeIcon(token)` | The issuer | The token's icon: the 36 bytes of the content id of an image in the content store. The service checks only that the bytes are a content id's ("not a content id") |
-| `setName(token, name)` | The issuer | Names the token, once and for good; the name is unique for the issuer. The service refuses only the number 0 ("not a token name") |
+| `setIcon(token, handle)`, `removeIcon(token)` | The issuer | The token's icon: the 36 bytes of the content id of an image in the content store. The service checks that the bytes are a content id's ("not a content id"), and asks the content store for the file's size: a file the store does not have, or one over 32 KiB, is refused |
+| `setName(token, name)` | The issuer | Names the token, once and for good; the name is unique for the issuer. The service refuses the number 0 and a number that is no text's exact code ("not a token name") |
 | `getName(token)`, `getNamed(issuer, name)` | Other services | A token's issuer and name, or nothing; the token an issuer gave a name to, or nothing. Public |
 | `getToken`, `getBalance`, `getEscrow`, `getOffer`, `canReceive` | Other services | `getBalance` and `getEscrow` answer the address's trustee, its beneficiary and the issuer of a token that lets its issuer see all, and are proxied where the token proxies reads; `getToken` (never proxied) and `getOffer` are public; `canReceive` says whether a transfer would fail, land or wait on arriving, changes nothing and answers anyone |
 
@@ -155,18 +173,17 @@ Other services call this one through its declarations: `rust/psibase/src/service
 | 4, 5 | `IconSet` (the handle), `IconRemoved` | Everybody |
 | 6 | `OfferSet`: a trustee's offer set or withdrawn | Everybody |
 | 7 | `StateSet`: an account's state for a token | That account |
-| 8 | Unused (it was the symbol's event; there is no symbol) | |
-| 9 | `HolderSet`: what the issuer recorded for an account | That account and the token's issuer |
-| 10 | `OrdersSet`: an address's orders (frozen, a standing order), with its terms | The accounts of the address |
-| 11 | `Accepted`: an account accepted the token | That account, and the issuer of a token whose issuer sees all |
-| 12 | `ProxiesSet`: what the token routes to its issuer's service, and what it may still come to route | Everybody |
-| 13 | `Cancelled`: the issuance is cancelled, with the deadline | Everybody |
-| 14 | `Swept`: a row of a cancelled token was removed | The accounts of the address |
-| 15 | `TokenRemoved`: the record of a cancelled token was removed | Everybody |
-| 16 | `NameSet`: the issuer named the token | Everybody |
-| 17 | `DayClosed`: the token's totals at the close of a day on which it moved | Everybody |
+| 8 | `HolderSet`: what the issuer recorded for an account | That account and the token's issuer |
+| 9 | `OrdersSet`: an address's orders (frozen, a standing order), with its terms | The accounts of the address |
+| 10 | `Accepted`: an account accepted the token | That account, and the issuer of a token whose issuer sees all |
+| 11 | `ProxiesSet`: what the token routes to its issuer's service, and what it may still come to route | Everybody |
+| 12 | `Cancelled`: the issuance is cancelled, with the deadline | Everybody |
+| 13 | `Swept`: a row of a cancelled token was removed | The accounts of the address |
+| 14 | `TokenRemoved`: the record of a cancelled token was removed | Everybody |
+| 15 | `NameSet`: the issuer named the token | Everybody |
+| 16 | `DayClosed`: the token's totals at the close of a day on which it moved | Everybody |
 
-The numbers are part of the interface (`core/src/events.rs`, `Event::index`). Events 0, 1, 2, 12, 13 and 17 are history (`events::HISTORY`); the service also keeps them in the stored tables `transferred`, `tokenLog` and `dayclosed` (`service/src/lib.rs`), which the node's indexer thread stores and indexes and the wallet pages through with the query service. `Accepted` is streamed only: who accepted a token whose issuer sees all is the display index `Accepted`, read by the query `holders`. In the stored `transferred` the two tag columns are signed 64-bit numbers with the tag's bits (the store has no unsigned 64-bit number that reads back exactly); the query service gives the tag back unsigned. The rest only keep views current. Every movement of funds is one `Transferred`, whatever it was. The history query can leave out what one trustee did by itself with what it holds for the account under one kind (`withoutTrustee`, `withoutKind`), which is how a wallet hides the billing service's per-transaction charges.
+The numbers are part of the interface (`core/src/events.rs`, `Event::index`): 0 to 16, with none left out (a test holds each event to its number). Every event is a UI event: streamed to its readers and stored nowhere. The service emits no history event; what is kept of a movement and of a change to a token is its entry in the history log, written in the same action. `Transferred` carries the transfer's number (`seq`). The events are still packed by hand (`core/src/events.rs`); a declared, bounded form of them is not built. `Accepted` is streamed only: who accepted a token whose issuer sees all is the display index `Accepted`, read by the query `holders`. Every movement of funds is one `Transferred`, whatever it was. The history query can leave out what one trustee did by itself with what it holds for the account under one kind (`withoutTrustee`, `withoutKind`), which is how a wallet hides the billing service's per-transaction charges.
 
 ## The live view
 
@@ -208,10 +225,10 @@ A token's issuer is the account that created it, for good: the token's record na
 A token is known by its number, and by the name its issuer gave it, if it gave one.
 
 - **The name** is ONE 64-bit number: the code of a text of at most 18 characters `a`-`z`, `0`-`9` and `-`, a letter first, no two hyphens together (`psio::compress_name::name_to_number`). It is not an account's number: an account's name has another coder, so the same text is two different numbers, and where a token's name is compared with an account's the texts are compared. An issuer groups its tokens with a hyphen inside the name: `bridge-a.btc-main`, `mybank.usd-savings`. There are no capital letters, and nothing is put in capitals anywhere.
-- **Given once.** The issuer names a token when it creates it (`createNamed`) or later (`setName`); the name is unique for the issuer and is never changed. It is a row of its own (`NameTable`: token, issuer, name; second key issuer and name), and `NameSet` reports it to everybody.
-- **The service checks only that the number is not 0** ("not a token name"). It does not check that the number is a text's code: the coder's tables do not fit the action service's data limit (see The action service's memory). Whoever sends a name makes it from text (`TokenName::from_exact` in the SDK, `tokens_core::name::TokenName::parse` here), which gives a name's exact code or nothing. A token named with a number that is no name's code is shown as an unnamed token is.
+- **Given once.** The issuer names a token when it creates it (`createNamed`) or later (`setName`); the name is unique for the issuer, is never changed, and is never given again: also after the token is cancelled and its record swept, the issuer can give that name to no other token ("the issuer has used this name before"), and the name's row stays (68 stored bytes with its second-key entry, paid for when the name was given). It is a row of its own (`NameTable`: token, issuer, name; second key issuer and name), and `NameSet` reports it to everybody.
+- **The service checks only that the number is not 0** ("not a token name"). It does not check that the number is a text's code: the coder's tables do not fit the action service's data limit (see The action service's memory). Whoever sends a name makes it from text (`TokenName::from_exact` in the SDK, `tokens_core::name::TokenName::parse` here), which gives a name's exact code or nothing. A token named with a number that is no name's code is shown as an unnamed token is. Where the bare number is written as text (a `TokenName` in an action's JSON, the `NameSet` event, a schema-driven reader), a number that is no name's code is written as the number, `#<decimal digits>` (`#1099522116011`), never as the text it would decode to, which is another name's; that form is not read back as a name.
 - **What a token is called** is one rule everywhere a token is shown or typed (`psibase::services::token_types::label`; inside this package `tokens_core::name::label`): the name alone where the name's text is its issuer's account name (the token `psi` of the account `psi` is `psi`), so a short name is held by owning the account of that name; `issuer.name` for any other name (`mybank.usd-savings`); and `issuer.#number` for a token its issuer has not named (`alice.#7`).
-- **What a person types** is read by the same rule backwards (`tokens_core::name::typed`): a number (`7`, `#7`, `alice.#7`), `issuer.name`, or one word (`psi`: the token of that name issued by the account of that name). The plugin puts what was typed in small letters before reading it.
+- **What a person types** is read by the same rule backwards (`tokens_core::name::typed`): a number (`7`, `#7`), a number with its issuer (`alice.#7`), `issuer.name`, or one word (`psi`: the token of that name issued by the account of that name). A number written with an issuer names the token of that number only where that account is its issuer; written with another account it is refused in words ("bob.#7 is not a token: token 7 is alice.gold."): `typed` gives the issuer with the number, and whoever looks the token up checks it (`logic::number_is_of`). The plugin puts what was typed in small letters before reading it.
 - The query service gives each token's `name` (null while unnamed) and `label` (the rule above), and finds a token by `tokenByName(issuer, name)`. The client plugin gives `TokenInfo.name` (text, empty for none) and `TokenInfo.label`, takes a label or a number wherever a person names a token (`find_token`, every token field of a form), and names a token with `create_named` and `set_issuer_name`. Its two refusals of a name: "A token's name is 1 to 18 letters, digits and hyphens, starting with a letter, with no two hyphens together." and "That name is too long to store: a name is kept in 64 bits, and this one needs more. Try a shorter one."
 - **The network's token** is issued by the account `psi`, a plain account the Genesis package makes, and is named `psi`: its label is `psi`. All of it is issued to the `genesis` service, which holds and releases it.
 
@@ -221,9 +238,9 @@ There is no `symbol` service: a token has no symbol, nothing is sold, and no NFT
 
 An icon is a file in the content store (the Files app, `ipfs`), named by its content id.
 
-1. The issuer's plugin (`set_icon(token, image, mime)`) checks the image by the wallet's own rule (PNG, JPEG or WebP), and stores it in the wallet's folder of the user's own files, as `apps/tokens/icons/<token>`, in place of the image stored there before. The first time, the Files app asks the user once to let the wallet keep files for them, and the call ends `needs-user` until they answer.
-2. Then one action, `setIcon(token, handle)`: the handle is the 36 bytes of the stored file's content id. The service checks only that the bytes are a content id's ("not a content id"); it knows neither the image's size nor its type, nor whether the store has the file.
-3. The handle is in `IconTable`, and `IconSet` reports it where it changed. `removeIcon` takes it away (`IconRemoved`); the file stays in the user's files.
+1. The issuer's plugin (`set_icon(token, image, mime)`) checks the image by the wallet's own rule (PNG, JPEG or WebP, at most 32 KiB), refuses before anything is stored where the user is not the token's issuer or the token is cancelled, and stores it in the wallet's folder of the user's own files, as `apps/tokens/icons/<token>`, in place of the image stored there before. The first time, the Files app asks the user once to let the wallet keep files for them, and the call ends `needs-user` until they answer.
+2. Then one action, `setIcon(token, handle)`: the handle is the 36 bytes of the stored file's content id. The service checks that the bytes are a content id's ("not a content id") and asks the store for the file's size (`ipfs+1`: `fileSize`, answered in the transaction): a handle the store has no file under is refused ("the icon's file is not in the file store: store it first"), and so is a file of more than 32 KiB ("an icon's file is at most 32,768 bytes"). It does not know the image's type. If the action is not applied, the plugin puts the user's files back as they were (the image taken out again, or the image before it written back).
+3. The handle is in `IconTable`, and `IconSet` reports it where it changed. `removeIcon` takes it away (`IconRemoved`); the plugin's `remove_icon` then takes the image out of the user's files too, where the file there is still that image.
 
 A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>` (the node refuses a page that asks another app's host); anything outside a page (a script, the command line) reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id text>`. The query service gives the handle as `Token.icon` (the content id's text in JSON and GraphQL, 36 bytes in PSSZ and pql; null for none). The image is the issuer's own file: if they delete it, the token shows no icon.
 
@@ -260,8 +277,8 @@ To try both ways as a visitor: `tools/tokens-demo/demo-chain.sh` makes a local c
 The rule for the action service, in its owner's words: "the tokens goal of staying under 64k with no growth... the tokens query service can grow, but the core contract needs limits so we can enforce strict 16 bit address space in the future. That means minimizing dynamic memory allocs whenever possible. If something risks breaking that guarantee then we need to carefully justify it."
 
 - The 64 KiB is the service's **linear memory** while it runs: its data (copied in at every start), its stack and its heap, together one wasm page. It is not the size of the code, which is not in that memory.
-- The service does not meet it yet. It declares 17 pages, 16 of them the linker's default stack of a megabyte; its data is limited to 23,000 bytes by the test below; and its allocator can grow the memory (one `memory.grow` in the code). Making it meet the rule is its own piece of work.
-- Until then a chain test, `the_action_service_uses_no_more_memory_than_it_did` (`service/src/tests.rs`), reads the wasm that is installed and fails if the pages it declares, the places that can grow the memory, or the bytes of its data (copied into memory at every start) went up. A limit there is only ever lowered. The size of the wasm itself is not limited (the owner, 2026-12-06: code may grow, memory may not); the test prints the bytes of code and of the module.
+- The service does not meet it yet. It declares 17 pages, 16 of them the linker's default stack of a megabyte; its data is not limited (the owner removed the limit of 23,000 bytes on 2026-12-18); and its allocator can grow the memory (one `memory.grow` in the code). Making it meet the rule is its own piece of work.
+- Until then a chain test, `the_action_service_uses_no_more_memory_than_it_did` (`service/src/tests.rs`), reads the wasm that is installed and fails if the pages it declares or the places that can grow the memory went up. A limit there is only ever lowered. Neither the bytes of its data nor the size of the wasm itself is limited (the owner, 2026-12-18 and 2026-12-06); the test prints the bytes of data, of code and of the module.
 - What an action holds in memory at once is bounded by what a stored record may hold, not by how much an account has: a record's escrows without a tag and its offers are at most 16 each, and a record of an account's list of tokens at most 128 entries of four bytes, read into one buffer, changed in it and written from it. Reading a list is the query service's work.
 - The service library adds to that, for every Rust service and so for this one (since `e88c6ccd5`): during an action it keeps up to sixteen table handles in a fixed array in the instance's zeroed memory, each with its prefix in place (20 bytes; a table's is 11), so that a table opened again in the same action is not opened through the `db` service again. It allocates nothing for this; a prefix longer than 20 bytes is not kept and is opened through `db` each time. The `db` service's `open` call still copies the prefix into a `Vec` for its argument, once per table per action. The first form of this cache used vectors and cost this service 748 bytes; the fixed array gave 330 of them back and all of the data.
 
@@ -273,7 +290,7 @@ The rule for the action service, in its owner's words: "the tokens goal of stayi
 | The invariant | `query_plus_events_is_the_next_query`, natively | Over random actions (most chosen from the ledger's state so that they succeed), for each account and for readers who are not signed in: the events are packed, checked against their readers as a node checks them, unpacked, applied, and the result compared with a fresh query. Also: supply equals what is held, each account's totals equal the escrows they describe, and every way of moving funds happened at least 300 times |
 | The bytes | `packed_events_carry_their_readers_and_read_back` | Each event packed and read back, with its readers |
 | On chain | `service/src/tests.rs` (`cargo psibase test`) | One random sequence of 900 actions is played to the chain and to the model. The outcome of every action agrees (success, or the same refusal), and the stored rows of every table agree throughout |
-| On chain, its memory | `the_action_service_uses_no_more_memory_than_it_did` | The installed wasm declares no more pages, has no more places that grow the memory, and no more bytes of data than the limits in the test; the bytes of code and module are printed, not limited (see The action service's memory) |
+| On chain, its memory | `the_action_service_uses_no_more_memory_than_it_did` | The installed wasm declares no more pages and has no more places that grow the memory than the limits in the test; the bytes of data, code and module are printed, not limited (see The action service's memory) |
 | Plugin | native tests in `plugin/` | The query's answer to a view, a view to what is shown; history entries named by where the funds went and their effect on the reader's own balance; a token named by number or by what it is called. A standing permission (`standing.rs`): both limits; that no stretch of the days holds more than the total, over a year of an app taking all it can; a clock set back; asking again; who may ask |
 | The page's own logic | `ui/src/lib/*.test.ts` (vitest) | Amounts, payment links, the wording of every kind of history entry from each side, which tokens are listed and which can be sent |
 | On a node | `programs/psinode/tests/test_tokens_live.py` | A node, the socket service, and connections signed in as two accounts and as nobody. Who is sent what: a connection that is not signed in is sent only public events; every movement is sent to the accounts of both addresses; an account's state is its alone; the issuer's taking is sent to the accounts of the address. Each connection sends its query on the socket and nothing else; the test records, for each, the socket's answer with its block, every block of events after it, and a query made over HTTP once the chain is quiet |
@@ -292,7 +309,7 @@ The node test writes its recording to `TOKENS_RECORDING`, and the replay test re
 
 ## Not built yet
 
-- The movement as one history event with its audience as its first argument, in place of a kept copy and a streamed copy.
+- The history log written by an index service in place of the transfer (phase 2), and the UI events declared and bounded (a `tokens-events` crate) in place of the hand packing.
 - The dependents of `tokens` ported (the resource service, credentials, invites, the boot recipe), and the rename to `tokens`.
 - A standing permission that follows the user between browsers (it is kept in the browser where it was given; see Payment requests).
 - A view kept in a plugin instance that stays alive, in place of the supervisor's relay of events to the page.

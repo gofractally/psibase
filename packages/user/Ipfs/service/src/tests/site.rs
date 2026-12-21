@@ -69,7 +69,7 @@ fn publish(chain: &Chain, who: AccountNumber, folder: &str, files: &[(&str, &[u8
 fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_before_not_found(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    let (alice, bob) = people(&chain);
+    let (alice, _) = people(&chain);
 
     // Nothing anywhere: what was answered before the file store existed.
     let nothing = get(&chain, "alice", "/");
@@ -737,6 +737,8 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
         ("docs/index.html", b"<p>docs</p>"),
         ("common/x.js", b"never()"),
         ("_spa", b""),
+        // (A prefix the site lists as its routes whatever their ending: a setting of single-page mode, as `_spa`.)
+        ("_routes", b"/js/\n"),
         ("_csp", b"default-src 'self' three.example"),
     ];
     let id3 = publish(&chain, app, "/site", &v3);
@@ -823,7 +825,8 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
         assert_eq!(header(&reply, "Cache-Control"), "no-cache", "{target}");
     }
     // NO DOCUMENT FOR A PATH THAT NAMES NOTHING, though the folder says `_spa`: a query the server does not know, a
-    // route, a missing file are 404, as a page load too, and never the folder's index.html with 200.
+    // route, a missing file are 404, as a page load too, and never the folder's index.html with 200. Not under a
+    // prefix the folder's `_routes` lists either (`/js/missing.js`).
     for target in [
         "/graphql",
         "/some/route",
@@ -860,6 +863,12 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
         .get()?;
     chain.finish_block();
     let reply = page(&chain, "alice", "/some/route");
+    assert_eq!(
+        (reply.status, body(&reply).as_str()),
+        (200, "<p>app three</p>")
+    );
+    // (And there its `_routes` does: the missing path with an ending that was 404 from the app's own server.)
+    let reply = page(&chain, "alice", "/js/missing.js");
     assert_eq!(
         (reply.status, body(&reply).as_str()),
         (200, "<p>app three</p>")
@@ -1830,5 +1839,258 @@ fn a_path_too_long_to_be_a_row_of_sites_is_not_found_on_every_host_and_never_the
     }
     // (alice's is her site's own not-found: it says which site it is of.)
     assert!(!header(&get(&chain, "alice", &named(256)), VERSION).is_empty());
+    Ok(())
+}
+
+/// A SINGLE-PAGE SITE SAYS WHICH OF ITS PATHS ARE ROUTES WHATEVER THEIR ENDING: `_routes`, one prefix a line
+/// (gofractally/psibase#2740: the dock's address of an app's page, `/@auth-multi/new.html`, loaded by itself, was
+/// "Not found"). A real file still wins, no path that no line covers changes, the settings are no routes, and a
+/// `_routes` that is not good as a whole gives the site no routes at all (SITES.md, "Settings").
+#[psibase::test_case(packages("Ipfs"))]
+fn a_single_page_site_lists_the_paths_that_are_routes_whatever_their_ending_and_every_other_answer_is_as_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    const INDEX: &str = "<p>the one page</p>";
+    let files: Vec<(&str, &[u8])> = vec![
+        ("index.html", INDEX.as_bytes()),
+        ("assets/app.js", b"run()"),
+        // A REAL FILE under what is about to be a listed prefix.
+        ("@app/logo.png", PNG),
+        ("_spa", b""),
+        ("_immutable.txt", b"assets/app.js\n"),
+    ];
+    publish(&chain, alice, "/site", &files);
+    let answer = |account: &str, target: &str| {
+        let reply = page(&chain, account, target);
+        (reply.status, body(&reply))
+    };
+    let the_page = (200, INDEX.to_string());
+    let not_found = (404, "Not found".to_string());
+    let routes = |text: &[u8]| {
+        put(&chain, alice, "/site/_routes", text);
+        chain.finish_block();
+    };
+
+    // NO `_routes`: as it always was. A missing path with no ending is the app's; one with an ending is not found.
+    assert_eq!(answer("alice", "/@app/route"), the_page);
+    for target in ["/@app/new.html", "/@app/a/b.js", "/@x.js", "/assets/x.js"] {
+        assert_eq!(answer("alice", target), not_found, "{target}, no _routes");
+    }
+    // (In single-page mode a setting's own name with no ending is a missing path like any other, as before this
+    // setting; one with an ending is not found. None is ever sent as a file.)
+    assert_eq!(answer("alice", "/_spa"), the_page);
+    assert_eq!(answer("alice", "/_immutable.txt"), not_found);
+    // (And `/_routes`, in a site that has no such file: a missing path with no ending, as it was.)
+    assert_eq!(answer("alice", "/_routes"), the_page);
+
+    // `/@` AND `/docs/v1.2` ARE LISTED.
+    routes(b"/@\n/docs/v1.2\n");
+    let version = site_id(&chain, alice, "/site");
+    // #2740: the address loaded by itself. A LINE COVERS WHAT BEGINS WITH IT, AS WRITTEN: the paths under a name
+    // that begins so, one name that begins so, the line itself, and what goes on after it within the same name.
+    for target in [
+        "/@app/new.html",
+        "/@app/new.html?x=1",
+        "/@app/a/b.js",
+        "/@x.js",
+        "/@",
+        "/docs/v1.2",
+        "/docs/v1.2/a.css",
+        "/docs/v1.25.html",
+        // (THE PATH IS OF ITS NAMES, decoded: every spelling of a route is that route.)
+        "//@app//new.html/",
+        "/%40app/new%2Ehtml",
+    ] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!(
+            (
+                reply.status,
+                reply.contentType.as_str(),
+                body(&reply).as_str()
+            ),
+            (200, "text/html", INDEX),
+            "{target}"
+        );
+        // (The single page as for any route: of this version, with the page's own tag, asked about each time.)
+        assert_eq!(
+            (
+                header(&reply, VERSION),
+                header(&reply, "Cache-Control"),
+                header(&reply, "ETag")
+            ),
+            (
+                version.clone(),
+                "no-cache".to_string(),
+                format!("\"{}\"", core::handle_of(INDEX.as_bytes()))
+            ),
+            "{target}"
+        );
+    }
+    // (A fetch gets what a page load gets.)
+    assert_eq!(body(&get(&chain, "alice", "/@app/new.html")), INDEX);
+    // WHAT NO LINE COVERS is as before: a file's name that names nothing is not found.
+    for target in [
+        "/assets/x.js",
+        "/docs/v1.1",
+        "/docs/v1.js",
+        "/x/@app/new.html",
+        "/a@.js",
+    ] {
+        assert_eq!(answer("alice", target), not_found, "{target}");
+    }
+    // A REAL FILE ALWAYS WINS, under a listed prefix too.
+    let logo = page(&chain, "alice", "/@app/logo.png");
+    assert_eq!(
+        (logo.status, logo.contentType.as_str(), &logo.body[..]),
+        (200, "image/png", PNG)
+    );
+    assert_eq!(body(&get(&chain, "alice", "/assets/app.js")), "run()");
+    // `_routes` ITSELF, where the site has the file: never sent, and in no case a route (it has no ending).
+    for target in ["/_routes", "//_routes/", "/_routes?x=1"] {
+        assert_eq!(answer("alice", target), not_found, "{target}");
+    }
+
+    // A LINE THAT WOULD COVER THE SETTINGS covers none of them: they are not pages, and not routes.
+    routes(b"/\n");
+    for target in ["/_routes", "/_immutable.txt"] {
+        assert_eq!(
+            answer("alice", target),
+            not_found,
+            "{target}, with `/` listed"
+        );
+    }
+    // (With `/` listed every other missing path is a route, by the site's own word; a file is still the file.)
+    assert_eq!(answer("alice", "/assets/x.js"), the_page);
+    assert_eq!(body(&get(&chain, "alice", "/assets/app.js")), "run()");
+    // A RESERVED PATH IS NOT A ROUTE THE SITE LISTS, though `/` begins it: what every host keeps for the shared
+    // library (`/common/…`) is not this site's to answer. Over HTTP the site is not even asked (the http service
+    // asks the library's account, which has no site on this chain): not her page, and not her site's not-found.
+    for target in ["/common/nothing.js", "/common/app/new.html"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!(reply.status, 404, "{target}, with `/` listed");
+        assert!(!body(&reply).contains("the one page"), "{target}");
+        assert_eq!(header(&reply, VERSION), "", "{target}");
+    }
+    // And THE STORE ITSELF, asked for her site at such a path (`serveSite`, what an app's own server asks through
+    // the SDK's `serve_site`), has no answer: reserved before her folder is read. (The same question for a path
+    // that is hers is her page.)
+    let asked = |target: &str| {
+        psibase::services::r_ipfs::Wrapper::push(&chain)
+            .serveSite(
+                alice,
+                "site".to_string(),
+                HttpRequest {
+                    host: format!("alice.{HOST}"),
+                    method: "GET".into(),
+                    target: target.into(),
+                    contentType: "".into(),
+                    body: Vec::new().into(),
+                    headers: Vec::new(),
+                },
+            )
+            .get()
+            .unwrap()
+            .map(|reply| (reply.status, body(&reply)))
+    };
+    assert_eq!(asked("/assets/x.js"), Some(the_page.clone()));
+    for target in [
+        "/common/nothing.js",
+        "/common/app/new.html",
+        "/common/route",
+    ] {
+        assert_eq!(asked(target), None, "{target}, with `/` listed");
+    }
+    chain.finish_block();
+
+    // ALL OR NOTHING: a `_routes` that is not good as a whole gives the site NO routes, and the site answers
+    // exactly as without the file (it is not closed). Both sides of each cap, and one bad line among good ones.
+    let line = |bytes: usize| format!("/{}\n", "f".repeat(bytes - 2));
+    let full = format!("{}{}/@\n", line(132).repeat(30), line(133));
+    assert_eq!((full.len(), full.lines().count()), (4096, 32));
+    for (text, good, what) in [
+        (full, true, "32 prefixes in 4096 bytes"),
+        (
+            format!("/@\n{}{}", line(132).repeat(30), line(134)),
+            false,
+            "4097 bytes",
+        ),
+        // (`/@` is its FIRST line: the first 32 are not used either.)
+        (format!("/@\n{}", "/f\n".repeat(32)), false, "33 prefixes"),
+        (
+            "/@\nassets\n/docs/v1.2\n".to_string(),
+            false,
+            "a line that is no prefix among good ones",
+        ),
+        // (More than one chunk, which a file that is not one plain chunk always is: its size is in the folder's
+        // row, and it is not read at all.)
+        (format!("/@\n{}", line(CHUNK)), false, "more than one chunk"),
+        ("/@\n".to_string(), true, "a good file again"),
+    ] {
+        routes(text.as_bytes());
+        assert_eq!(
+            answer("alice", "/@app/new.html"),
+            if good {
+                the_page.clone()
+            } else {
+                not_found.clone()
+            },
+            "{what}"
+        );
+        assert_eq!(answer("alice", "/@app/route"), the_page, "{what}");
+        assert_eq!(
+            body(&get(&chain, "alice", "/assets/app.js")),
+            "run()",
+            "{what}"
+        );
+        // (Good or not, the file is there: its own path is neither sent nor routed.)
+        assert_eq!(answer("alice", "/_routes"), not_found, "{what}");
+    }
+    // MARKED AS STORED COMPRESSED (no uploader does that to a setting): the service decodes nothing, so the file
+    // is not read, WHATEVER ITS STORED BYTES SAY (here they say `/@`).
+    let stored = store(&chain, alice, b"/@\n");
+    Wrapper::push_from(&chain, alice)
+        .setPath("/site/_routes.br".into(), stored.to_string())
+        .get()?;
+    chain.finish_block();
+    assert_eq!(
+        entry_at(&chain, alice, "/site/_routes").unwrap().encoding,
+        core::BR
+    );
+    assert_eq!(answer("alice", "/@app/new.html"), not_found);
+    assert_eq!(answer("alice", "/@app/route"), the_page);
+
+    // `_routes` IS A SETTING OF SINGLE-PAGE MODE: in a site without `_spa` it does nothing.
+    publish(
+        &chain,
+        bob,
+        "/site",
+        &[("index.html", b"<p>bob</p>"), ("_routes", b"/@\n")],
+    );
+    for target in ["/@app/new.html", "/@app/route", "/_routes"] {
+        assert_eq!(answer("bob", target), not_found, "{target}, no _spa");
+    }
+    // AND IT IS A FILE. A folder of that name is a folder of the site like any other, as it was: it lists nothing,
+    // and its own pages are served.
+    publish(
+        &chain,
+        bob,
+        "/site",
+        &[
+            ("index.html", b"<p>bob</p>"),
+            ("_spa", b""),
+            ("_routes/index.html", b"<p>a folder</p>"),
+            ("_routes/a.css", b"a{}"),
+        ],
+    );
+    assert_eq!(answer("bob", "/@app/new.html"), not_found);
+    assert_eq!(answer("bob", "/@app/route"), (200, "<p>bob</p>".into()));
+    assert_eq!(answer("bob", "/_routes/"), (200, "<p>a folder</p>".into()));
+    assert_eq!(answer("bob", "/_routes/a.css"), (200, "a{}".into()));
+    let reply = page(&chain, "bob", "/_routes");
+    assert_eq!(
+        (reply.status, header(&reply, "Location").as_str()),
+        (302, "/_routes/")
+    );
     Ok(())
 }

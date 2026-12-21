@@ -2,7 +2,7 @@
 //!
 //! The token is a `tokens` token the bridge issues. Where funds are:
 //!
-//! - `bitcoin.<account>.16`: what the bridge HOLDS FOR an account. The
+//! - `btc.<account>.16`: what the bridge HOLDS FOR an account. The
 //!   bridge offers this escrow (its beneficiary may withdraw from it, the
 //!   bridge takes a withdrawal's allowance out of it, any part may leave),
 //!   so a user puts an allowance into it with one `tokens.transfer`, and
@@ -11,7 +11,7 @@
 //!   INTO it: a trustee's deposit into its own escrow lands whatever the
 //!   account has said about the token, so no payment waits to be accepted
 //!   and none can make a proof fail.
-//! - `bitcoin.bitcoin` (the bridge's own balance): exactly the
+//! - `btc.btc` (the bridge's own balance): exactly the
 //!   allowances LOCKED for withdrawals that were asked for
 //!   (`Config::escrow`). The bridge rejects the token for its own balance,
 //!   so nobody else can put anything there; what it mints leaves in the
@@ -21,19 +21,215 @@ use psibase::services::tokens::{self, Address, Wrapper as Tokens};
 use psibase::*;
 
 /// The type of the escrow the bridge holds for an account
-/// (`bitcoin.<account>.16`): the first a trustee may give a meaning.
-pub const HELD: u8 = tokens::KIND_FIRST_FREE;
+/// (`btc.<account>.16`): the first a trustee may give a meaning.
+pub const HELD: tokens::Kind = tokens::Kind::FIRST_FREE;
 /// The terms of the bridge's offer for it: the account (its beneficiary)
 /// may withdraw what is not locked, the bridge (its trustee) takes a
 /// withdrawal's allowance out of it, and any part may leave. Its trustee
 /// and its beneficiary deposit into it; nobody else does.
-pub const HELD_TERMS: u8 = tokens::TRUSTEE_WITHDRAWS | tokens::BENEFICIARY_WITHDRAWS;
+pub const HELD_TERMS: tokens::Terms =
+    tokens::Terms::TRUSTEE_WITHDRAWS.with(tokens::Terms::BENEFICIARY_WITHDRAWS);
+/// The token's name: with the bridge's account `btc` as its issuer the
+/// token is called `btc` (a name that is its issuer's account name is
+/// shown alone).
+pub const TOKEN_NAME: &str = "btc";
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
 }
 pub mod tables;
 pub use tables::tables::*;
+
+/// THE BRIDGE'S UI EVENTS (gofractally/psibase#2583): what the app's client
+/// plugin is sent as it happens, so that an open page need not ask again.
+/// Declarations only: the service emits a value, the plugin decodes the
+/// same value, and what each does with it is its own code. The node keeps
+/// nothing of them.
+///
+/// Every event says what something IS NOW, whole (a request's row, a
+/// batch's count of signatures, the bridge's terms): taking one twice
+/// changes nothing, and a reader that missed one is put right by the next.
+///
+/// To whom: what is one account's (its deposit address, its deposit's
+/// credit, its withdrawal) goes to that account and to nobody else; the
+/// bridge's terms, which anybody reads by its queries, go to everybody.
+/// WHAT THE BRIDGE HOLDS FOR AN ACCOUNT is not said here: it is a row of
+/// the token service (`btc.<account>.16`), which the account itself may
+/// take from without the bridge being called. The token service says its
+/// changes; a reader asks the wallet's plugin (its live `heldBy`).
+pub mod ui {
+    use psibase::AccountNumber;
+    use psio::pssz::BoundedString;
+
+    /// The most bytes of a Bitcoin address (the longest is 90).
+    pub const MAX_ADDRESS: usize = 100;
+    /// The most bytes of the sentence that says why the bridge stopped.
+    pub const MAX_REASON: usize = 160;
+    /// The most bytes of a Bitcoin network's name as the relay names it.
+    pub const MAX_NETWORK: usize = 16;
+    /// A Bitcoin transaction's id as Bitcoin shows it: 64 hex digits.
+    pub const TXID: usize = 64;
+
+    /// A withdrawal's `status` (the `Withdrawal` row's, and
+    /// [`BridgeUi::Request`]'s).
+    pub mod status {
+        /// Waiting for the next batch.
+        pub const QUEUED: u8 = 0;
+        /// In a batch: the bridge fixed the Bitcoin transaction that pays it.
+        pub const IN_BATCH: u8 = 1;
+        /// Its payment is proven: settled.
+        pub const PAID: u8 = 2;
+        /// Cancelled: what was set aside for it is held for its owner again.
+        pub const CANCELLED: u8 = 3;
+        /// Set aside: its fee allowance is too low for now.
+        pub const FEE_TOO_LOW: u8 = 4;
+        /// Waiting until the bridge's own bitcoin can pay it.
+        pub const WAITING_FOR_RESERVE: u8 = 5;
+    }
+
+    #[psibase::ui_events]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum BridgeUi {
+        /// THE BRIDGE'S TERMS ARE NOW THESE: it was set up (`init`), its
+        /// smallest amounts were changed on a test network
+        /// (`setTestMins`), a deposit fee was set or announced
+        /// (`setDepFees`), or it STOPPED (`reportSpend`: `paused`, and
+        /// why). To everybody. Amounts are satoshis. `deposit_fee_bps`:
+        /// the share of a deposit kept as its fee now, in hundredths of a
+        /// percent. A fee that was announced and does not apply yet:
+        /// `next_fee_bps` from `next_fee_at` (seconds since 1970); none
+        /// announced: `next_fee_at` is 0. Nothing is said when the
+        /// announced fee begins to apply: a reader has its time.
+        #[bit(0)]
+        Terms {
+            token: u32,
+            network: BoundedString<MAX_NETWORK>,
+            paused: bool,
+            reason: BoundedString<MAX_REASON>,
+            min_deposit: u64,
+            min_withdrawal: u64,
+            service_fee: u64,
+            deposit_fee_bps: u16,
+            next_fee_bps: u16,
+            next_fee_at: u64,
+        },
+        /// `owner` WAS GIVEN A DEPOSIT ADDRESS (`newAddress`): its number
+        /// and the address. To that account only. A reader puts it first
+        /// among the account's addresses.
+        #[bit(1)]
+        Address {
+            owner: AccountNumber,
+            index: u32,
+            address: BoundedString<MAX_ADDRESS>,
+        },
+        /// A DEPOSIT TO ONE OF `owner`'S ADDRESSES WAS PROVEN AND CREDITED
+        /// (`deposit`): the Bitcoin output `txid`:`vout` of `value`
+        /// satoshis, of which `credited` are now held for the account (the
+        /// rest is the deposit's fee). To that account only. A reader
+        /// knows the output as credited from here on.
+        #[bit(2)]
+        Credited {
+            owner: AccountNumber,
+            txid: BoundedString<TXID>,
+            vout: u32,
+            value: u64,
+            credited: u64,
+        },
+        /// `owner`'S WITHDRAWAL `id` IS NOW THIS, whole: asked for
+        /// (`withdraw`: [`status::QUEUED`]), put into `batch` or set aside
+        /// (`makeBatch`), paid by the Bitcoin transaction `txid`
+        /// (`complete`: [`status::PAID`]), or cancelled (`cancel`:
+        /// [`status::CANCELLED`]). To that account only. A reader replaces
+        /// what it holds of the request; one that is paid or cancelled is
+        /// settled, and no longer on its way.
+        #[bit(3)]
+        Request {
+            owner: AccountNumber,
+            id: u64,
+            address: BoundedString<MAX_ADDRESS>,
+            amount: u64,
+            max_fee: u64,
+            service_fee: u64,
+            status: u8,
+            batch: u32,
+            txid: BoundedString<TXID>,
+        },
+        /// THE BRIDGE NOW HAS `signed` OF THE THREE SIGNERS' SIGNATURES
+        /// for `batch`'s Bitcoin transaction `txid` (`gather`); 0: the
+        /// batch was made (`makeBatch`), or its fee was raised, which is
+        /// a new transaction to sign (`bump`). To the accounts whose
+        /// withdrawals the batch pays. `txid` is the transaction's id as
+        /// Bitcoin shows it, which no signature changes: with two
+        /// signatures the transaction is whole (`findRevision`), and
+        /// anybody may send it to Bitcoin and prove it here (`complete`).
+        #[bit(4)]
+        Signed {
+            batch: u32,
+            signed: u8,
+            txid: BoundedString<TXID>,
+        },
+    }
+}
+use ui::BridgeUi;
+/// A text of an event, which is bounded: one that does not fit is left
+/// out (none the service stores is that long).
+fn said<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
+    psio::pssz::BoundedString::try_from_string(text.to_string())
+        .unwrap_or_else(|_| psio::pssz::BoundedString::new())
+}
+/// Says the bridge's terms as they are now, to everybody.
+fn say_terms(c: &Config) {
+    let p = policy(c);
+    let (fee, next_fee_bps, next_fee_at) = deposit_fee_said(now());
+    BridgeUi::Terms {
+        token: c.token,
+        network: said(&p.network),
+        paused: c.paused,
+        reason: said(&c.reason),
+        min_deposit: p.min_deposit,
+        min_withdrawal: p.min_withdrawal,
+        service_fee: p.service_fee,
+        deposit_fee_bps: fee,
+        next_fee_bps,
+        next_fee_at,
+    }
+    .emit_public();
+}
+/// Says a withdrawal as it is now (`status`: the row's, or what it left
+/// as), to its owner.
+fn say_request(r: &Withdrawal, status: u8) {
+    BridgeUi::Request {
+        owner: r.owner,
+        id: r.id,
+        address: said(&r.address),
+        amount: r.amount,
+        max_fee: r.max_fee,
+        service_fee: r.service_fee,
+        status,
+        batch: r.batch,
+        txid: said(&r.txid),
+    }
+    .emit(&[r.owner]);
+}
+/// Says how many signatures the bridge has for a batch's transaction
+/// `txid`, to the accounts whose withdrawals it pays (a batch pays at most
+/// 32).
+fn say_signed(b: &Batch, signed: u8, txid: &str) {
+    let mut owners: Vec<AccountNumber> = b
+        .requests
+        .iter()
+        .filter_map(|id| RequestTable::read().get_index_pk().get(id))
+        .map(|r| r.owner)
+        .collect();
+    owners.sort_by_key(|a| a.value);
+    owners.dedup();
+    BridgeUi::Signed {
+        batch: b.id,
+        signed,
+        txid: said(txid),
+    }
+    .emit(&owners);
+}
 fn must<T>(r: btc::Result<T>) -> T {
     r.unwrap_or_else(|e| abort_message(&e))
 }
@@ -56,7 +252,22 @@ pub fn deposit_fees(at: u64) -> FeeTerms {
         p.current
     }
 }
-fn now() -> u64 {
+/// The deposit fee as a page is told it at `at`: the share that applies,
+/// and the one that was announced and does not apply yet with when it will
+/// (none announced: the share that applies, and 0).
+pub fn deposit_fee_said(at: u64) -> (u16, u16, u64) {
+    let fee = deposit_fees(at).fee_bps;
+    match DepositFeesTable::read().get_index_pk().get(&()) {
+        Some(fees) if fees.activates_at > at => (
+            fee,
+            fees.pending.as_ref().map_or(fee, |next| next.fee_bps),
+            fees.activates_at,
+        ),
+        _ => (fee, fee, 0),
+    }
+}
+/// The chain's time, in seconds.
+pub fn now() -> u64 {
     psibase::services::transact::Wrapper::call()
         .currentBlock()
         .time
@@ -105,8 +316,8 @@ fn credit(token: u32, owner: AccountNumber, amount: u64, memo: &str) {
             amount.into(),
             memo.into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
     }
 }
@@ -184,6 +395,7 @@ fn retire(r: &Withdrawal, reason: &str) {
         now(),
         r.clone(),
     );
+    say_request(r, ui::status::CANCELLED);
     RequestTable::read_write().remove(r);
 }
 /// A deposit's receipt is history: nothing objective reads it (the processed output in
@@ -254,7 +466,11 @@ fn index_events() {
         );
     }
 }
-#[psibase::service(name = "bitcoin", tables = "tables::tables")]
+#[psibase::service(
+    name = "btc",
+    tables = "tables::tables",
+    ui_events = "crate::ui::BridgeUi"
+)]
 #[allow(non_snake_case)]
 pub mod service {
     use super::*;
@@ -336,29 +552,38 @@ pub mod service {
         let relay = btcrelay::Wrapper::call().getState();
         assert_eq!(p.network, relay.network, "Relay network mismatch");
         let t = Tokens::call();
-        let token = t.create(8.try_into().unwrap(), u64::MAX.into());
-        // The bridge is the token's issuer, for good: it created it.
-        // Unrecallable; nobody but the bridge puts the token into the
-        // bridge's own balance; and the escrow it holds for each account.
-        t.setTokenConf(token, 0, true);
+        // The bridge is the token's issuer, for good: it creates it, with
+        // its name, and gives up taking funds back by its right as
+        // issuer (unrecallable). It routes nothing of the token to
+        // itself: the token is an ordinary one that any account may
+        // accept, hold and send. Nobody but the bridge puts the token
+        // into the bridge's own balance; and the escrow it holds for each
+        // account.
+        let token = t.createNamed(
+            8.try_into().unwrap(),
+            u64::MAX.into(),
+            tokens::TokenSettings::UNRECALLABLE,
+            tokens::Proxies::NONE,
+            psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
+        );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
         index_events();
-        ConfigTable::read_write()
-            .put(&Config {
-                policy: serde_json::to_string(&p).unwrap(),
-                token,
-                treasury,
-                next_address: 0,
-                next_request: 1,
-                next_batch: 1,
-                reserve: 0,
-                liability: 0,
-                escrow: 0,
-                paused: false,
-                reason: String::new(),
-            })
-            .unwrap();
+        let config = Config {
+            policy: serde_json::to_string(&p).unwrap(),
+            token,
+            treasury,
+            next_address: 0,
+            next_request: 1,
+            next_batch: 1,
+            reserve: 0,
+            liability: 0,
+            escrow: 0,
+            paused: false,
+            reason: String::new(),
+        };
+        ConfigTable::read_write().put(&config).unwrap();
+        say_terms(&config);
         token
     }
     #[action]
@@ -381,6 +606,12 @@ pub mod service {
             script: script.clone(),
         };
         AddressTable::read_write().put(&row).unwrap();
+        BridgeUi::Address {
+            owner,
+            index,
+            address: said(&row.address),
+        }
+        .emit(&[owner]);
         ScriptTable::read_write()
             .put(&CustodyScript {
                 script,
@@ -409,6 +640,7 @@ pub mod service {
         ));
         c.policy = serde_json::to_string(&p).unwrap();
         ConfigTable::read_write().put(&c).unwrap();
+        say_terms(&c);
     }
     /// The bridge's own account sets the reporting window, in Bitcoin blocks (288 to 52,560).
     /// On mainnet it can be lengthened, never shortened. A block already closed stays closed.
@@ -428,7 +660,7 @@ pub mod service {
             Wrapper::SERVICE,
             "Deposit fee policy authority"
         );
-        let _ = config();
+        let c = config();
         must(btc::deposit_split(0, fee_bps, publisher_bps));
         let terms = FeeTerms {
             fee_bps,
@@ -448,6 +680,16 @@ pub mod service {
             }
         };
         DepositFeesTable::read_write().put(&row).unwrap();
+        say_terms(&c);
+    }
+    /// Hands Bitcoin block headers on to the relay, as they are. It is here so that whoever
+    /// proves a payment can bring the headers the proof needs IN THE SAME TRANSACTION, with
+    /// nobody else's help: an app's plugin adds actions of its own service only. The relay takes
+    /// nobody's word for a header and checks each of these as it checks any, so this adds
+    /// nothing to what the relay accepts; a header it already has is passed over.
+    #[action]
+    fn relayHeaders(headers: Vec<String>) {
+        btcrelay::Wrapper::call().headers(headers);
     }
     #[action]
     fn deposit(raw: String, block: String, siblings: Vec<String>, position: u32, vout: u32) {
@@ -540,6 +782,14 @@ pub mod service {
             bounty,
             "First valid Bitcoin deposit proof bounty",
         );
+        BridgeUi::Credited {
+            owner: binding.owner,
+            txid: said(&txid),
+            vout,
+            value,
+            credited: net,
+        }
+        .emit(&[binding.owner]);
         emit_deposit(&Deposit {
             id,
             txid,
@@ -609,8 +859,8 @@ pub mod service {
             locked.into(),
             "Bitcoin withdrawal authorization".into(),
             vec![],
-            0,
-            0,
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
         );
         c.escrow = plus(c.escrow, locked);
         let id = c.next_request;
@@ -618,22 +868,22 @@ pub mod service {
             .next_request
             .checked_add(1)
             .expect("Request IDs exhausted");
-        RequestTable::read_write()
-            .put(&Withdrawal {
-                id,
-                owner,
-                address,
-                script,
-                amount,
-                max_fee,
-                service_fee: p.service_fee,
-                created: now(),
-                status: 0,
-                batch: 0,
-                paid_fee: 0,
-                txid: String::new(),
-            })
-            .unwrap();
+        let asked = Withdrawal {
+            id,
+            owner,
+            address,
+            script,
+            amount,
+            max_fee,
+            service_fee: p.service_fee,
+            created: now(),
+            status: 0,
+            batch: 0,
+            paid_fee: 0,
+            txid: String::new(),
+        };
+        RequestTable::read_write().put(&asked).unwrap();
+        say_request(&asked, asked.status);
         save(&c);
         id
     }
@@ -716,6 +966,7 @@ pub mod service {
             if must(btc::fundable_alone(&p, id, &candidates, &r.payment())) {
                 r.status = 0;
                 RequestTable::read_write().put(&r).unwrap();
+                say_request(&r, r.status);
             }
         }
         let mut requests: Vec<_> = RequestTable::read()
@@ -743,6 +994,7 @@ pub mod service {
                 continue;
             }
             RequestTable::read_write().put(r).unwrap();
+            say_request(r, r.status);
         }
         let paid: Vec<u64> = choice
             .plan
@@ -774,18 +1026,21 @@ pub mod service {
             r.status = 1;
             r.batch = id;
             RequestTable::read_write().put(&r).unwrap();
+            say_request(&r, r.status);
         }
-        BatchTable::read_write()
-            .put(&Batch {
-                id,
-                status: 0,
-                created: now(),
-                current_revision: 0,
-                requests: requests.iter().map(|r| r.id).collect(),
-                txid: String::new(),
-            })
-            .unwrap();
+        let batch = Batch {
+            id,
+            status: 0,
+            created: now(),
+            current_revision: 0,
+            requests: requests.iter().map(|r| r.id).collect(),
+            txid: String::new(),
+        };
+        BatchTable::read_write().put(&batch).unwrap();
         store_revision(&c, id, 0, &plan, &p);
+        // (The transaction is fixed, and nobody has signed it yet: whoever
+        // it pays knows its id from here on.)
+        say_signed(&batch, 0, &plan.txid);
         c.next_batch = c.next_batch.checked_add(1).expect("Batch IDs exhausted");
         save(&c);
         id
@@ -831,6 +1086,8 @@ pub mod service {
         b.current_revision += 1;
         store_revision(&c, batch, b.current_revision, &plan, &p);
         BatchTable::read_write().put(&b).unwrap();
+        // (A new transaction: nobody has signed it yet.)
+        say_signed(&b, 0, &plan.txid);
     }
     fn sign(batch: u32, rev: u32, signer: u8, signatures: Vec<String>) {
         let _c = live();
@@ -869,6 +1126,7 @@ pub mod service {
             .range((batch, rev, 0)..=(batch, rev, 2))
             .map(|s| (s.signer, s.signatures))
             .collect();
+        say_signed(&b, responses.len() as u8, &plan.txid);
         if responses.len() >= 2 && r.raw.is_empty() {
             r.raw = must(btc::finalize(&p, &plan, &responses));
             RevisionTable::read_write().put(&r).unwrap();
@@ -1031,6 +1289,7 @@ pub mod service {
             w.txid = txid.clone();
             w.paid_fee = *fee;
             RequestTable::read_write().put(&w).unwrap();
+            say_request(&w, w.status);
         }
         c.reserve -= burned;
         c.liability -= burned;
@@ -1069,6 +1328,7 @@ pub mod service {
         c.paused = true;
         c.reason = format!("Unexpected Bitcoin spend {}", tx.compute_txid());
         ConfigTable::read_write().put(&c).unwrap();
+        say_terms(&c);
         btcrelay::Wrapper::call().protect(block);
     }
     /// The bridge's state; fails before `init`.
@@ -1089,7 +1349,7 @@ pub mod service {
     fn heldFor(account: AccountNumber) -> u64 {
         assert_eq!(
             Some(get_sender()),
-            AccountNumber::from_exact("bitcoin+1").ok(),
+            AccountNumber::from_exact("btc+1").ok(),
             "For the bridge's query service"
         );
         let Some(c) = ConfigTable::read().get_index_pk().get(&()) else {

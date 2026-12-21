@@ -1,8 +1,17 @@
 // Apps the visitor logged out of, noted by the supervisor's frame for the
 // sign-in pages where their records could not be written (left-list.ts).
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut } from "./left-list";
+import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import { endLeft, endOwn, forgetLeft, forgetSignedOut, namesIn, noteLeft, noteSignedOut, takeLeft, takeSignedOut, takeUpLeft } from "./left-list";
+
+/** A name that is stored hashed (its code does not fit the number), and the other way it is written: the text of its number. */
+const HASHED = "zzyzx-quartz-vortex-9917";
+const HASHED_TEXT = accountName(accountNumber(HASHED));
+/** Names of an account that begin with a digit: a readable one, and one that is stored hashed. */
+const DIGIT = "1alice";
+const DIGIT_HASHED = "4zyzx-quartz-vortex-9917";
+const DIGIT_HASHED_TEXT = accountName(accountNumber(DIGIT_HASHED));
 
 describe("the note of apps that were left", () => {
     beforeEach(() => void takeLeft());
@@ -12,6 +21,17 @@ describe("the note of apps that were left", () => {
         noteLeft("btcwallet");
         noteLeft("tokens");
         expect(takeLeft()).toEqual(["btcwallet", "tokens"]);
+        expect(takeLeft()).toEqual([]);
+    });
+
+    it("an app noted until its session was ended is dropped from it once it was, and no other is", () => {
+        for (const app of ["chat", "files", "ex"]) noteLeft(app);
+        forgetLeft("files");
+        // (One that was never noted: nothing changes.)
+        forgetLeft("tokens");
+        expect(takeLeft()).toEqual(["chat", "ex"]);
+        noteLeft("chat");
+        forgetLeft("chat");
         expect(takeLeft()).toEqual([]);
     });
 
@@ -44,5 +64,331 @@ describe("the note of accounts that signed out of the dock", () => {
         noteSignedOut("Not A Name");
         noteSignedOut("");
         expect(takeSignedOut()).toEqual([]);
+    });
+
+    it("AN ACCOUNT THAT WAS LOGGED IN TO AGAIN IS DROPPED FROM IT (`forgetSignedOut`), and no other is; one that was never noted changes nothing", () => {
+        for (const account of ["alice", "bob", "carol"]) noteSignedOut(account);
+        forgetSignedOut("bob");
+        forgetSignedOut("dave");
+        expect(new Set(takeSignedOut())).toEqual(new Set(["alice", "carol"]));
+        noteSignedOut("alice");
+        forgetSignedOut("alice");
+        expect(takeSignedOut()).toEqual([]);
+        // (And it is not the note of apps: an app of the same name stays noted.)
+        noteLeft("alice");
+        noteSignedOut("alice");
+        forgetSignedOut("alice");
+        expect(takeLeft()).toEqual(["alice"]);
+    });
+
+    it("BY THE ACCOUNT'S NUMBER: a name that is stored hashed is dropped by either way it is written, a readable one by its name; what names no account drops nothing", () => {
+        expect(HASHED_TEXT).toMatch(/^#[a-z2-7]{13}$/);
+        for (const said of [HASHED, HASHED_TEXT]) {
+            noteSignedOut(HASHED);
+            noteSignedOut("alice");
+            forgetSignedOut(said);
+            expect(takeSignedOut(), said).toEqual(["alice"]);
+        }
+        noteSignedOut(HASHED);
+        noteSignedOut("alice");
+        for (const nobody of ["", "#", "Not A Name", "#aaaaaaaaaaaaa", "alicea", "alic"]) forgetSignedOut(nobody);
+        expect(new Set(takeSignedOut())).toEqual(new Set([HASHED, "alice"]));
+    });
+
+    // AN ACCOUNT'S NAME, BY THE ONE SHARED RULE FOR ONE (shared-ui account-form.ts): it may begin with a digit, which an
+    // app's may not. The note's filter was the app's rule for both: such an account's sign-out was not noted at all.
+    it("AN ACCOUNT WHOSE NAME BEGINS WITH A DIGIT IS NOTED AND TAKEN AS ANY OTHER, readable or stored hashed; and dropped by its log-in, by either way a hashed one is written", () => {
+        expect(accountName(accountNumber(DIGIT))).toBe(DIGIT);
+        expect(DIGIT_HASHED_TEXT).toMatch(/^#[a-z2-7]{13}$/);
+        for (const account of [DIGIT, DIGIT_HASHED, "alice", HASHED]) noteSignedOut(account);
+        expect(new Set(takeSignedOut())).toEqual(new Set([DIGIT, DIGIT_HASHED, "alice", HASHED]));
+        for (const said of [DIGIT_HASHED, DIGIT_HASHED_TEXT]) {
+            noteSignedOut(DIGIT);
+            noteSignedOut(DIGIT_HASHED);
+            forgetSignedOut(said);
+            expect(takeSignedOut(), said).toEqual([DIGIT]);
+        }
+        noteSignedOut(DIGIT);
+        forgetSignedOut(DIGIT);
+        expect(takeSignedOut()).toEqual([]);
+    });
+
+    it("THE NOTE OF APPS TAKES NO SUCH NAME: an app's name begins with a letter (`namesIn`, an app's form unless an account's is asked for)", () => {
+        noteLeft(DIGIT);
+        noteLeft("chat");
+        expect(takeLeft()).toEqual(["chat"]);
+        expect(namesIn(`${DIGIT}.chat.${DIGIT_HASHED}`)).toEqual(["chat"]);
+        document.cookie = `LEFT=${DIGIT}.files; Path=/`;
+        expect(takeLeft()).toEqual(["files"]);
+    });
+
+    it("WHAT IS NO ACCOUNT'S NAME BY THAT RULE IS NOT NOTED, and not taken from a value that holds it", () => {
+        for (const bad of ["Alice", "a--b", "-a", "a-", "1-", "a".repeat(25), "#ng3ytczr2iiaa", "a b", "alice+1"]) noteSignedOut(bad);
+        expect(takeSignedOut()).toEqual([]);
+        document.cookie = `OUT=a--b.-a.a-.${DIGIT}.#ng3ytczr2iiaa.alice+1; Path=/`;
+        expect(takeSignedOut()).toEqual([DIGIT]);
+    });
+
+    // WHAT A VALUE NOBODY HERE WROTE CAN SAY (the cookie's value is read as it stands, whoever put it there).
+    it("WHATEVER THE COOKIE HOLDS, WHAT IS TAKEN FROM IT IS NAMES: each once, nothing that is not a name's form, and never more than sixteen", () => {
+        document.cookie = `OUT=alice.Bob.evil/example.a b.alice..x-.-x.${"y".repeat(25)}.carol; Path=/`;
+        expect(takeSignedOut()).toEqual(["alice", "carol"]);
+        document.cookie = `OUT=${Array.from({ length: 40 }, (_, i) => `acct${i}`).join(".")}; Path=/`;
+        const taken = takeSignedOut();
+        expect(taken).toHaveLength(16);
+        expect(taken.at(-1)).toBe("acct39");
+        expect(takeSignedOut()).toEqual([]);
+    });
+});
+
+describe("what a sign-in page takes up of it into its own record", () => {
+    beforeEach(() => {
+        takeLeft();
+        takeSignedOut();
+    });
+    /** A record of which app is entered as whom, and the doors over it. */
+    const record = (apps: Record<string, string>) => {
+        const done = { marked: [] as string[], left: [] as string[] };
+        return {
+            apps,
+            done,
+            doors: {
+                entered: (account: string) => Object.keys(apps).filter((app) => apps[app] === account),
+                leave: (app: string) => void ((apps[app] = ""), done.left.push(app)),
+                mark: (account: string) => void done.marked.push(account),
+            },
+        };
+    };
+
+    it("THE DOCK'S SIGN-OUT IS THE PERSON'S: every app the record says is entered as the account that signed out is left, and its session is among those the page ends; another account's app is not", () => {
+        noteLeft("home");
+        noteSignedOut("alice");
+        const r = record({ home: "alice", chat: "alice", tokens: "bob", files: "alice", www: "" });
+        expect(takeUpLeft(r.doors)).toEqual(["home", "chat", "files"]);
+        expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob", files: "", www: "" });
+        expect(r.done.marked).toEqual(["alice"]);
+        // Once: the notes are gone, and a second page takes nothing up.
+        expect(takeUpLeft(r.doors)).toEqual([]);
+        expect(r.done.marked).toEqual(["alice"]);
+    });
+
+    it("an app that was only left (its own \"Log out\"; or one the dock's sign-out could not end): that app, and nobody is marked", () => {
+        noteLeft("chat");
+        const r = record({ home: "alice", chat: "alice", files: "alice" });
+        expect(takeUpLeft(r.doors)).toEqual(["chat"]);
+        expect(r.apps).toEqual({ home: "alice", chat: "", files: "alice" });
+        expect(r.done.marked).toEqual([]);
+    });
+
+    it("each app once, also where it was both noted and found in the record; nothing noted: nothing is done", () => {
+        noteLeft("chat");
+        noteSignedOut("alice");
+        const r = record({ chat: "alice", files: "alice" });
+        expect(takeUpLeft(r.doors)).toEqual(["chat", "files"]);
+        // (Also where the record's answer still names an app that was noted.)
+        noteLeft("chat");
+        noteSignedOut("alice");
+        expect(takeUpLeft({ entered: () => ["chat", "files"], leave: () => undefined, mark: () => undefined })).toEqual(["chat", "files"]);
+        const idle = record({ chat: "alice" });
+        expect(takeUpLeft(idle.doors)).toEqual([]);
+        expect(idle.apps).toEqual({ chat: "alice" });
+        expect(idle.done).toEqual({ marked: [], left: [] });
+    });
+
+    it("what the record names that is no app's name is not taken for one", () => {
+        noteSignedOut("alice");
+        const r = record({ "evil.example/x": "alice", chat: "alice" });
+        expect(takeUpLeft(r.doors)).toEqual(["chat"]);
+        expect(r.apps).toEqual({ "evil.example/x": "alice", chat: "" });
+    });
+
+    it("THE ACCOUNT ALONE IS NOTED (the dock's sign-out, host/sign-out.ts `notes`): its apps are left, the dock among them where the record says it is entered as that account, AND THE DOCK IS LEFT ALONE WHERE SOMEBODY ELSE IS IN IT BY THEN", () => {
+        noteSignedOut("alice");
+        const r = record({ home: "alice", chat: "alice", tokens: "bob" });
+        expect(new Set(takeUpLeft(r.doors))).toEqual(new Set(["home", "chat"]));
+        expect(r.apps).toEqual({ home: "", chat: "", tokens: "bob" });
+        // (Carol came to the dock since, by no sign-in page: the record names her there once her arrival was settled.)
+        noteSignedOut("alice");
+        const later = record({ home: "carol", chat: "alice", tokens: "bob" });
+        expect(takeUpLeft(later.doors)).toEqual(["chat"]);
+        expect(later.apps).toEqual({ home: "carol", chat: "", tokens: "bob" });
+        expect(later.done.marked).toEqual(["alice"]);
+    });
+
+    // WHAT TAKING A NOTE UP CAN DO, WHOEVER WROTE IT: leave apps and mark accounts. The doors it is given are those
+    // three and no other; each is called only with what the note or the record named.
+    it("A NOTE OF AN ACCOUNT THE RECORD DOES NOT KNOW leaves no app; it is given to `mark`, which lists nobody new (sign-in/signed-out.test.ts)", () => {
+        noteSignedOut("mallory");
+        const r = record({ home: "alice", tokens: "bob" });
+        expect(takeUpLeft(r.doors)).toEqual([]);
+        expect(r.apps).toEqual({ home: "alice", tokens: "bob" });
+        expect(r.done).toEqual({ marked: ["mallory"], left: [] });
+    });
+});
+
+describe("the sessions a sign-in page then ends (`endLeft`)", () => {
+    beforeEach(() => {
+        takeLeft();
+        takeSignedOut();
+    });
+    /** `kept`: the apps whose host keeps its session. `unknown`: those the page's key store does not know. */
+    const world = (kept: string[] = [], unknown: string[] = []) => {
+        const done = { logout: [] as string[], drop: [] as string[] };
+        return {
+            done,
+            logout: async (app: string) => {
+                done.logout.push(app);
+                if (unknown.includes(app)) throw new Error("the key store knows no such app");
+            },
+            drop: async (app: string) => {
+                done.drop.push(app);
+                if (kept.includes(app)) throw new Error("the app's host kept its session (503)");
+            },
+        };
+    };
+
+    it("EACH APP'S HOST IS TOLD TO DROP ITS SESSION, after the page's key store's part for it, and also where the key store knew nothing of it", async () => {
+        const w = world([], ["files"]);
+        expect(await endLeft(["home", "chat", "files"], w)).toEqual([]);
+        expect(w.done).toEqual({ logout: ["home", "chat", "files"], drop: ["home", "chat", "files"] });
+        expect(takeLeft()).toEqual([]);
+    });
+
+    it("a page that cannot call the plugins (no session of its own) has the hosts drop theirs all the same", async () => {
+        const w = world();
+        expect(await endLeft(["chat", "files"], { drop: w.drop })).toEqual([]);
+        expect(w.done).toEqual({ logout: [], drop: ["chat", "files"] });
+    });
+
+    it("ONE WHOSE HOST KEPT ITS SESSION IS NOT DROPPED FROM THE LIST: the others are ended, and that app is noted again for the next sign-in page", async () => {
+        const w = world(["chat"]);
+        expect(await endLeft(["home", "chat", "files"], w)).toEqual(["chat"]);
+        expect(w.done.drop).toEqual(["home", "chat", "files"]);
+        // (The next page takes it up as an app that was left, and tries again; then nothing is noted any more.)
+        expect(takeLeft()).toEqual(["chat"]);
+        expect(await endLeft(["chat"], world())).toEqual([]);
+        expect(takeLeft()).toEqual([]);
+    });
+});
+
+describe("this host's own session, where it is a signed-out account's (`endOwn`)", () => {
+    /** `marked`: the accounts the record marks as signed out. `entered`: who the page's key store has this host entered as (an Error: it cannot be read). `fails`: the key store's part is not done. */
+    const world = (marked: string[], entered: string | undefined | Error, fails = false) => {
+        const done = { read: 0, logout: 0 };
+        return {
+            done,
+            signedOut: () => marked,
+            entered: async () => {
+                ++done.read;
+                if (entered instanceof Error) throw entered;
+                return entered;
+            },
+            logout: async () => {
+                ++done.logout;
+                if (fails) throw new Error("the host did not answer");
+            },
+        };
+    };
+
+    it("ENTERED AS AN ACCOUNT THE RECORD MARKS AS SIGNED OUT: this host is logged out in the page's key store, once, and the account is answered", async () => {
+        const w = world(["alice"], "alice");
+        expect(await endOwn(w)).toBe("alice");
+        expect(w.done).toEqual({ read: 1, logout: 1 });
+    });
+
+    it("whichever of the marked accounts it is, not the first alone", async () => {
+        const w = world(["alice", "carol", "dave"], "dave");
+        expect(await endOwn(w)).toBe("dave");
+        expect(w.done.logout).toBe(1);
+    });
+
+    it("ENTERED AS AN ACCOUNT THAT IS NOT MARKED: that session is its own, and stands", async () => {
+        const w = world(["alice"], "bob");
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 1, logout: 0 });
+    });
+
+    it("entered as nobody: nothing is logged out", async () => {
+        const w = world(["alice"], undefined);
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 1, logout: 0 });
+    });
+
+    it("NOBODY IS MARKED: the key store is not even read, whoever this host is entered as", async () => {
+        const w = world([], "alice");
+        expect(await endOwn(w)).toBeUndefined();
+        expect(w.done).toEqual({ read: 0, logout: 0 });
+    });
+
+    it("IT COULD NOT BE ENDED: said, not swallowed (the page says so in its console, and the next page finds it again)", async () => {
+        const w = world(["alice"], "alice", true);
+        await expect(endOwn(w)).rejects.toThrow(/the host did not answer/);
+        expect(w.done.logout).toBe(1);
+    });
+
+    it("WHO IT IS ENTERED AS COULD NOT BE READ: that is not nobody, and it is not a reason to log anybody out", async () => {
+        const w = world(["alice"], new Error("the record does not open"));
+        await expect(endOwn(w)).rejects.toThrow(/the record does not open/);
+        expect(w.done.logout).toBe(0);
+    });
+});
+
+// WHO CAN WRITE THE NOTES. Both are cookies of the supervisor's host ALONE: the `__Host-` name, which a browser takes
+// only with `Secure`, `Path=/` and NO `Domain` (so no other host of the network, an app's among them, can set one
+// that this host is sent), and `SameSite=Strict`. What a browser does with those is the browser's; what is held
+// here is that this is exactly what is written, on an origin that is served securely. (The cookies are kept by a jar
+// of this file's, which keeps each line's name and value and removes a name written with `Max-Age=0`.)
+describe("the notes as they are written on a secure origin", () => {
+    const written: string[] = [];
+    const jar = new Map<string, string>();
+    let list: typeof import("./left-list");
+    const happy = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+    const was = window.location.href;
+    beforeAll(async () => {
+        happy.setURL("https://supervisor.net.test/sign-in.html");
+        vi.resetModules();
+        list = await import("./left-list");
+        Object.defineProperty(document, "cookie", {
+            configurable: true,
+            get: () => [...jar].map(([name, value]) => `${name}=${value}`).join("; "),
+            set: (line: string) => {
+                written.push(line);
+                const [pair, ...attributes] = line.split("; ");
+                const at = pair.indexOf("=");
+                if (attributes.includes("Max-Age=0")) jar.delete(pair.slice(0, at));
+                else jar.set(pair.slice(0, at), pair.slice(at + 1));
+            },
+        });
+    });
+    afterAll(() => {
+        delete (document as unknown as { cookie?: string }).cookie;
+        happy.setURL(was);
+        vi.resetModules();
+    });
+    beforeEach(() => void (written.length = 0));
+
+    it("THE ACCOUNT'S NOTE: `__Host-OUT`, this host's only, kept thirty days; taken up, it is removed the same way", () => {
+        list.noteSignedOut("alice");
+        expect(written).toEqual(["__Host-OUT=alice; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+        expect(list.takeSignedOut()).toEqual(["alice"]);
+        expect(written.at(-1)).toBe("__Host-OUT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
+        expect(list.takeSignedOut()).toEqual([]);
+    });
+
+    it("dropped for an account that logged in again: the same cookie, written with the accounts that stay, or removed", () => {
+        list.noteSignedOut("alice");
+        list.noteSignedOut("bob");
+        written.length = 0;
+        list.forgetSignedOut("alice");
+        expect(written).toEqual(["__Host-OUT=bob; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+        list.forgetSignedOut("bob");
+        expect(written.at(-1)).toBe("__Host-OUT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
+    });
+
+    it("THE APPS' NOTE: `__Host-LEFT`, the same", () => {
+        list.noteLeft("chat");
+        expect(written).toEqual(["__Host-LEFT=chat; Path=/; SameSite=Strict; Secure; Max-Age=2592000"]);
+        expect(list.takeLeft()).toEqual(["chat"]);
+        expect(written.at(-1)).toBe("__Host-LEFT=; Path=/; SameSite=Strict; Secure; Max-Age=0");
     });
 });

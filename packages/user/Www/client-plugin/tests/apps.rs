@@ -147,20 +147,19 @@ fn every_candidate_installed_is_listed_in_order_with_its_name_and_line() {
     let mut host = Host::start(
         "alice",
         &[
-            "ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli", "tokens",
+            "ipfs", "favor", "contacts", "profiles", "vserver", "cli", "tokens",
         ],
     );
     let apps = host.apps();
     assert_eq!(
         apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(),
-        ["ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli"]
+        ["ipfs", "favor", "contacts", "profiles", "vserver", "cli"]
     );
     assert_eq!(
         apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
         [
             "Files",
             "Favor",
-            "Exchange",
             "Contacts",
             "Profile",
             "Resources",
@@ -187,8 +186,8 @@ fn every_candidate_installed_is_listed_in_order_with_its_name_and_line() {
 
 #[test]
 fn an_app_that_is_not_installed_is_not_listed() {
-    let mut host = Host::start("alice", &["ipfs", "exchange", "contacts", "profiles"]);
-    assert_eq!(host.names(), ["ipfs", "exchange", "contacts", "profiles"]);
+    let mut host = Host::start("alice", &["ipfs", "contacts", "profiles"]);
+    assert_eq!(host.names(), ["ipfs", "contacts", "profiles"]);
 }
 
 // (A test is a thread of its own, as a session is a start of its own: the
@@ -222,7 +221,7 @@ fn only_the_candidates_are_asked_about_in_one_query_once_a_session() {
 
 #[test]
 fn nobody_signed_in_none_and_the_network_is_not_asked() {
-    let mut host = Host::start("", &["ipfs", "favor", "exchange", "contacts", "profiles"]);
+    let mut host = Host::start("", &["ipfs", "favor", "contacts", "profiles"]);
     assert!(host.apps().is_empty());
     assert!(host.queries.is_empty());
 }

@@ -81,12 +81,11 @@ pub fn is_name(name: &str) -> bool {
 /// The number of an account's name, where the text is the name of one
 /// and is written the one way a name is (0: it is not).
 pub fn number_of(name: &str) -> u64 {
-    let number = crate::account_number::account_number_from_str(name);
-    if number != 0 && crate::account_number::account_number_to_string(number) == name {
-        number
-    } else {
-        0
+    // Never bind a key to the diagnostic spelling of a hashed account.
+    if name.starts_with('#') {
+        return 0;
     }
+    crate::account_number::account_number_from_str(name)
 }
 
 fn k(key: &[u8; 32], kind: u8, chain: &[u8; 32], account: u64, app: u64) -> [u8; 32] {
