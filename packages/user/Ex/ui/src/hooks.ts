@@ -287,9 +287,16 @@ export type Quote = {
  * WHY A MARGIN ACTION WOULD BE REFUSED NOW: the plugin's kind (`view.ts`, `REFUSALS`, has each kind's sentence) and
  * its figures; one that is null is not known, or none passes. `token`: the token the figures are of. `more`: the
  * collateral that is missing. `most`: the largest amount that passes; `most_borrow`: what that one borrows. `least`:
- * the least loan. `below`, `above`: the nearest prices either side at which an order may rest now.
+ * the least loan. `below`, `above`: the nearest prices either side at which an order may rest now. `least_order`: NO
+ * AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE: that smallest order of this kind at this price, in atoms of the
+ * market's base token (the unit `most` and the order's amount are in); `most` and `most_borrow` are null then. Null
+ * everywhere else. Where `most` and `least_order` are both null on a kind that says `more`, none passes either: the
+ * smallest order is refused for something else (its loan would be under the least loan).
  */
-export type Refusal = { kind: string; token: TokenId | null; more: Quantity | null; most: Quantity | null; most_borrow: Quantity | null; least: Quantity | null; below: Price | null; above: Price | null };
+export type Refusal = {
+    kind: string; token: TokenId | null; more: Quantity | null; most: Quantity | null; most_borrow: Quantity | null; least: Quantity | null; below: Price | null; above: Price | null;
+    least_order: Quantity | null;
+}; // prettier-ignore
 /**
  * What a margin order that would be accepted does to the margin account. `borrows`: what it borrows, in atoms of the
  * token it pays with; `borrows_now`: part of that is for what would wait in the book (the loan is taken at the

@@ -537,6 +537,50 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             quote("MARGIN", "SELL", 5_000, (1, 1_000), Some(0)),
         ),
     );
+    // NO AMOUNT PASSES. A world where an order's own size stands in the way of a small loan (the least loan is
+    // one atom; a market order hands over 10,000 atoms at the least) and an account with collateral for less
+    // than the smallest order: the refusal offers no most and says that smallest order, of a limit sale and
+    // of a market purchase. Then the least loan is set over the smallest order: none passes still, and it is
+    // the loan that refuses the smallest order, so no smallest order is said.
+    let mut tiny = margin_world();
+    let _held = tiny.watch(positions.request(&json!({ "market": null }).to_string()));
+    let least_loan = |host: &mut Host, atoms: u32| {
+        let mut params = host.chain.model.s2.markets[&1].params;
+        params.pos.min_borrow = atoms;
+        host.act("ex", Action::Two(Action2::SetParams { market: 1, params }))
+            .unwrap();
+        host.block();
+    };
+    least_loan(&mut tiny, 1);
+    tiny.act("ex", Action::SetMinTake { n: 10_000 }).unwrap();
+    tiny.block();
+    sent(&mut tiny, "to_margin", psio::to_pssz(&(1u32, QUOTE, 10u64)));
+    let none_passes = answer_of(
+        &mut tiny,
+        "quote",
+        quote("MARGIN", "SELL", 1_000_000, (9, 4), None),
+    );
+    let smallest = none_passes["data"]["quote"]["refusal"]["leastOrder"]
+        .as_u64()
+        .unwrap_or(0);
+    fixture.insert("quote-least-order".into(), none_passes);
+    fixture.insert(
+        "quote-least-order-buy".into(),
+        answer_of(
+            &mut tiny,
+            "quote",
+            quote("MARGIN", "BUY", 1_000_000, (1_000, 1), Some(0)),
+        ),
+    );
+    least_loan(&mut tiny, smallest as u32 + 1);
+    fixture.insert(
+        "quote-small-collateral".into(),
+        answer_of(
+            &mut tiny,
+            "quote",
+            quote("MARGIN", "SELL", 1_000_000, (9, 4), None),
+        ),
+    );
     let mut closed = Host::with_market();
     fixture.insert(
         "margin-market-closed".into(),

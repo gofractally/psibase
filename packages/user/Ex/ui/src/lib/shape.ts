@@ -9,7 +9,7 @@ const WIDE = new Set([
     "base", "quote", "fee_base", "fee_quote", "shares", "remaining", "claimable", "amount", "at_least", "wallet", "spot", "in_orders", "fee", "at_most",
     "rests", "returned", "minimum", "least_take", "seq", "order", "size_quote", "borrowed", "lendable",
     // (margin: what is owed, the collateral, the interest, a refusal's figures, what an order or a move would do)
-    "collateral", "interest_day", "cost", "min_borrow", "cancel_repays", "claim_repays", "surcharge", "more", "most", "most_borrow", "least",
+    "collateral", "interest_day", "cost", "min_borrow", "cancel_repays", "claim_repays", "surcharge", "more", "most", "most_borrow", "least", "least_order",
     "uses", "borrows", "repays", "owes_after", "collateral_after", "interest_day_after", "repaid", "interest",
 ]); // prettier-ignore
 /** The fields that are printed prices (lists 13, 14: `Px { m x }`), which the page's contract has as exact fractions. */

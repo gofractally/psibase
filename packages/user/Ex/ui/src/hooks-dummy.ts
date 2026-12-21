@@ -31,14 +31,16 @@ export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "
 export const UNREAD_WORDS = "the node refused the query (500)";
 /**
  * THE MARGIN SCREENS of 2026-12-20 (components/margin.tsx), and the state of the person's margin account in BTC/USD:
- * "none": 1,000 USD and nothing owed. "empty": nothing in it. "long": 0.1 BTC bought with 4,000 USD borrowed (1.60x).
+ * "none": 1,000 USD and nothing owed. "empty": nothing in it. "small": 20 USD and nothing owed, where the least loan
+ * is 100 USD: no order on loan passes until collateral is added (the smallest order's loan is under the least loan,
+ * and a loan of the least is more than 20 USD carries). "long": 0.1 BTC bought with 4,000 USD borrowed (1.60x).
  * "edge": the same owing 5,250 (1.22x: under 1.25x, nothing can be taken out). "risk": owing 5,900 (1.08x: near where
  * a forced cover starts). "short": 0.1 BTC borrowed and sold, 9,600 USD held (1.50x). "waiting": 0.05 BTC held and a
  * buy order of 2,500 borrowed USD waiting. "stops": the long, with a stop loss and a take profit set. "covered": a
  * long of which SOME was sold by a forced cover to repay some of its loan (one line of the history), as it now is.
  */
-export type MarginShow = "none" | "empty" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered";
-export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "long", "edge", "risk", "short", "waiting", "stops", "covered"];
+export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered";
+export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered"];
 export type DummyOptions = {
     show?: Show;
     /** Turns `stage2` on with it. */
@@ -379,6 +381,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /** `index`: the lines of the person's actions that are not said yet, newest first (deposits and withdrawals are the wallet's: never among them). */
     let unsaid: Ent[] = [];
     let seeding = true;
+    /**
+     * THE LEAST LOAN of a token in the margin market (one action may not borrow less): a hundredth of a token; in
+     * "small", 100 USD or 0.0016 BTC, which is more than that account's 20 USD carries.
+     */
+    const leastLoan = (token: TokenId): Quantity => (marginShow === "small" ? B((token === 2 ? 100 : 0.0016) * unit(token)) : B(unit(token) / 100));
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
         const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
@@ -463,6 +470,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         stops = [];
         if (!user || marginShow === "empty") margin.clear();
         else if (marginShow === "none") margin.set(2, usd(1000));
+        else if (marginShow === "small") margin.set(2, usd(20));
         else if (marginShow === "short") {
             margin.set(2, usd(9600));
             borrowed.set(3, btc(0.1));
@@ -634,7 +642,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const owes = owesOf(after, m), lv = levelOf(after, P); // prettier-ignore
             return {
                 repays: B(repays * unit(token)), held_after: { base: B(after.base * unit(m.base)), quote: B(after.quote * unit(m.quote)) }, owes_after: owes ? B((owes.token === m.base ? after.debtBase : after.debtQuote) * unit(owes.token)) : 0n,
-                holds_after: lv >= RULES.needed - 1e-9, most, refused, refusal: refusal && { kind: "", token, more: null, most: null, most_borrow: null, least: null, below: null, above: null, ...refusal },
+                holds_after: lv >= RULES.needed - 1e-9, most, refused, refusal: refusal && { kind: "", token, more: null, most: null, most_borrow: null, least: null, below: null, above: null, least_order: null, ...refusal },
                 level_after: isFinite(lv) ? Math.round(lv * 1e6) : null,
             }; // prettier-ignore
         };
@@ -841,18 +849,27 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                     // (THE MARGIN SCREENS read the plugin's shapes: the same plan, said as the plugin says it)
                     const a = macct(), after = does.step.after, P = poolPrice(m), price = priceOf(g, m), fee = (2 * m.fee) / 1e6; // prettier-ignore
                     const paid = buy ? m.quote : m.base, got = buy ? m.base : m.quote; // prettier-ignore
-                    const no = (kind: string, text: string, figures: Partial<Refusal>) => { refuse(text); if (q.refused === text) q.refusal = { kind, token: null, more: null, most: null, most_borrow: null, least: null, below: null, above: null, ...figures }; }; // prettier-ignore
+                    const no = (kind: string, text: string, figures: Partial<Refusal>) => { refuse(text); if (q.refused === text) q.refusal = { kind, token: null, more: null, most: null, most_borrow: null, least: null, below: null, above: null, least_order: null, ...figures }; }; // prettier-ignore
                     if (after.debtBase > 1e-9 && after.debtQuote > 1e-9) no("OWES_OTHER", "owes the other token", { token: a.debtBase > 0 ? m.base : m.quote });
                     else if (does.why) {
                         // (the largest amount that passes, and what that one borrows)
                         const top = atLeast !== null ? maxMarket(a, order.side, price, fee, P, RULES) : q.base > 0n ? Math.min(maxWaiting(a, order.side, price, P, RULES), maxMarket(a, order.side, price, fee, P, RULES)) : maxWaiting(a, order.side, price, P, RULES);
                         const most = Math.floor(top * (1 - 2e-6) * ub);
                         const at = atLeast !== null || q.base > 0n ? stepOf(a, order.side, { base: most / ub, quote: (most / ub) * price, fee: buy ? (most / ub) * price * fee : (most / ub) * fee }, null) : stepOf(a, order.side, null, { base: most / ub, quote: (most / ub) * price });
-                        if (does.why.kind === "free") no("COLLATERAL_IN_USE", "collateral in use", { token: paid, most: B(most) });
+                        // (AS THE PLUGIN SAYS IT: a most under the smallest order of this kind at this price is not offered,
+                        // and that smallest order is said, in the base token; a most whose loan would be under the least
+                        // loan is not offered either, and then no smallest order is said)
+                        const smallest = atLeast === null ? q.minimum : buy ? B(Math.ceil((N(q.least_take) / uq / price) * ub)) : q.least_take;
+                        if (does.why.kind === "free") no("COLLATERAL_IN_USE", "collateral in use", { token: paid, ...(B(most) < smallest ? { least_order: smallest } : { most: B(most) }) });
                         else {
                             const lack = RULES.needed * owedOf(after, P) - collateralOf(after, P), held = after.debtBase > 1e-9 ? m.quote : m.base; // prettier-ignore
-                            no("UNDER_OPENING", "under the opening margin", { token: held, more: B(Math.ceil((held === m.quote ? lack : lack / P) * unit(held))), most: B(most), most_borrow: B(at.borrows * unit(paid)) });
+                            const loan = B(at.borrows * unit(paid));
+                            const offer = B(most) < smallest ? { least_order: smallest } : loan < leastLoan(paid) ? {} : { most: B(most), most_borrow: loan };
+                            no("UNDER_OPENING", "under the opening margin", { token: held, more: B(Math.ceil((held === m.quote ? lack : lack / P) * unit(held))), ...offer });
                         }
+                    } else if (!q.refused && does.step.borrows > 1e-12 && B(does.step.borrows * unit(paid)) < leastLoan(paid)) {
+                        // (a loan under the least one action may make)
+                        no("BORROW_TOO_SMALL", "borrow too small", { token: paid, least: leastLoan(paid) });
                     } else if (!q.refused) {
                         const owes = after.debtBase > 1e-9 ? m.base : after.debtQuote > 1e-9 ? m.quote : null, lv = levelOf(after, P), liq = liqPrice(after, RULES); // prettier-ignore
                         const owed = owes === m.base ? after.debtBase : after.debtQuote;
@@ -1284,7 +1301,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (!m || !marginShow) return null;
             // (a market without a margin side: margin is not open there, and the page offers none)
             if (id !== MARGIN_MARKET) return { market: id, open: false, open_margin_ppm: Math.round(NEEDED * 1e6), base: null, quote: null, as_of: now() };
-            const side = (token: TokenId, borrowed: Quantity, rate: Ppm) => ({ token, borrowed, rate_ppm: rate, min_borrow: B(unit(token) / 100) });
+            const side = (token: TokenId, borrowed: Quantity, rate: Ppm) => ({ token, borrowed, rate_ppm: rate, min_borrow: leastLoan(token) });
             return { market: id, open: true, open_margin_ppm: Math.round(NEEDED * 1e6), base: side(m.base, m.borrowed.base, m.rate.base), quote: side(m.quote, m.borrowed.quote, m.rate.quote), as_of: now() };
         }), // prettier-ignore
         positions: (market) => open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => marginPositions(market)),

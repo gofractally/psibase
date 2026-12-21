@@ -333,7 +333,7 @@ describe("a live query", () => {
  */
 describe("the margin side, as the plugin says it", () => {
     const AMOUNTS = new Set([
-        "borrowed", "minBorrow", "amount", "collateral", "interestDay", "cost", "base", "quote", "repays", "owesAfter", "most", "more", "mostBorrow", "least", "uses", "borrows",
+        "borrowed", "minBorrow", "amount", "collateral", "interestDay", "cost", "base", "quote", "repays", "owesAfter", "most", "more", "mostBorrow", "least", "leastOrder", "uses", "borrows",
         "collateralAfter", "interestDayAfter", "cancelRepays", "claimRepays", "remaining", "claimable", "surcharge", "fee", "atMost", "rests", "returned", "minimum", "leastTake",
         "repaid", "interest", "seq", "order",
     ]); // prettier-ignore

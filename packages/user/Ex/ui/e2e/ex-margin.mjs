@@ -14,7 +14,8 @@
 //   - the strip is the same one row in Margin as in Spot;
 //   - the History table is no wider than its pane, with long token names;
 //   - a press-through, pressing only what is in view: an order placed from the margin account; a refused order with
-//     the button off, and the press it offers; collateral moved in.
+//     the button off, and the press it offers; where no amount passes, no press that would fail and the press that
+//     mends it (Move) in view; collateral moved in.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -38,7 +39,8 @@ const STATES = [
     ["a market order with a position", "margin=long&type=market&amount=0.01"],
     ["the take profit line", "margin=edge&type=limit&side=sell&price=70000&amount=0.05"],
     ["the tallest refusal", "margin=long&type=limit&side=sell&price=70000&amount=0.2"],
-    ["a refusal that offers the most", "margin=waiting&type=limit&amount=0.01"],
+    ["no amount passes: the smallest order is too large", "margin=waiting&type=limit&amount=0.01"],
+    ["no amount passes: collateral is missing", "margin=small&type=market&amount=0.01"],
     ["near the forced-cover price", "margin=risk&type=limit&amount=0.01"],
     ["a short", "margin=short&type=limit&amount=0.01"],
 ];
@@ -171,10 +173,18 @@ for (const engine of ENGINES) {
             ok(Number(await page.inputValue("#amount")) > 0 && !(await page.isDisabled("#go")), "the offered most does not pass", [await page.inputValue("#amount"), (await page.textContent("#go")).trim()]);
             await inView(page, "after the offered press");
             await page.close();
-            // a refusal whose most is under the smallest order at that price: no press is offered, and the button says so
+            // no amount passes, for the smallest order at that price is too large: no press is offered, and the button says so
             page = await open("margin=waiting&type=limit&amount=0.01");
             const little = (await page.textContent("#go")).trim();
             ok((await page.isDisabled("#go")) && /^Too little collateral for the smallest order \(.+\)$/.test(little) && (await page.locator("#o-most").count()) === 0, "a most under the smallest order is offered, or not said", little);
+            await page.close();
+            // no amount passes, for collateral is missing (the smallest order's loan is under the least loan): the button
+            // says what is missing, no press is offered that would fail, and the press that mends it is in view and opens
+            page = await open("margin=small&type=market&amount=0.01");
+            const lacks = (await page.textContent("#go")).trim();
+            ok((await page.isDisabled("#go")) && /^[\d,.]+ \S+ more collateral needed$/.test(lacks) && (await page.locator("#o-most, #offers").count()) === 0, "where collateral is missing a press is offered, or what is missing is not said", lacks);
+            await press(page, "#mmove");
+            ok((await page.locator("#dlg #mv-amt").count()) === 1, "Move did not open where collateral is missing");
             await page.close();
             // collateral moved in
             page = await open("margin=long");

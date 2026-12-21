@@ -22,6 +22,26 @@ afterEach(() => {
 const now = <T,>(live: Live<T>) => first(live);
 
 describe("the mock-up's margin account", () => {
+    it("a refusal offers no amount that would fail, as the plugin answers it: a most under the smallest order is not said and that smallest order is; a most whose loan is under the least loan is not said either, and then no smallest order; a loan under the least loan is refused as one", async () => {
+        const order = (amount: bigint, at = "60000"): OrderInput => ({ market: 1, mode: "MARGIN", side: "BUY", amount, limit: price(at, "BUY"), kind: "STANDARD", expires: null, auto: false });
+        // ("waiting": the account can borrow 60 USD more, less than the smallest order at that price)
+        const waiting = await now(dummy({ margin: "waiting" }).quote(order(1_000_000n), null));
+        expect([waiting.refusal!.kind, waiting.refusal!.most, waiting.refusal!.most_borrow, waiting.refusal!.least_order, waiting.minimum > 0n, waiting.refusal!.more! > 0n]).toEqual(["UNDER_OPENING", null, null, waiting.minimum, true, true]);
+        // ("small": 20 USD where the least loan is 100 USD. A market purchase: nothing passes, and it is the loan that
+        // refuses the smallest order, so no smallest order is said; one small enough for the collateral is too small a loan)
+        const d = dummy({ margin: "small" }), small = await now(d.quote(order(1_000_000n, "70000"), 0n)); // prettier-ignore
+        expect([small.refusal!.kind, small.refusal!.most, small.refusal!.most_borrow, small.refusal!.least_order, small.refusal!.more! > 0n]).toEqual(["UNDER_OPENING", null, null, null, true]);
+        const least = (await now(d.margin_market(1)))!.quote!.min_borrow;
+        const loan = await now(d.quote(order(100_000n, "70000"), 0n));
+        // (a waiting order uses only what is free: there the smallest order is too large, and is said)
+        const rests = await now(d.quote(order(1_000_000n), null));
+        expect([rests.refusal!.kind, rests.refusal!.most, rests.refusal!.least_order, rests.minimum > 0n]).toEqual(["COLLATERAL_IN_USE", null, rests.minimum, true]);
+        expect([loan.refusal!.kind, loan.refusal!.least, loan.refusal!.token, least]).toEqual(["BORROW_TOO_SMALL", least, 2, 1_000_000n]);
+        // ("long": an amount passes: it is offered, with what it borrows, and no smallest order)
+        const long = await now(dummy({ margin: "long" }).quote(order(2_000_000_000n), null));
+        expect([long.refusal!.kind, long.refusal!.most! >= long.minimum, long.refusal!.most_borrow! > 0n, long.refusal!.least_order]).toEqual(["UNDER_OPENING", true, true, null]);
+    });
+
     it("a move into margin, back to the exchange balance and out to the wallet each leave the history line the plugin leaves: a MOVE that says where to", async () => {
         const d = dummy({ margin: "empty" });
         expect([(await d.to_margin(1, 2, 5_000n)).state, (await d.to_spot(1, 2, 3_000n)).state, (await d.withdraw_margin(1, 2, 1_000n)).state]).toEqual(["APPLIED", "APPLIED", "APPLIED"]);

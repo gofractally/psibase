@@ -26,7 +26,7 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "
 
 import type { Balance, Entry, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, TokenId, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
-import { about, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
+import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
@@ -125,7 +125,7 @@ function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
     const page = usePage();
     return (refused: string | null, refusal: Parameters<typeof refusalSays>[1]): Refused | null =>
         !m || !counted ? null
-        : refusalSays(refused, refusal, (v, token) => { const t = token === null ? counted : tokenOf(m, token); return `${read(v, t)} ${tokenLabel(t, page.markets, m)}`; }, (token) => tokenLabel(tokenOf(m, token), page.markets, m)); // prettier-ignore
+        : refusalSays(refused, refusal, (v, token, whole) => { const t = token === null ? counted : tokenOf(m, token); return `${whole ? exact(v, t.precision) : read(v, t)} ${tokenLabel(t, page.markets, m)}`; }, (token) => tokenLabel(tokenOf(m, token), page.markets, m)); // prettier-ignore
 }
 
 // ------------------------------------------------------------------ the form
@@ -307,13 +307,7 @@ export function MarginForm(props: {
         if (type === "limit" && amount > 0n && reads.minimum > 0n && amount < reads.minimum) return [plain(`Minimum ${px.base(reads.minimum)} ${base} at this price`), false];
         if (type === "market" && reads.refused === "order too small") return [plain(`Minimum ${buy ? px.quote(reads.least_take) + " " + quote : px.base(reads.least_take) + " " + base}`), false];
         if (!reads.refused) return [null, false];
-        const no = refusal(reads.refused, reads.refusal);
-        // THE PAGE NEVER OFFERS A PRESS IT KNOWS WOULD FAIL: where the most a refusal offers is under the order's own
-        // least at this price (both in the base token: a limit order's minimum, a market sale's least), the press is
-        // left out and the sentence is the one that is true.
-        const least = type === "limit" ? reads.minimum : !buy ? reads.least_take : 0n;
-        if (no && no.most !== null && least > 0n && no.most < least) return [plain(`Too little collateral for the smallest order (${px.base(least)} ${base})`), false];
-        return [no, type === "market" ? reads.refused === "filled too little" || reads.refused === "nothing done" : reads.refused === "would cross"];
+        return [refusal(reads.refused, reads.refusal), type === "market" ? reads.refused === "filled too little" || reads.refused === "nothing done" : reads.refused === "would cross"];
     };
     // (undefined: a reading has not come. A market order's price is its worst price, which is inside the fold; a stop has no fold.)
     const asksPrice: [Refused, boolean] = [{ says: noPrice, most: null, borrows: null, below: null, above: null }, type === "market"];

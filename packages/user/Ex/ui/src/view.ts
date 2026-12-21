@@ -174,14 +174,15 @@ export function stopWords(sell: boolean, state: StopState, here: boolean, price:
  * what is owed or borrowed, the collateral, the pool, a price; of nothing else. `coin`: an amount of a token for
  * reading (null token: the one the action is counted in).
  */
-type Coin = (amount: Quantity, token: TokenId | null) => string;
+/** An amount with its token, for a sentence. `whole`: written to its last digit (a least: what is typed as it reads must pass). */
+type Coin = (amount: Quantity, token: TokenId | null, whole?: boolean) => string;
 const cannotNow = (r: Refusal, coin: Coin) => "This loan cannot be taken at this collateral now" + (r.more !== null ? `: ${coin(r.more, r.token)} more needed` : "");
 export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: TokenId | null) => string) => string> = {
     NOT_OPEN: () => "Margin is not open yet",
     NOT_THIS_MARKET: () => "This token is not one of this market's",
     INSUFFICIENT: (r, coin) => (r.most !== null ? `Only ${coin(r.most, r.token)} available` : "Not enough balance"),
     OWES_OTHER: (r, _coin, name) => `You owe ${name(r.token)} in this market: repay it first`,
-    BORROW_TOO_SMALL: (r, coin) => (r.least !== null ? `The least loan is ${coin(r.least, r.token)}` : "This loan is too small"),
+    BORROW_TOO_SMALL: (r, coin) => (r.least !== null ? `The least loan is ${coin(r.least, r.token, true)}` : "This loan is too small"),
     UNDER_OPENING: (r, coin) => (r.more !== null ? `${coin(r.more, r.token)} more collateral needed` : "More collateral needed"),
     COLLATERAL_IN_USE: () => "Your collateral is backing your loan",
     DEBT_LIMIT: () => "The pool lends no more of this now",
@@ -203,6 +204,10 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
     const none = { most: null, borrows: null, below: null, above: null };
     const sentence = refusal ? REFUSALS[refusal.kind] : undefined;
     if (!refusal || !sentence) return { says: words(refused), ...none };
+    // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE (the plugin's `least_order`, of whatever kind): the sentence
+    // is that one, and nothing is offered. (`coin` of no token: the token the screen counts an order's amount in, the
+    // market's base token.)
+    if (refusal.least_order !== null) return { says: `Too little collateral for the smallest order (${coin(refusal.least_order, null, true)})`, ...none };
     // (INSUFFICIENT says its `most` in the sentence: what there is)
     return { says: sentence(refusal, coin, name), most: refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above };
 }

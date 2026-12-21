@@ -182,27 +182,29 @@ describe("the margin order form, on a network", () => {
         expect([text("#msg"), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual(["", "margin"]);
     });
 
-    it("never offers a press it knows would fail: where the most a refusal offers is under the order's own minimum at that price, there is no Max press and the button says that the collateral is too little for the smallest order", async () => {
-        const refused = said<Quote>("quote-under-opening", "quote"), go = () => document.querySelector("#go") as HTMLButtonElement; // prettier-ignore
-        // (the plugin's refusal as it came: the most it offers is over the order's minimum, and is offered)
-        expect(refused.refusal!.most! > refused.minimum && refused.minimum > 0n).toBe(true);
-        // the same refusal where the smallest order at that price is more than that most
-        const least = refused.refusal!.most! + 774n, under = { quote: () => (h: (v: Quote) => void) => (h({ ...refused, minimum: least }), () => undefined) } as unknown as Partial<ExHooks>; // prettier-ignore
-        const calls = await mount("type=limit&side=sell&price=225&amount=3000", LIVE, under, form);
-        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, "Too little collateral for the smallest order (484 issuer.#1)", null, null]);
-        expect(least).toBe(4_840_000n);
+    it("no amount passes: where the plugin says the smallest order, the button says the collateral is too little for it, with the plugin's figure, and there is no Max press, of a limit sale and of a market purchase; where it is the loan that refuses the smallest order, the kind's sentence with how much more, no Max press, and the way to add collateral is there", async () => {
+        const go = () => document.querySelector("#go") as HTMLButtonElement;
+        const sale = said<Quote>("quote-least-order", "quote").refusal!, buy = said<Quote>("quote-least-order-buy", "quote").refusal!, small = said<Quote>("quote-small-collateral", "quote").refusal!; // prettier-ignore
+        // (what the plugin answered: the smallest order and no most; another figure for the purchase; neither where the loan refuses)
+        expect([[sale.kind, sale.most, sale.least_order], [buy.kind, buy.most, buy.least_order], [small.kind, small.most, small.least_order, small.more! > 0n]]).toEqual([["UNDER_OPENING", null, 18n], ["UNDER_OPENING", null, 49n], ["UNDER_OPENING", null, null, true]]);
+        let calls = await mount("type=limit&side=sell&price=225&amount=100", LIVE, quoting("quote-least-order"), form);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little collateral for the smallest order (${coin(sale.least_order!, 1)})`, null, null]);
         await press("#go");
         expect(calls).toEqual([]);
-        // (a most that is the minimum itself passes: it is offered)
-        await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { quote: () => (h: (v: Quote) => void) => (h({ ...refused, minimum: refused.refusal!.most! }), () => undefined) } as unknown as Partial<ExHooks>, form);
-        expect([go().disabled, text("#go"), text("#o-most")]).toEqual([true, `${coin(refused.refusal!.more!, 2)} more collateral needed`, `Max ${coin(refused.refusal!.most!, 1)}`]);
+        calls = await mount("type=market&side=buy&amount=100", LIVE, quoting("quote-least-order-buy"), form);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, `Too little collateral for the smallest order (${coin(buy.least_order!, 1)})`, null, null]);
+        // the loan refuses the smallest order: how much more collateral, and the press that adds it
+        calls = await mount("type=limit&side=sell&price=225&amount=100", LIVE, quoting("quote-small-collateral"), form);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers"), (document.querySelector("#mmove") as HTMLButtonElement).disabled]).toEqual([true, `${coin(small.more!, 2)} more collateral needed`, null, null, false]);
+        await press("#go");
+        expect(calls).toEqual([]);
     });
 });
 
 describe("a refusal is a kind with figures: the one table", () => {
     it("words every kind of the plugin's in a trader's words with its figures, and a kind it does not have in the plugin's own text", async () => {
         const { refusalSays } = await import("./view");
-        const none: Refusal = { kind: "", token: 2, more: null, most: null, most_borrow: null, least: null, below: null, above: null };
+        const none: Refusal = { kind: "", token: 2, more: null, most: null, most_borrow: null, least: null, below: null, above: null, least_order: null };
         const amount = (v: bigint, token: number | null) => `${v} of ${token}`, name = (token: number | null) => `T${token}`; // prettier-ignore
         const says = (kind: string, figures: Partial<Refusal> = {}) => refusalSays("the exchange's text", { ...none, kind, ...figures }, amount, name)!.says;
         expect({
@@ -223,6 +225,16 @@ describe("a refusal is a kind with figures: the one table", () => {
         expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n, most: 4n, most_borrow: 2n }, amount, name)).toMatchObject({ most: 4n, borrows: 2n, below: null, above: null });
         expect(refusalSays("x", { ...none, kind: "OFF_GRID", below, above }, amount, name)).toMatchObject({ most: null, below, above });
         expect(refusalSays("x", { ...none, kind: "INSUFFICIENT", most: 7n }, amount, name)!.most).toBeNull();
+        // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE: that sentence whatever the kind, with the smallest order
+        // in the token an order's amount is counted in (no token of the refusal's), and nothing offered
+        for (const kind of ["UNDER_OPENING", "DEBT_LIMIT", "RISK_GROUP_FULL"]) expect([kind, refusalSays("x", { ...none, kind, more: 3n, least_order: 18n }, amount, name)]).toEqual([kind, { says: "Too little collateral for the smallest order (18 of null)", most: null, borrows: null, below: null, above: null }]);
+        // (no most and no smallest order on a kind that says how much more: the kind's sentence, nothing offered)
+        expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, amount, name)).toEqual({ says: "3 of 2 more collateral needed", most: null, borrows: null, below: null, above: null });
+        // A LEAST IS WRITTEN TO ITS LAST DIGIT (what is typed as it reads must pass): the least loan and the smallest order
+        // are asked for whole; what is missing is an amount for reading
+        const marks = (v: bigint, token: number | null, whole?: boolean) => `${v}${whole ? " whole" : ""} of ${token}`;
+        expect([refusalSays("x", { ...none, kind: "BORROW_TOO_SMALL", least: 5n, token: 1 }, marks, name)!.says, refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n, least_order: 18n }, marks, name)!.says, refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n }, marks, name)!.says])
+            .toEqual(["The least loan is 5 whole of 1", "Too little collateral for the smallest order (18 whole of null)", "3 of 2 more collateral needed"]); // prettier-ignore
         // AN UNKNOWN KIND, and a refusal without a kind: the plugin's own text, never nothing; no refusal: nothing
         expect([refusalSays("a new rule of the exchange", { ...none, kind: "NOT_A_KIND_YET" }, amount, name)!.says, refusalSays("market closed", null, amount, name)!.says, refusalSays(null, null, amount, name)]).toEqual(["A new rule of the exchange", "Market closed", null]);
     });
