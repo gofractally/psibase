@@ -90,15 +90,16 @@ function Held({ held, market: m }: { held: Two; market: Market }) {
     return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <>—</>; // prettier-ignore
 }
 /**
- * A LOAN AND WHAT IT COSTS NOW: what is owed and, where the rate is given (`ppm`: the plugin's `rate_ppm`; null or
- * left out: not said here), the interest it runs at, said as interest and as an APR. No money a day is drawn.
- * `stack`: the interest on a line of its own.
+ * A LOAN AND WHAT IT COSTS NOW, ON ONE LINE: what is owed and, where the rate is given (`ppm`: the plugin's
+ * `rate_ppm`; null or left out: not said here), the rate it runs at: "4,000 USD @ 2.17% APR". The "@" is read; what
+ * is told to one who hears the page is that it is the interest. No money a day is drawn. `stack`: the loan is a line
+ * of its own in its place, and the rate goes under it only where the two do not fit beside each other.
  */
 function Loan({ owed, token, m, ppm, stack, id, mark, near }: { owed: Quantity; token: TokenInfo; m: Market; ppm?: number | null; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean }) {
     return (
         <b id={id} className={"loan" + (stack ? " stack" : "")} {...mark}>
             <span data-owed>{near ? "≈ " : ""}{read(owed, token)} <Tok t={token} m={m} /></span>
-            {ppm != null && owed > 0n && <span className="cost" data-apr>{!stack && " · "}interest <Rate ppm={ppm} /></span>}
+            {ppm != null && owed > 0n && <>{" "}<span className="cost" data-apr role="img" title="Interest rate" aria-label={`interest ${pct(ppm)} APR`}>@ <Rate ppm={ppm} /></span></>}
         </b>
     ); // prettier-ignore
 }
@@ -461,7 +462,7 @@ export function MarginForm(props: {
             <div className="mhead" id="mhead" data-standing={st}>
                 {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /></div>}
                 {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
-                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b>{page.user && <button className="mini" id="mmove" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Transfer</button>}</span></div>
+                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
                     ? <div><span>Margin level</span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></div>
@@ -477,6 +478,9 @@ export function MarginForm(props: {
                 <button aria-pressed={type === "market"} onClick={() => leaveStop("market")}>Market</button>
                 {/* (a margin order has no stop on a network yet: the Stop tab is the mock-up's) */}
                 {stops && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); setWorstTyped(false); typed.current = true; setPrice(""); }}>Stop</button>}
+                {/* (TRANSFER stands with the kinds of order, drawn as they are, and is none of them: a press opens the account's
+                    Transfer dialog over the form, which is as it was when the dialog closes. Signed out there is no account.) */}
+                {page.user && <button id="mmove" aria-haspopup="dialog" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Transfer</button>}
             </div>
             {type !== "market" && (
                 <label className="fld" id="f-price">

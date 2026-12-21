@@ -124,9 +124,12 @@ describe("a position, on a network", () => {
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
         // (a loan of the base token: a short of what is owed)
         expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
-        // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), said as interest and as an APR; the cell holds the loan
-        // and that, and nothing else: no money a day.
-        expect([text(".pos [data-borrowed] .cost"), [...document.querySelector(".pos [data-borrowed]")!.children].map((e) => e.className || Object.keys((e as HTMLElement).dataset).join())]).toEqual([`interest ${apr(owes.rate_ppm)}`, ["owed", "cost"]]);
+        // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), on the loan's line after an "@", as an APR; the cell holds
+        // the loan and that, and nothing else: no money a day, and not the word "interest". One who hears the page is told
+        // that the rate is the interest.
+        const rate = document.querySelector(".pos [data-borrowed] .cost")!;
+        expect([text(".pos [data-borrowed]"), rate.getAttribute("aria-label"), rate.getAttribute("title"), rate.getAttribute("role")]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, `interest ${apr(owes.rate_ppm)}`, "Interest rate", "img"]);
+        expect([text(".pos [data-borrowed] .cost"), [...document.querySelector(".pos [data-borrowed]")!.children].map((e) => e.className || Object.keys((e as HTMLElement).dataset).join())]).toEqual([`@ ${apr(owes.rate_ppm)}`, ["owed", "cost"]]);
         // THE FORCED-COVER PRICE IS THE PLUGIN'S (`at`), and under it the plugin's price a day on (`in_a_day`): each that
         // figure, written as a price of this market; they are two figures. THE SECOND SAYS WHAT MOVES IT: a day's interest.
         expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ after a day's interest$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
@@ -149,7 +152,7 @@ describe("a position, on a network", () => {
         expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Withdraw: 1.25x needed"]);
         expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
-        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 after a day's interest", "interest 12.34% APR"]);
+        expect([text(".pos [data-liq]"), text(".pos [data-drift]"), text(".pos [data-borrowed] .cost")]).toEqual(["≈ 2,500.00", "≈ 2,400.00 after a day's interest", "@ 12.34% APR"]);
         // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
@@ -178,9 +181,10 @@ describe("the margin order form, on a network", () => {
         // (the market's rate of the token and the loan's own are two answers of the plugin: here they are two figures)
         const dearer: MarginMarket = { ...side, base: { ...side.base!, rate_ppm: owes.rate_ppm + 55_500 } };
         const calls = await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), formOf(market, position, dearer));
-        expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), document.querySelector(".pct"), document.querySelector("#tpline")]).toEqual([["Limit", "Market"], null, null, null]);
-        // THE LOAN THAT STANDS says its interest, the loan's own rate as an APR, beside what is owed: no money a day.
-        expect([text("#mowed [data-owed]"), text("#mowed .cost"), text("#mcoll")]).toEqual([coin(owes.amount, 1), `interest ${apr(owes.rate_ppm)}`, coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
+        expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), document.querySelector(".pct"), document.querySelector("#tpline")]).toEqual([["Limit", "Market", "Transfer"], null, null, null]);
+        // THE LOAN THAT STANDS says its rate, the loan's own as an APR, after an "@" on the line of what is owed: no money a day.
+        expect([text("#mowed"), document.querySelector("#mowed .cost")!.getAttribute("aria-label")]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, `interest ${apr(owes.rate_ppm)}`]);
+        expect([text("#mowed [data-owed]"), text("#mowed .cost"), text("#mcoll")]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
         // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone)
         expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", coin(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
@@ -233,14 +237,14 @@ describe("the margin order form, on a network", () => {
         expect([document.querySelector("#mliqnow"), isPrice(text("#mliq"), does.at_after!, coverMarket)]).toEqual([null, true]);
         // NO LOAN STANDS: the order's own line says the interest the loan would run at, the market's rate of the token
         // it borrows, as an APR; "Owed after" is the money alone.
-        expect([document.querySelector("#mowed"), text("#borrows [data-owed]"), text("#borrows .cost"), text("#owedafter")]).toEqual([null, borrowed, `interest ${apr(rates.quote!.rate_ppm)}`, "≈ " + borrowed]);
+        expect([document.querySelector("#mowed"), text("#borrows [data-owed]"), text("#borrows .cost"), text("#owedafter")]).toEqual([null, borrowed, `@ ${apr(rates.quote!.rate_ppm)}`, "≈ " + borrowed]);
         // (a loan of that token stands: the rate is at the loan, in the head, and not said again at the order's line)
         await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, bought, rates, []), [coverMarket]);
-        expect([bought.owes!.token, text("#mowed .cost"), text("#borrows")]).toEqual([2, `interest ${apr(bought.owes!.rate_ppm)}`, borrowed]);
+        expect([bought.owes!.token, text("#mowed .cost"), text("#borrows")]).toEqual([2, `@ ${apr(bought.owes!.rate_ppm)}`, borrowed]);
         // (a loan of the OTHER token stands: the head says that loan's rate, the order's line the rate of what it borrows)
         const other: Position = { ...bought, owes: { ...bought.owes!, token: 1, collateral_token: 2, rate_ppm: rates.base!.rate_ppm } };
         await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, other, rates, []), [coverMarket]);
-        expect([text("#mowed .cost"), text("#borrows .cost")]).toEqual([`interest ${apr(rates.base!.rate_ppm)}`, `interest ${apr(rates.quote!.rate_ppm)}`]);
+        expect([text("#mowed .cost"), text("#borrows .cost")]).toEqual([`@ ${apr(rates.base!.rate_ppm)}`, `@ ${apr(rates.quote!.rate_ppm)}`]);
         // (an order that pays the whole loan back: nothing is owed after it, and the plugin says no price)
         const clears = said<Quote>("quote-margin-clears", "quote").margin!;
         await mount("type=market&side=buy&amount=3000", LIVE, quoting("quote-margin-clears"), form);
@@ -1105,15 +1109,20 @@ describe("the entries to the transfer, and the word collateral", () => {
     /** The account the plugin says the person has here; no quote is answered (nothing is typed in these forms). */
     const hold = (account: Position) => ({ ...answering(null), positions: () => (h: (v: Position[]) => void) => (h([account]), () => undefined) }) as unknown as Partial<ExHooks>;
 
-    it("the form: an account with nothing in it is given funds (Add funds); what an account holds is its Margin balance where nothing is owed and Collateral where a loan stands; the head's press is Transfer", async () => {
+    it("the form: an account with nothing in it is given funds (Add funds); what an account holds is its Margin balance where nothing is owed and Collateral where a loan stands; Transfer stands with the kinds of order, is none of them, and the head has no press", async () => {
         // (nothing held, nothing owed: the button opens the transfer into the account, of the quote token)
         let opened: Opened[] = [];
         const nothing: Position = { ...position, held: { base: 0n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, owes: null };
         await mount("", LIVE, hold(nothing), formWith(nothing, opened));
         expect([text("#go"), text("#l-mcoll"), text("#mmove"), /collateral/i.test(text("#form") ?? "")]).toEqual(["Add funds", "Margin balance", "Transfer", false]);
+        // TRANSFER IS THE LAST OF THE ORDER-TYPE ROW, drawn as the kinds of order are and never the chosen one: a press
+        // opens the transfer into the account (the dialog chooses the place and the token) and the kind chosen stays.
+        const kinds = () => [...document.querySelectorAll(".types button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+        expect([kinds(), document.querySelector("#mmove")!.parentElement!.className, document.querySelectorAll("#mhead button").length]).toEqual([[["Limit", "true"], ["Market", "false"], ["Transfer", null]], "types", 0]);
         await press("#go");
         await press("#mmove");
         expect(opened).toEqual([{ kind: "move", market: 1, dir: "in", token: market.quote.id }, { kind: "move", market: 1, dir: "in" }]);
+        expect(kinds()).toEqual([["Limit", "true"], ["Market", "false"], ["Transfer", null]]);
         // (funds held, nothing owed: still the account's balance, not collateral)
         opened = [];
         const funded: Position = { ...position, owes: null };
@@ -1324,7 +1333,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         for (let i = 0; i < 100 && !document.querySelector(".pos [data-borrowed] [data-owed]"); i++) await settle();
         const tabs = [...document.querySelectorAll("#atabs button")].map((b) => (b.textContent ?? "").replace(/\d+$/, ""));
         expect(tabs).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
-        expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market"], "margin"]);
+        expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market", "Transfer"], "margin"]);
         expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]"), document.querySelector("#marginbox"), document.querySelector("#ratebox")]).toEqual([null, null, null, null, null, null]);
         // THE STRIP IS THE ONE ROW IT IS IN SPOT (no margin figure, no rate in it); the two rates of borrowing now stand
         // among the Pool tab's figures, as the market's margin side says them, and nowhere on another chart tab.

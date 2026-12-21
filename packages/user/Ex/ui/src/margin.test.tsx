@@ -448,4 +448,22 @@ describe("the transfer of a margin account opens from its entries, and by an add
         await until("the form", () => !!doc.querySelector("#mmove"));
         expect(stands(doc)).toBeNull();
     });
+
+    it("Transfer in the order-type row opens the dialog over the form, which is as it was when the dialog closes; signed out it is not drawn", async () => {
+        const kinds = (doc: Document) => [...doc.querySelectorAll("#form .types button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : ""));
+        let doc = await page("margin=long&type=market&amount=0.05");
+        await until("the form", () => !!doc.querySelector("#mmove"));
+        const before = [kinds(doc), (one(doc, "#amount") as HTMLInputElement).value];
+        expect(before).toEqual([["Limit", "Market*", "Stop", "Transfer"], "0.05"]);
+        await press(doc, "#mmove");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect([one(doc, "#dlg h3").textContent, one(doc, "#mv").getAttribute("data-to")]).toEqual(["Transfer", "MARGIN"]);
+        await press(doc, "#dlg .foot .ghost");
+        await until("the dialog gone", () => !doc.querySelector("#dlg"));
+        expect([kinds(doc), (one(doc, "#amount") as HTMLInputElement).value]).toEqual(before);
+        // (signed out there is no account to transfer to: the kinds of order alone)
+        doc = await page("margin=long&show=signedout");
+        await until("the form", () => doc.querySelectorAll("#form .types button").length > 0);
+        expect([kinds(doc).map((k) => k.replace("*", "")), doc.querySelector("#mmove")]).toEqual([["Limit", "Market", "Stop"], null]);
+    });
 });
