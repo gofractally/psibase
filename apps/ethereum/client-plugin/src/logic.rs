@@ -86,10 +86,15 @@ pub fn batch_call(
         value_wei: "0".to_string(),
         data,
         text: format!(
-            "Execute batch {}: {} to {} recipient(s)",
+            "Execute batch {}: {} to {} {}",
             batch.nonce,
             eth(batch.total),
-            batch.count
+            batch.count,
+            if batch.count == 1 {
+                "recipient"
+            } else {
+                "recipients"
+            }
         ),
     })
 }
@@ -470,7 +475,15 @@ mod tests {
             (call.data, call.value_wei.as_str()),
             (vec![0, 0xff, 0x10], "0")
         );
-        assert!(call.text.contains("batch 4") && call.text.contains("0.00800000 ETH"));
+        assert_eq!(call.text, "Execute batch 4: 0.00800000 ETH to 2 recipients");
+        let one = queries::Batch {
+            count: 1,
+            ..batch.clone()
+        };
+        assert_eq!(
+            batch_call(&bridge(), &one, &detail).unwrap().text,
+            "Execute batch 4: 0.00800000 ETH to 1 recipient"
+        );
         // Not two signatures yet, and settled already: refused.
         let unsigned = queries::BatchDetail {
             call: String::new(),

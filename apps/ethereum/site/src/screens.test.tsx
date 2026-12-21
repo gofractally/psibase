@@ -265,14 +265,14 @@ describe("the Bridge screen", () => {
         expect(plugin.calls).toEqual([]);
 
         // Two signatures are gathered, with nothing pressed: the batch says a call, and the plugin is asked for it.
-        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "8A2E1F6D00FF10", text: "Execute batch 0: 0.00800000 ETH to 1 recipient(s)" };
+        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "8A2E1F6D00FF10", text: "Execute batch 0: 0.00800000 ETH to 1 recipient" };
         plugin.answers.batch_call = call;
         await say("public", "public.signed.answer");
         await say("batch", "batch.signed.answer");
         expect(plugin.calls).toEqual([{ account: "alicesmith", method: "batch_call", args: { nonce: 0 } }]);
         expect(text(id("batch-signed", sheet()))).toBe("signed 2 of 3");
         expect($$("li", id("batch-signers", sheet())!).map(text)).toEqual(["@sigonegathered", "@sigtwogathered", "@sigtrinot yet"]);
-        expect(text(id("call-text", sheet()))).toBe("Execute batch 0: 0.00800000 ETH to 1 recipient(s)");
+        expect(text(id("call-text", sheet()))).toBe("Execute batch 0: 0.00800000 ETH to 1 recipient");
         expect([text(id("call-network", sheet())), text(id("call-to", sheet())), text(id("call-value", sheet())), text(id("call-data", sheet()))]).toEqual([
             "Ethereum chain 1337",
             VAULT,

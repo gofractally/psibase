@@ -555,7 +555,7 @@ await look("her row opens the batch, in place: it pays 0.008 eth to that address
     const signers = await sheetSigners(sheet);
     check(signers.length === 3 && signers[0] === "@sigone gathered" && signers[1] === "@sigtwo gathered" && /^@sigtri (published|not yet)$/.test(signers[2]), `the signers are ${JSON.stringify(signers)}`);
     // FAULT CAUGHT: the call asked for before two have signed and never again; its data not the bridge's.
-    await shows("what the call does, in the plugin's words", () => text(sheet.getByTestId("call-text")), "Execute batch 0: 0.00800000 ETH to 1 recipient(s)", 90000);
+    await shows("what the call does, in the plugin's words", () => text(sheet.getByTestId("call-text")), "Execute batch 0: 0.00800000 ETH to 1 recipient", 90000);
     const to = await text(sheet.getByTestId("call-to"));
     check(to.toLowerCase() === `0x${FIXTURE.vault}`, `the call is to ${to}`);
     check((await text(sheet.getByTestId("call-network"))) === "Ethereum chain 1337" && (await text(sheet.getByTestId("call-value"))) === "0", "the call's network or value is not the vault's");
@@ -663,7 +663,7 @@ await look(`the batch's part at ${NARROW.width} wide, opened from the row in bat
     const sheet = eth.getByTestId("batch");
     await shows("which batch", () => text(sheet.locator("h3")), "Batch 1");
     await shows("what it pays", () => sheetPays(sheet), `0.0005 eth to ${TO_SHOWN}`);
-    await shows("what the call does, in the plugin's words", () => text(sheet.getByTestId("call-text")), "Execute batch 1: 0.00050000 ETH to 1 recipient(s)", 90000);
+    await shows("what the call does, in the plugin's words", () => text(sheet.getByTestId("call-text")), "Execute batch 1: 0.00050000 ETH to 1 recipient", 90000);
     const data = await text(sheet.getByTestId("call-data"));
     check(/^0x[0-9a-f]+$/.test(data) && data.length > 200, `the call's data is ${data.slice(0, 40)}… (${data.length} characters)`);
     // FAULT CAUGHT: the data on one line, cut off by the window or scrolled sideways; a Copy the size of a word.
