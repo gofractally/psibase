@@ -175,15 +175,18 @@ const approvable = () =>
 
 // WHEN THE BUTTONS TAKE A PRESS AT ALL (standing.ts, gofractally/psibase#2945).
 // The window this page is shown in is another page's to size, and that
-// page makes it taller after the question is drawn; a page can be
-// scrolled; a line can come above the buttons. A press that was on its
-// way then lands on whatever stands there now: one aimed at Decline was
-// seen to land where Approve had come to be. So NEITHER BUTTON takes a
-// press until all of them have stood where they are, in a window of the
-// same size and scroll, for the moment Approve is held back anyway
-// (`SETTLE_MS`), and any move starts that moment again for all of them.
-// Decline is held too: a "no" that lands on a moved "yes" is the fault,
-// and a "no" held for a moment costs nothing.
+// page makes it taller after the question is drawn (seen: in steps, for
+// about a tenth of a second); a page can be scrolled; a line can come
+// above the buttons. A press that was on its way then lands on whatever
+// stands there now. That was NOT seen to happen; this is so that it
+// cannot. NEITHER BUTTON takes a press until all of them have stood
+// where they are, in a window of the same size and scroll, for the
+// moment Approve is held back anyway (`SETTLE_MS`), and any move starts
+// that moment again for all of them. Decline is held too: a "no" that
+// lands on a moved "yes" would be the fault, and a "no" held for a
+// moment costs nothing. (It also shows a person what the page around
+// this one does anyway: that page takes no press for the sheet in its
+// first moment, and until now Decline looked live through it.)
 /** The balance is not enough for what is asked: Approve is not offered. */
 let short = false;
 let setting = false;
