@@ -65,6 +65,10 @@
 //!   of later blocks than the read's;
 //! - an answer of the node that is of an earlier block than an event
 //!   already folded into the part is not taken: the part is read again;
+//! - while the events are followed, neither is an answer of an earlier
+//!   block than the subscription's answer (a read that was on its way
+//!   when following began): the events come from the block after that
+//!   one, and what was said between the two is in neither;
 //! - what is held is not kept across a break of the subscription: when
 //!   following begins (again), every part that may have missed an event,
 //!   or that events were folded into before, is read once.
@@ -100,7 +104,8 @@ use std::task::Poll;
 /// The rows one request of the node asks for (the query service's most).
 const ROWS: usize = 50;
 /// How often a part is read again because the node's answer was of an
-/// earlier block than an event already folded.
+/// earlier block than an event already folded, or than the answer of the
+/// subscription whose events are followed.
 const TRIES: usize = 4;
 
 thread_local! {

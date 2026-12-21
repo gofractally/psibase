@@ -897,6 +897,43 @@ fn a_change_applied_while_its_part_is_being_read_is_read_once_more() {
     assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
 }
 
+/// A read that was on its way when the service's events began to be
+/// followed, and is answered as of a block BEFORE the subscription's
+/// answer. What was said between the two is in neither: the events come
+/// from the block after the subscription's answer. So that read is not
+/// taken for what is so now: the node is asked once more, and the query
+/// answers that.
+#[test]
+fn a_read_of_before_the_subscriptions_block_is_made_again_once_the_events_are_followed() {
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    host.hold_reads = true;
+    // As of block 40 bob extends alice 200.
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    // The query's read (of block 40) is on its way, and the subscription.
+    assert_eq!(host.reads.len(), 1);
+    assert!(host.items(page).is_empty());
+    // Block 41: bob extends her 900. The subscription is answered as of
+    // block 41, so that block's `Extended` is not sent: the events come
+    // from block 42 on.
+    host.node.block = 41;
+    host.node.ties[0] = tie_row("bob", USD, 30, 500, 900);
+    host.follow();
+    // The read of block 40 arrives. It is from before the subscription's
+    // block: the node is asked once more, and that is what is answered.
+    host.hold_reads = false;
+    host.answer_reads();
+    let item = host.items(page).pop().expect("an answer");
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert_eq!(
+        (whole(&row["theyExtend"]), item.block, item.followed),
+        (900, 41, true)
+    );
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
 /// The names of `count` accounts, in the order the played node lists
 /// their ties.
 fn many(count: usize) -> Vec<String> {

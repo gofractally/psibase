@@ -369,7 +369,10 @@ pub struct State {
     /// ended last ended with. None while they are followed, and while
     /// there has been no subscription.
     pub ended: Option<Ended>,
-    /// While following: the block of the subscription's answer.
+    /// While following: the block of the subscription's answer (the
+    /// events come from the block after it, and an answer of the node of
+    /// an earlier block is not taken, [`State::take`]). 0 while they are
+    /// not followed.
     pub follow_from: u32,
     pub next: u64,
 }
@@ -567,7 +570,9 @@ impl State {
     /// what was already said here: an `Extended` about the key of a later
     /// block was heard while the node was asked, or the events of later
     /// entries than the answer's were folded already (whether one of them
-    /// moved this tie is not known any more).
+    /// moved this tie is not known any more), or it is of an earlier block
+    /// than the subscription's answer while the events are followed (what
+    /// was said up to that block no event brings).
     pub fn take_single(&mut self, key: TieKey, tie: Option<Tie>, block: u32, entry: u64) -> bool {
         let heard = self.asking.remove(&key).unwrap_or(0);
         // The ties themselves hold it now (an event began it, they were
@@ -581,7 +586,9 @@ impl State {
             none_from: block + 1,
             none_entry: entry,
             block,
-            stale: heard > block || entry < self.meta[Part::Ties as usize].entry,
+            stale: heard > block
+                || entry < self.meta[Part::Ties as usize].entry
+                || block < self.follow_from,
             asked: self.next,
         };
         let before = self.singles.insert(key, single);
@@ -646,6 +653,9 @@ impl State {
     /// its block), and then the events that waited for it. Whether
     /// anything held changed. An answer of an earlier block than an event
     /// already folded into a part is not taken: the part stays to be read.
+    /// Neither is one of an earlier block than the subscription's answer
+    /// while the service's events are followed: the events come from the
+    /// block after that one, and what was said between is in neither.
     pub fn take(&mut self, brought: Vec<Brought>, blocks: (u32, u32)) -> bool {
         let (least, latest) = blocks;
         let mut changed = false;
@@ -669,8 +679,13 @@ impl State {
             // (Marked as to be read while this read was on its way: what
             // it brought is held, and the part is read once more.)
             let again = self.missed.remove(&part);
+            // WHILE THE EVENTS ARE FOLLOWED they come from the block after
+            // the subscription's answer (`follow_from`; 0 while they are
+            // not followed). An answer of an earlier block lacks what was
+            // said up to that block, and no event brings it.
+            let before_the_events = least < self.follow_from;
             let meta = &mut self.meta[part as usize];
-            if least < meta.heard {
+            if least < meta.heard || before_the_events {
                 // (What waited is in nothing held either.)
                 meta.heard = waited
                     .iter()
@@ -1764,6 +1779,50 @@ mod tests {
         s.take_single((USD, 1000), None, 20, 4);
         assert_eq!(s.singles.len(), MAX_SINGLES);
         assert!(s.singles.contains_key(&(USD, 1)) && !s.singles.contains_key(&(USD, 2)));
+    }
+
+    /// While the service's events are followed they come from the block
+    /// AFTER the subscription's answer. An answer of the node of an
+    /// earlier block lacks what was said up to that block, and no event
+    /// brings it: it is not taken, and the part stays to be read. A tie
+    /// asked for by itself the same: asked for again.
+    #[test]
+    fn an_answer_of_before_the_subscriptions_block_is_not_what_is_so_while_following() {
+        let ties = |more: bool| {
+            vec![Brought::Ties {
+                rows: vec![],
+                more,
+                entry: 4,
+            }]
+        };
+        let mut s = State {
+            user: Some(ME),
+            status: Status::Following,
+            follow_from: 20,
+            ..State::default()
+        };
+        // Of block 19: what block 20 said is not in it, and will not come.
+        assert!(!s.take(ties(true), (19, 19)));
+        assert!(!s.meta[Part::Ties as usize].held && s.needs_whole(Part::Ties));
+        // Of the subscription's own block (or a later one): taken.
+        s.take(ties(true), (20, 20));
+        assert!(!s.needs_whole(Part::Ties));
+        // A tie asked for by itself, answered as of block 19: asked again.
+        let key = (USD, BOB.value);
+        s.asking.insert(key, 0);
+        s.take_single(key, None, 19, 4);
+        assert!(s.single_needed(key));
+        s.asking.insert(key, 0);
+        s.take_single(key, None, 20, 4);
+        assert!(!s.single_needed(key));
+
+        // Not followed, there is no such block: an answer is what there is.
+        let mut s = State {
+            user: Some(ME),
+            ..State::default()
+        };
+        s.take(ties(false), (19, 19));
+        assert!(!s.needs_whole(Part::Ties));
     }
 
     #[test]
