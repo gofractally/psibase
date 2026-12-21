@@ -181,6 +181,22 @@ describe("the margin order form, on a network", () => {
         await settle();
         expect([text("#msg"), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual(["", "margin"]);
     });
+
+    it("never offers a press it knows would fail: where the most a refusal offers is under the order's own minimum at that price, there is no Max press and the button says that the collateral is too little for the smallest order", async () => {
+        const refused = said<Quote>("quote-under-opening", "quote"), go = () => document.querySelector("#go") as HTMLButtonElement; // prettier-ignore
+        // (the plugin's refusal as it came: the most it offers is over the order's minimum, and is offered)
+        expect(refused.refusal!.most! > refused.minimum && refused.minimum > 0n).toBe(true);
+        // the same refusal where the smallest order at that price is more than that most
+        const least = refused.refusal!.most! + 774n, under = { quote: () => (h: (v: Quote) => void) => (h({ ...refused, minimum: least }), () => undefined) } as unknown as Partial<ExHooks>; // prettier-ignore
+        const calls = await mount("type=limit&side=sell&price=225&amount=3000", LIVE, under, form);
+        expect([go().disabled, text("#go"), document.querySelector("#o-most"), document.querySelector("#offers")]).toEqual([true, "Too little collateral for the smallest order (484 issuer.#1)", null, null]);
+        expect(least).toBe(4_840_000n);
+        await press("#go");
+        expect(calls).toEqual([]);
+        // (a most that is the minimum itself passes: it is offered)
+        await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { quote: () => (h: (v: Quote) => void) => (h({ ...refused, minimum: refused.refusal!.most! }), () => undefined) } as unknown as Partial<ExHooks>, form);
+        expect([go().disabled, text("#go"), text("#o-most")]).toEqual([true, `${coin(refused.refusal!.more!, 2)} more collateral needed`, `Max ${coin(refused.refusal!.most!, 1)}`]);
+    });
 });
 
 describe("a refusal is a kind with figures: the one table", () => {

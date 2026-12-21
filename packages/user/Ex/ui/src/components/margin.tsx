@@ -307,7 +307,13 @@ export function MarginForm(props: {
         if (type === "limit" && amount > 0n && reads.minimum > 0n && amount < reads.minimum) return [plain(`Minimum ${px.base(reads.minimum)} ${base} at this price`), false];
         if (type === "market" && reads.refused === "order too small") return [plain(`Minimum ${buy ? px.quote(reads.least_take) + " " + quote : px.base(reads.least_take) + " " + base}`), false];
         if (!reads.refused) return [null, false];
-        return [refusal(reads.refused, reads.refusal), type === "market" ? reads.refused === "filled too little" || reads.refused === "nothing done" : reads.refused === "would cross"];
+        const no = refusal(reads.refused, reads.refusal);
+        // THE PAGE NEVER OFFERS A PRESS IT KNOWS WOULD FAIL: where the most a refusal offers is under the order's own
+        // least at this price (both in the base token: a limit order's minimum, a market sale's least), the press is
+        // left out and the sentence is the one that is true.
+        const least = type === "limit" ? reads.minimum : !buy ? reads.least_take : 0n;
+        if (no && no.most !== null && least > 0n && no.most < least) return [plain(`Too little collateral for the smallest order (${px.base(least)} ${base})`), false];
+        return [no, type === "market" ? reads.refused === "filled too little" || reads.refused === "nothing done" : reads.refused === "would cross"];
     };
     // (undefined: a reading has not come. A market order's price is its worst price, which is inside the fold; a stop has no fold.)
     const asksPrice: [Refused, boolean] = [{ says: noPrice, most: null, borrows: null, below: null, above: null }, type === "market"];
