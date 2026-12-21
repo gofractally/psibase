@@ -534,6 +534,25 @@ fn a_margin_orders_quote_asked_alone_says_what_the_services_rows_then_are(
 fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_open(
     chain: Chain,
 ) -> Result<(), Error> {
+    same_trade_by_both_quotes(chain, ALICE, None);
+    Ok(())
+}
+
+/// A MARGIN-MODE ORDER, NOBODY SIGNED IN (issue 3011). The service's quote
+/// has no person and the plugin has none either: both say the trade
+/// itself, the same figures, neither refuses, and the plugin says no loan.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_services_margin_mode_quote_is_the_plugins_with_nobody_signed_in(
+    chain: Chain,
+) -> Result<(), Error> {
+    same_trade_by_both_quotes(chain, "", Some("MARGIN"));
+    Ok(())
+}
+
+/// The orders of the surcharge's world, quoted by the real query service
+/// and by the plugin of `who` (""; nobody signed in), in `mode` (none: the
+/// default, spot).
+fn same_trade_by_both_quotes(chain: Chain, who: &str, mode: Option<&str>) {
     let mut w = with_a_short(chain);
     // A DAY LATER, the clock stepped: the slow average has come to the pool's price. (The service quotes at
     // the head's time and the plugin at the time its picture is of, a block earlier; while the average is
@@ -544,7 +563,10 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
         .act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
         .unwrap();
     let rig = &mut w.rig;
-    rig.sign_in(ALICE);
+    rig.sign_in(who);
+    let (in_mode, as_mode) = mode.map_or_else(Default::default, |m| {
+        (format!("mode: {m}, "), format!(r#","mode":"{m}""#))
+    });
     // (side, amount, limit quote/base, at least: a market order has one)
     // (Purchases: after bob's sale the band lets nothing more be sold, and a quote that is refused says no
     // figures.)
@@ -560,7 +582,7 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
         let least = at_least
             .map(|n| format!(", atLeast: {n}"))
             .unwrap_or_default();
-        let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
+        let asked = format!("query {{ public {{ quote(order: {{ market: 1, {in_mode}side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
         let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
         assert!(service.get("errors").is_none(), "{asked}: {service}");
         let service = &service["data"]["public"]["quote"];
@@ -568,10 +590,13 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
             .map(|n| format!(r#","atLeast":"{n}""#))
             .unwrap_or_default();
         let variables = format!(
-            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}}}"#
+            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}{as_mode}}}"#
         );
         let plugin = rig.now(QUOTE, &variables);
         let plugin = &plugin["data"]["quote"];
+        if who.is_empty() {
+            assert!(plugin["margin"].is_null(), "nobody has a loan: {plugin}");
+        }
         assert!(
             service["refused"].is_null() && plugin["refused"].is_null(),
             "{variables}: {service} {plugin}"
@@ -593,5 +618,4 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
         takes > 0 && limits > 0,
         "a market order and a limit order with a surcharge above 0: {takes}, {limits}"
     );
-    Ok(())
 }
