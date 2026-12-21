@@ -4,6 +4,13 @@
 //! Deposit, Withdraw, the user's Activity, the Explorer, and the Relay's
 //! tools (among them: publishing a proof from a file).
 //!
+//! THE BRIDGE HOLDS ETH AND ANY ERC20 COIN ITS VAULT REGISTERED. Each coin
+//! is shown as itself: by what the plugin says it is called here (`eth`,
+//! `eth.usdt`, or `eth.#9` until its token is named), with its amounts
+//! written with its own decimal places. A deposit or a withdrawal is of
+//! the coin chosen on its screen; a coin is brought over by its contract's
+//! address (the vault's `register`, shown as a call).
+//!
 //! It is a second view of the bridge's client plugin, beside the page.
 //! What it shows it reads through LIVE QUERIES on its own app's plugin
 //! (`queries.rs`), kept open for as long as the view is: each is answered
@@ -216,13 +223,17 @@ async fn steps(path: String) -> Result<String> {
 async fn run(asks: Vec<Ask>) {
     for ask in asks {
         let sent = |result: Result<String>| result.map(Heard::Sent);
-        let call = |result: Result<api::EthCall>| result.map(Heard::Call);
+        let call = |result: Result<api::EthCall>| result.map(|call| Heard::Calls(vec![call]));
         let result = match ask.clone() {
             Ask::Leave => {
                 term::client().quit();
                 continue;
             }
-            Ask::Withdraw { address, amount } => sent(plugin().withdraw(address, amount).await),
+            Ask::Withdraw {
+                token,
+                address,
+                amount,
+            } => sent(plugin().withdraw(token, address, amount).await),
             Ask::Cancel { request } => sent(plugin().cancel(request).await),
             Ask::MakeBatch => sent(plugin().make_batch().await),
             Ask::Gather { batch, signer } => sent(plugin().gather(batch, signer).await),
@@ -230,9 +241,30 @@ async fn run(asks: Vec<Ask>) {
                 Ok(steps) => plugin().prove(steps).await.map(Heard::Proved),
                 Err(error) => Err(error),
             },
-            Ask::DepositCall { amount } => call(plugin().deposit_call(amount).await),
+            // A coin with a contract: the coin is asked to allow the vault
+            // first, then the vault is asked to take it. Both calls, in
+            // that order, or neither.
+            Ask::DepositCall {
+                token,
+                amount,
+                approve: true,
+            } => match plugin().approve_call(token, amount).await {
+                Ok(allow) => plugin()
+                    .deposit_call(token, amount)
+                    .await
+                    .map(|deposit| Heard::Calls(vec![allow, deposit])),
+                Err(error) => Err(error),
+            },
+            Ask::DepositCall {
+                token,
+                amount,
+                approve: false,
+            } => call(plugin().deposit_call(token, amount).await),
+            Ask::RegisterCall { contract } => call(plugin().register_call(contract).await),
             Ask::BatchCall { nonce } => call(plugin().batch_call(nonce).await),
-            Ask::ClaimCall { recipient } => call(plugin().claim_call(recipient).await),
+            Ask::ClaimCall { token, recipient } => {
+                call(plugin().claim_call(token, recipient).await)
+            }
         };
         with(|b| b.model.heard(ask, result.map_err(refusal)));
         redraw();

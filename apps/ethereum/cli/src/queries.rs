@@ -4,27 +4,32 @@
 //! (with, for a batch, its number); its answers are read with the types
 //! made here. A query that no longer fits the schema does not build.
 
-// What everybody sees: the bridge's terms and totals, and the batches.
+// What everybody sees: the bridge's terms and ETH's totals, every coin of
+// the bridge (what it is called here, its contract, its places, what is in
+// the vault of it and what is locked; `said` is what its contract calls
+// itself, a stranger's word), and the batches with what each pays coin by
+// coin.
 psio_pql_macros::pql_query! {
     pub mod public,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ bridge { token chainId vault paused feeBps publisherBps withdrawalFee batchSize signers { index provider address } reserve locked batch } batches { nonce status gathered ready count total block } }",
+    query = "{ bridge { token chainId vault paused feeBps publisherBps withdrawalFee batchSize signers { index provider address } reserve locked batch } coins { token name label contract places reserve locked said } batches { nonce status gathered ready count sums { coin { token label places } count total } block } }",
 }
 
-// The signed-in account's own: who it is, what the bridge holds for it,
-// its deposits and its withdrawals.
+// The signed-in account's own: who it is, what the bridge holds for it of
+// each coin, its deposits and its withdrawals, each with its coin, and
+// what the vault keeps for the addresses its paid withdrawals went to.
 psio_pql_macros::pql_query! {
     pub mod mine,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ user mine { held deposits { id amount credited fee bounty publisher block } withdrawals { id address amount fee created status batch canCancel pending } } }",
+    query = "{ user mine { held { coin { token label places } amount } deposits { id coin { token label places } amount credited fee bounty publisher block } withdrawals { id coin { token label places } address amount fee created status batch canCancel pending } kept { coin { token label places } address amount } } }",
 }
 
-// One batch: what it pays and how it is signed. Open while that batch is
-// in front.
+// One batch: what it pays, each payment with its coin, and how it is
+// signed. Open while that batch is in front.
 psio_pql_macros::pql_query! {
     pub mod batch,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($nonce: UInt64!) { batch(nonce: $nonce) { nonce payments { address amount } digest published call } }",
+    query = "query($nonce: UInt64!) { batch(nonce: $nonce) { nonce payments { coin { token label places } address amount } digest published call } }",
 }
 
 // The account's own Ethereum wallet, as far as a terminal has one: the
