@@ -1532,8 +1532,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
             // asks the wallet's plugin `request_payment`); the wallet's plugin has no permission on record, writes
             // the request down under an id, asks for its view (`present`) and refuses `needs-user` with the id. In a
             // browser that view is never brought to the front from another app's page and nothing waits on a tab the
-            // user is not looking at: the shop's page has the refusal with the id AT ONCE and sends the user to the
-            // wallet's own page (`/approve.html?request=<id>&user=<account>`), which reads the request by its id.
+            // user is not looking at: the shop's page has the refusal with the id AT ONCE, and nobody is sent anywhere
+            // (the wallet's question is shown in Home, over the app that asked, and these pages are not in Home).
             // An open page of the wallet is TOLD that a request waits (a hint: an event of the host's, not `present`).
             // (Before this rule, with the wallet's plugin loaded, the call was held for the decision in BOTH cases,
             // for up to 30 minutes, with nothing shown to the user: these steps then fail saying HELD.)
@@ -1741,37 +1741,26 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return refused.join(" | ");
             });
             // ------------------------------------------------------------------
-            // APPROVE: the wallet's approval page, /approve.html, against the real wallet plugin and this host.
+            // APPROVE: a request another app made of the wallet, DECIDED, and what the shop's next call then does; against
+            // the real wallet plugin and this host.
             //
-            // WHOSE: these steps are the wallet's page's (packages/user/Tokens/ui: approve.html and src/approve/),
-            // kept here because they need exactly this harness: the passkey, the shop on the chain, `pushedBy`.
-            // They use this script's helpers and declare nothing outside their own block.
+            // THE DECISION IS GIVEN BY THE WALLET'S PLUGIN'S OWN CALL (`decide`), made on the wallet's harness page: the
+            // call the wallet's question sheet makes when a person presses Approve or Decline. THE SHEET ITSELF IS NOT
+            // OPENED HERE (gofractally/psibase#2892): a person meets it in Home, over the app that asked, and nowhere
+            // else; at the top of a tab `/approve.html` starts nothing and the tab goes to the wallet's front page in
+            // Home. The shop of this script is a harness page at the top of a tab, which Home does not carry: it is
+            // refused with the request's id, and nobody is sent anywhere. What the sheet shows, and how it comes up over
+            // the app that asked and goes, is walked where the shop is in Home (Home/ui/e2e/home.mjs) and held by the
+            // wallet's own tests (Tokens/ui/src/approve/).
             //
-            // WHAT THEY LEAN ON in that page: its address (/approve.html?request=<id>&user=<account>), the element
-            // ids `wait` and `status`, the test ids approve-asker, approve-yes, approve-no, approve-also,
-            // approve-standing and approve-caution, and its sentences as src/approve/ask.ts words them. A change of
-            // words there is a change here.
-            //
-            // THE FLOW: the shop's plugin asks the wallet for a payment nothing covers (`request_payment`), the
-            // asker's page sends the browser to the wallet's page with the id and the user, the user decides
-            // there, the page goes back to the path the asker named, and the shop asks again.
-            //
-            // Skipped, with a NOTE, when this chain's wallet does not serve the page (an older Tokens package).
-            const approvePage = await context.request
-                .get(`https://tokens.${root}/approve.html`)
-                .then(async (r) => ({ status: r.status(), served: r.status() === 200 && (await r.text()).includes('data-testid="approve-yes"') }), (e) => ({ status: String(e.message).slice(0, 80), served: false }));
-            if (!approvePage.served)
-                console.log(`     NOTE APPROVE: this chain's wallet did not serve its approval page to this browser (/approve.html answered ${approvePage.status}; a Tokens package from before the page has none): the APPROVE steps are SKIPPED`);
-            else
+            // THE FLOW: the shop's plugin asks the wallet for a payment nothing covers (`request_payment`) and is told
+            // needs-user with the request's id; the request is decided; the shop asks again.
             {
                 const BACK = `${HARNESS_PATH}?from=approve`;
                 const buy = (memo, more = {}) => ({ token: 1, amount: "0.2500", to: "prod", memo, method: "anything", data: "", standing: false, back: BACK, ...more });
                 const within = (promise, ms, what) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error(`${what}: no answer in ${ms / 1000} s`)), ms))]);
                 const ask = (tab, args) => pushedBy(() => within(tab.evaluate((args) => window.plugin.call("shop_buy", args), args), 45000, "shop_buy"));
                 const idOf = (result) => /needs-user: tokens ([0-9a-f]{32})/.exec(String(result.error))?.[1];
-                const approveUrl = (id, user) => `https://tokens.${root}/approve.html?request=${id}${user ? `&user=${user}` : ""}`;
-                const shown = async (tab) => (await tab.locator("main").innerText()).replace(/\s+/g, " ").trim();
-                const settled = (tab) => tab.waitForFunction(() => document.getElementById("wait")?.hidden === true, null, { timeout: 45000 });
                 /** What the wallet's OWN view is answered for an id: the record, or the failure's words. */
                 const walletRequest = (id) =>
                     walletTab.evaluate(async (id) => {
@@ -1779,210 +1768,144 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                         return a.ok ? { ok: true, value: a.value } : { ok: false, source: a.error.source, message: a.error.message };
                     }, id);
                 const psi = async () => (await walletTab.evaluate(() => window.plugin.call("balances", window.page1))).edges.find((e) => e.node.token.id === 1)?.node.amount;
-                const open = async (id, user) => {
-                    const tab = await context.newPage();
-                    watch(tab);
-                    await tab.goto(approveUrl(id, user));
-                    await settled(tab);
-                    return tab;
-                };
-                const backAtShop = (tab) => tab.waitForURL((u) => u.host === `${SHOP}.${root}` && u.pathname === HARNESS_PATH && u.search === "?from=approve", { timeout: 45000 });
+                /** The request is decided as the wallet's sheet decides it: the wallet's plugin's `decide`, on the wallet's harness page. */
+                const decide = (id, allow) => walletTab.evaluate(([id, allow]) => window.plugin.call("decide", { id, allow }), [id, allow]);
                 // ONE FLOW whether or not a page of the wallet is open (the REQUEST steps above hold the host's side of that).
                 // These steps ask with NO page of the wallet open, as a person coming from a shop usually is: the wallet's
                 // harness page is taken away before each NEW request. The last step asks with one open.
                 const walletAway = () => walletTab.goto("about:blank");
                 const walletHere = () => harness("tokens", walletTab);
-                let id, tab, before;
-                try {
-                    await step("APPROVE: the shop asks the wallet for a payment nothing covers: it is told needs-user with the request's id, and nothing is pushed", async () => {
-                        await walletHere();
-                        await harness(SHOP, shopTab);
-                        before = await psi();
-                        await walletAway();
-                        // (Which pages the browser had open when the shop asked: whether one of them is the wallet's decides what the host does.)
-                        const tabs = context.pages().map((p) => { try { const u = new URL(p.url()); return u.host ? u.host.split(".")[0] + u.pathname : p.url(); } catch { return p.url(); } });
-                        const began = Date.now();
-                        const { result, sent } = await ask(shopTab, buy("approve one"));
-                        id = idOf(result);
-                        expect(!result.ok && id && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`} after ${((Date.now() - began) / 1000).toFixed(1)} s; pushed ${sent.length}; tabs open: ${tabs.join(", ")}`);
-                        await walletHere();
-                        const r = await walletRequest(id);
-                        expect(r.ok && r.value.state === "pending" && r.value.asker === SHOP && r.value.user === A && r.value.back == null, `the wallet's view is answered ${JSON.stringify(r).slice(0, 300)}`);
-                        return `${said(result).slice(0, 140)} (answered in ${((Date.now() - began) / 1000).toFixed(1)} s; tabs open when it asked: ${tabs.join(", ")})`;
-                    });
+                let id, before;
+                await step("APPROVE: the shop asks the wallet for a payment nothing covers: it is told needs-user with the request's id, and nothing is pushed", async () => {
+                    await walletHere();
+                    await harness(SHOP, shopTab);
+                    before = await psi();
+                    await walletAway();
+                    // (Which pages the browser had open when the shop asked: whether one of them is the wallet's decides what the host does.)
+                    const tabs = context.pages().map((p) => { try { const u = new URL(p.url()); return u.host ? u.host.split(".")[0] + u.pathname : p.url(); } catch { return p.url(); } });
+                    const began = Date.now();
+                    const { result, sent } = await ask(shopTab, buy("approve one"));
+                    id = idOf(result);
+                    expect(!result.ok && id && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`} after ${((Date.now() - began) / 1000).toFixed(1)} s; pushed ${sent.length}; tabs open: ${tabs.join(", ")}`);
+                    await walletHere();
+                    const r = await walletRequest(id);
+                    expect(r.ok && r.value.state === "pending" && r.value.asker === SHOP && r.value.user === A && r.value.back == null, `the wallet's view is answered ${JSON.stringify(r).slice(0, 300)}`);
+                    return `${said(result).slice(0, 140)} (answered in ${((Date.now() - began) / 1000).toFixed(1)} s; tabs open when it asked: ${tabs.join(", ")})`;
+                });
 
-                    await step("APPROVE: the wallet's page, reached by the asker's navigation with the id and the user, shows the RECORD: who asks, what moves and where to, what is left, that nothing was approved for it before; Approve is held for a moment when the page regains focus", async () => {
-                        tab = await open(id, A);
-                        const text = await shown(tab);
-                        const asker = (await tab.getByTestId("approve-asker").innerText()).trim();
-                        const label = (await tab.getByTestId("approve-yes").innerText()).trim();
-                        expect(asker === `@${SHOP}`, `the asker shown is ${asker}`);
-                        expect(text.includes("Move 0.2500 psi from your balance to @prod.") && text.includes("@prod will own it."), `the page says: ${text}`);
-                        expect(text.includes("It says: “approve one”"), `the memo is not shown: ${text}`);
-                        expect(new RegExp(`You have ${before.replace(".", "\\.")} psi\\. After this: [0-9.]+ psi\\.`).test(text), `what is left is not said from the balance ${before}: ${text}`);
-                        expect(text.includes(`You have not approved anything for @${SHOP} on this device before.`), `the history line: ${text}`);
-                        expect(label === `Approve 0.2500 psi for @${SHOP}`, `the button says ${label}`);
-                        expect(/can be decided for 1[45] more minutes\./.test(text), `the time left: ${text}`);
-                        expect(!(await tab.getByTestId("approve-also").isVisible()) && !(await tab.getByTestId("approve-caution").isVisible()), "a second button or the caution is shown");
-                        // Approve is not live at the moment the page regains focus (a second press meant for the asking app's page
-                        // must not land on it); it comes alive by itself. Decline is not held.
-                        const held = await tab.evaluate(() => {
-                            window.dispatchEvent(new Event("focus"));
-                            return [document.querySelector('[data-testid="approve-yes"]').disabled, document.querySelector('[data-testid="approve-no"]').disabled];
-                        });
-                        expect(held[0] === true && held[1] === false, `at the moment the page regained focus Approve was ${held[0] ? "held" : "LIVE"} and Decline ${held[1] ? "HELD" : "live"}`);
-                        await tab.waitForFunction(() => !document.querySelector('[data-testid="approve-yes"]').disabled, null, { timeout: 5000 });
-                        return text.slice(0, 260);
-                    });
+                await step("APPROVE: the request is approved by the wallet's plugin's own call: the plugin holds it as approved with the path the asker named, and NOTHING is pushed by the approval", async () => {
+                    const from = pushes.length;
+                    await decide(id, true);
+                    const r = await walletRequest(id);
+                    expect(r.ok && r.value.state === "approved" && r.value.back === BACK, `after the approval the wallet's view is answered ${JSON.stringify(r).slice(0, 400)}`);
+                    expect(pushes.length === from, `approving pushed ${pushes.length - from} transaction(s)`);
+                });
 
-                    await step("APPROVE: an id nothing is under, and the same id under ANOTHER account's hint, show nothing of the request", async () => {
-                        const none = await open("0".repeat(32), A);
-                        const unknown = await shown(none);
-                        await none.close();
-                        expect(unknown.includes("This request is not known here") && !unknown.includes(SHOP), `an unknown id shows: ${unknown}`);
-                        const hinted = await open(id, "nobodyhere");
-                        const other = await shown(hinted);
-                        await hinted.close();
-                        expect(other.includes("This request was made as another account") && !other.includes("nobodyhere") && !other.includes("0.2500") && !other.includes(`@${SHOP}`), `under another account's hint the page shows: ${other}`);
-                        return `${unknown.slice(0, 60)} | ${other.slice(0, 80)}`;
-                    });
+                // STEP 7 OF THE FLOW (gofractally/psibase#2463): the shop's transaction is [the wallet's transfer, the shop's own
+                // action]. The wallet's plugin uses up the approval and adds its transfer WITH ITS WORD that the user allowed
+                // it; the shop's plugin adds its own action and submits; the host asks nobody and signs: ONE transaction of both
+                // apps' actions, applied. (An action another app's plugin adds WITHOUT that word is still refused in a browser:
+                // "BUY" above and the evidence steps hold that.)
+                await step("APPROVE: back at the shop the same call uses up the approval and ONE transaction is signed unasked and applied: the wallet's transfer, allowed by the wallet's own plugin, and the shop's own action; the balance moved once and the id is gone", async () => {
+                    await harness(SHOP, shopTab);
+                    const { result, sent } = await ask(shopTab, buy("approve one"));
+                    // WHAT THE HOST DID is the same either way: it signed and sent ONE transaction, unasked. Whether the CHAIN
+                    // applies it depends on the shop's account running a service (VERIFY_WASM, above: it takes any action).
+                    expect(sent.length === 1, `pushed ${sent.length}; the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}: ${words(sent)}`);
+                    expect(!idOf(result), `the approval was not used: the wallet asked again with ${said(result)}`);
+                    const named = sent[0].actions.map((a) => told(a, A));
+                    if (!accepting) {
+                        expect(!result.ok && /unknown service account/.test(said(result)), `with no service on ${SHOP} the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}`);
+                        expect(named.some((n) => /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(n)) && sent[0].actions.at(-1).service === SHOP_N, `the pushed transaction: ${named.join(", ")}`);
+                        return `SIGNED UNASKED AND SENT, not applied: ${SHOP} runs no service on this chain (set VERIFY_WASM and VERIFY_SCHEMA): ${said(result).slice(0, 120)}`;
+                    }
+                    expect(result.ok && String(result.value).startsWith("paid"), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
+                    expect(applied(sent[0]), `not applied: ${words(sent)}`);
+                    // (Beside a fuel refill, which leads when the account's fuel is low: exactly these two, in this order.)
+                    const own = sent[0].actions.filter((a) => !/own fuel|^vserver\./.test(told(a, A)));
+                    expect(
+                        own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(told(own[0], A)) && own[1].service === SHOP_N && own[1].sender === ME,
+                        `the transaction is not the wallet's transfer and the shop's action: ${named.join(", ")}`,
+                    );
+                    const gone = await walletRequest(id);
+                    expect(!gone.ok && gone.source === "plugin" && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
+                    // THE BALANCE MOVED BY EXACTLY WHAT THIS ONE TRANSACTION TRANSFERS out of the user's own balance: the payment,
+                    // and a fuel refill if one led it. (Nothing else was pushed since `before` was read: the steps between hold that.)
+                    const units = (text) => Math.round(Number(text) * 10000);
+                    const moved = sent[0].actions.filter((a) => SERVICES[a.service] === "tokens" && told(a, A).startsWith("tokens.transfer(")).reduce((sum, a) => sum + Number(transferArgs(a.data).amount), 0);
+                    const paid = Number(transferArgs(own[0].data).amount);
+                    const after = await psi();
+                    expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 psi was approved`);
+                    expect(units(before) - units(after) === moved, `the balance went from ${before} to ${after} (${units(before) - units(after)} units), and the transaction transfers ${moved}`);
+                    const was = before;
+                    before = after;
+                    return `${result.value}: ${named.join(" + ")}; the balance went from ${was} to ${after}: ${moved} units, of which the payment is ${paid}`;
+                });
 
-                    await step("APPROVE: the user approves on the wallet's page: the plugin holds it as approved with the path to go back to, NOTHING is pushed by the approval, and the page goes back to that path on the asker's own site", async () => {
-                        const from = pushes.length;
-                        await Promise.all([backAtShop(tab), tab.getByTestId("approve-yes").click()]);
-                        const r = await walletRequest(id);
-                        expect(r.ok && r.value.state === "approved" && r.value.back === BACK, `after the approval the wallet's view is answered ${JSON.stringify(r).slice(0, 400)}`);
-                        expect(pushes.length === from, `approving pushed ${pushes.length - from} transaction(s)`);
-                        return `back at ${tab.url()}`;
-                    });
+                await step("APPROVE: the same payment asked again is a NEW request (an approval is for one)", async () => {
+                    await walletAway();
+                    const { result, sent } = await ask(shopTab, buy("approve one"));
+                    const next = idOf(result);
+                    expect(!result.ok && next && next !== id && sent.length === 0, `asked again: ${result.ok ? result.value : said(result)}; pushed ${sent.length}; ids ${id} / ${next}`);
+                    id = next;
+                });
 
-                    // STEP 7 OF THE FLOW (gofractally/psibase#2463): the shop's transaction is [the wallet's transfer, the shop's own
-                    // action]. The wallet's plugin uses up the approval and adds its transfer WITH ITS WORD that the user allowed
-                    // it; the shop's plugin adds its own action and submits; the host asks nobody and signs: ONE transaction of both
-                    // apps' actions, applied. (An action another app's plugin adds WITHOUT that word is still refused in a browser:
-                    // "BUY" above and the evidence steps hold that.)
-                    await step("APPROVE: back at the shop the same call uses up the approval and ONE transaction is signed unasked and applied: the wallet's transfer, allowed by the wallet's own plugin, and the shop's own action; the balance moved once and the id is gone", async () => {
-                        await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-                        const { result, sent } = await ask(tab, buy("approve one"));
-                        // WHAT THE HOST DID is the same either way: it signed and sent ONE transaction, unasked. Whether the CHAIN
-                        // applies it depends on the shop's account running a service (VERIFY_WASM, above: it takes any action).
-                        expect(sent.length === 1, `pushed ${sent.length}; the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}: ${words(sent)}`);
-                        expect(!idOf(result), `the approval was not used: the wallet asked again with ${said(result)}`);
-                        const named = sent[0].actions.map((a) => told(a, A));
-                        if (!accepting) {
-                            expect(!result.ok && /unknown service account/.test(said(result)), `with no service on ${SHOP} the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`}`);
-                            expect(named.some((n) => /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(n)) && sent[0].actions.at(-1).service === SHOP_N, `the pushed transaction: ${named.join(", ")}`);
-                            return `SIGNED UNASKED AND SENT, not applied: ${SHOP} runs no service on this chain (set VERIFY_WASM and VERIFY_SCHEMA): ${said(result).slice(0, 120)}`;
-                        }
-                        expect(result.ok && String(result.value).startsWith("paid"), `the call ${result.ok ? `answered: ${result.value}` : `failed with: ${said(result)}`}; pushed ${sent.length}: ${words(sent)}`);
-                        expect(applied(sent[0]), `not applied: ${words(sent)}`);
-                        // (Beside a fuel refill, which leads when the account's fuel is low: exactly these two, in this order.)
-                        const own = sent[0].actions.filter((a) => !/own fuel|^vserver\./.test(told(a, A)));
-                        expect(
-                            own.length === 2 && /^tokens\.transfer\(to another account, \d+ units, memo "approve one"\)$/.test(told(own[0], A)) && own[1].service === SHOP_N && own[1].sender === ME,
-                            `the transaction is not the wallet's transfer and the shop's action: ${named.join(", ")}`,
-                        );
-                        const gone = await walletRequest(id);
-                        expect(!gone.ok && gone.source === "plugin" && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
-                        // THE BALANCE MOVED BY EXACTLY WHAT THIS ONE TRANSACTION TRANSFERS out of the user's own balance: the payment,
-                        // and a fuel refill if one led it. (Nothing else was pushed since `before` was read: the steps between hold that.)
-                        const units = (text) => Math.round(Number(text) * 10000);
-                        const moved = sent[0].actions.filter((a) => SERVICES[a.service] === "tokens" && told(a, A).startsWith("tokens.transfer(")).reduce((sum, a) => sum + Number(transferArgs(a.data).amount), 0);
-                        const paid = Number(transferArgs(own[0].data).amount);
-                        const after = await psi();
-                        expect(paid === 2500, `the payment is of ${paid} units, and 0.2500 psi was approved`);
-                        expect(units(before) - units(after) === moved, `the balance went from ${before} to ${after} (${units(before) - units(after)} units), and the transaction transfers ${moved}`);
-                        const was = before;
-                        before = after;
-                        return `${result.value}: ${named.join(" + ")}; the balance went from ${was} to ${after}: ${moved} units, of which the payment is ${paid}`;
-                    });
+                await step("APPROVE: the request is declined by the wallet's plugin's own call: the shop hears \"declined\", nothing is pushed, and the id is used up", async () => {
+                    const from = pushes.length;
+                    await walletHere();
+                    await decide(id, false);
+                    const r = await walletRequest(id);
+                    expect(r.ok && r.value.state === "declined", `after declining the wallet's view is answered ${JSON.stringify(r).slice(0, 300)}`);
+                    const { result, sent } = await ask(shopTab, buy("approve one"));
+                    expect(result.ok && result.value === "declined" && sent.length === 0 && pushes.length === from, `the shop was answered ${result.ok ? result.value : said(result)}; pushed ${pushes.length - from}`);
+                    const gone = await walletRequest(id);
+                    expect(!gone.ok && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
+                });
 
-                    await step("APPROVE: the same payment asked again is a NEW request (an approval is for one), and the page now says when this app was first approved here", async () => {
-                        await walletAway();
-                        const { result, sent } = await ask(tab, buy("approve one"));
-                        const next = idOf(result);
-                        expect(!result.ok && next && next !== id && sent.length === 0, `asked again: ${result.ok ? result.value : said(result)}; pushed ${sent.length}; ids ${id} / ${next}`);
-                        id = next;
-                        await tab.goto(approveUrl(id, A));
-                        await settled(tab);
-                        const text = await shown(tab);
-                        expect(new RegExp(`You first approved @${SHOP} here on `).test(text) && !text.includes("You have not approved anything"), `the history line: ${text}`);
-                        return text.slice(text.indexOf("You first approved"), text.indexOf("You first approved") + 70);
-                    });
+                await step("APPROVE: a request with a standing permission asked for, approved by the plain decision, gives the ONE payment and no permission: the wallet lists none afterwards, and the like is asked about again", async () => {
+                    await walletAway();
+                    const { result } = await ask(shopTab, buy("approve standing", { standing: true }));
+                    id = idOf(result);
+                    expect(!result.ok && id, `the call: ${result.ok ? result.value : said(result)}`);
+                    await walletHere();
+                    // (The plain decision, `decide`: what Approve on the sheet gives. A standing permission is another call of the wallet's.)
+                    await decide(id, true);
+                    const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));
+                    expect(given.edges.length === 0, `the wallet lists ${JSON.stringify(given.edges).slice(0, 300)}`);
+                    // (As above: the approval is used up by the shop's call, and the one transaction of both apps' actions is applied.)
+                    const paid = await ask(shopTab, buy("approve standing", { standing: true }));
+                    expect(paid.sent.length === 1 && !idOf(paid.result) && (accepting ? paid.result.ok && applied(paid.sent[0]) : /unknown service account/.test(said(paid.result))), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
+                    await walletAway();
+                    const after = await ask(shopTab, buy("approve standing", { standing: true }));
+                    expect(!after.result.ok && idOf(after.result) && after.sent.length === 0, `the like, asked afterwards, was ${after.result.ok ? `answered ${after.result.value}` : `refused with ${said(after.result)}`}; pushed ${after.sent.length}`);
+                });
 
-                    await step("APPROVE: the user declines: the page goes back, the shop hears \"declined\", nothing is pushed, and the id is used up", async () => {
-                        const from = pushes.length;
-                        // THE PERSON READS FOR MORE THAN TEN SECONDS BEFORE PRESSING. The page follows the supervisor's
-                        // `go` back to the asker only when it answers something the page asked; a rule that knew
-                        // only "a call was answered in the last ten seconds" left a slow reader on "You declined
-                        // this" (and, since the page reads by live queries and no call is answered before the
-                        // press, a fast one too): the press's own call, still open, is what the `go` answers.
-                        await tab.waitForTimeout(11000);
-                        await Promise.all([backAtShop(tab), tab.getByTestId("approve-no").click()]);
-                        await walletHere();
-                        const r = await walletRequest(id);
-                        expect(r.ok && r.value.state === "declined", `after declining the wallet's view is answered ${JSON.stringify(r).slice(0, 300)}`);
-                        await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-                        const { result, sent } = await ask(tab, buy("approve one"));
-                        expect(result.ok && result.value === "declined" && sent.length === 0 && pushes.length === from, `the shop was answered ${result.ok ? result.value : said(result)}; pushed ${pushes.length - from}`);
-                        const gone = await walletRequest(id);
-                        expect(!gone.ok && gone.message.startsWith("no-request: "), `a used id answers ${JSON.stringify(gone).slice(0, 200)}`);
-                    });
-
-                    await step("APPROVE: a request with a standing permission asked for says so, offers no second button, and approving it gives the ONE payment and no permission: the wallet lists none afterwards, and the like is asked about again", async () => {
-                        await walletAway();
-                        const { result } = await ask(tab, buy("approve standing", { standing: true }));
-                        id = idOf(result);
-                        expect(!result.ok && id, `the call: ${result.ok ? result.value : said(result)}`);
-                        await tab.goto(approveUrl(id, A));
-                        await settled(tab);
-                        const says = (await tab.getByTestId("approve-standing").innerText()).trim();
-                        expect(says.includes(`@${SHOP} also asked to make payments like this one without asking again. That is not given here`) && !(await tab.getByTestId("approve-also").isVisible()), `the page says: ${says}`);
-                        // (As for the decline above: Approve pressed after more than ten seconds on the page still goes back.)
-                        await tab.waitForTimeout(11000);
-                        await Promise.all([backAtShop(tab), tab.getByTestId("approve-yes").click()]);
-                        await walletHere();
-                        const given = await walletTab.evaluate(() => window.plugin.call("payment_permissions", window.page1));
-                        expect(given.edges.length === 0, `the wallet lists ${JSON.stringify(given.edges).slice(0, 300)}`);
-                        await tab.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-                        // (As above: the approval is used up by the shop's call, and the one transaction of both apps' actions is applied.)
-                        const paid = await ask(tab, buy("approve standing", { standing: true }));
-                        expect(paid.sent.length === 1 && !idOf(paid.result) && (accepting ? paid.result.ok && applied(paid.sent[0]) : /unknown service account/.test(said(paid.result))), `the approved payment: ${paid.result.ok ? paid.result.value : said(paid.result)}; pushed ${paid.sent.length}: ${words(paid.sent)}`);
-                        await walletAway();
-                        const after = await ask(tab, buy("approve standing", { standing: true }));
-                        expect(!after.result.ok && idOf(after.result) && after.sent.length === 0, `the like, asked afterwards, was ${after.result.ok ? `answered ${after.result.value}` : `refused with ${said(after.result)}`}; pushed ${after.sent.length}`);
-                        return says;
-                    });
-
-                    // WITH A WALLET PAGE OPEN the flow is the same one (a request made for ANOTHER app's page is never presented
-                    // and never held): the asking page gets the id at once; the wallet's open page is TOLD that a request waits,
-                    // as an event of the host's (a hint a page may show), NOT as `present`, so no page moves by itself.
-                    await step("APPROVE, with a page of the wallet open in another tab: the shop is told needs-user with the id at once all the same (one flow); the wallet's open page gets the host's hint and is NOT told to present", async () => {
-                        await walletHere();
-                        await walletTab.evaluate((name) => {
-                            window.presented = [];
-                            window.hints = [];
-                            window.plugin.onPresent((asked) => window.presented.push(asked));
-                            window.plugin.on(name, (hint) => window.hints.push(hint));
-                        }, REQUEST_WAITING);
-                        await harness(SHOP, shopTab);
-                        const began = Date.now();
-                        const { result, sent } = await ask(shopTab, buy("approve hint"));
-                        const hinted = idOf(result);
-                        expect(!result.ok && hinted && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`} after ${((Date.now() - began) / 1000).toFixed(1)} s; pushed ${sent.length}`);
-                        // (The hint has reached the wallet's page by the time its own next call is answered: one host, in order.)
-                        const r = await walletRequest(hinted);
-                        const [told, presented] = await walletTab.evaluate(() => [window.hints, window.presented]);
-                        expect(told.length === 1 && told[0].route === "request" && told[0].request === hinted && told[0].asker === SHOP && told[0].origin === SHOP, `the wallet's page was told ${JSON.stringify(told).slice(0, 300)}; the id is ${hinted}`);
-                        expect(presented.length === 0, `the wallet's page was told to PRESENT: ${JSON.stringify(presented).slice(0, 200)}`);
-                        expect(r.ok && r.value.state === "pending" && r.value.memo === "approve hint", `the request is ${JSON.stringify(r).slice(0, 300)}`);
-                        // (Declined on the wallet's page, so that nothing is left waiting on this chain.)
-                        await walletTab.evaluate((id) => window.plugin.call("decide", { id, allow: false }), hinted);
-                        return `answered in ${((Date.now() - began) / 1000).toFixed(1)} s; the wallet's page was told ${JSON.stringify({ route: told[0].route, asker: told[0].asker, origin: told[0].origin })}`;
-                    });
-                } finally {
-                    await tab?.close().catch(() => undefined);
-                }
+                // WITH A WALLET PAGE OPEN the flow is the same one (a request made for ANOTHER app's page is never presented
+                // and never held): the asking page gets the id at once; the wallet's open page is TOLD that a request waits,
+                // as an event of the host's (a hint a page may show), NOT as `present`, so no page moves by itself.
+                await step("APPROVE, with a page of the wallet open in another tab: the shop is told needs-user with the id at once all the same (one flow); the wallet's open page gets the host's hint and is NOT told to present", async () => {
+                    await walletHere();
+                    await walletTab.evaluate((name) => {
+                        window.presented = [];
+                        window.hints = [];
+                        window.plugin.onPresent((asked) => window.presented.push(asked));
+                        window.plugin.on(name, (hint) => window.hints.push(hint));
+                    }, REQUEST_WAITING);
+                    await harness(SHOP, shopTab);
+                    const began = Date.now();
+                    const { result, sent } = await ask(shopTab, buy("approve hint"));
+                    const hinted = idOf(result);
+                    expect(!result.ok && hinted && sent.length === 0, `the call ${result.ok ? `passed: ${result.value}` : `failed with: ${said(result)}`} after ${((Date.now() - began) / 1000).toFixed(1)} s; pushed ${sent.length}`);
+                    // (The hint has reached the wallet's page by the time its own next call is answered: one host, in order.)
+                    const r = await walletRequest(hinted);
+                    const [told, presented] = await walletTab.evaluate(() => [window.hints, window.presented]);
+                    expect(told.length === 1 && told[0].route === "request" && told[0].request === hinted && told[0].asker === SHOP && told[0].origin === SHOP, `the wallet's page was told ${JSON.stringify(told).slice(0, 300)}; the id is ${hinted}`);
+                    expect(presented.length === 0, `the wallet's page was told to PRESENT: ${JSON.stringify(presented).slice(0, 200)}`);
+                    expect(r.ok && r.value.state === "pending" && r.value.memo === "approve hint", `the request is ${JSON.stringify(r).slice(0, 300)}`);
+                    // (Declined on the wallet's page, so that nothing is left waiting on this chain.)
+                    await walletTab.evaluate((id) => window.plugin.call("decide", { id, allow: false }), hinted);
+                    return `answered in ${((Date.now() - began) / 1000).toFixed(1)} s; the wallet's page was told ${JSON.stringify({ route: told[0].route, asker: told[0].asker, origin: told[0].origin })}`;
+                });
             }
         } finally {
             // (A step failed while the wallet was logged out: the steps after these need it entered.)

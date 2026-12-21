@@ -84,6 +84,13 @@ const home = "www";
 /** Home: the app a sign-up ends in (`home.<network>`). Not the public home page, which is `www`. */
 const homeApp = "home";
 const WALLET = `${S}://${wallet}.${root}`;
+/**
+ * A PAGE AT THE WALLET'S OWN ORIGIN THAT IS NO PAGE OF THE WALLET'S: a line of JSON the node serves at every app's
+ * origin, with no script. Where a flow needs the wallet's plugin in a tab of its own, the library is loaded there
+ * (as client-host.mjs does for every page of its own). Not `/approve.html`, as it was: the wallet's question sheet,
+ * like every page of the wallet's, starts nothing at the top of a tab and sends the tab to Home (gofractally/psibase#2892).
+ */
+const WALLET_BARE = `${WALLET}/common/chainid`;
 const btcwallet = process.env.BTC_WALLET ?? "btcwallet";
 const BTC_WALLET = `${S}://${btcwallet}.${root}`;
 const HOME = `${S}://${home}.${root}`;
@@ -856,7 +863,7 @@ const fastFor = async (p, host) => {
 const walletBalances = async (p) => {
     const reader = await p.context.newPage();
     try {
-        await reader.goto(`${WALLET}/approve.html`);
+        await reader.goto(WALLET_BARE);
         return await reader.evaluate(async () => {
             const lib = await import("/common/common-lib.js");
             const page = await lib.clientPlugin().call("balances", { page: { first: 50, after: null, last: null, before: null } });
@@ -1819,15 +1826,15 @@ await flow("d4-switch-back", async (r) => {
 // to the other account in the visitor's tab, and a second tab, which was told the first account
 // and has not loaded again, calls the wallet's plugin through `account.call`. The call names the
 // account that tab was shown, and is refused; the tab's listeners are told who it is now. (The
-// second tab is the wallet's approval page, a view of the plugin that does not load itself again
-// when the account changes, as the wallet's own pages do: so the call is really made by a page
-// that is behind.)
+// second tab is a page at the wallet's origin with no script of the wallet's, WALLET_BARE, in
+// which the library is loaded: it does not load itself again when the account changes, as the
+// wallet's own pages do: so the call is really made by a page that is behind.)
 await flow("x4-stale-tab-call", async (r) => {
     const p = await pairMember("two");
     r.p = p;
     const stale = await p.context.newPage();
     try {
-        await stale.goto(`${WALLET}/approve.html`);
+        await stale.goto(WALLET_BARE);
         const shown = await stale.evaluate(async () => {
             window.lib = await import("/common/common-lib.js");
             window.told = [];
@@ -1888,7 +1895,7 @@ await flow("x4-stale-tab-send", async (r) => {
     const reader = await p.context.newPage();
     /** The wallet's balances of whoever it is entered as now, read by a view of its client plugin in a tab of its own. */
     const balances = async () => {
-        await reader.goto(`${WALLET}/approve.html`);
+        await reader.goto(WALLET_BARE);
         return reader.evaluate(async () => {
             const lib = await import("/common/common-lib.js");
             const page = await lib.clientPlugin().call("balances", { page: { first: 50, after: null, last: null, before: null } });
