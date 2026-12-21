@@ -131,6 +131,8 @@ pub struct State {
     pub markets: BTreeMap<u32, Market2>,
     /// By (account, market).
     pub exits: BTreeMap<(String, u32), Exit>,
+    /// Margin, part 2: positions, steps and debts (src/margin.rs).
+    pub margin: crate::margin::Book,
 }
 
 impl State {
@@ -141,6 +143,7 @@ impl State {
             defaults: MarginParams::default(),
             markets: BTreeMap::new(),
             exits: BTreeMap::new(),
+            margin: Default::default(),
         }
     }
 
@@ -269,6 +272,8 @@ pub enum Event2 {
     ParamsChanged { market: u32, params: MarginParams },
     /// 17.
     OpenChanged { open: u32, built: u32 },
+    /// 10 and 11: margin, part 2 (src/margin.rs).
+    Margin(crate::margin::MarginEvent),
 }
 
 impl Event2 {
@@ -281,6 +286,7 @@ impl Event2 {
             Event2::ParamsChanged { .. } => 16,
             Event2::SurchargeChanged { .. } => 9,
             Event2::OpenChanged { .. } => 17,
+            Event2::Margin(e) => e.number(),
         }
     }
     /// Its place in the fixed order of one action.
@@ -291,10 +297,11 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 12, 1, 9, 2, 4, 3, 14, 5, 6, 17. (9, the surcharge pot, stands
-/// right after 1, the pool it belongs to.)
+/// 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17. (9, the surcharge pot, stands
+/// right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, the sender's
+/// position, after 3.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 13] = [0, 16, 8, 12, 1, 9, 2, 4, 3, 14, 5, 6, 17];
+    const ORDER: [u8; 15] = [0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -354,6 +361,8 @@ pub struct More {
     pub pool_legs: Vec<PoolLeg>,
     /// The slices of the exit queue the action ran, in order.
     pub slices: Vec<SliceLeg>,
+    /// Margin, part 2: what a margin `take` or `placeLimit` borrowed and paid back.
+    pub lent: Option<crate::margin::Lent>,
 }
 
 /// What an action notes while it runs.
@@ -376,6 +385,8 @@ pub struct Scratch {
     pub(crate) opened: bool,
     /// PLANTED (AverageAfterTrade) only: the average waits for the action's own trade.
     pub(crate) late: Option<(u32, u32)>,
+    /// Margin, part 2.
+    pub(crate) mg: crate::margin::Notes,
 }
 
 fn part(v: u64, n: u64, t: u64) -> u64 {
@@ -455,6 +466,7 @@ impl Run {
                 self.m.s2.markets.insert(*id, m2);
                 self.x2.params.push(*id);
                 self.x2.clock.push(*id);
+                self.debt_rows(*id);
             }
             (
                 Action::EnterPool { market, .. } | Action::EnterInProportion { market, .. },
@@ -476,7 +488,7 @@ impl Run {
                     self.send(share, Address::issuer(), me, n, Data::new("enter", *market))?;
                 }
             }
-            (Action::Take { mode: 0, .. }, Answer::Take(_)) => {
+            (Action::Take { .. }, Answer::Take(_)) => {
                 self.x2.take = Some(TakeMore {
                     stopped: self.x2.stopped,
                     surcharge: self.x2.surcharge,
@@ -661,6 +673,9 @@ impl Run {
         }
         m2.time = now;
         self.x2.clock.push(mk);
+        // Margin, part 2: interest up to now and the rate's periods, from the pool as the
+        // step found it, before the slice.
+        self.margin_clock(mk, x, y)?;
         // C5.
         self.slice(mk, None)?;
         Ok(())
@@ -1256,8 +1271,13 @@ impl Run {
         if bits & !s.built != 0 {
             return no("not built");
         }
-        // BAND and QUEUE are never cleared once set.
+        // BAND, QUEUE and MARGIN are never cleared once set.
         if s.open & bit::KEPT & !bits != 0 && !f.has(Fault::KeptBitCleared) {
+            return no("missing part");
+        }
+        // Margin needs the clock's protections (T's margin was tested with them).
+        // PLANTED (MgOpensWithoutBand): it opens alone.
+        if bits & bit::MARGIN != 0 && bits & bit::BAND == 0 && !f.has(Fault::MgOpensWithoutBand) {
             return no("missing part");
         }
         self.m.s2.open = bits;
@@ -1403,6 +1423,10 @@ impl Run {
             }
             events.push(e);
         }
+        // 11, then 10 (margin, part 2).
+        let (debts, positions) = crate::margin::events(before, &self.m, &self.sender);
+        events.extend(debts.into_iter().map(Event2::Margin));
+        events.extend(positions.into_iter().map(Event2::Margin));
         // 14.
         let mut keys: Vec<&(String, u32)> = was
             .exits
@@ -1456,6 +1480,7 @@ impl Run {
             take: self.x2.take,
             pool_legs: std::mem::take(&mut self.x2.pool_legs),
             slices: std::mem::take(&mut self.x2.slices),
+            lent: self.x2.mg.mode.map(|_| self.x2.mg.lent),
         }
     }
 }

@@ -1,10 +1,12 @@
 //! live-2.md: a plugin's picture of what stage 2 adds, built from ONE read
-//! and then kept by events 8, 12, 14, 16 and 17 alone (a market made after
-//! the read starts by event 0); and derivation 7 (a person's exit from
+//! and then kept by events 8, 10, 11, 12, 14, 16 and 17 alone (a market made
+//! after the read starts by event 0); and derivation 7 (a person's exit from
 //! events 12 and 14). It reads the model's state only in `read`; `agrees`
 //! compares it with a fresh read.
 
 #![allow(dead_code)]
+use ex_model::ledger::Address;
+use ex_model::margin::{Debt, MarginEvent, Position};
 use ex_model::params::MarginParams;
 use ex_model::stage2::{Event2, Exit};
 use ex_model::{Model, Outcome};
@@ -70,6 +72,12 @@ pub struct Picture2 {
     /// By market: `(newest generation, retired, paidAt)`.
     pub queue: BTreeMap<u32, (u32, u64, u32)>,
     pub exits: BTreeMap<(String, u32), Exit>,
+    /// By (market, token): the debt's row as event 11 said it.
+    pub debts: BTreeMap<(u32, u32), Debt>,
+    /// By (account, market): the position (none: nothing is owed) and the
+    /// margin rows [base, quote], as event 10 said them. A person who owes
+    /// nothing is pictured from their first event 10 after the read.
+    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2])>,
     /// Events applied, by number.
     pub applied: BTreeMap<u8, u32>,
     /// Exits whose `waiting` and `claimable` were derived and compared: in
@@ -103,6 +111,17 @@ pub fn muldiv(a: u128, b: u128, den: u128) -> u128 {
     q
 }
 
+/// The margin rows of `account` in `market`: base, quote.
+fn held(m: &Model, account: &str, market: u32) -> [u64; 2] {
+    let row = Address::margin(account, market);
+    m.markets.get(&market).map_or([0, 0], |mk| {
+        [
+            m.ledger.balance(&row, mk.base),
+            m.ledger.balance(&row, mk.quote),
+        ]
+    })
+}
+
 impl Picture2 {
     pub fn read(m: &Model) -> Picture2 {
         let s = &m.s2;
@@ -116,9 +135,15 @@ impl Picture2 {
             gens: BTreeMap::new(),
             queue: BTreeMap::new(),
             exits: s.exits.clone(),
+            debts: s.margin.debts.clone(),
+            positions: BTreeMap::new(),
             applied: BTreeMap::new(),
             derived: [0, 0],
         };
+        for (key, pos) in &s.margin.positions {
+            p.positions
+                .insert(key.clone(), (Some(pos.clone()), held(m, &key.0, key.1)));
+        }
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
             p.clock.insert(*id, (m2.slow, m2.time, m2.dev));
@@ -235,6 +260,51 @@ impl Picture2 {
                     self.surcharge.insert(market, [base, quote]);
                 }
                 Event2::OpenChanged { open, built } => (self.open, self.built) = (open, built),
+                Event2::Margin(MarginEvent::DebtChanged {
+                    market,
+                    token,
+                    sd,
+                    shares,
+                    rate,
+                    rate_time,
+                    time,
+                    earned,
+                    residual,
+                    steps,
+                }) => {
+                    self.debts.insert(
+                        (market, token),
+                        Debt {
+                            sd,
+                            shares,
+                            rate,
+                            rate_time,
+                            time,
+                            earned,
+                            residual,
+                            steps,
+                        },
+                    );
+                }
+                Event2::Margin(MarginEvent::PositionChanged {
+                    account,
+                    market,
+                    held,
+                    token,
+                    units,
+                    step,
+                    principal,
+                    cost,
+                }) => {
+                    let position = (units != 0).then_some(Position {
+                        token,
+                        step,
+                        units,
+                        principal,
+                        cost,
+                    });
+                    self.positions.insert((account, market), (position, held));
+                }
             }
         }
     }
@@ -292,6 +362,31 @@ impl Picture2 {
                 "exit: pictured {:?}, read {:?}",
                 self.exits, fresh.exits
             ));
+        }
+        if self.debts != fresh.debts {
+            return Err(format!(
+                "debt (event 11): pictured {:?}, read {:?}",
+                self.debts, fresh.debts
+            ));
+        }
+        for (key, read) in &fresh.positions {
+            if self.positions.get(key) != Some(read) {
+                return Err(format!(
+                    "position (event 10) of {key:?}: pictured {:?}, read {read:?}",
+                    self.positions.get(key)
+                ));
+            }
+        }
+        for (key, pictured) in &self.positions {
+            let read = (
+                m.s2.margin.positions.get(key).cloned(),
+                held(m, &key.0, key.1),
+            );
+            if *pictured != read {
+                return Err(format!(
+                    "position (event 10) of {key:?}: pictured {pictured:?}, read {read:?}"
+                ));
+            }
         }
         for (account, market) in self.exits.keys() {
             let (ours, theirs) = (

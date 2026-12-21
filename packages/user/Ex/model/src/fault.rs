@@ -137,6 +137,40 @@ faults! {
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
+    // Margin, part 2 (src/margin.rs): positions, interest, the rate. Held by tests/margin.rs
+    // unless a family is named.
+    MgFiledAbove = "", "a position filed on the step above its collateral";
+    MgOpeningAtOne = "", "the opening test without the 1.25";
+    MgInterestByTheHour = "", "interest for whole hours only";
+    MgRateLimitIgnored = "", "at the debt limit the rate steps by utilisation, as below it";
+    MgRateOneStep = "", "one rate step, however many periods passed";
+    MgPaymentRoundsUp = "", "a payment's units rounded up";
+    MgInterestNotBooked = "", "interest charged to the debt and booked to nobody";
+    MgOwesBoth = "", "a loan of the other token while one is owed";
+    MgMinBorrowOff = "", "a loan under the least";
+    MgUnitsRoundDown = "", "a loan's units rounded down";
+    MgCostNotKept = "", "what the position cost is not written";
+    MgResidualDropped = "", "the rounding of a payment booked nowhere";
+    MgStepsMaxOff = "", "more occupied steps than the cap";
+    MgPoolAfterTrade = "", "the opening test reads the pool after the action's own trade";
+    MgStepCapOff = "", "a step holds any debt";
+    MgDebtLimitOff = "", "a loan past the debt limit";
+    MgOutUntested = "", "collateral leaves the margin row whatever it backs";
+    MgCoverSilent = "", "a step past its line and nobody says a cover is due";
+    MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";
+    MgLineAtSpot = "", "the line reads the pool as it stands, not the slow average";
+    MgLadderEndsAtT = "", "the ladder ends at the tested model's 700 steps";
+    MgOrderLoanAtFill = "", "a margin order's loan is not taken when it is posted";
+    MgRestCounted = "", "what rests in a margin order is counted as collateral";
+    MgClaimToSpot = "", "a margin order's proceeds are paid to the spot row";
+    MgBorrowsAll = "", "a margin take borrows all it hands over, whatever its row holds";
+    MgEarnedNotCounted = "", "interest charged so far is left out of a share's worth at entry";
+    MgRepayHeldToOpening = "", "an action that borrows nothing and takes nothing out is held to the opening test";
+    MgLadderFigureOff = "", "the ladder's figure of step 300 is one more than the tested model's";
+    MgStepNotLeft = "", "a position filed again stays counted on the step it left";
+    MgCostStaysAtPayment = "", "a payment leaves what the position cost as it was";
+    MgDebtEventLate = "", "event 11 is not sent for a clock step's interest";
+    MgPositionEventSkipsMoves = "", "event 10 is not sent when only the margin rows changed";
     // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2b, 2f).
     AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
     BandOnLevelLegs = "band", "the band applied to level legs";
@@ -166,6 +200,7 @@ faults! {
     // Stage 2, more: one per rule at least.
     OpenAnySender = "open-bits", "setOpen by anybody";
     KeptBitCleared = "open-bits", "BAND or QUEUE cleared once set";
+    MgOpensWithoutBand = "open-bits", "margin opens without the clock's protections";
     ParamsAnySender = "params", "setParams by anybody";
     ParamsBeforeClock = "params", "the clock step of setParams run with the new values";
     ClockIgnoresGap = "clock", "the average moved as if one second had passed, whatever the gap";

@@ -122,9 +122,167 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(queue());
     out.extend(across());
     out.extend(proportion_entries());
+    out.extend(margins());
     out.extend(surcharge());
     out.extend(grid());
     out.extend(found_by_the_service());
+    out
+}
+
+// ----- margin, part 2 (CONTRACT-NOTES.md, 20 Dec: the declared shapes and their amendment) ----
+
+/// MARGIN, BAND and QUEUE.
+const M: u32 = 35;
+
+fn mv(action: &'static str, token: u32, amount: u64) -> Step {
+    (
+        action,
+        json!({ "market": 1, "token": token, "amount": amount.to_string() }),
+    )
+}
+fn sell_m(amount: u64) -> Step {
+    take_as(1, 1, SELL, amount, ANY_SELL, 0)
+}
+fn buy_m(amount: u64) -> Step {
+    take_as(1, 1, BUY, amount, ANY_BUY, 0)
+}
+
+/// A whole-unit token against one of 8 decimals, `price` quote units a base
+/// unit, a million base units in the pool: both sides borrow 1% of it.
+fn far(name: &str, price: u64, note: &str) -> (String, Value) {
+    let atom = price * 100_000_000;
+    s2(name, &["MG4"], note, M)
+        .token(1, 0)
+        .token(2, 8)
+        .fund("alice", 1, 1_000_000)
+        .fund("alice", 2, 1_000_000 * atom)
+        .fund("bob", 2, 10_000 * atom)
+        .fund("carol", 1, 10_000)
+        .step("alice", create(1, 2, 1_000_000, 1_000_000 * atom, 1000))
+        .step("bob", mv("toMargin", 2, 5_000 * atom))
+        .step("bob", sell_m(10_000))
+        .wait(600)
+        .step("carol", mv("toMargin", 1, 4_000))
+        .step("carol", buy_m(10_000))
+        .done()
+}
+
+fn margins() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        s2("margin-sell-borrows", &["MG1", "MG2", "MG3", "MG4", "MG5", "MG7"], "A margin sell of base the margin row does not hold: what the row lacks is borrowed from the pool's row first (`borrowed` in the answer, transfer `borrow`), the quote it brings stays in bob's own margin row as his collateral, and events 11 and 10 say the debt and his position (filed at the step at or under his collateral). What backs the loan does not leave (`collateral in use`); what is free does, to spot and to his own balance. A move names one of the market's two tokens and no more than the row holds. A resting bid that would borrow quote while he owes base is `owes the other token`. An hour later the debt has grown by the second and the rate has stepped. The opposite trade pays back first, by parts per million of his units (the tested model's form: what is not applied stays his, in the row); a move of the token owed into the margin row pays back too; a purchase of more than he owes closes the position and the rest stays in his row.", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 500_000_000))
+            .step("bob", sell_m(10_000_000))
+            .step("bob", mv("toSpot", 2, 400_000_000))
+            .step("bob", mv("toSpot", 2, 1_000_000))
+            .step("bob", mv("withdrawMargin", 2, 1_000_000))
+            .step("bob", mv("toSpot", 1, 1))
+            .step("bob", mv("toMargin", 7, 1))
+            .step("bob", order(1, 1, BUY, 30_000_000, p(780), 0))
+            .wait(3600)
+            .step("carol", poke(1))
+            .step("bob", buy_m(3_000_000))
+            .wait(60)
+            .step("bob", mv("toMargin", 1, 2_000_000))
+            .step("bob", buy_m(6_000_000))
+            .done(),
+    );
+    out.push(
+        s2("margin-buy-borrows", &["MG3", "MG4", "MG5"], "A margin purchase with more quote than the margin row holds: the quote is borrowed, the base bought stays in carol's margin row beside the 4,000,000 she put in, and she owes quote. A day later a move of quote into the margin row pays part back (interest first in the figure owed, the tested model's units), a margin sale of her base pays more, and a last move pays all that is left: no position, and what is over stays in her row.", M)
+            .usual()
+            .step("carol", mv("toMargin", 1, 4_000_000))
+            .step("carol", buy_m(10_000_000))
+            .wait(86_400)
+            .step("carol", mv("toMargin", 2, 300_000_000))
+            .step("carol", sell_m(5_000_000))
+            .step("carol", mv("toMargin", 2, 400_000_000))
+            .done(),
+    );
+    out.push(
+        s2("margin-loan-refusals", &["MG5", "21"], "The tested model's tests of a loan, each refused in its turn. `under the opening margin`: 300,000,000 quote beside the sale's proceeds is under 1.25 against the pool before the trade; with 200,000,000 more it passes. `borrow too small`: carol's row lacks under 10,000 atoms of what she sells. `over the debt limit` (set to 1.1% of the reserve), `step full` (a step's capacity set to a thousandth), `too many steps` (one occupied step allowed): dave's loan beside bob's. `under the maintenance margin`: with the 1.25 set to 1 the opening test is the line itself at the pool's price; the sales have left the pool under the slow average, and alice's resting margin ask passes at the pool and not at the average (her collateral is found by the script between the two).", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 300_000_000))
+            .step("bob", sell_m(10_000_000))
+            .step("bob", mv("toMargin", 2, 200_000_000))
+            .step("bob", sell_m(10_000_000))
+            .step("carol", mv("toMargin", 2, 100_000_000))
+            .step("carol", mv("toMargin", 1, 2_056_000))
+            .step("carol", sell_m(2_000_000))
+            .step("ex", set_params(1, &[("debtLimitPpm", 11_000)]))
+            .step("dave", mv("toMargin", 2, 5_000_000_000))
+            .step("dave", sell_m(10_000_000))
+            .step("ex", set_params(1, &[("stepCapPpm", 1_000)]))
+            .step("dave", sell_m(10_000_000))
+            .step("ex", set_params(1, &[("stepsMax", 1)]))
+            .step("dave", sell_m(10_000_000))
+            .step("ex", set_params(1, &[("openMarginPpm", 1_000_000)]))
+            .then(|v| {
+                let (m, now) = (v.model(), v.clock);
+                let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+                let ask = order(1, 1, SELL, 1_000_000, p(800), 0);
+                for c in (1..4_000).map(|i| i * 50_000u64) {
+                    let put = mv("toMargin", 2, c);
+                    let Ok((m1, _)) = m.step(now, "alice", &act(&put)) else {
+                        continue;
+                    };
+                    if m1.step(now, "alice", &act(&ask)).err().as_deref()
+                        == Some(crate::margin::text::PAST_LINE)
+                    {
+                        return vec![("alice", put), ("alice", ask)];
+                    }
+                }
+                panic!("no collateral leaves a loan between the two tests");
+            })
+            .done(),
+    );
+    out.push(
+        s2("margin-order", &["MG6", "MG1"], "A margin order borrows WHEN IT IS POSTED: bob's ask of 5,000,000 base he does not hold takes the loan from the pool's row at once (answer `borrowed`, kind 2 in the order's row and event 4), backed by his margin row alone at 1.25, and interest runs from that second. Cancelled in the same block, what rested returns to the margin row and pays the loan back whole. Posted again, ten minutes later carol buys through it; his claim lands in his MARGIN row, and he owes the base as before. Counted collateral never rests: a resting bid that would take most of his quote out of the row is `collateral in use`; one funded by the free part rests.", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 1_000_000_000))
+            .step("bob", order(1, 1, SELL, 5_000_000, p(801), 0))
+            .same()
+            .step("bob", cancel(1))
+            .step("bob", order(1, 1, SELL, 5_000_000, p(801), 0))
+            .wait(600)
+            .step("carol", take(1, BUY, 8_000_000, ANY_BUY, 0))
+            .step("bob", claim(2))
+            .step("bob", order(1, 1, BUY, 14_000_000, p(780), 0))
+            .step("bob", order(1, 1, BUY, 1_000_000, p(780), 0))
+            .done(),
+    );
+    out.push(
+        s2("margin-rate", &["MG7"], "Interest by the second and the rate. Three hours with nothing lent: three steps of 5% of the rate down. A loan; one second later a poke charges one second of interest (event 11: `sd`, `earned` and `time`); 3,598 seconds later the hour's rest and a rate step. With the debt at its limit (set to 0.9% of the reserve) the rate takes its largest step UP each period whatever is lent. A day later, the limit back at its default, a second borrower's units are rounded against him, so the first owes no more for it.", M)
+            .usual()
+            .wait(3 * 3600)
+            .step("carol", poke(1))
+            .step("bob", mv("toMargin", 2, 500_000_000))
+            .step("bob", sell_m(10_000_000))
+            .step("carol", poke(1))
+            .wait(3_598)
+            .step("carol", poke(1))
+            .step("ex", set_params(1, &[("debtLimitPpm", 9_000)]))
+            .wait(3_600)
+            .step("carol", poke(1))
+            .step("ex", set_params(1, &[]))
+            .wait(86_400)
+            .step("dave", mv("toMargin", 2, 500_000_000))
+            .step("dave", sell_m(3_333_333))
+            .done(),
+    );
+    out.push(
+        s2("margin-interest-share", &["MG7", "4b", "4c"], "WHO IS PAID THE INTEREST: the pool (the tested model books it to the pool's equity, outside the curve). A share's worth counts the interest charged so far as it counts the fee pot: after a year of interest on bob's loan, rule 4b's read answers less quote for a base atom than the reserves and pots alone would give, and dave's entry by rule 4c pays for his part of the interest into the fee pot. What a leaver is handed of it is not in this part.", M)
+            .usual()
+            .step("bob", mv("toMargin", 2, 1_000_000_000))
+            .step("bob", sell_m(10_000_000))
+            .wait(31_536_000)
+            .step("carol", poke(1))
+            .step("dave", proportion(1, 1, 100_000_000))
+            .step("dave", enter_in(1, 1, 100_000_000, u64::MAX))
+            .done(),
+    );
+    out.push(far("margin-far-near-one", 1, "THE LADDER BEYOND THE TESTED ONE (the coordinator's decision of 20 Dec). A whole-unit token against one of 8 decimals at a price near 1: an atom of the one is 100,000,000 atoms of the other, outside the tested ladder's factor of 1,059. Bob owes base (step 1,888), carol owes quote (step -1,818): each is filed at the step at or under their collateral, by the tested recurrence carried on."));
+    out.push(far("margin-far-atom-ratio", 33_333, "THE LADDER BEYOND THE TESTED ONE, far out: 3.3e12 atoms of the one token for an atom of the other, the atom ratio of tokens of 18 and 2 decimals at a price of 3,000 (Tokens allows at most 8 decimals, so the pair here is 0 and 8 decimals at 33,333). Bob owes base (step 2,936), carol owes quote (step -2,864)."));
     out
 }
 
@@ -132,18 +290,18 @@ pub fn all() -> Vec<(String, Value)> {
 
 fn bits_and_params() -> Vec<(String, Value)> {
     let mut out = vec![];
-    let mut v = s2("open-bits-each", &["20"], "Rule 20 on a build that has BAND (2) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (1, 4, 8, 16, 64, 128, 256, 512; 1024, which is no part; and a bit it lacks beside ones it has); each bit it has opens (event 17 says `open` and `built`); BAND and QUEUE are never cleared once set (`missing part`); the same bits again are accepted.", 0)
+    let mut v = s2("open-bits-each", &["20"], "Rule 20 on a build that has MARGIN (1), BAND (2) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (4, 8, 16, 64, 128, 256, 512; 1024, which is no part; and a bit it lacks beside ones it has); MARGIN alone is `missing part` (it needs BAND); each bit it has opens (event 17 says `open` and `built`); BAND, QUEUE and MARGIN are never cleared once set (`missing part`); the same bits again are accepted.", 0)
         .step("bob", set_open(2));
-    for part in [1, 4, 8, 16, 64, 128, 256, 512, 1024, 2 | 1, 34 | 4] {
+    for part in [4, 8, 16, 64, 128, 256, 512, 1024, 34 | 4, 1] {
         v = v.step("ex", set_open(part));
     }
-    for bits in [0, 2, 0, 32, 34, 2, 32, 34] {
+    for bits in [0, 2, 0, 32, 34, 2, 32, 34, 35, 34, 35] {
         v = v.step("ex", set_open(bits));
     }
     out.push(v.done());
 
     out.push(
-        s2("open-bits-closed-texts", &["20", "5", "9", "12"], "Every closed part's refusal text this build can give. With nothing open: `claimExit` and `cancelExit` answer `not open`; `exitPool` is stage 1's rule 5 (paid at once); a take is not bounded by any band (it moves the pool 10% in one leg, `stopped` 0). `poke` needs no part. Everything of margin answers stage 1's `margin not open` (rule 12, and the `mode` of rules 6 and 9), before and after the parts this build has are opened.", 0)
+        s2("open-bits-closed-texts", &["20", "5", "9", "12"], "Every closed part's refusal text this build can give. With nothing open: `claimExit` and `cancelExit` answer `not open`; `exitPool` is stage 1's rule 5 (paid at once); a take is not bounded by any band (it moves the pool 10% in one leg, `stopped` 0). `poke` needs no part. Everything of margin answers stage 1's `margin not open` (rule 12, and the `mode` of rules 6 and 9), before and after BAND and QUEUE are opened: bit 1 stays closed.", 0)
             .usual()
             .step("bob", margin("toMargin"))
             .step("bob", margin("toSpot"))

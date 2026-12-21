@@ -318,6 +318,10 @@ struct Both {
     hold: bool,
     unclaimed: Vec<[i128; 2]>,
     report: Report,
+    /// MARGIN: the `mode` of our takes (1 in a margin stream's takes), and whether our last
+    /// take paid debt back.
+    mode: u8,
+    repaid: bool,
 }
 
 impl Both {
@@ -344,6 +348,8 @@ impl Both {
             hold: false,
             unclaimed: vec![[0; 2]; PEOPLE.len()],
             report: Report::default(),
+            mode: 0,
+            repaid: false,
         };
         b.start = [
             (0..PEOPLE.len()).map(|i| b.held(i)).collect(),
@@ -353,12 +359,24 @@ impl Both {
     }
 
     /// TOKENS and PEOPLE: a person's two balances here, and there.
+    /// CUSTODY, the one allowance a margin stream needs: here a person's collateral stays
+    /// in their own margin row; the tested model takes the counted part out of the wallet
+    /// and holds it for the level. So: spot plus margin rows here, the wallet plus what the
+    /// level holds for the person there.
     fn held(&self, who: usize) -> [i128; 2] {
-        let at = Address::spot(PEOPLE[who]);
-        [BASE, QUOTE].map(|token| self.ours.ledger.balance(&at, token) as i128)
+        let (spot, margin) = (Address::spot(PEOPLE[who]), Address::margin(PEOPLE[who], MK));
+        let l = &self.ours.ledger;
+        [BASE, QUOTE]
+            .map(|token| l.balance(&spot, token) as i128 + l.balance(&margin, token) as i128)
     }
     fn held_there(&self, who: usize) -> [i128; 2] {
-        [tm::BASE, tm::QUOTE].map(|token| self.t.wallet[who][token] as i128)
+        let mut held = [tm::BASE, tm::QUOTE].map(|token| self.t.wallet[who][token] as i128);
+        for d in 0..2 {
+            if let Some(p) = &self.t.debt[d].pos[who] {
+                held[1 - d] += self.t.locked_at(d, p.units, p.level) as i128;
+            }
+        }
+        held
     }
 
     fn pool(&self) -> (u64, u64) {
@@ -446,7 +464,7 @@ impl Both {
         let best = if buy { asks } else { bids }.map(|o| (o.0, o.1));
         let ours = Action::Take {
             market: MK,
-            mode: 0,
+            mode: self.mode,
             side: if buy { BUY } else { SELL },
             amount,
             worst_price: if buy {
@@ -462,13 +480,29 @@ impl Both {
             },
             at_least: 0,
         };
-        let r = match self.ours.apply(self.now, PEOPLE[who], &ours) {
+        let (r, lent) = match self.ours.apply(self.now, PEOPLE[who], &ours) {
             Ok(out) => match out.result {
-                Answer::Take(r) => r,
+                Answer::Take(r) => (r, out.more.lent),
                 other => return Err(format!("our answer to a take: {other:?}")),
             },
             Err(text) => return Err(format!("we refuse the take: {text}")),
         };
+        // A LOAN (margin): the same atoms there, at the step we filed, BEFORE the trade (the
+        // tested model's tests of a loan read the pool before the trade, as ours do).
+        if let Some(l) = lent.filter(|l| l.borrowed > 0) {
+            let (d, _, step) = self
+                .position(who)
+                .ok_or("we borrowed and have no position")?;
+            self.t
+                .apply(&tm::Action::Borrow {
+                    acct: who,
+                    debt: d,
+                    amount: l.borrowed,
+                    level: step,
+                })
+                .map_err(|e| format!("the tested model refuses the loan: {}", e.0))?;
+        }
+        self.repaid = lent.is_some_and(|l| l.repaid > 0);
         let after = self.pool();
         // The pool's part of our take, read from the pool itself.
         let (pool_base, pool_quote) = if buy {
@@ -866,6 +900,350 @@ fn leaving_the_pool_agrees_up_to_the_last_collect() {
         Op::Collect(0),
     ]);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
+}
+
+// ----- margin, part 2: streams with loans --------------------------------------------------
+//
+// THE MAPPINGS (margin), each made where its function stands:
+// - CUSTODY, the one allowance: `held` and `held_there` above.
+// - A LOAN: here a margin take borrows what its margin row lacks and trades, in one action,
+//   and files the position from the margin row. There: `Borrow` of the same atoms at the step
+//   this model filed, before the trade (in `take`), then the trade.
+// - A PAYMENT: here the opposite margin trade, or a move of the token owed into the margin
+//   row, pays back by parts per million of the units. There: the trade, then `Repay` with the
+//   parts per million that remove the same units; all of them is a million (`settle_there`).
+// - FILING: here the person's own action files the position again. There: `SetLevel` to the
+//   step this model filed, when it differs (`settle_there`).
+// - TIME: the tested model charges interest when the block comes; this model at the first
+//   action of a later second. A stream never lets time pass twice with no action between, and
+//   the debt, the rate and the interest earned are compared after that action.
+// - This model's 1.25 is not the tested model's: the streams stay far above both, so every
+//   action is accepted by both. NOT in the streams: refused actions, margin orders (the loan
+//   when the order is posted is this exchange's own), forced covers.
+
+#[derive(Clone, Copy, Debug)]
+enum MOp {
+    Wait(u32),
+    Poke(usize),
+    /// Who, the token (0 base, 1 quote), atoms: spot row to margin row.
+    Put(usize, usize, u64),
+    /// Margin row to spot row.
+    Out(usize, usize, u64),
+    /// A margin take: who, base atoms.
+    Buy(usize, u64),
+    Sell(usize, u64),
+}
+
+impl Both {
+    /// Both models as a margin stream begins: ours with bit 1 open too, and its clock
+    /// stepped once so that the debt rows are made in the second the tested market is.
+    fn margin(faults: Faults) -> Both {
+        let mut b = Both::new(faults);
+        b.ours
+            .apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS | 1 }))
+            .expect("margin opens");
+        b.ours
+            .apply(1, PEOPLE[0], &Action::Two(Action2::Poke { market: MK }))
+            .expect("the first clock step");
+        b
+    }
+
+    /// Our position: the token owed (0 base, 1 quote), its units, its step.
+    fn position(&self, who: usize) -> Option<(usize, u128, i32)> {
+        self.ours
+            .s2
+            .margin
+            .positions
+            .get(&(PEOPLE[who].to_string(), MK))
+            .map(|p| ((p.token == QUOTE) as usize, p.units, p.step))
+    }
+
+    /// After our action: the tested model pays back the units we paid back (`paid`: our
+    /// action did pay), and stands on the step we filed.
+    fn settle_there(&mut self, who: usize, paid: bool) -> Result<(), String> {
+        let ours = self.position(who);
+        for d in 0..2 {
+            let Some(there) = self.t.debt[d].pos[who].clone() else {
+                continue;
+            };
+            let left = match ours {
+                Some((token, units, _)) if token == d => units,
+                _ => 0,
+            };
+            if left == there.units {
+                continue;
+            }
+            if !paid || left > there.units {
+                return Err(format!(
+                    "{}'s units of {} debt: ours {left}, tested {}",
+                    PEOPLE[who], NAME[d], there.units
+                ));
+            }
+            let n = there.units - left;
+            let ppm = if left == 0 {
+                1_000_000
+            } else {
+                (n * 1_000_000).div_ceil(there.units)
+            };
+            if left != 0 && there.units * ppm / 1_000_000 != n {
+                return Err(format!(
+                    "no parts per million remove the {n} units we removed of {}",
+                    there.units
+                ));
+            }
+            self.t
+                .apply(&tm::Action::Repay {
+                    acct: who,
+                    debt: d,
+                    ppm: ppm as u32,
+                })
+                .map_err(|e| format!("the tested model refuses the payment: {}", e.0))?;
+        }
+        if let Some((d, _, step)) = ours {
+            match self.t.debt[d].pos[who].clone() {
+                Some(p) if p.level != step => self
+                    .t
+                    .apply(&tm::Action::SetLevel {
+                        acct: who,
+                        debt: d,
+                        level: step,
+                    })
+                    .map_err(|e| format!("the tested model refuses the step {step}: {}", e.0))?,
+                Some(_) => {}
+                None => {
+                    return Err(format!(
+                        "{} owes here and not in the tested model",
+                        PEOPLE[who]
+                    ))
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn moved(&mut self, who: usize, token: usize, amount: u64, into: bool) -> Result<(), String> {
+        let owes = self.position(who).map(|p| p.0);
+        let (market, token_id) = (MK, [BASE, QUOTE][token]);
+        let action = if into {
+            Action::ToMargin {
+                market,
+                token: token_id,
+                amount,
+            }
+        } else {
+            Action::ToSpot {
+                market,
+                token: token_id,
+                amount,
+            }
+        };
+        self.ours
+            .apply(self.now, PEOPLE[who], &action)
+            .map_err(|e| format!("we refuse the move: {e}"))?;
+        // A move of the token owed into the margin row pays back.
+        self.settle_there(who, into && owes == Some(token))
+    }
+
+    fn margin_take(&mut self, who: usize, buy: bool, base: u64) -> Result<(), String> {
+        self.mode = 1;
+        let done = self.take(who, buy, base);
+        self.mode = 0;
+        done?;
+        self.settle_there(who, self.repaid)
+    }
+
+    /// MARGIN: each token's debt, its steps and who stands on them. `charged`: both have
+    /// charged interest up to now (TIME, above).
+    fn compare_margin(&self, charged: bool) -> Result<(), String> {
+        let book = &self.ours.s2.margin;
+        for (d, token) in [BASE, QUOTE].into_iter().enumerate() {
+            let (ours, there) = (&book.debts[&(MK, token)], &self.t.debt[d]);
+            let differ = |what: &str, a: u128, b: u128| {
+                Err(format!("the {} {what}: ours {a}, tested {b}", NAME[d]))
+            };
+            if charged && ours.sd != there.sd {
+                return differ("debt", ours.sd, there.sd);
+            }
+            if ours.shares != there.shares {
+                return differ("debt's units", ours.shares, there.shares);
+            }
+            // (Our market was made in second 1, the tested one in second 0.)
+            if charged && (ours.rate, ours.rate_time as u64) != (there.rate, there.rate_time + 1) {
+                return Err(format!(
+                    "the {} rate: ours {} since {}, tested {} since {} (and one second)",
+                    NAME[d], ours.rate, ours.rate_time, there.rate, there.rate_time
+                ));
+            }
+            if charged && ours.earned != self.t.equity_interest[d] {
+                return differ("interest earned", ours.earned, self.t.equity_interest[d]);
+            }
+            if ours.residual != self.t.residual[d] {
+                return differ("rounding of payments", ours.residual, self.t.residual[d]);
+            }
+            // The steps (units, counted collateral, how many stand there) and who stands
+            // where with how many units.
+            let steps: Vec<(i32, u128, u64, usize)> = book
+                .steps
+                .range((MK, token, i32::MIN)..=(MK, token, i32::MAX))
+                .map(|((_, _, step), s)| (*step, s.units, s.locked, s.members as usize))
+                .collect();
+            let levels: Vec<(i32, u128, u64, usize)> = there
+                .levels
+                .iter()
+                .map(|(level, l)| (*level, l.units, l.locked, l.members.len()))
+                .collect();
+            let stand = |who: usize| {
+                book.positions
+                    .get(&(PEOPLE[who].to_string(), MK))
+                    .filter(|p| p.token == token)
+                    .map(|p| (p.step, p.units))
+            };
+            let ours_stand: Vec<_> = (0..PEOPLE.len()).map(stand).collect();
+            let there_stand: Vec<_> = there
+                .pos
+                .iter()
+                .map(|p| p.as_ref().map(|p| (p.level, p.units)))
+                .collect();
+            if (&steps, &ours_stand) != (&levels, &there_stand) {
+                return Err(format!(
+                    "the {} steps: ours {steps:?} with {ours_stand:?}, tested {levels:?} with {there_stand:?}",
+                    NAME[d]
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A margin stream through both. `Err`: the first difference, with its step.
+fn judge_margin(stream: &[MOp], faults: Faults) -> Result<(), String> {
+    let mut b = Both::margin(faults);
+    let mut charged = true;
+    for (i, op) in stream.iter().enumerate() {
+        let done = match *op {
+            MOp::Wait(secs) => {
+                assert!(charged, "time passes twice with no action between");
+                charged = false;
+                b.step(Op::Wait(secs))
+            }
+            MOp::Poke(who) => b.step(Op::Poke(who)),
+            MOp::Put(who, token, amount) => b.moved(who, token, amount, true),
+            MOp::Out(who, token, amount) => b.moved(who, token, amount, false),
+            MOp::Buy(who, base) => b.margin_take(who, true, base),
+            MOp::Sell(who, base) => b.margin_take(who, false, base),
+        };
+        charged |= !matches!(op, MOp::Wait(_));
+        done.and_then(|_| b.compare())
+            .and_then(|_| b.compare_margin(charged))
+            .map_err(|e| format!("step {i} ({op:?}): {e}"))?;
+    }
+    Ok(())
+}
+
+/// Owing base: two borrowers, interest, a rate that steps, payments in part and in whole,
+/// collateral taken out.
+fn short_stream() -> Vec<MOp> {
+    use MOp::*;
+    vec![
+        Put(TAKER, 1, 200_000_000),
+        Sell(TAKER, 500_000),
+        Wait(3_000),
+        Poke(OTHER),
+        Put(OTHER, 1, 100_000_000),
+        Sell(OTHER, 300_000),
+        Wait(86_400),
+        Poke(MAKER),
+        Buy(TAKER, 200_000),
+        Out(TAKER, 1, 20_000_000),
+        Wait(600),
+        Buy(TAKER, 400_000),
+        Wait(7_200),
+        Buy(OTHER, 400_000),
+    ]
+}
+
+/// Owing quote: a purchase with borrowed quote, a move of quote that pays part back, a sale
+/// that pays more, a move that pays all.
+fn long_stream() -> Vec<MOp> {
+    use MOp::*;
+    vec![
+        Put(MAKER, 0, 400_000),
+        Buy(MAKER, 500_000),
+        Wait(5_000),
+        Put(MAKER, 1, 20_000_000),
+        Wait(600),
+        Sell(MAKER, 300_000),
+        Wait(90_000),
+        Put(MAKER, 1, 100_000_000),
+    ]
+}
+
+#[test]
+fn margin_streams_agree_with_the_tested_model() {
+    for stream in [short_stream(), long_stream()] {
+        judge_margin(&stream, Faults::NONE).unwrap_or_else(|e| panic!("the two differ at {e}"));
+    }
+}
+
+/// Each comparison of a margin stream, seen red from a fault planted in OUR model.
+#[test]
+fn margin_faults_are_seen() {
+    for (fault, says) in [
+        (Fault::MgCollateralPooled, "taker's quote"),
+        (Fault::MgInterestByTheHour, "the base debt:"),
+        (Fault::MgUnitsRoundDown, "units of base debt"),
+        (Fault::MgRateOneStep, "the base rate"),
+        (Fault::MgInterestNotBooked, "the base interest earned"),
+        (Fault::MgResidualDropped, "the base rounding of payments"),
+        (Fault::MgStepNotLeft, "the base steps"),
+        (Fault::MgPaymentRoundsUp, "parts per million"),
+    ] {
+        let e = judge_margin(&short_stream(), Faults::one(fault))
+            .expect_err(&format!("{} is not seen", fault.name()));
+        assert!(e.contains(says), "{}: seen, but as: {e}", fault.name());
+    }
+}
+
+// ----- margin, part 2: the ladder ---------------------------------------------------------
+
+/// The tested model's ladder against this model's, in all of the tested model's span: the
+/// first step where the two differ. The tested model's table has 1,401 ticks (-700 to 700)
+/// and files positions on every 2nd (`ratio_stride` 2): tick by tick, an even one must be
+/// this model's figure of that step, bit for bit and over 2^48, and an odd one must be no
+/// step here (as the tested model refuses it as a level).
+fn ladder_differs(faults: Faults) -> Option<String> {
+    let wallets = vec![[RICH, RICH]; PEOPLE.len()];
+    let t = tm::Market::genesis(Params::r4(), &PEOPLE, &wallets, 0, X0, Y0);
+    assert_eq!(
+        (t.p.ticks, t.p.ratio_stride),
+        (
+            ex_model::margin::LADDER_TICKS,
+            ex_model::margin::LADDER_STRIDE
+        ),
+        "one span and one stride in both"
+    );
+    for step in -t.p.ticks..=t.p.ticks {
+        let ours = ex_model::margin::rung_raw(step, faults);
+        let tested = (step % t.p.ratio_stride == 0).then(|| (t.rprice(step), 48));
+        if ours != tested {
+            return Some(format!(
+                "the ladder at step {step}: {ours:?} here, {tested:?} in the tested model"
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn the_ladder_is_the_tested_models_in_all_of_its_span() {
+    assert_eq!(ladder_differs(Faults::NONE), None);
+    // PLANTED in this model: one figure of the middle one more.
+    let said = ladder_differs(Faults::one(Fault::MgLadderFigureOff))
+        .expect("a figure off by one is not seen");
+    assert!(
+        said.starts_with("the ladder at step 300:"),
+        "seen, but as: {said}"
+    );
 }
 
 /// The planted faults the judge must see. Each is a fault in OUR model; the stream and the
