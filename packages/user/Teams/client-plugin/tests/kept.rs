@@ -19,7 +19,7 @@ use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
 use teams_client_plugin::api::{NewMessage, NewPicture, MAX_TEXT};
-use teams_client_plugin::fold::{CLOSED, DAY_MS};
+use teams_client_plugin::fold::{Entry, CLOSED, DAY_MS, TEXT};
 
 /// Who plays: the person whose page it is, and two teammates.
 struct Cast {
@@ -3356,5 +3356,316 @@ fn a_look_that_ended_while_the_person_was_storing_for_a_teammate_leaves_no_id_of
         // of a storing on, whatever a look held of it meanwhile, so the folder is listed.
         assert!(me.refresh(&team));
         assert_eq!(said_alone(&me, &team, cast.bobby), ["First"]);
+    });
+}
+
+// --- the storings of one file run one after another
+
+/// Whether a call that was begun has been answered, and with no failure.
+fn went_well(host: &mut Host, request: u64) -> bool {
+    host.answered(request).is_some_and(|answer| answer.is_ok())
+}
+
+/// WHAT IS STORED of the person's own file of the team, read by the test's pen (which stores the part
+/// again as it is: nothing is asked of a plugin after it): the first word of each message in its first part.
+fn stored_words(world: &World, member: &str, team: &str) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    world.rewrite(member, team, |stored| {
+        words = first_words(&stored.entries);
+    });
+    words
+}
+
+/// The same of what `from` wrote to `to` alone.
+fn stored_words_alone(world: &World, from: &str, to: &str, team: &str) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    world.rewrite_direct(from, to, team, |entries| {
+        words = first_words(entries);
+    });
+    words
+}
+
+fn first_words(entries: &[Entry]) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|entry| entry.kind == TEXT)
+        .filter_map(|entry| entry.text.split(' ').next().map(str::to_string))
+        .collect()
+}
+
+fn all(words: &[&str]) -> BTreeSet<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+/// The word "Old" with a picture.
+fn old_picture() -> NewMessage {
+    NewMessage {
+        text: "Old".to_string(),
+        ..a_picture()
+    }
+}
+
+#[test]
+fn messages_sent_in_a_channel_while_one_of_the_persons_is_being_stored_are_all_stored() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, "general", says("First"));
+
+        // THE PERSON WRITES IN THE CHANNEL, and the storing is under way: Files does not have it yet. THEY
+        // WRITE TWICE MORE before that write is answered. Then it is answered.
+        me.clock(minute(2));
+        let send = |words: &str| psio::to_pssz(&(team.clone(), "general".to_string(), says(words)));
+        let sends = [send("Second"), send("Third"), send("Fourth")];
+        let sent = me.on(move |host| {
+            host.hold_store = true;
+            let sent = sends.map(|send| host.begin("send", send));
+            host.store_held();
+            sent.map(|sent| went_well(host, sent))
+        });
+        // EACH WAS SENT: none of them waits for anything still.
+        assert_eq!(sent, [true; 3]);
+        // AND EACH IS STORED. Every storing after the first waited for the one before it and added to the
+        // part as that one left it. (Begun at once, each would have added to the part as it was before the
+        // first, and the write that came last would have left only its own line beside the old one.)
+        assert_eq!(
+            stored_words(&world, cast.me, &team),
+            all(&["First", "Second", "Third", "Fourth"])
+        );
+    });
+}
+
+#[test]
+fn a_message_sent_while_the_person_frees_space_in_the_same_file_is_stored() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, "plans", says("Old"));
+        me.set_history(minute(2), &team, "plans", 1);
+
+        // Two days on the line is past the limit. THE PERSON FREES THE SPACE, and the storing is under way:
+        // Files still has the part with the line in it. THEY WRITE IN THE TEAM'S FIRST CHANNEL, which is
+        // kept in the same file, before that write is answered. Then it is answered.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let free = psio::to_pssz(&(team.clone(), "plans".to_string()));
+        let send = psio::to_pssz(&(team.clone(), "general".to_string(), says("New")));
+        let (freed, sent) = me.on(move |host| {
+            host.hold_store = true;
+            let freed = host.begin("free_space", free);
+            let sent = host.begin("send", send);
+            host.store_held();
+            (went_well(host, freed), went_well(host, sent))
+        });
+        assert!(freed && sent);
+        // THE FILE HOLDS THE NEW LINE, and the old one no more. (Stored at once, the message would have been
+        // written over by the part the freeing had read before it.)
+        assert_eq!(stored_words(&world, cast.me, &team), all(&["New"]));
+    });
+}
+
+#[test]
+fn messages_sent_to_a_teammate_while_one_of_the_persons_is_being_stored_are_all_stored() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+
+        // THE PERSON WRITES TO BOBBY, and the storing is under way. THEY WRITE TWICE MORE before that write
+        // is answered. Then it is answered.
+        me.clock(minute(2));
+        let send = |words: &str| psio::to_pssz(&(team.clone(), alone(cast.bobby), says(words)));
+        let sends = [send("Second"), send("Third"), send("Fourth")];
+        let sent = me.on(move |host| {
+            host.hold_store = true;
+            let sent = sends.map(|send| host.begin("send", send));
+            host.store_held();
+            sent.map(|sent| went_well(host, sent))
+        });
+        assert_eq!(sent, [true; 3]);
+        // EACH IS STORED in the file the person keeps for bobby: as in a channel.
+        assert_eq!(
+            stored_words_alone(&world, cast.me, cast.bobby, &team),
+            all(&["First", "Second", "Third", "Fourth"])
+        );
+    });
+}
+
+#[test]
+fn a_message_sent_to_a_teammate_while_the_person_frees_space_in_that_file_is_stored() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("Old"));
+        me.set_history(minute(2), &team, &alone(cast.bobby), 1);
+
+        // Two days on the line is past the limit. THE PERSON FREES THE SPACE, and the storing is under way.
+        // THEY WRITE TO BOBBY before that write is answered. Then it is answered.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let free = psio::to_pssz(&(team.clone(), alone(cast.bobby)));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("New")));
+        let (freed, sent) = me.on(move |host| {
+            host.hold_store = true;
+            let freed = host.begin("free_space", free);
+            let sent = host.begin("send", send);
+            host.store_held();
+            (went_well(host, freed), went_well(host, sent))
+        });
+        assert!(freed && sent);
+        // THE FILE HOLDS THE NEW LINE, and the old one no more.
+        assert_eq!(
+            stored_words_alone(&world, cast.me, cast.bobby, &team),
+            all(&["New"])
+        );
+    });
+}
+
+#[test]
+fn a_storing_waits_for_no_storing_of_another_file() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            team,
+            ..
+        } = garden(cast);
+        let orchard = me.create_team("Orchard");
+
+        // THE PERSON WRITES IN A CHANNEL, and the storing is under way. What they write meanwhile to one
+        // teammate, and in another team of theirs, is kept in other files: each is stored and answered
+        // while the first storing is under way still.
+        me.clock(minute(1));
+        let held = psio::to_pssz(&(team.clone(), "general".to_string(), says("Held")));
+        let to_bobby = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Alone")));
+        let elsewhere = psio::to_pssz(&(orchard, "general".to_string(), says("Elsewhere")));
+        let (to_bobby, elsewhere) = me.on(move |host| {
+            host.hold_store = true;
+            host.begin("send", held);
+            let to_bobby = host.begin("send", to_bobby);
+            let elsewhere = host.begin("send", elsewhere);
+            (went_well(host, to_bobby), went_well(host, elsewhere))
+        });
+        // The file for one teammate is not the person's own file of the team ...
+        assert!(to_bobby);
+        // ... and a file of one team is not a file of another.
+        assert!(elsewhere);
+    });
+}
+
+#[test]
+fn space_freed_while_a_message_of_the_persons_is_being_stored_in_the_same_file_leaves_the_message()
+{
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // (A line with a picture: a storing does not leave it out by itself, only the freeing takes it.)
+        me.write(minute(1), &team, "plans", old_picture());
+        me.set_history(minute(2), &team, "plans", 1);
+
+        // THE OTHER WAY ROUND: the person writes in the team's first channel, and the storing is under way.
+        // THEY FREE THE SPACE before that write is answered. Then it is answered.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let send = psio::to_pssz(&(team.clone(), "general".to_string(), says("New")));
+        let free = psio::to_pssz(&(team.clone(), "plans".to_string()));
+        let (sent, freed) = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            let freed = host.begin("free_space", free);
+            host.store_held();
+            (went_well(host, sent), went_well(host, freed))
+        });
+        assert!(sent && freed);
+        // THE FILE HOLDS THE NEW LINE, and the old one no more: the freeing looked at the file only when its
+        // turn came, and found the part as the message's storing left it. (Begun at once, it would have
+        // been written over by the part the message's storing had read before it: the old line back, and
+        // its picture gone. Having read the part before its turn, it would have stored it without either.)
+        assert_eq!(stored_words(&world, cast.me, &team), all(&["New"]));
+    });
+}
+
+#[test]
+fn space_freed_while_a_message_to_a_teammate_is_being_stored_leaves_the_message() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), old_picture());
+        me.set_history(minute(2), &team, &alone(cast.bobby), 1);
+
+        // The person writes to bobby, and the storing is under way. THEY FREE THE SPACE before that write
+        // is answered. Then it is answered.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("New")));
+        let free = psio::to_pssz(&(team.clone(), alone(cast.bobby)));
+        let (sent, freed) = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            let freed = host.begin("free_space", free);
+            host.store_held();
+            (went_well(host, sent), went_well(host, freed))
+        });
+        assert!(sent && freed);
+        // THE FILE HOLDS THE NEW LINE, and the old one no more: as the person's own file of the team.
+        assert_eq!(
+            stored_words_alone(&world, cast.me, cast.bobby, &team),
+            all(&["New"])
+        );
+    });
+}
+
+#[test]
+fn a_storing_that_failed_leaves_the_file_to_the_next() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            team,
+            ..
+        } = garden(cast);
+        me.clock(minute(1));
+        let send = |words: &str| psio::to_pssz(&(team.clone(), "general".to_string(), says(words)));
+
+        // FILES TAKES NO WRITE, and what the person sends fails. Then it takes them again: the next message
+        // is stored, and waits for nothing.
+        let (failed, next) = (send("Failed"), send("Next"));
+        let sent = me.on(move |host| {
+            host.failing = Some(("ipfs", "app_write"));
+            host.raw("send", failed).expect_err("Files takes no write");
+            host.failing = None;
+            let sent = host.begin("send", next);
+            went_well(host, sent)
+        });
+        assert!(sent);
+    });
+}
+
+#[test]
+fn a_storing_whose_call_was_let_go_of_leaves_the_file_to_the_next() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            team,
+            ..
+        } = garden(cast);
+        me.clock(minute(1));
+        let send = |words: &str| psio::to_pssz(&(team.clone(), "general".to_string(), says(words)));
+
+        // THE PERSON WRITES, the storing is under way, and whoever asked for it lets go of the call (the
+        // page went away): its write is never answered here. The next message is stored, and waits for
+        // nothing.
+        let (gone, next) = (send("Gone"), send("Next"));
+        let sent = me.on(move |host| {
+            host.hold_store = true;
+            let gone = host.begin("send", gone);
+            host.withdraw(gone);
+            let sent = host.begin("send", next);
+            went_well(host, sent)
+        });
+        assert!(sent);
     });
 }

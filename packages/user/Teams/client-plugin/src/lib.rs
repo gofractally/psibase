@@ -342,6 +342,61 @@ where
     ended
 }
 
+// ---- the storings of one file run one after another ----
+
+/// A file of the person's that is stored in parts: whose it is, the team,
+/// and the teammate it is for (none: their own file of the team).
+type FileOf = (String, String, Option<String>);
+
+thread_local! {
+    /// The files that are being stored.
+    static STORING: RefCell<BTreeSet<FileOf>> = const { RefCell::new(BTreeSet::new()) };
+    /// Notified when a file is being stored no more.
+    static STORED: pcp::Signal = pcp::Signal::new();
+}
+
+/// The one storing of a file that is under way in this instance. However
+/// it goes (to its end, to a failure, or dropped with the task of a call
+/// that was withdrawn), its turn is over and whoever waited for it is
+/// woken. (A write of its that Files has not answered by then is not
+/// waited for: where it lands later, it lies over what was stored since.)
+struct Turn(FileOf);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = STORING.try_with(|storing| storing.borrow_mut().remove(&self.0));
+        let _ = STORED.try_with(pcp::Signal::notify_all);
+    }
+}
+
+/// THE STORINGS OF ONE FILE RUN ONE AFTER ANOTHER. A storing reads the
+/// part it changes and stores the whole part in place of what is there
+/// (Files is told nothing of what that was). Two at once would each read
+/// the part as it was, and the one whose write came last would write
+/// over what the other added: two messages sent one right after the
+/// other, or a message sent while space is freed. So a storing takes the
+/// file's turn BEFORE it looks at what is held or stored of the file,
+/// and keeps it until what it stored is held; one that comes meanwhile
+/// waits for that, and so reads the part as the one before it left it.
+///
+/// ONLY THE STORINGS OF THIS INSTANCE: another device of the person's is
+/// not held back by this. Nothing here waits for a time of its own: a
+/// storing whose write is not answered keeps the turn until that call
+/// ends (the runtime fails a call that is not answered in its time) or
+/// is let go of.
+async fn turn(account: &str, team: &str, peer: Option<&str>) -> Turn {
+    let file: FileOf = (
+        account.to_string(),
+        team.to_string(),
+        peer.map(str::to_string),
+    );
+    while STORING.with(|storing| storing.borrow().contains(&file)) {
+        STORED.with(pcp::Signal::clone).wait().await;
+    }
+    STORING.with(|storing| storing.borrow_mut().insert(file.clone()));
+    Turn(file)
+}
+
 // ---- what a live query lacked (`query`, `live`) ----
 
 /// Why the read of `lack` failed, where it did and that is not forgotten.
@@ -1278,11 +1333,14 @@ fn stored_own(user: &str, team: &str, mine: Vec<Part<Stored, Id>>) {
 
 /// Adds to the person's own file of the team and stores the part it went
 /// in (`f` is given that part: the last one, or a new one). Read again
-/// first, so that what another device of theirs stored is not written over.
+/// first, so that what another device of theirs stored is not written over;
+/// and in the file's turn, so that what another storing of this instance
+/// adds is not ([`turn`]).
 async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Result<()> {
     let user = host::user();
     room().await?;
     let device = store().await;
+    let _turn = turn(&user, &team.id, None).await;
     let store = TeamFile {
         team,
         account: &user,
@@ -2042,6 +2100,8 @@ async fn change_direct(
     let user = host::user();
     room().await?;
     let device = store().await;
+    // (In the file's turn, as the person's own file of the team: `change`.)
+    let _turn = turn(&user, &team.id, Some(peer)).await;
     let file = DirectFileOf::new(team, &user, peer, None, device.as_ref());
     // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
     // only where that is another.)
@@ -2858,6 +2918,9 @@ impl ApiHandler for Teams {
         let mut pictures: Vec<String> = Vec::new();
         match conversation.strip_prefix('@') {
             Some(peer) => {
+                // (In the file's turn, from before the limit is looked up until what was stored is held: a
+                // message that is being sent is neither written over nor writes over this, `turn`.)
+                let _turn = turn(&user, &team, Some(peer)).await;
                 let line = with_held(&team, |held| line_of(held, &user, &conversation));
                 let store = DirectFileOf::new(&joined, &user, peer, None, device.as_ref());
                 let (held, _) = held_direct(&joined, &user, peer).await;
@@ -2885,6 +2948,8 @@ impl ApiHandler for Teams {
                 stored_direct(&user, &team, peer, mine);
             }
             None => {
+                // (In the file's turn: as for one teammate, above.)
+                let _turn = turn(&user, &team, None).await;
                 let lines = lines_of(&joined);
                 let store = TeamFile {
                     team: &joined,
