@@ -418,14 +418,15 @@ fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_
 }
 
 /// The quote of a margin order, then the order pressed: what the quote
-/// said would be is what the service's rows are.
-#[psibase::test_case(packages("Tokens", "Ex"))]
-fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> Result<(), Error> {
+/// said would be is what the service's rows are. `alone`: no other query
+/// of hers is open when the quote is asked (issue 2995: a margin quote
+/// wants the person's part itself); else her positions are open, as on
+/// the page beside the form.
+fn quote_then_rows(chain: Chain, alone: bool) {
     let mut w = with_a_short(chain);
     let (base, quote) = (w.base, w.quote);
     w.rig.sign_in(ALICE);
-    // (Her positions are open, as on the page beside the form: a quote alone does not bring the person's part.)
-    let _positions = w.rig.open(POSITIONS, "{}");
+    let _positions = (!alone).then(|| w.rig.open(POSITIONS, "{}"));
     her_long(&mut w, |_, _| {});
     let rig = &mut w.rig;
     // (side, amount): a purchase on a larger loan; then a sale that pays part of it back.
@@ -441,6 +442,16 @@ fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> R
         let q = &said["data"]["quote"];
         let m = &q["margin"];
         assert!(q["refused"].is_null() && m.is_object(), "{side}: {said}");
+        if alone {
+            // THE SAME QUOTE BESIDE HER POSITIONS, in the same state: nothing in it is other.
+            let beside = rig.open(POSITIONS, "{}");
+            let again = rig.now(QUOTE, &variables);
+            assert_eq!(
+                said, again,
+                "{side}: the quote asked alone is not the quote asked beside her positions"
+            );
+            drop(beside);
+        }
         let (before, debt_before) = her_rows(rig);
         let owed_before = model::margin::owed(before.units, debt_before.sd, debt_before.shares);
         applied(rig, "take", margin_take(side, amount));
@@ -493,6 +504,23 @@ fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> R
             assert!(m[name].is_object(), "`{name}` is not said: {said}");
         }
     }
+}
+
+/// Her positions open beside the form, as on the page.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> Result<(), Error> {
+    quote_then_rows(chain, false);
+    Ok(())
+}
+
+/// THE QUOTE ASKED ALONE (issue 2995): nothing else of hers is open. It
+/// says her loan all the same, what the service's rows then are, and it
+/// is the quote asked beside her positions.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_margin_orders_quote_asked_alone_says_what_the_services_rows_then_are(
+    chain: Chain,
+) -> Result<(), Error> {
+    quote_then_rows(chain, true);
     Ok(())
 }
 
