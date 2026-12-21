@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer,rows (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -44,6 +44,12 @@
 //     the press, the receipt with its block, and what the close changed after it): Close, All, of a long and of a
 //     short says "Position closed" and nothing before it, with no row in the pane; Close 50% says "Position reduced"
 //     and nothing else; where the receipt names no block, All says what the order did and never "Position closed";
+//   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
+//     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
+//     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
+//     and are off with the reason within the dialog (a deposit only where the wallet's own figure is not said either);
+//     the wallet's own words stand behind Details alone; Refresh, and the wallet saying the rows again with the page
+//     open, bring them with no reload; signed out and an empty account are drawn as they were;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -1098,6 +1104,205 @@ for (const engine of ENGINES) {
                 ok(amiss(at, true).length === 0 && at.rows[1].presses === 0 && at.rows[1].cut === false && at.tokens.length === 2, `the transfer, ${scheme}, names at their limit: its grid is not as drawn, or something is wider than the dialog`, { amiss: amiss(at, true), rows: at.rows, boxes: at.boxes });
                 await page.close();
             }
+        }
+        // ---- "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (the mock's `show=norows`:
+        // the wallet could not say them; it says them again at Refresh). Both forms, the panes and the sheets, in a browser:
+        // what a person sees and can press.
+        if (part("rows") && !keptOnly) {
+            const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const WORDS = "Balances not available", WHY = "the node could not be asked for what ex holds"; // prettier-ignore
+            /** The form, and what the page says around it. `said`: how often the words stand outside the Details panel; `plumbing`: whether the wallet's own words do. */
+            const form = (page) =>
+                page.evaluate(([words, why]) => {
+                    const go = document.querySelector("#go"), b = go.getBoundingClientRect(), box = document.querySelector("#form").getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); // prettier-ignore
+                    // (what a person reads: the page without its Details panel, and without the page's own code, which is in the body of this build)
+                    const copy = document.body.cloneNode(true);
+                    for (const e of copy.querySelectorAll("#details, script, style")) e.remove();
+                    return {
+                        go: go.textContent, off: go.disabled, whole: go.scrollWidth <= go.clientWidth + 1 && b.left >= box.left && b.right <= box.right && b.bottom <= innerHeight && !!top && go.contains(top),
+                        coll: document.querySelector("#mcoll")?.textContent ?? null, owed: !!document.querySelector("#mowed"), avail: document.querySelector("#avail")?.textContent ?? null, max: document.querySelector("#mmax")?.textContent ?? null,
+                        parts: [...document.querySelectorAll("#form .pct button")].map((x) => x.disabled), typed: document.querySelector("#amount").value, raw: document.querySelector("#msg .raw")?.textContent ?? null,
+                        badge: document.querySelector("#live .badge")?.textContent ?? null, dialog: !!document.querySelector("#dlg"), toast: document.querySelector("#toast")?.textContent ?? null,
+                        said: copy.textContent.split(words).length - 1, plumbing: copy.textContent.includes(why), at: [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)],
+                    }; // prettier-ignore
+                }, [WORDS, WHY]);
+            /** A press of what must be there by now: where it is not, the walk says so and goes on. */
+            const tapNow = async (page, selector) => ((await page.locator(selector).count()) ? tap(page, selector) : void ok(false, `${selector} is to be pressed and is not there`));
+            /** A press at a place, as a finger or a pointer makes it, whatever stands there. */
+            const pressAt = async (page, [x, y]) => { await page.mouse.click(x, y); await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))); }; // prettier-ignore
+            const centre = (page, selector) => page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; }, selector); // prettier-ignore
+            /** A sheet: its line, its button, the figure at `figure` and whether that is a press; and whether the line is whole within the dialog and the dialog within the window. */
+            const sheet = (page, figure) =>
+                page.evaluate((figure) => {
+                    const d = document.querySelector("#dlg"), line = d?.querySelector("#dmsg"), f = d?.querySelector(figure); // prettier-ignore
+                    if (!d || !line) return { open: false };
+                    const a = d.getBoundingClientRect(), l = line.getBoundingClientRect(); // prettier-ignore
+                    return { open: true, title: d.querySelector("h3").textContent, why: line.textContent, raw: line.querySelector(".raw")?.textContent ?? null, off: d.querySelector("#ok").disabled, figure: f?.textContent ?? null, press: f?.tagName === "BUTTON" && !f.disabled, whole: l.left >= a.left && l.right <= a.right + 0.5 && l.bottom <= a.bottom && a.left >= 0 && a.right <= innerWidth && a.bottom <= innerHeight && a.top >= 0 };
+                }, figure);
+            /** The wallet cannot say the rows from now on (`own` false: nor its own list), or says them again: with the page open. */
+            const rows = (page, why, own = true) => page.evaluate(([why, own]) => { globalThis.exMock.rows(why, own); return new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))); }, [why, own]); // prettier-ignore
+
+            // THE MARGIN FORM of a person who has a loan: no figure of the account, the button off and saying so, in view;
+            // a press at its place does nothing; the wallet's words behind Details alone; the top bar says "Not live"
+            let page = await fresh("show=norows&margin=long");
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            let at = await form(page);
+            ok(at.go === WORDS && at.off && at.whole, "the margin form, the account not read: the button is not off, whole and in view, with the words", at);
+            ok(at.coll === "—" && !at.owed && at.max === "—" && at.parts.every((x) => x), "the margin form, the account not read: a figure of the account is drawn, or something fills an amount", at);
+            ok(at.said === 1 && !at.plumbing && at.badge === "Not live", "the margin form, the account not read: the words are not said once, or the wallet's own words are in view, or the page says it is live", at);
+            await pressAt(page, at.at);
+            await pressAt(page, await centre(page, "#form .pct button:last-child"));
+            at = await form(page);
+            ok(!at.dialog && at.toast === null && at.typed === "" && at.go === WORDS, "the margin form, the account not read: a press at the button, or at Max, did something", at);
+            // (a sheet that did open is closed as a person would close it: the line above has said so, and the walk goes on)
+            if (at.dialog) await page.keyboard.press("Escape");
+            await tapNow(page, "#msg .det");
+            at = await form(page);
+            ok(at.raw === WHY, "the margin form, the account not read: what failed the read is not behind Details under the button", at.raw);
+            // (opened, those words are where a person can read them: within the window, nothing over them)
+            const opened = await seen(page, "#msg .raw");
+            ok(opened.there && opened.top >= 0 && opened.under <= 0 && opened.onTop, "the margin form, the account not read: what Details opens is not in view", opened);
+            // THE ROWS COME AT REFRESH (the top bar's, in view): the form is the account's, with no reload
+            await tapNow(page, "#refresh");
+            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.max !== "—" && at.parts.every((x) => !x) && at.said === 0 && at.badge === "Live" && at.raw === null, "the margin form: Refresh did not bring the account, with no reload", at);
+            // ... AND THEY GO AND COME WITH THE PAGE OPEN, nothing pressed
+            await rows(page, WHY);
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            at = await form(page);
+            ok(at.go === WORDS && at.off && at.coll === "—" && !at.owed && at.badge === "Not live", "the margin form: the account lost with the page open is not said so", at);
+            await rows(page, null);
+            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.badge === "Live", "the margin form: the account back with the page open is not drawn", at);
+            await page.close();
+
+            // THE SPOT FORM: Available is no nought, no Deposit is offered, the button off and saying so
+            page = await fresh("show=norows");
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            at = await form(page);
+            ok(at.go === WORDS && at.off && at.whole && at.avail === "—" && at.parts.every((x) => x) && at.said === 1 && !at.plumbing, "the spot form, the balances not read: not off with the words, or a figure is drawn", at);
+            await pressAt(page, at.at);
+            await pressAt(page, await centre(page, "#form .pct button:last-child"));
+            at = await form(page);
+            ok(!at.dialog && at.toast === null && at.typed === "", "the spot form, the balances not read: a press at the button, or at Max, did something", at);
+            if (at.dialog) await page.keyboard.press("Escape");
+            await tapNow(page, "#refresh");
+            await until(page, () => document.querySelector("#avail")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && /^[\d,.]*[1-9][\d,.]* USD$/.test(at.avail ?? "") && at.parts.every((x) => !x) && at.said === 0, "the spot form: Refresh did not bring the balances, with no reload", at);
+            await page.close();
+
+            // THE PANES: the mark and its Refresh, whole within the pane and in view; never "none", never an offer made to an
+            // empty account; the pane's own Refresh brings the rows
+            for (const [pane, query, mark, none, rowsOf] of [["Positions", "show=norows&margin=long&atab=positions", "#unread-positions", "#nopos", "#positions .pos"], ["Balances", "show=norows&atab=balances", "#unread-balances", "#firstdeposit", "#acct tr[data-token]"]]) {
+                page = await fresh(query, { tab: "account" });
+                await until(page, (mark) => !!document.querySelector(mark), mark);
+                const drawn = await page.evaluate(([mark, none, rowsOf]) => {
+                    const m = document.querySelector(mark), pane = document.querySelector("#acct").getBoundingClientRect(), b = m?.getBoundingClientRect();
+                    return { says: m?.querySelector(".badge")?.textContent ?? null, within: !!b && b.left >= pane.left && b.right <= pane.right && b.width > 0, none: !!document.querySelector(none), rows: document.querySelectorAll(rowsOf).length, count: document.querySelector("#n-pos")?.textContent ?? null };
+                }, [mark, none, rowsOf]);
+                ok(drawn.says === "Not available" && drawn.within && !drawn.none && drawn.rows === 0 && drawn.count === null, `${pane}, not read: the pane has no mark within it, or says "none", or offers what an empty account is offered`, drawn);
+                await tapNow(page, `${mark} #reread`);
+                const came = await until(page, ([mark, rowsOf]) => !document.querySelector(mark) && document.querySelectorAll(rowsOf).length > 0, [mark, rowsOf]);
+                ok(came, `${pane}: the pane's Refresh did not bring the rows, with no reload`);
+                await page.close();
+            }
+
+            // THE TRANSFER DIALOG: no figure, Max off, the reason whole within the dialog with the wallet's words behind its
+            // Details, the button off; and the account's own when the rows come
+            page = await fresh("show=norows&margin=long&sheet=transfer");
+            await until(page, () => !!document.querySelector("#dlg #mv-avail"));
+            let it = await sheet(page, "#mv-avail");
+            ok(it.open && it.figure === "—" && it.off && it.why === WORDS + "Details" && it.whole && (await page.isDisabled("#mv-max")), "the transfer, the balances not read: a figure is drawn, or the button is not off with the reason, whole within the dialog", it);
+            await tapNow(page, "#dlg #dmsg .det");
+            it = await sheet(page, "#mv-avail");
+            ok(it.raw === WHY && it.whole, "the transfer, the balances not read: what failed the read is not behind Details, whole within the dialog", it);
+            await page.fill("#mv-amt", "5");
+            it = await sheet(page, "#mv-avail");
+            ok(it.off && it.why.startsWith(WORDS), "the transfer, the balances not read: an amount typed turned the button on", it);
+            await rows(page, null);
+            await until(page, () => document.querySelector("#dlg #mv-avail")?.textContent !== "—" && !document.querySelector("#dlg #ok").disabled);
+            it = await sheet(page, "#mv-avail");
+            ok(/^[\d,.]+$/.test(it.figure ?? "") && !it.off && it.why === "", "the transfer: the rows back with the dialog open are not drawn", it);
+            await page.close();
+
+            // A POSITION'S CLOSE SHEET, open when the account can no longer be read: it stands, with the reason and no figure
+            page = await fresh("margin=long&atab=positions", { tab: "account" });
+            await page.waitForSelector("#positions [data-close]");
+            await tap(page, "#positions [data-close]");
+            await until(page, () => !!document.querySelector("#dlg #c-amount"));
+            await rows(page, WHY);
+            await until(page, () => !document.querySelector("#dlg #c-amount"));
+            it = await sheet(page, "#c-amount");
+            ok(it.open && it.title === "Close BTC/USD" && it.figure === null && it.off && it.why === WORDS + "Details" && it.whole, "the close sheet, the account lost while it is open: it is gone, or draws a figure, or its button is not off with the reason", it);
+            await rows(page, null);
+            await until(page, () => !!document.querySelector("#dlg #c-amount") && !document.querySelector("#dlg #ok").disabled);
+            it = await sheet(page, "#c-amount");
+            ok(/BTC$/.test(it.figure ?? "") && !it.off && it.why === "", "the close sheet: the account back with the sheet open is not drawn", it);
+            await page.close();
+
+            // ENTER POOL: both Available figures a dash, the button off with the reason, with an amount typed too (no press waits)
+            page = await fresh("show=norows&atab=pool", { tab: "account" });
+            await page.waitForSelector('[data-pool="join"]');
+            const shares = await page.evaluate(() => [document.querySelector("#myshares").textContent, document.querySelector("#myworth").textContent, document.querySelectorAll('[data-pool="leave"]').length]);
+            ok(shares[0] === "Not available" && shares[1] === "—" && shares[2] === 0, "the Pool tab, the balances not read: the person's shares are drawn as a figure", shares);
+            await tap(page, '[data-pool="join"]');
+            await until(page, () => !!document.querySelector("#dlg #p-bmax"));
+            await page.fill("#p-base", "0.01");
+            await until(page, () => document.querySelector("#p-base").value === "0.01");
+            it = await sheet(page, "#p-bmax");
+            const receives = await page.evaluate(() => [document.querySelector("#p-qmax").textContent, document.querySelector("#p-shares").textContent]);
+            ok(it.figure === "—" && !it.press && receives[0] === "—" && receives[1] === "—" && it.off && it.why === WORDS + "Details" && it.whole, "Enter pool, the balances not read: a figure is drawn, or the button is not off with the reason", { it, receives });
+            await page.close();
+
+            // A DEPOSIT RESTS ON THE WALLET'S OWN FIGURE. The balances lost with its sheet open: where the wallet still says its
+            // own list the sheet is as on any day, its figure a press and a deposit going; where it cannot say that either,
+            // a dash and the button off with the reason. A WITHDRAWAL rests on the balances: off, with a dash.
+            for (const own of [true, false]) {
+                page = await fresh("atab=balances", { tab: "account" });
+                await page.waitForSelector('#acct tr[data-token="2"] [data-fund="deposit"]');
+                await tap(page, '#acct tr[data-token="2"] [data-fund="deposit"]');
+                await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
+                const before = await sheet(page, "#d-max");
+                await rows(page, WHY, own);
+                await until(page, (own) => (document.querySelector("#dlg #d-max")?.tagName === "BUTTON") === own, own);
+                await page.fill("#d-amt", "1");
+                await until(page, () => document.querySelector("#d-amt").value === "1");
+                it = await sheet(page, "#d-max");
+                if (own) {
+                    ok(it.title === before.title && it.figure === before.figure && it.press && !it.off && it.why === "", "a deposit, the balances not read and the wallet's own figure said: the sheet is not as on any day", { before, it });
+                    // (a button that is off is not pressed: the line above has said so)
+                    if (!it.off) await tapNow(page, "#dlg #ok");
+                    const done = !it.off && (await until(page, () => !document.querySelector("#dlg") && document.querySelector("#toast")?.textContent === "Deposited"));
+                    ok(done, "a deposit, the balances not read and the wallet's own figure said: a press did not deposit", await page.evaluate(() => [!!document.querySelector("#dlg"), document.querySelector("#toast")?.textContent ?? null]));
+                } else {
+                    ok(it.title === before.title && it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole && (await page.locator("#d-read").count()) === 0, "a deposit, the wallet's own figure not read either: a figure or \"Show\" is drawn, or the button is not off with the reason", it);
+                }
+                await page.close();
+            }
+            page = await fresh("atab=balances", { tab: "account" });
+            await page.waitForSelector('#acct tr[data-token="2"] [data-fund="withdraw"]');
+            await tap(page, '#acct tr[data-token="2"] [data-fund="withdraw"]');
+            await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
+            await rows(page, WHY);
+            await until(page, () => document.querySelector("#dlg #d-max")?.tagName !== "BUTTON");
+            await page.fill("#d-amt", "1");
+            it = await sheet(page, "#d-max");
+            ok(it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole, "a withdrawal, the balances not read: a figure is drawn, or the button is not off with the reason", it);
+            await page.close();
+
+            // SIGNED OUT, and AN ACCOUNT TRULY EMPTY, are drawn as they were: the sign-in; the offer of funds
+            page = await fresh("show=signedout&margin=long");
+            at = await form(page);
+            ok(at.go === "Sign in" && !at.off && at.said === 0, "signed out: the margin form does not offer the sign-in", at);
+            await page.close();
+            page = await fresh("margin=empty");
+            await until(page, () => document.querySelector("#go")?.textContent === "Add funds");
+            at = await form(page);
+            ok(at.go === "Add funds" && !at.off && at.said === 0 && at.badge === "Live", "an empty margin account: the form does not offer funds", at);
+            await page.close();
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);

@@ -20,16 +20,18 @@ import {
     type Acct, type Rules, collateral as collateralOf, costPerDay, free as freeNow, level as levelOf, liqPrice, maxMarket, maxWaiting, moved as movedBy, owed as owedOf, plan as marginPlan,
     profit as profitOf, standing, step as stepOf,
 } from "./lib/margin"; // prettier-ignore
-import { unreadQuote } from "./lib/failure";
+import { unreadEntry, unreadQuote } from "./lib/failure";
 import { isShortName } from "./lib/names";
 import { priceDecimals } from "./lib/num";
 import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting";
+export type Show = "" | "empty" | "signedout" | "busy" | "position" | "risk" | "expiring" | "unread" | "nowallet" | "waiting" | "norows";
 /** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
 export const UNREAD_WORDS = "the node refused the query (500)";
+/** What the plugin says where the wallet could not say the person's rows (`show=norows`): shown behind Details, read by nothing. */
+export const NO_ROWS_WORDS = "the node could not be asked for what ex holds";
 /**
  * THE MARGIN SCREENS of 2026-12-20 (components/margin.tsx), and the state of the person's margin account in BTC/USD:
  * "none": 1,000 USD and nothing owed. "empty": nothing in it. "small": 20 USD and nothing owed, where the least loan
@@ -45,6 +47,8 @@ export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" |
 export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered", "both"];
 export type DummyOptions = {
     show?: Show;
+    /** With `show: "norows"`: the wallet cannot say its own list of the person's tokens either (`Dummy.rows`). */
+    wallet?: "unread";
     /** Turns `stage2` on with it. */
     margin?: MarginShow;
     /**
@@ -114,6 +118,14 @@ export type Dummy = ExHooks & {
      * are had again.
      */
     unreadable(why: string | null): void;
+    /**
+     * THE WALLET CANNOT SAY THE PERSON'S ROWS from now on (`show=norows` begins so): the balances, the margin accounts
+     * and every reading that rests on them are answered as the plugin answers them then, failed with these words, and
+     * no answer is "live". Null: the wallet says them again, and every open query is answered anew with the true rows
+     * (as it is here at Refresh). `own` false: it cannot say its own list of the person's tokens either
+     * (`wallet_tokens`: null), as the plugin answers on a network; else it still says that list.
+     */
+    rows(why: string | null, own?: boolean): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
     /** One trade by somebody else, now. */
@@ -709,7 +721,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /** Of a margin order where the person owes: what a cancel, and a claim, would pay back now. */
     const repaysOf = (o: Ord): { cancel_repays: Quantity | null; claim_repays: Quantity | null } => {
         const owes = marginShow && o.mode === "MARGIN" ? owesOf(macct(), M_(o.market)) : null;
-        if (!owes) return { cancel_repays: null, claim_repays: null };
+        // (the wallet could not say the person's rows: the plugin then says neither figure, null, and no nought)
+        if (!owes || lost() !== null) return { cancel_repays: null, claim_repays: null };
         return { cancel_repays: offers(o) === owes.token ? min(owes.amount, o.remaining) : 0n, claim_repays: receives(o) === owes.token ? min(owes.amount, o.claimable) : 0n };
     };
     /** (Mock-up only.) The most an order of this side can be now, base atoms. */
@@ -730,7 +743,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const subs = new Set<{ parts: Part[]; run: () => void }>();
     // (EVERY ANSWER IS STAMPED, as the plugin's are: the block as it stands when the answer is said, and whether the node is followed)
     const open = <T,>(parts: Part[], compute: () => T): Live<T> => (handler) => {
-        const sub = { parts, run: () => handler(compute(), { block, live }) };
+        const sub = { parts, run: () => handler(compute(), { block, live: live && lost() === null }) };
         subs.add(sub);
         sub.run();
         return () => void subs.delete(sub);
@@ -758,6 +771,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
     let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
     let unread: string | null = options.unread ?? null;
+    // (THE WALLET COULD NOT SAY THE PERSON'S ROWS: the words it failed with; null: it says them. Nobody signed in: no rows are asked of it.)
+    let norows: string | null = show === "norows" ? NO_ROWS_WORDS : null;
+    // (and its OWN list of the person's tokens with them, `wallet: "unread"`: as the plugin answers on a network. Else it says that list.)
+    let noOwn = options.wallet === "unread";
+    const lost = (): string | null => (user ? norows : null);
     // (`answers: "late"`, the order of a node: every open query again as it stands at a press; what the press changed, after its receipt)
     const late = options.answers === "late", LATE_MS = 20; // prettier-ignore
     const EVERY: Part[] = ["MARKETS", "BOOK", "TRADES", "CANDLES", "POOL", "RATE", "BALANCES", "ORDERS", "POSITIONS", "STOPS", "EXITS", "HISTORY", "STAMP"];
@@ -1160,13 +1178,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         trades: (market, last, before) => open<Trade[]>(["TRADES"], () => (markets.get(market)?.trades ?? []).filter((t) => before === null || t.seq < before).slice(0, Math.min(last, 100))),
         candles: (market, interval, last, before) => open<Candle[]>(["CANDLES"], () => (markets.has(market) && INTERVALS.includes(interval) ? series(M_(market), interval).filter((c) => before === null || c.start < before).slice(0, Math.min(last, 500)).map((c) => ({ ...c })) : [])),
         pool_history: (market, interval, last, before) => open<PoolPoint[]>(["POOL", "TRADES"], () => (markets.has(market) && INTERVALS.includes(interval) ? poolRows(M_(market), interval).filter((r) => before === null || r.start < before).slice(0, Math.min(last, 500)).map((r) => ({ ...r })) : [])),
-        stamp: open<Stamp>(["STAMP"], () => ({ block, live })),
+        stamp: open<Stamp>(["STAMP"], () => ({ block, live: live && lost() === null })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
         auto_permission: open<boolean>([], () => true),
-        balances: (asked) => open<Balance[]>(["BALANCES", "ORDERS", "SESSION"], () => balanceRows(asked)),
+        balances: (asked) => open<Balance[] | Unread>(["BALANCES", "ORDERS", "SESSION"], () => { const why = lost(); return why !== null ? { unread: why } : balanceRows(asked); }), // prettier-ignore
         // (The wallet's own list: a line a token it has for the person, one that holds nothing included, by the token's number.)
-        wallet_tokens: open<Balance[] | null>(["BALANCES", "ORDERS", "SESSION"], () => (user && reads ? balanceRows([...wallet.keys()].sort((a, b) => a - b)) : null)),
+        wallet_tokens: open<Balance[] | null>(["BALANCES", "ORDERS", "SESSION"], () => (user && reads && !(lost() !== null && noOwn) ? balanceRows([...wallet.keys()].sort((a, b) => a - b)) : null)),
         history(market, what, order, last, before) {
             if (before !== null) asked.history.push(`${market}:${before}:${last}`);
             if (show === "unread") return open<Entry[] | Unread>(["SESSION"], () => ({ unread: UNREAD_WORDS }));
@@ -1182,8 +1200,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
         }),
         has_permission: () => open<Permission>(["SESSION"], () => ({ read: !!user, deposit: false })),
-        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => (unread !== null ? unreadQuote(unread) : plan(order, atLeast).q)),
+        quote: (order, atLeast) => open<Quote>(["POOL", "BOOK", "BALANCES", "ORDERS"], () => { const why = unread ?? lost(); return why !== null ? unreadQuote(why) : plan(order, atLeast).q; }), // prettier-ignore
         pool_entry: (market, base, quote) => open<PoolEntry>(["POOL", "BALANCES"], () => {
+            const why = lost();
+            if (why !== null) return unreadEntry(why);
             const m = markets.get(market), e = poolEntry(m ? poolOf_(m) : { base: 0n, quote: 0n, fee_base: 0n, fee_quote: 0n, shares: 0n }, base, quote, m?.fee ?? 0, m?.K ?? 0n); // prettier-ignore
             const refused = !m ? "no market" : base <= 0n && quote <= 0n ? "zero amount" : user && (get(spot, m.base) < base || get(spot, m.quote) < quote) ? "insufficient funds" : e.shares <= 0n ? "too few shares" : null;
             return { ...e, refused };
@@ -1202,6 +1222,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (`show=nowallet`: the wallet has not let this app read yet. No wallet to ask here: what is asked is taken as allowed.)
         fail: (refused, undecided, times = 1) => void (failing = times > 0 ? { refused, undecided, left: times } : null),
         unreadable: (why) => void (unread = why),
+        rows: (why, own = true) => { norows = why; noOwn = !own; changed("SESSION", "STAMP", ...ALL); }, // prettier-ignore
         request_read: () => send(0, () => void (reads = true), "SESSION", "BALANCES"),
         deposit,
         withdraw: (token, amount) => send(delay, () => {
@@ -1371,7 +1392,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             entries.unshift(...unsaid);
             entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
             unsaid = [];
-            changed("STAMP", "HISTORY", ...ALL, ...again());
+            // (the wallet is asked again, and here it then says the person's rows)
+            norows = null;
+            changed("STAMP", "HISTORY", "SESSION", ...ALL, ...again());
         },
 
         // ------------------------------------------------- margin, in the plugin's shapes
@@ -1383,8 +1406,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             const side = (token: TokenId, borrowed: Quantity, rate: Ppm) => ({ token, borrowed, rate_ppm: rate, min_borrow: leastLoan(token) });
             return { market: id, open: true, open_margin_ppm: Math.round(NEEDED * 1e6), base: side(m.base, m.borrowed.base, m.rate.base), quote: side(m.quote, m.borrowed.quote, m.rate.quote), as_of: now() };
         }), // prettier-ignore
-        positions: (market) => open<Position[]>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => marginPositions(market)),
-        margin_move: (market, token, amount, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => marginMove(market, token, amount, to)),
+        positions: (market) => open<Position[] | Unread>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => { const why = lost(); return why !== null ? { unread: why } : marginPositions(market); }), // prettier-ignore
+        margin_move: (market, token, amount, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => (lost() !== null ? null : marginMove(market, token, amount, to))),
         order_most: (market, side, limit, taking) => open<Quantity>(["POSITIONS", "BALANCES", "POOL", "BOOK", "ORDERS", "SESSION"], () => orderMost(market, side, limit, taking)),
 
         // ------------------------------------------------------------- stage 2 (the mock-up's alone)

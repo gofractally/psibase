@@ -351,6 +351,8 @@ export type PoolEntry = {
     levels: number;
     whole: boolean;
     refused: string | null;
+    /** THE READING COULD NOT BE HAD (then `refused` is `not read` and every figure is nought): what failed the read, as it came (as `Quote.unread`). Absent: it was had. */
+    unread?: string;
 };
 /** read: the wallet's read grant for this app. deposit: a standing permission exists for this token into the exchange balance. */
 export type Permission = { read: boolean; deposit: boolean };
@@ -382,6 +384,9 @@ export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
  * A list that COULD NOT BE READ just now: the read failed, whoever failed it and whatever it said. It is never an
  * empty list, and a view never says "none" for it: it marks it "Not available". `unread`: the words of whoever
  * failed it, which are shown behind Details and nowhere else, and which nothing reads.
+ * THE PERSON'S BALANCES AND MARGIN ACCOUNTS ARE SUCH LISTS (`balances`, `positions`): where the wallet could not say
+ * a signed-in person's rows the answer is this, and an empty list means "read, and none". No view draws an account
+ * that could not be read as an empty one, and nothing rests on a nought that was not read (`lib/rows.ts`).
  */
 export type Unread = { unread: string };
 
@@ -421,8 +426,8 @@ export interface PluginQueries {
     stops(market: MarketId | null): Live<Stop[]>;
     /** True: the permission-in-advance exists in this build. False: every expiration and stop is ASK. */
     auto_permission: Live<boolean>;
-    /** Null: the tokens of the open market and any held. */
-    balances(tokens: TokenId[] | null): Live<Balance[]>;
+    /** Null: the tokens of the open market and any held. Nobody signed in: none. `Unread`: a signed-in person's balances could not be read. */
+    balances(tokens: TokenId[] | null): Live<Balance[] | Unread>;
     /**
      * The person's tokens AS THE WALLET LISTS THEM (the wallet's own list, a line that holds nothing included): what a
      * new market can be made of. Null: the wallet has not let this app read (`request_read`), or could not say.
@@ -580,8 +585,8 @@ export type MoveQuote = { repays: Quantity; held_after: Pair; owes_after: Quanti
 
 export interface MarginQueries {
     margin_market(market: MarketId): Live<MarginMarket | null>;
-    /** `market` null: every market in which the person owes or holds. Nobody signed in: none. */
-    positions(market: MarketId | null): Live<Position[]>;
+    /** `market` null: every market in which the person owes or holds. Nobody signed in: none. `Unread`: a signed-in person's accounts could not be read. */
+    positions(market: MarketId | null): Live<Position[] | Unread>;
     /** Null: no answer (nobody signed in, the market is not known). */
     margin_move(market: MarketId, token: TokenId, amount: Quantity, to: MoveTo): Live<MoveQuote | null>;
     /**

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
 import { about, amount, grouped, units } from "./lib/num";
 import { quoteCeil, quoteFloor } from "./lib/price";
+import { readRows } from "./lib/rows";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
 import type { Page } from "./view";
@@ -92,6 +93,7 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
     const words: string[] = [];
     const page = {
         user: "alice", markets, hooks: all, features, settings: { scheme: "auto", default_expiry: null, tolerance: 5000 },
+        unread: { balances: null, positions: null },
         toast: (word: string) => void words.push(word),
         act: async (intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)) => {
             const r = await intent;
@@ -140,6 +142,13 @@ describe("a position, on a network", () => {
         // (its waiting order: what a cancel would repay now, the plugin's figure, written with ≈)
         expect([text(".pos .pwait [data-back]"), text(".pos [data-waiting]")]).toEqual(["≈ " + coin(orders[0].cancel_repays!, 1), "1 waiting order"]);
         expect((document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled).toBe(!owes.holds);
+    });
+
+    it("a waiting order of which the plugin says no repayment (null, where the account's rows could not be said) has no repayment line and never a nought; one it says a repayment of has its line", async () => {
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={[{ ...orders[0], cancel_repays: null }]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([document.querySelector(".pos .pwait"), text(".pos [data-waiting]")]).toEqual([null, "1 waiting order"]);
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
+        expect(document.querySelectorAll(".pos .pwait [data-back]").length).toBe(1);
     });
 
     it("that the collateral no longer carries is said so, and nothing can be taken out; one whose forced-cover price the plugin knows has it drawn, and the same a day on", async () => {
@@ -540,6 +549,8 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         return {
             hooks,
             say: (next: Position | null, block: number) => act(async () => ((now = next ? [next] : []), (at = block), [...hears].forEach((h) => h(now, { block, live })))),
+            /** An answer in which the account could not be read (`stampLive`: the stamp's word of its source, whatever it is). */
+            lose: (block: number, stampLive = false) => act(async () => [...hears].forEach((h) => h({ unread: "the wallet's words" } as unknown as Position[], { block, live: stampLive }))),
             applied: (block: number | null) => act(async () => answer({ ...APPLIED, block })),
             listening: () => hears.size,
         }; // prettier-ignore
@@ -693,6 +704,31 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         expect([at.words, at.listening()]).toEqual([["Position reduced"], 0]);
         await at.say(sold, 10);
         expect(at.words).toEqual(["Position reduced"]);
+    });
+
+    it("an account that could not be read is no answer of the close and no answer of its block: where one is waited for, what the order did is said at once, and nothing is waited for after one; the account read in the same block is the close's answer all the same", async () => {
+        // THE RECEIPT FIRST, then the account cannot be read (even in an earlier block): what the order did, once
+        let at = await pressed();
+        await at.applied(9);
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([[], 1]);
+        await at.lose(8);
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        await at.say(paid, 9);
+        expect(at.words.length).toBe(1);
+        // NOT READ FIRST (whatever its stamp says of the source), then the receipt: nothing is waited for
+        at = await pressed();
+        await at.lose(9, true);
+        await at.applied(9);
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        // NOT READ, AND THEN READ IN THE SAME BLOCK, then the receipt: the account read is the close's answer
+        at = await pressed();
+        await at.lose(9, true);
+        await at.say(paid, 9);
+        await at.applied(9);
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
     });
 
     it("not live (the plugin's word of its source): nothing is waited for: the receipt says what the order did; the close's answer that came before it is still heard", async () => {
@@ -1361,8 +1397,8 @@ describe("the market shown: the form's lines and the Positions row are of one an
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
         let own: Position[] = [], listed: Position[] = [], second: Market | null = null; // prettier-ignore
-        hooks.positions(1)((v) => (own = v))();
-        hooks.positions(null)((v) => (listed = v))();
+        hooks.positions(1)((v) => (own = readRows(v)))();
+        hooks.positions(null)((v) => (listed = readRows(v)))();
         hooks.market(2)((v) => (second = v))();
         const one = new Set<(v: Position[]) => void>(), all = new Set<(v: Position[]) => void>(); // prettier-ignore
         hooks.positions = (market) => (handler) => {

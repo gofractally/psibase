@@ -16,6 +16,7 @@ import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./comp
 import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
+import { readRows, unreadOf } from "./lib/rows";
 import { useLive, useNarrow } from "./lib/use";
 import { brokeOff } from "./lib/failure";
 import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
@@ -64,21 +65,27 @@ export function App() {
     const book = useLive(`book:${id}`, id !== null ? () => hooks.book(id) : null) ?? [];
     const orders = useLive(`orders:${who}`, user ? () => hooks.orders(null) : null) ?? [];
     const stops = useLive(`stops:${who}`, user ? () => hooks.stops(null) : null) ?? [];
-    const balances = useLive(`balances:${who}:${id}`, user ? () => hooks.balances(null) : null) ?? [];
+    // THE PERSON'S ROWS: a list that could not be read is not an empty one (`page.unread`, lib/rows.ts).
+    const balancesAnswer = useLive(`balances:${who}:${id}`, user ? () => hooks.balances(null) : null);
+    const balances = useMemo(() => readRows(balancesAnswer), [balancesAnswer]);
     // (The wallet's own list of the person's tokens: asked while a new market is being made, and not otherwise.)
     const listed = useLive(`listed:${who}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
     // MARGIN, as the plugin says it: the market's margin side, the person's margin account of the market shown, and
     // every market in which they owe or hold (the Positions tab). Asked where `features.margin` is on.
     const marginSide = useLive(`mside:${id}`, features.margin && id !== null ? () => hooks.margin_market(id) : null) ?? null;
-    const account = useLive(`macct:${who}:${id}`, user && features.margin && id !== null && marginSide?.open ? () => hooks.positions(id) : null) ?? [];
-    const everywhere = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null);
+    const accountAnswer = useLive(`macct:${who}:${id}`, user && features.margin && id !== null && marginSide?.open ? () => hooks.positions(id) : null);
+    const everywhereAnswer = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null);
+    const account = useMemo(() => readRows(accountAnswer), [accountAnswer]);
+    const everywhere = useMemo(() => readRows(everywhereAnswer), [everywhereAnswer]);
+    const noBalances = unreadOf(balancesAnswer), noPositions = unreadOf(accountAnswer) ?? unreadOf(everywhereAnswer); // prettier-ignore
+    const unreadRows = useMemo(() => ({ balances: noBalances, positions: noPositions }), [noBalances, noPositions]);
     // ONE ANSWER FOR THE MARKET SHOWN. The form's lines and the Positions pane's row of this market are drawn from the
     // same answer, the market's own account (`account`): one drawing changes both. The list of every market says the
     // other markets' rows, and this market's only where its own account has no row (it is not asked, or could not be
     // read). A row the list does not have yet stands where the list will have it (by the market's number).
     const own = account.find((p) => p.market === id);
     const positions = useMemo(() => {
-        const list = everywhere ?? [];
+        const list = everywhere;
         if (!own) return list;
         if (list.some((p) => p.market === own.market)) return list.map((p) => (p.market === own.market ? own : p));
         const next = list.findIndex((p) => p.market > own.market);
@@ -167,6 +174,7 @@ export function App() {
             settings,
             user,
             markets: markets ?? [],
+            unread: unreadRows,
             toast: say,
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
@@ -194,7 +202,7 @@ export function App() {
             goWhenListed: (base, quote, fee) => setWanted({ base, quote, fee }),
             open: setSheet,
         }),
-        [features, settings, user, markets, say],
+        [features, settings, user, markets, say, unreadRows],
     );
 
     const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;

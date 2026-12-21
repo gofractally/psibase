@@ -7,6 +7,7 @@ import type { Balance, Entry, Live, Order, OrderInput, PoolPoint, Quote, Ratio, 
 import { type Dummy, type DummyOptions, TAPE_KEPT, UNREAD_WORDS, makeDummy, pace } from "./hooks-dummy";
 import { HistoryPages, first, rowsOf } from "./lib/history";
 import { enter } from "./lib/pool";
+import { readRows } from "./lib/rows";
 import { gridRatio, minimumBase, parsePrice, quoteCeil, restsAt } from "./lib/price";
 
 let made: Dummy[] = [];
@@ -66,7 +67,7 @@ describe("the mock-up's margin account", () => {
     it("the order a node says its answers in (`answers: \"late\"`): at a press the account is said again as it stands, the receipt comes while it is still said so, and what the press changed is said after the receipt; where nothing is asked for, what the press changed is said before its receipt and nothing is said at the press. EVERY ANSWER IS STAMPED AND THE RECEIPT NAMES ITS BLOCK: no answer stamped before it says what the press changed, and the first stamped with it does; `receipt: \"noblock\"`: the receipt names none", async () => {
         const play = async (options: DummyOptions) => {
             const d = dummy({ margin: "long", ...options }), said: [bigint, number | undefined][] = []; // prettier-ignore
-            const stop = d.positions(1)((list, stamp) => void said.push([list[0].held.base, stamp?.block]));
+            const stop = d.positions(1)((list, stamp) => void said.push([readRows(list)[0].held.base, stamp?.block]));
             const sent = d.take(1, "SELL", 1_000_000n, price("1", "SELL"), 0n, "MARGIN");
             const atPress = said.length;
             const receipt = await sent;
@@ -100,10 +101,10 @@ describe("the mock-up's margin account", () => {
         expect([out.refusal?.kind, out.most !== null && out.most > 0n && out.most < 10_000_000n, out.refusal?.most]).toEqual(["INSUFFICIENT", true, out.most]);
         // (into it from the exchange balance: all of that balance can come, and that is the most)
         const into = (await now(d.margin_move(1, 2, 10n ** 15n, "MARGIN")))!;
-        expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, (await now(d.balances([2])))[0].spot]);
+        expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, readRows(await now(d.balances([2])))[0].spot]);
     });
 });
-const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
+const spot = async (d: Dummy, token: number) => readRows(await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore
 const price = (text: string, side: "BUY" | "SELL") => parsePrice(text, 8, 4, side) as Ratio;
 const limit = (side: "BUY" | "SELL", text: string, amount: bigint, more: Partial<OrderInput> = {}): OrderInput => ({ market: 1, mode: "SPOT", side, amount, limit: price(text, side), kind: "STANDARD", expires: null, auto: true, ...more });
@@ -629,7 +630,7 @@ describe("the pool", () => {
         const all = await now(d.markets(100, null));
         expect(all.map((m) => [m.base.id, m.quote.id, m.fee_ppm, m.pool.base, m.pool.quote])).toEqual([[1, USD, 1000, 10_000_000n, 2_500_000n]]);
         // What it took came out of the wallet; all of it is in the pool, and its shares are the person's.
-        expect((await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+        expect(readRows(await now(d.balances([1, USD]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
         expect((await spot(d, all[0].share_token)).spot).toBe(10_000_000n);
         // (Making a market is its pool's first entry: the line says what was paid into the pool, of each token.)
         const made = rowsOf(await now(d.history(null, null, null, 10, null)));

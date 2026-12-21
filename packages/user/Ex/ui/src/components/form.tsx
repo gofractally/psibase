@@ -12,7 +12,7 @@ import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive } from "../lib/use";
-import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { Tok } from "./token";
@@ -327,6 +327,9 @@ export function OrderForm(props: {
     const held = (id: number) => (mg ? (props.marginBalances.find((b) => b.token.id === id)?.amount ?? 0n) : (props.balances.find((b) => b.token.id === id)?.spot ?? 0n));
     const have = buy ? held(market.quote.id) : held(market.base.id);
     const nothingHeld = mg ? !props.marginBalances.some((b) => b.amount > 0n) : !props.balances.some((b) => b.spot > 0n || b.in_orders > 0n);
+    // THE BALANCES COULD NOT BE READ (`NO_BALANCES`, view.ts): that is not "nothing held". No figure of them is drawn,
+    // no Deposit is offered as to an empty account, Max fills nothing, and the button is off and says so.
+    const lost = noBalances(page.unread.balances);
     /**
      * MAX, AND A PART OF IT. At the press, the page's own figure of the most: what is held, at the price the order
      * would go at, with room for a market order's fee. THE PLUGIN'S QUOTE IS THEN THE JUDGE OF IT (of a spot order the
@@ -402,8 +405,9 @@ export function OrderForm(props: {
     const causeFolded = (does: Quote): boolean => !tooSmall(does) && (type === "market" ? does.refused === "filled too little" || does.refused === "nothing done" : does.refused === "would cross");
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
-    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" = "trade"; // prettier-ignore
+    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" | "none" = "trade"; // prettier-ignore
     if (!page.user) [goText, goClass, action] = ["Sign in", "n", "signin"];
+    else if (lost) [goText, goClass, action] = [lost.text, "n", "none"];
     else if (nothingHeld && !mg) [goText, goClass, action] = ["Deposit", "n", "deposit"];
     else if (nothingHeld && mg) [goText, goClass, action] = ["Transfer " + quote, "n", "transfer"];
 
@@ -505,7 +509,9 @@ export function OrderForm(props: {
     };
 
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
-    const answered: Answered = trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
+    // (balances that could not be read: under the button, behind "Details", what failed the read)
+    const lostDetails = useMemo(() => (lost?.raw ? { ...lost, text: "" } : null), [lost?.raw]); // eslint-disable-line react-hooks/exhaustive-deps
+    const answered: Answered = lost ? (lostDetails ?? "") : trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
     return (
         <section className="panel" id="form" onInputCapture={() => void touched.current++} onClickCapture={() => void touched.current++}>
             {props.marginOpen && (
@@ -534,7 +540,7 @@ export function OrderForm(props: {
                 <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             <div className="pct">
-                {[25, 50, 75, 100].map((p) => <button key={p} onClick={() => void fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
+                {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} disabled={!!lost} onClick={() => void fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
             </div>
             {type !== "stop" && (
                 <label className="fld" id="f-total">
@@ -603,7 +609,7 @@ export function OrderForm(props: {
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
-                <div><span>Available</span><b id="avail">{page.user ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
+                <div><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
                 {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
                 {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (
                     <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>
@@ -625,7 +631,7 @@ export function OrderForm(props: {
             </div>
             {/* (the button and its line: always in view, ex.css `.gobox`; what is in view ends at it, `useKeptBox`) */}
             <div className="gobox" id="gobox" ref={kept}>
-            <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
+            <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
             </div>

@@ -10,7 +10,7 @@ import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, 
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
-import { type Sheet, WHILE_ANY_DEVICE, type Within, prices, tokenLabel, tokenShown, usePage, words } from "../view";
+import { type Sheet, WHILE_ANY_DEVICE, type Within, noBalances, prices, tokenLabel, tokenShown, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
@@ -53,6 +53,10 @@ const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() =
  * A reason that is a reading that could not be had is the page's words for what failed the read, with that text
  * behind "Details" as a failed press has it. It stands before what a press was answered with: a press that waited
  * for that reading was answered with no more than it.
+ * THE PERSON'S BALANCES COULD NOT BE READ (`NO_BALANCES`, view.ts): a sheet whose figures or whose refusals rest on
+ * them has that as its reason (`useLost`), its button off, and "—" where a balance would stand (`Max`): never a
+ * nought, never "Show", never a press that waits. A DEPOSIT rests on the wallet's own figure alone (`Fund`): it is
+ * off only where that is not known.
  * `escape`: something inside the sheet is open that Escape closes first (true: it did, and the sheet stays).
  */
 function Frame(props: {
@@ -67,9 +71,15 @@ function Frame(props: {
         const d = ref.current;
         if (d && !d.open) d.showModal?.();
     }, []);
-    const why = props.why ?? null;
+    const why = props.why ?? null, unread = why !== null && typeof why !== "string"; // prettier-ignore
     /** What a press was answered with, where it is what the line says. */
-    const answer = msg && (why === null || typeof why === "string") ? msg : null;
+    const answer = msg && !unread ? msg : null;
+    // (A reading that could not be had takes the place of what a press was answered with: a press answered while it
+    // cannot be had was answered with no more than that (the wallet's own sentence, where the read failed between the
+    // sheet's drawing and the press), and that does not come back as the line when the reading is had again.)
+    useEffect(() => {
+        if (unread && msg) setMsg("");
+    }, [unread, msg]);
     const go = async () => {
         if (why !== null) return;
         const intent = props.send();
@@ -118,10 +128,12 @@ function AmountField(props: { id: string; label: string; unit: ReactNode; dec: n
         </label>
     );
 }
-/** A line that says how much there is; pressed, it fills the field with all of it. */
-const Max = ({ id, label, atoms, token, unit, set }: { id: string; label: string; atoms: Quantity; token: TokenInfo; unit: ReactNode; set: (v: string) => void }) => (
-    <div><span>{label}</span><button type="button" className="mini" id={id} onClick={() => set(fieldText(atoms, token.precision))}>{show(atoms, token.precision, token.precision)}{unit ? <> {unit}</> : null}</button></div>
+/** A line that says how much there is; pressed, it fills the field with all of it. `atoms` null: it could not be read, and the line says no figure and takes no press. */
+const Max = ({ id, label, atoms, token, unit, set }: { id: string; label: string; atoms: Quantity | null; token: TokenInfo; unit: ReactNode; set: (v: string) => void }) => (
+    <div><span>{label}</span>{atoms === null ? <b id={id}>—</b> : <button type="button" className="mini" id={id} onClick={() => set(fieldText(atoms, token.precision))}>{show(atoms, token.precision, token.precision)}{unit ? <> {unit}</> : null}</button>}</div>
 ); // prettier-ignore
+/** The sheet's reason where the person's balances could not be read (null: they were read). */
+const useLost = () => noBalances(usePage().unread.balances);
 const Choice = <T extends string>({ id, items, value, set }: { id: string; items: [T, string][]; value: T; set: (v: T) => void }) => (
     <div className="seg modes" id={id} style={{ marginBottom: 2 }}>
         {items.map(([v, text]) => <button type="button" key={v} data-v={v} aria-pressed={v === value} onClick={() => set(v)}>{text}</button>)}
@@ -132,28 +144,39 @@ const min = (a: Quantity, b: Quantity): Quantity => (a < b ? a : b);
 
 // ---------------------------------------------------- deposit and withdraw
 function Fund({ what, token, within, close, market, balances, marginBalances }: Common & { what: "deposit" | "withdraw"; token: number; within?: number }) {
-    const page = usePage(), { hooks, features } = page; // prettier-ignore
+    const page = usePage(), { hooks, features } = page, deposit = what === "deposit"; // prettier-ignore
     const [text, setText] = useState("");
     const [side, setSide] = useState<Target>("SPOT");
-    const row = balances.find((b) => b.token.id === token);
-    const t = row?.token ?? [market.base, market.quote].find((x) => x.id === token);
+    const lost = useLost();
+    // A DEPOSIT RESTS ON WHAT THE WALLET HAS, not on what the exchange holds. Where the balances could not be read the
+    // wallet's own list is asked for its figure, and where that says it the deposit is as on any day. Where the
+    // wallet's own figure cannot be had either, it is not known: "—", and the button off with that reason. A
+    // withdrawal rests on the balances themselves.
+    const own = useLive(`fund-own:${page.user}`, lost && deposit ? () => hooks.wallet_tokens : null);
+    const row = lost ? (deposit ? own?.find((b) => b.token.id === token) : undefined) : balances.find((b) => b.token.id === token);
+    // (the token the sheet was opened for is its token for as long as it is open, whatever is read of it since)
+    const opened = useRef<TokenInfo | undefined>(undefined);
+    const t = row?.token ?? opened.current ?? [market.base, market.quote].find((x) => x.id === token);
     if (!t) return null;
+    opened.current = t;
     // (Opened from a market's form, the token is called as that market calls it; from Balances, as Balances calls it.)
-    const label = <Tok t={t} m={within === undefined ? null : page.markets.find((m) => m.id === within)} />, deposit = what === "deposit", mg = side === "MARGIN"; // prettier-ignore
+    const label = <Tok t={t} m={within === undefined ? null : page.markets.find((m) => m.id === within)} />, mg = side === "MARGIN"; // prettier-ignore
     const movable = marginBalances.find((b) => b.token.id === token)?.movable ?? 0n;
+    // (what the sheet rests on could not be read; `asking`: the wallet's own list has not answered yet)
+    const unknown = lost && (!deposit || own === null) ? lost : null, asking = !!lost && deposit && own === undefined; // prettier-ignore
     const max = deposit ? (row?.wallet ?? null) : mg ? movable : (row?.spot ?? 0n);
     const v = parseAmount(text, t.precision);
     // (What is in the wallet is known only where the wallet lets this app read: without it the deposit goes, and the wallet answers.)
-    const why = !v ? null : max !== null && v > max ? (deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance") : null;
+    const why = unknown ?? (!v ? null : max !== null && v > max ? (deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance") : null);
     const send = () => (deposit ? hooks.deposit(token, v, side, mg ? market.id : null, false) : mg ? hooks.withdraw_margin(market.id, token, v) : hooks.withdraw(token, v));
     return (
-        <Frame title={<>{deposit ? "Deposit " : "Withdraw "}{label}</>} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} why={why} disabled={!v} close={close} send={send}>
+        <Frame title={<>{deposit ? "Deposit " : "Withdraw "}{label}</>} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} why={why} disabled={!v || asking} close={close} send={send}>
             {features.stage2 && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
             <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
-                {max === null
+                {max === null && !unknown && !asking
                     ? <div><span>In wallet</span><Show /></div>
-                    : <Max id="d-max" label={deposit ? "In wallet" : mg ? "Can leave Margin" : "Available"} atoms={max} token={t} unit={label} set={setText} />}
+                    : <Max id="d-max" label={deposit ? "In wallet" : mg ? "Can leave Margin" : "Available"} atoms={unknown || asking ? null : max} token={t} unit={label} set={setText} />}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -164,17 +187,18 @@ function Transfer({ token, close, market, balances, marginBalances }: Common & {
     const page = usePage(), { hooks } = page; // prettier-ignore
     const [text, setText] = useState("");
     const [dir, setDir] = useState<"in" | "out">("in");
+    const lost = useLost();
     const row = balances.find((b) => b.token.id === token), mrow = marginBalances.find((b) => b.token.id === token); // prettier-ignore
     const t = row?.token ?? mrow?.token ?? [market.base, market.quote].find((x) => x.id === token);
     if (!t) return null;
     const label = <Tok t={t} m={market} />, max = dir === "in" ? (row?.spot ?? 0n) : (mrow?.movable ?? 0n), v = parseAmount(text, t.precision); // prettier-ignore
-    const why = !v ? null : v > max ? (dir === "in" ? "Not enough balance" : "Over the margin limit") : null;
+    const why = lost ?? (!v ? null : v > max ? (dir === "in" ? "Not enough balance" : "Over the margin limit") : null);
     const send = () => (dir === "in" ? hooks.to_margin(market.id, token, v) : hooks.to_spot(market.id, token, v));
     return (
         <Frame title={<>Transfer {label}</>} ok="Transfer" done="Transferred" why={why} disabled={!v} close={close} send={send}>
             <Choice id="t-dir" items={[["in", "Spot → Margin"], ["out", "Margin → Spot"]]} value={dir} set={setDir} />
             <AmountField id="t-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
-            <div className="sum"><Max id="t-max" label={dir === "in" ? "Max" : "Can move"} atoms={max} token={t} unit={label} set={setText} /></div>
+            <div className="sum"><Max id="t-max" label={dir === "in" ? "Max" : "Can move"} atoms={lost ? null : max} token={t} unit={label} set={setText} /></div>
         </Frame>
     ); // prettier-ignore
 }
@@ -190,22 +214,25 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
     const e = useLive(`pe:${id}:${base}:${quote}`, m && (base > 0n || quote > 0n) ? () => hooks.pool_entry(id, base, quote) : null);
     // (Between two keys the reading of what is typed now is still out: what the last one said stands until it says.)
     const nothing = !base && !quote, verdict = useKept(`pe:${id}:${nothing}`, e ? (e.refused ? words(e.refused) : "") : undefined); // prettier-ignore
+    // (a reading that could not be had, as a failure is said, with what failed it behind Details; and the balances, before it)
+    const unread = useUnread(`pe:${id}:${nothing}`, e);
+    const lost = useLost();
     if (!m || !px) return null;
     const b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
     const spot = (tid: number) => balances.find((x) => x.token.id === tid)?.spot ?? 0n;
     const converts = e ? (e.sold.base > 0n ? <>about {px.base(e.sold.base)} {b}</> : e.sold.quote > 0n ? <>about {px.quote(e.sold.quote)} {q}</> : null) : null;
     const back = e && (e.returned.base > 0n || e.returned.quote > 0n) ? <>{e.returned.base > 0n && <Of>{px.base(e.returned.base, px.bp)} {b}</Of>}{e.returned.base > 0n && e.returned.quote > 0n && " + "}{e.returned.quote > 0n && <Of>{px.quote(e.returned.quote, px.qp)} {q}</Of>}</> : null;
-    const why = nothing ? null : verdict || null;
-    // (A press between two keys waits for the reading of what is typed: it is never nothing.)
+    const why = lost ?? (nothing ? null : (unread ?? (verdict || null)));
+    // (A press between two keys waits for the reading of what is typed: it is never nothing, and it always comes: `unreadEntry`.)
     const enter = (r: PoolEntry): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.enter_pool(id, base, quote, least(r.shares, settings.tolerance)));
     const send = () => (e ? enter(e) : first(hooks.pool_entry(id, base, quote)).then(enter));
     return (
         <Frame title="Enter pool" ok="Enter" done="Entered pool" why={why} disabled={nothing} close={close} send={send}>
             <AmountField id="p-base" label={tokenLabel(m.base, page.markets, m)} unit={b} dec={m.base.precision} value={bt} set={setB} />
-            <div className="sum"><Max id="p-bmax" label="Available" atoms={spot(m.base.id)} token={m.base} unit={b} set={setB} /></div>
+            <div className="sum"><Max id="p-bmax" label="Available" atoms={lost ? null : spot(m.base.id)} token={m.base} unit={b} set={setB} /></div>
             <AmountField id="p-quote" label={tokenLabel(m.quote, page.markets, m)} unit={q} dec={m.quote.precision} value={qt} set={setQ} />
             <div className="sum">
-                <Max id="p-qmax" label="Available" atoms={spot(m.quote.id)} token={m.quote} unit={q} set={setQ} />
+                <Max id="p-qmax" label="Available" atoms={lost ? null : spot(m.quote.id)} token={m.quote} unit={q} set={setQ} />
                 {converts && <div id="p-r-conv"><span>Converts</span><b id="p-conv">{converts}</b></div>}
                 <div><span>You receive</span><b id="p-shares">{e && e.shares > 0n ? `${show(e.shares, m.base.precision, 6)} shares` : "—"}</b></div>
                 {e && e.shares > 0n && <div><span>At least</span><b id="p-least">{show(least(e.shares, settings.tolerance), m.base.precision, 6)} shares</b></div>}
@@ -220,19 +247,20 @@ function EnterPool({ id, close, balances }: Common & { id: number }) {
 function ExitPool({ id, close, balances }: Common & { id: number }) {
     const page = usePage(), { hooks, settings, features } = page, m = page.markets.find((x) => x.id === id); // prettier-ignore
     const [text, setText] = useState("");
+    const lost = useLost();
     if (!m) return null;
     const px = prices(m), b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
     const row = balances.find((x) => x.token.id === m.share_token), mine = row?.spot ?? 0n, shares = parseAmount(text, m.base.precision); // prettier-ignore
     // its part of the reserves, and of the fees kept beside them
     const w = sharesWorth(m.pool, shares), pot = sharesWorth({ base: m.pool.fee_base, quote: m.pool.fee_quote, shares: m.pool.shares }, shares); // prettier-ignore
     const out = { base: w.base + pot.base, quote: w.quote + pot.quote };
-    const why = !shares ? null : shares > mine ? "More than your shares" : null;
+    const why = lost ?? (!shares ? null : shares > mine ? "More than your shares" : null);
     const send = () => hooks.exit_pool(id, shares, least(out.base, settings.tolerance), least(out.quote, settings.tolerance));
     return (
         <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} disabled={!shares} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
-                <Max id="x-max" label="Your shares" atoms={mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
+                <Max id="x-max" label="Your shares" atoms={lost ? null : mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
                 <div><span>You receive</span><b id="x-out">{shares > 0n ? <><Of>{px.base(out.base)} {b}</Of> + <Of>{px.quote(out.quote)} {q}</Of></> : "—"}</b></div>
                 {features.stage2 && <div><span>Paid out</span><b>over 24 h</b></div>}
             </div>
@@ -251,10 +279,11 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
     // (what the reading refuses, in a person's words; a reading that could not be had, as a failure is said, with what failed it behind Details)
     const unread = useUnread(`sq:${id}:${amt === 0n}`, q);
     const verdict = useKept(`sq:${id}:${amt === 0n}`, q ? (q.refused ? words(q.refused) : "") : undefined);
+    const lost = useLost();
     if (!m || !worst) return null;
     const px = prices(m), b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />; // prettier-ignore
     const mine = balances.find((x) => x.token.id === m.base.id)?.spot ?? 0n;
-    const why = !amt ? null : amt > mine ? "More than your shares" : (unread ?? (verdict || null));
+    const why = lost ?? (!amt ? null : amt > mine ? "More than your shares" : (unread ?? (verdict || null)));
     // (A press between two keys waits for the reading of what is typed.)
     const sell = (r: { refused: string | null }): Promise<Receipt> => (r.refused ? Promise.resolve({ state: "REFUSED", id: null, refused: r.refused }) : hooks.take(id, "SELL", amt, worst, 0n));
     const send = () => (q ? sell(q) : first(hooks.quote({ market: id, mode: "SPOT", side: "SELL", amount: amt, limit: worst, kind: "STANDARD", expires: null, auto: false }, 0n)).then(sell));
@@ -262,7 +291,7 @@ function SellShares({ id, close, balances }: Common & { id: number }) {
         <Frame title={<>Sell {b}</>} ok="Sell" done="Sold" why={why} disabled={!amt} close={close} send={send} after={() => page.go(id)}>
             <AmountField id="s-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
-                <Max id="s-max" label="Your shares" atoms={mine} token={m.base} unit="shares" set={setText} />
+                <Max id="s-max" label="Your shares" atoms={lost ? null : mine} token={m.base} unit="shares" set={setText} />
                 <div><span>You get</span><b id="s-get">{q && q.quote > 0n ? <>≈ {px.quote(q.quote, px.qp)} {qn}</> : "—"}</b></div>
                 {q && q.fee > 0n && <div><span>Fee {pct(m.fee_ppm)}</span><b>{px.base(q.fee)} shares</b></div>}
                 {q && q.returned > 0n && <div><span>Returned</span><b id="s-back">{px.base(q.returned)} shares</b></div>}
@@ -346,6 +375,8 @@ function AskAtOnce({ when }: { when: boolean }) {
  */
 export function NewMarket({ shares, amount, close, balances, listed }: Pick<Common, "close" | "balances" | "listed"> & { shares?: { token: number; of: number }; amount?: string }) {
     const page = usePage(), { hooks } = page; // prettier-ignore
+    // (the exchange's balances could not be read: that is not a wallet that has not let this app read, and nothing is asked of it)
+    const lost = useLost();
     // (What the exchange holds first, in its order; then what only the wallet has.)
     const rows = [...balances.map((b) => listed?.find((l) => l.token.id === b.token.id) ?? b), ...(listed ?? []).filter((l) => !balances.some((b) => b.token.id === l.token.id))];
     const has = (b: Balance | undefined) => (b ? (b.wallet ?? 0n) + b.spot : 0n);
@@ -392,7 +423,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     // the fee is at most 10%: more than that is set back as it is typed
     const typeFee = (v: string) => setFee(Number(v) > 10 ? "10.00" : v);
     // THE WALLET HAS NOT LET THIS APP READ, and there are no two tokens without it: the one thing to do is to show it.
-    const unread = listed === null, showWallet = unread && tokens.length < 2; // prettier-ignore
+    const unread = listed === null, showWallet = unread && tokens.length < 2 && !lost; // prettier-ignore
     // (Until the wallet has answered, a sheet with no two tokens has nothing to fill in.)
     const asking = listed === undefined && tokens.length < 2;
     // (The state the sheet OPENED in: the first the wallet's list said.)
@@ -424,7 +455,8 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const exists = page.markets.some((m) => m.fee_ppm === feePpm && ((m.base.id === base && m.quote.id === quote) || (m.base.id === quote && m.quote.id === base)));
     // (a short name or an amount not yet given: the button is off, and nothing is said of it)
     const empty = !(isShortName(nb) && isShortName(nq)) || !x || !y;
-    const why = showWallet || asking ? null
+    const why = lost ? lost
+        : showWallet || asking ? null
         : !tb || !tq ? "Two tokens needed"
         : base === quote ? "Pick two different tokens"
         : empty ? null
@@ -448,7 +480,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
                 {filling && (
                     <div className="fill">
                         <div className="inp amt"><Figure id={k === "b" ? "m-b" : "m-q"} aria-label={`${label} amount`} placeholder="0" value={value} set={type} places={t.precision} /><em><Tok t={t} m={within} /></em></div>
-                        <div className="avail"><Max id={k === "b" ? "m-bmax" : "m-qmax"} label="Available" atoms={available(t.id)} token={t} unit={<Tok t={t} m={within} />} set={all} /></div>
+                        <div className="avail"><Max id={k === "b" ? "m-bmax" : "m-qmax"} label="Available" atoms={lost ? null : available(t.id)} token={t} unit={<Tok t={t} m={within} />} set={all} /></div>
                     </div>
                 )}
             </div>
@@ -534,6 +566,7 @@ function EditLending({ order, close, orders, extras, balances }: Common & { orde
     const cross = !!g && !!m && (sell ? !!m.best_bid && rank(g) <= rank(m.best_bid) : !!m.best_ask && rank(g) >= rank(m.best_ask));
     // (A price being read between two keys: what the last reading said of it stands until this one says.)
     const priced = useKept(`ep:${order}:${!price}`, !price || parsed === null ? "" : parsed === undefined ? undefined : cross ? "This price would trade now" : "");
+    const lost = useLost();
     if (!o || !m || !px || !t) return null;
     const label = <Tok t={t} m={m} />, offered = parseAmount(text, t.precision); // prettier-ignore
     const max = o.remaining + (balances.find((b) => b.token.id === t.id)?.spot ?? 0n);
@@ -542,7 +575,7 @@ function EditLending({ order, close, orders, extras, balances }: Common & { orde
     const notice = (away || offered < o.remaining) && !!extras.find((x) => x.id === o.id)?.earning;
     // (no price, or none that is one, or no amount: the button is off, and nothing is said of it)
     const empty = !price || parsed === null || !offered;
-    const why = empty ? null : priced || (offered > max ? "Not enough balance" : null);
+    const why = lost ?? (empty ? null : priced || (offered > max ? "Not enough balance" : null));
     const move = (p: typeof parsed): Promise<Receipt> => (p ? hooks.move_lending_order(o.id, p.limit, sell ? offered : baseFloor(offered, p.rests_at)) : Promise.resolve({ state: "REFUSED", id: null, refused: "bad price" }));
     const send = () => (parsed !== undefined ? move(parsed) : first(hooks.parse_price(o.market, o.side, price)).then(move));
     return (
@@ -551,7 +584,7 @@ function EditLending({ order, close, orders, extras, balances }: Common & { orde
             <AmountField id="e-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
             <div className="sum">
                 {parsed && <div><span>Rests at</span><b id="e-rests">{px.rests(parsed.shown)}</b></div>}
-                <Max id="e-max" label="Max" atoms={max} token={t} unit={label} set={setText} />
+                <Max id="e-max" label="Max" atoms={lost ? null : max} token={t} unit={label} set={setText} />
             </div>
         </Frame>
     ); // prettier-ignore

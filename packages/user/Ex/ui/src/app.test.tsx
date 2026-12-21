@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
+import { readRows } from "./lib/rows";
 import { fieldText, amount as written } from "./lib/num";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
@@ -124,7 +125,7 @@ describe("the page", () => {
         };
         const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
         const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
-        const amount = doc.querySelector("#amount") as HTMLInputElement, btc = async () => (await first(mock.balances([3])))[0].spot; // prettier-ignore
+        const amount = doc.querySelector("#amount") as HTMLInputElement, btc = async () => readRows(await first(mock.balances([3])))[0].spot; // prettier-ignore
         // 0.0005 BTC: A LIMIT ORDER of it is under the minimum of its price (one grid position, some 0.0015 BTC), and the button says that minimum.
         const go = doc.querySelector("#go") as HTMLButtonElement;
         await press(".sides .s");
@@ -630,7 +631,7 @@ describe("the page", () => {
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
         const { field, press, says, until } = orderForm(doc);
         const placed = vi.spyOn(mock, "place_limit");
-        const has = async (token: number) => (await first(mock.balances([token])))[0].spot;
+        const has = async (token: number) => readRows(await first(mock.balances([token])))[0].spot;
         const [usd, btc] = [await has(2), await has(3)];
         // A PURCHASE at 60,000 USD a BTC of more BTC than her USD pay for.
         await type(field("price"), "60000");
@@ -1190,7 +1191,7 @@ describe("the page", () => {
         // came out of the wallet, and nothing is left beside it.
         await until(() => strip(doc) === "PSI/USD");
         expect([strip(doc), handles(doc)]).toEqual(["PSI/USD", ["psi", "mybank.usd"]]);
-        expect((await first(mock.balances([1, 2]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+        expect(readRows(await first(mock.balances([1, 2]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
     });
     it("the wallet's question declined when the sheet opened: it is not asked again by itself; the one thing to press is Show wallet, which asks again", async () => {
         const doc = await page("markets=none&show=nowallet");
@@ -1261,7 +1262,7 @@ describe("the page", () => {
         const open = async () => {
             const doc = await page("", (mock) => {
                 const balances = mock.balances, list = mock.wallet_tokens; // prettier-ignore
-                vi.spyOn(mock, "balances").mockImplementation((asked) => (tell) => balances(asked)((rows) => tell(rows.filter((r) => r.token.id === 2 || r.token.id === 3))));
+                vi.spyOn(mock, "balances").mockImplementation((asked) => (tell) => balances(asked)((rows) => tell(readRows(rows).filter((r) => r.token.id === 2 || r.token.id === 3))));
                 vi.spyOn(mock, "wallet_tokens").mockImplementation((tell) => {
                     let stop = () => {};
                     come = () => void (stop = list(tell));
@@ -1336,21 +1337,21 @@ describe("the page", () => {
         expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
         // A BUY OF 3 PSI AT THE MARKET would pay 0.0000225 BTC: under the exchange's least (10,000 of BTC's smallest units, fee
         // included). The button says that least, in BTC, while the amount is typed, and is off: nothing is sent.
-        const before = (await first(mock.balances([3])))[0].spot;
+        const before = readRows(await first(mock.balances([3])))[0].spot;
         const go = doc.querySelector("#go") as HTMLButtonElement, sent = vi.spyOn(mock, "take"); // prettier-ignore
         await press(".types button:nth-child(2)");
         await type(doc.querySelector("#amount") as HTMLInputElement, "3");
         await until(() => go.disabled);
         expect([said("#go"), said("#msg"), go.disabled]).toEqual(["Minimum 0.0001 BTC", "", true]);
         await press("#go");
-        expect([said("#go"), sent.mock.calls.length, (await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", 0, before]);
+        expect([said("#go"), sent.mock.calls.length, readRows(await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", 0, before]);
         // A BUY OF 30 PSI costs some 0.000226 BTC with its fee: what is left is read to the last place.
         await type(doc.querySelector("#amount") as HTMLInputElement, "30");
         await until(() => /\d/.test(said("#est")) && !go.disabled);
         expect([said("#est"), said("#go"), said("#msg")]).toEqual([expect.stringMatching(/^≈ 0\.000226\d* BTC$/), "Buy PSI", ""]);
         await press("#go");
         await until(() => said("#toast").startsWith("Bought"));
-        const after = (await first(mock.balances([3])))[0].spot;
+        const after = readRows(await first(mock.balances([3])))[0].spot;
         expect([said("#toast"), before - after > 22500n && before - after < 23000n]).toEqual(["Bought 30 PSI", true]);
         await press('#atabs [data-atab="balances"]');
         const written = (atoms: bigint) => `0.${String(atoms).padStart(8, "0").replace(/0+$/, "")}`;
@@ -1438,7 +1439,7 @@ const named = (tok: Element | null) => tok && drawn(tok).name;
 describe("how a token is shown", () => {
     it("its short name is the person's own label before the name the market's maker gave it, that before its issuer's, and outside any market its issuer's name or with none its handle; without a picture its coin is a lettered disc", async () => {
         const doc = await page("market=2&atab=balances");
-        const [psi, usd, , ether] = (await first(mockOf().balances([1, 2, 3, 4]))).map((b) => b.token);
+        const [psi, usd, , ether] = readRows(await first(mockOf().balances([1, 2, 3, 4]))).map((b) => b.token);
         const market = (await first(mockOf().markets(100, null))).find((m) => m.id === 2)!;
         // (etherfund.eth: its issuer calls it Ether, the market's maker ETH, the person labelled it My ether; it has no picture.)
         expect([ether.issuer_name, ether.own_name, market.base_name, market.quote_name, usd.issuer_name]).toEqual(["Ether", "My ether", "ETH", "USD", "US Dollar"]);
@@ -1473,7 +1474,7 @@ describe("how a token is shown", () => {
     });
     it("a pool's shares are called by their pool outside a market, by the name a market's maker gave them in it, drawn as half a coin of each of the pool's two tokens, and never by the wallet's word for them", async () => {
         const doc = await page("market=4&atab=balances");
-        const [usd, btc] = (await first(mockOf().balances([2, 3]))).map((b) => b.token);
+        const [usd, btc] = readRows(await first(mockOf().balances([2, 3]))).map((b) => b.token);
         const halves = (tok: Element) => [...tok.querySelectorAll(":scope > .coin.two > .coin .face")].map((c) => c.getAttribute("src"));
         const row = doc.querySelector('#acct tr[data-token="5"] .tok')!, inStrip = doc.querySelector("#pair .tok")!; // prettier-ignore
         expect([named(row), drawn(row).title, halves(row)]).toEqual(["BTC/USD Pool", "BTC/USD Pool · bridge-a.btc-main/mybank.usd Pool", [btc.coin, usd.coin]]);
@@ -1482,7 +1483,7 @@ describe("how a token is shown", () => {
     });
     it("two tokens their issuers and the market's maker call the same are told apart by what is drawn: each its own coin and, where the handle is written, its own handle", async () => {
         const doc = await page("market=6");
-        const [fake, real] = (await first(mockOf().balances([9, 2]))).map((b) => b.token);
+        const [fake, real] = readRows(await first(mockOf().balances([9, 2]))).map((b) => b.token);
         expect([fake.issuer_name, real.issuer_name, fake.coin !== real.coin, fake.issuer_coin !== real.issuer_coin]).toEqual(["US Dollar", "US Dollar", true, true]);
         expect([...doc.querySelectorAll("#pair .tok")].map(drawn)).toEqual([
             { name: "USD", handle: "mybanc.usd", title: null, coin: fake.coin, back: fake.issuer_coin },
@@ -1585,7 +1586,7 @@ describe("how a token is shown", () => {
     });
     it("a press on a token that stands in no control turns its coin over to its issuer's and shows the whole of it, and a second press puts both back; a token in a control leaves the press to the control; a token of no issuer has a coin of one side", async () => {
         let doc = await page("");
-        const btc = (await first(mockOf().balances([3])))[0].token;
+        const btc = readRows(await first(mockOf().balances([3])))[0].token;
         const tok = () => doc.querySelector("#bk-a .tok")!;
         const shows = () => [tok().classList.contains("turned"), tok().querySelector(".whole")?.textContent ?? null];
         expect([drawn(tok()).back, tok().querySelector(".coin")?.classList.contains("turns"), ...shows()]).toEqual([btc.issuer_coin, true, false, null]);

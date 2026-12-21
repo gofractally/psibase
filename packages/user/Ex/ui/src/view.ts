@@ -15,6 +15,12 @@ export type Page = {
     settings: Settings;
     user: string | null;
     markets: Market[];
+    /**
+     * THE PERSON'S ROWS THAT COULD NOT BE READ (the wallet could not say them): of the balances, and of the margin
+     * accounts, the words of whoever failed the read (for "Details" alone; they may be empty); null: read, and an
+     * empty list then means none. What a view does with it: `NO_BALANCES`.
+     */
+    unread: { balances: string | null; positions: string | null };
     /** A word at the foot of the page. */
     toast(text: string): void;
     /**
@@ -39,6 +45,19 @@ export type Sheet =
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId }; /** The Token amount the sheet opens with. */ amount?: string }
     | { kind: "edit" | "expiry"; order: OrderId };
+/**
+ * THE PERSON'S ROWS COULD NOT BE READ: NEVER DRAWN AS "NOTHING THERE". A figure that would rest on them is "—" and
+ * never a nought; nothing is offered that an empty account is offered (Deposit, Add funds); the screen says it once
+ * (a pane, under its own tab: the mark `NOT_AVAILABLE`, with Refresh, as the history's; a form: its button; a sheet:
+ * its reason line); and every button that would act on them is off with that as its reason. The words of whoever
+ * failed the read stand behind "Details" and nowhere else. When the rows come, every view is drawn from them:
+ * nothing here is kept.
+ */
+export const NO_BALANCES = "Balances not available";
+/** A pane's mark for a list of its own that could not be read (History, Balances, Positions). */
+export const NOT_AVAILABLE = "Not available";
+/** The reason, for a sheet's line or under a form's button: the words, and what failed the read behind Details. Null: the rows were read. */
+export const noBalances = (why: string | null): Said | null => (why === null ? null : { text: NO_BALANCES, calm: false, raw: why || null });
 export const PageContext = createContext<Page | null>(null);
 export const usePage = (): Page => {
     const page = useContext(PageContext);
