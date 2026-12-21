@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -40,6 +40,9 @@
 //   - "max": IN SPOT, MAX IS AN AMOUNT THE ORDER BUTTON TAKES, where the exchange charges over the fee (a purchase in
 //     the market of a forced cover): the button is on after the press, and "You pay" is no more than what is held and
 //     nearly all of it;
+//   - "closed": THE CLOSE'S WORD WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the account again as it stands at the
+//     press, the receipt, and what the close changed after it): Close, All, of a long and of a short ends with
+//     "Position closed" and no row in the pane; Close 50% says "Position reduced" and nothing after it;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -540,6 +543,45 @@ for (const engine of ENGINES) {
             ok(read.mode === "Spot" && read.type === "Market" && num(read.held) > 0, "Max in Spot: the walk's premise, a market order in the Spot form with something held", read);
             ok(taken && num(read.pays) <= num(read.held) && num(read.pays) >= num(read.held) * 0.99, "Max in Spot, where the exchange charges over the fee: the order button does not take the amount, or it is not nearly all that is held", read);
             await page.close();
+        }
+        // ---- "closed": THE CLOSE'S WORD, WITH THE ANSWERS IN THE ORDER A NODE SAYS THEM (the mock's `answers=late`: at the
+        // press the account is said again as it stands, then the receipt comes, and what the close changed is said
+        // after it). Close, All, of a long and of a short: the last word the page says is "Position closed", and the
+        // pane has no row then. Close 50%: once the row says the smaller position, "Position reduced" is all that was
+        // said. (Every word said at the page's foot is kept in order, from before the press.)
+        if (part("closed") && !keptOnly) {
+            const play = async (query, of) => {
+                const page = await fresh(`${query}&answers=late&atab=positions`, { tab: "account" });
+                await page.waitForSelector("#positions [data-close]");
+                const { size, again } = await page.evaluate(() => {
+                    const words = (window.walkWords = []);
+                    new MutationObserver(() => { const word = document.querySelector("#toast")?.textContent; if (word && word !== words.at(-1)) words.push(word); }).observe(document.body, { childList: true, subtree: true, characterData: true }); // prettier-ignore
+                    // (the walk's premise: this mock says its answers again at a press. One that names no order of hers changes nothing.)
+                    let said = 0;
+                    const stop = globalThis.exMock.stamp(() => said++), before = said; // prettier-ignore
+                    void globalThis.exMock.cancel_stop("none");
+                    const again = said - before;
+                    stop();
+                    return { size: document.querySelector("#positions [data-size]")?.textContent ?? null, again };
+                });
+                await tap(page, "#positions [data-close]");
+                if (of) await tap(page, `#dlg #c-part [data-v="${of}"]`);
+                await page.waitForFunction(() => document.querySelector("#dlg #ok") && !document.querySelector("#dlg #ok").disabled && document.querySelector("#c-avg").textContent !== "—");
+                await tap(page, "#dlg #ok");
+                // (until the pane says what the close left: no row, or the row of a smaller position; All: until the word, too)
+                const left = await page.waitForFunction((was) => { const row = document.querySelector("#positions [data-size]"); return row ? row.textContent !== was : !!document.querySelector("#nopos"); }, size, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+                const closed = of ? null : await page.waitForFunction(() => window.walkWords.at(-1) === "Position closed", null, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+                const read = await page.evaluate(() => ({ words: window.walkWords, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos"), sheet: !!document.querySelector("#dlg") }));
+                await page.close();
+                return { size, again, left, closed, ...read };
+            };
+            for (const state of ["long", "short"]) {
+                const end = await play(`margin=${state}`, null);
+                ok(!!end.size && end.again === 1, `Close, All, of a ${state}, with the answers in a node's order: the walk's premise, a position and a mock that says its answers again at a press`, end);
+                ok(end.left && end.closed && end.words.at(-1) === "Position closed" && end.rows === 0 && end.none && !end.sheet, `Close, All, of a ${state}, with the answers in a node's order: the page does not end by saying the position is closed, or the pane still has a row`, end);
+            }
+            const end = await play("margin=long", 50);
+            ok(!!end.size && end.again === 1 && end.left && end.rows === 1 && !end.sheet && JSON.stringify(end.words) === JSON.stringify(["Position reduced"]), "Close 50%, with the answers in a node's order: the page does not say the position is reduced and nothing after it, or the row is gone", end);
         }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);

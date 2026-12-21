@@ -84,6 +84,7 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
         parse_price: (_m: number, _s: string, typed: string) => (h: (v: unknown) => void) => (h({ limit: { quote: BigInt(Math.round(Number(typed) * 1000)), base: 100_000n }, rests_at: { m: 576, x: -8 }, shown: typed }), () => undefined),
         margin_market: () => (h: (v: MarginMarket) => void) => (h(side), () => undefined),
         positions: () => (h: (v: Position[]) => void) => (h([position]), () => undefined),
+        stamp: (h: (v: { block: number; live: boolean }) => void) => (h({ block: 1, live: true }), () => undefined),
         take: sent("take"), place_limit: sent("place_limit"), to_margin: sent("to_margin"), to_spot: sent("to_spot"), withdraw_margin: sent("withdraw_margin"), deposit: sent("deposit"),
         ...hooks,
     } as unknown as ExHooks; // prettier-ignore
@@ -496,16 +497,21 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         expect(sentOf(calls)).toEqual([901n]);
     });
 
-    /** The account's readings, as the page hears them: `say` is a new one. `take` is answered when the test says. */
-    const heard = (first: Position) => {
+    /**
+     * The account's readings, as the page hears them: `say` is a new one (the same one again is one too: the plugin says
+     * an answer again as it stands, at a press and at every block). `take` is answered when the test says. `live`: what
+     * the plugin says of its source. `quote`: the plugin's answer of the order (absent: a purchase's).
+     */
+    const heard = (first: Position, live = true, quote: unknown = buying(first)) => {
         const hears = new Set<(v: Position[]) => void>();
         let now = [first], answer: (r: Receipt) => void = () => undefined; // prettier-ignore
         const hooks = {
             positions: () => (h: (v: Position[]) => void) => (hears.add(h), h(now), () => void hears.delete(h)),
-            quote: buying(first),
+            stamp: (h: (v: { block: number; live: boolean }) => void) => (h({ block: 7, live }), () => undefined),
+            quote,
             take: () => new Promise<Receipt>((done) => (answer = done)),
         } as unknown as Partial<ExHooks>;
-        return { hooks, say: (next: Position | null) => act(async () => ((now = next ? [next] : []), [...hears].forEach((h) => h(now)))), applied: () => act(async () => answer(APPLIED)), listening: () => hears.size };
+        return { hooks, say: (next: Position | null) => act(async () => ((now = next ? [next] : []), [...hears].forEach((h) => h(now)))), applied: () => act(async () => answer(APPLIED)), refused: () => act(async () => answer({ state: "REFUSED", id: null, refused: "declined" })), listening: () => hears.size };
     };
     const paid: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: null };
     const stands: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: { ...owes, amount: 10n } };
@@ -549,6 +555,121 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         await at.shut();
         await at.say(null);
         expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+    });
+
+    it("the close's own answer is the first one after the press in which the account holds less of what the order hands over, or owes nothing: the account said again as it stood at the press (at the press itself, at a block, with a block's interest more) is not it, before the receipt or after it", async () => {
+        const did = /^Bought [\d,.]+ issuer\.#1$/;
+        const pressed = async () => {
+            const at = heard(short(0)), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        /** The account as it stood at the press, a block on: the interest of the seconds between, and nothing else. */
+        const aged: Position = { ...short(0), owes: { ...owes, amount: owes.amount + 1n, as_of: NOW + 3 } };
+        // AS A NODE SAYS THEM: the account again as it stands (at the press), the receipt, and then the close's answer
+        let at = await pressed();
+        await at.say(short(0));
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 1]);
+        // (a block more of the same account: still not the close's)
+        await at.say(aged);
+        expect([at.words.length, at.listening()]).toEqual([1, 1]);
+        await at.say(paid);
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        // THE OTHER ORDER: again as it stands, the close's answer (and that one again at the next block), then the receipt
+        at = await pressed();
+        await at.say(short(0));
+        await at.say(paid);
+        await at.say(paid);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
+        // A LOAN STANDS in the close's answer, with the account as it stood said before it: what the order did, and no more
+        for (const before of [true, false]) {
+            at = await pressed();
+            await at.say(aged);
+            if (before) await at.say(stands);
+            await at.applied();
+            await at.shut();
+            if (!before) {
+                await at.say(aged);
+                expect(at.listening()).toBe(1);
+                await at.say(stands);
+            }
+            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
+            await at.say(paid);
+            expect(at.words.length).toBe(1);
+        }
+        // NOTHING OWED is the close's answer whatever the account holds (the loan paid, and as much brought in, in one block)
+        at = await pressed();
+        await at.applied();
+        await at.shut();
+        await at.say({ ...short(0), owes: null });
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        // A PRESS THAT WAS REFUSED, after an answer that would have been its own: the next press is held against the
+        // account as it stands at THAT press, and its own answer is waited for
+        at = await pressed();
+        await at.say(stands);
+        await at.refused();
+        expect(at.words).toEqual([]);
+        await press("#dlg #ok");
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 1]);
+        await at.say(paid);
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+    });
+
+    it("a long's close hands over the base token: more of either token in the account (a deposit from outside) is not the close's answer; less of the base token is, and where a loan stands in it (a part) nothing more is said, whatever comes later", async () => {
+        const did = "Position reduced";
+        const pressed = async (part: boolean) => {
+            const at = heard(long, true, selling().quote), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            if (part) await press('#dlg #c-part [data-v="50"]');
+            await settle();
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        const richer: Position = { ...long, held: { base: HELD + 5n, quote: 500n } };
+        const sold: Position = { ...long, held: { base: 3n, quote: 3_000_000n }, owes: null };
+        const half: Position = { ...long, held: { base: HELD / 2n, quote: 0n }, owes: { ...long.owes!, amount: 1n } };
+        // ALL: a deposit of both tokens before the close's answer, on either side of the receipt
+        for (const before of [true, false]) {
+            const at = await pressed(false);
+            if (before) await at.say(richer);
+            await at.applied();
+            await at.shut();
+            if (!before) await at.say(richer);
+            expect([before, at.words.length, /^Sold [\d,.]+ issuer\.#1$/.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 1]);
+            await at.say(sold);
+            expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        }
+        // A PART: the close's answer has less of the base token and no more of the quote token (all the sale brought paid the loan down)
+        const at = await pressed(true);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([[did], 1]);
+        await at.say(half);
+        expect([at.words, at.listening()]).toEqual([[did], 0]);
+        await at.say(sold);
+        expect(at.words).toEqual([did]);
+    });
+
+    it("not live (the plugin's word of its source): nothing is waited for after the receipt, which says what the order did; an answer that came before it is still heard", async () => {
+        const pressed = async () => {
+            const at = heard(short(0), false), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        let at = await pressed();
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, /^Bought /.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        at = await pressed();
+        await at.say(paid);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
     });
 
     it("a sheet that stood open while its reading aged: the press sizes the order anew and sends nothing; the sheet says the new order, and the next press sends that one", async () => {

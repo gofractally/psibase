@@ -88,6 +88,13 @@ export type DummyOptions = {
     fail?: { refused: string; undecided?: Undecided };
     /** What an order would do cannot be read (`Dummy.unreadable`): what fails the read, as it would come. */
     unread?: string;
+    /**
+     * "late": THE ORDER IN WHICH A NODE SAYS ITS ANSWERS. At a press every open query is answered again as it stands
+     * (the plugin says each anew while a press is on its way, and at every block), and what an applied press changed
+     * is said a moment AFTER its receipt (an answer about a margin account waits for the wallet's rows). Absent:
+     * what a press changed is said before its receipt, and nothing is said at the press.
+     */
+    answers?: "late";
 };
 export type Dummy = ExHooks & {
     /**
@@ -744,8 +751,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /** An intent: applied a moment later. `apply` returns the service's words of refusal, or nothing, or what its receipt says beside. */
     let failing: { refused: string; undecided?: Undecided; left: number } | null = options.fail ? { ...options.fail, left: Infinity } : null;
     let unread: string | null = options.unread ?? null;
+    // (`answers: "late"`, the order of a node: every open query again as it stands at a press; what the press changed, after its receipt)
+    const late = options.answers === "late", LATE_MS = 20; // prettier-ignore
+    const EVERY: Part[] = ["MARKETS", "BOOK", "TRADES", "CANDLES", "POOL", "RATE", "BALANCES", "ORDERS", "POSITIONS", "STOPS", "EXITS", "HISTORY", "STAMP"];
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
-        new Promise((done) =>
+        new Promise((done) => {
+            if (late) changed(...EVERY);
             later(wait, () => {
                 if (failing) {
                     const { refused, undecided } = failing;
@@ -755,12 +766,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
                 if (!refused) block++;
-                changed(...parts, "STAMP", "HISTORY", ...(refused ? [] : again()));
+                const moved: Part[] = [...parts, "STAMP", "HISTORY", ...(refused ? [] : again())];
+                if (!late) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
                 done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(typeof said === "object" ? said : null) });
-            }),
-        );
+                if (late) later(LATE_MS, () => changed(...moved));
+            });
+        });
 
     // ----------------------------------------------------- candles, pool
     function series(m: M, iv: number): Candle[] {
