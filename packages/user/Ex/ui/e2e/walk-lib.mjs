@@ -260,6 +260,7 @@ export const homeScreen = async (p) => {
  * AN ICON OF THE HOME SCREEN, pressed where it is drawn (`homeScreen` brings the screen to the front): one that
  * stands on another page of the screen is reached by that page's dot. An app that has no icon there (not among the
  * person's apps, or put in a folder: the walk's people arrange nothing) is pressed no other way: the step fails.
+ * So does one that something of Home's is drawn over: it is not pressed through it.
  */
 const pressIcon = async (p, app, what) => {
     const { page } = p;
@@ -279,24 +280,32 @@ const pressIcon = async (p, app, what) => {
         await until(`page ${at.screen + 1} of the home screen in front`, inFront);
     }
     // (The network's menu and the store's list go from over the home screen as they close: a person presses the icon
-    // once it is what the window shows there. Waited for no longer than 5 s: what is over it then, the press says.)
+    // once it is what the window shows there. Waited for no longer than 5 s. AN ICON WITH SOMETHING OF HOME'S STILL
+    // OVER IT IS NOT PRESSED: the press would be taken by what is on top (the scrim of an open menu closes the menu
+    // and opens nothing). The step fails there, and says what is on top.)
+    let over = "not looked at";
     await until(
         `the icon of ${app} is what the window shows`,
-        () =>
-            page.evaluate((app) => {
+        async () => {
+            over = await page.evaluate((app) => {
                 const icon = document.querySelector(`#track .slot[data-key="${app}"] .launch`);
-                if (!icon) return false;
+                if (!icon) return "no icon is drawn";
                 const r = icon.getBoundingClientRect();
                 const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-                return !!at && (icon === at || icon.contains(at) || at.contains(icon));
-            }, app),
+                if (at && (icon === at || icon.contains(at) || at.contains(icon))) return "";
+                const open = document.body.dataset.panel;
+                return `${at ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}` : "nothing of the page"}${open ? ` (Home's menu "${open}" is open)` : ""}`;
+            }, app);
+            return over === "";
+        },
         5000,
-    ).catch(() => {});
+    ).catch(() => check(false, `${what} HAS SOMETHING ELSE DRAWN OVER IT AND WAS NOT PRESSED: on top of it after 5 s: ${over}`));
     await press(p, page, page, `#track .slot[data-key="${app}"] .launch`, what);
 };
 /**
  * AN APP OF THE PERSON'S, BROUGHT TO THE FRONT AS A PERSON DOES: in front already, nothing is pressed; open, by its
- * row in the network's menu; else by its icon on the home screen. Its frame, once Home says it is in front.
+ * row in the network's menu; else by its icon on the home screen, with that menu closed first where it was looked
+ * in. Its frame, once Home says it is in front.
  */
 export const openApp = async (p, app) => {
     const { page } = p;
@@ -309,7 +318,15 @@ export const openApp = async (p, app) => {
         await page.waitForSelector("#panel-net.open", { timeout: T });
         const row = page.locator(`#panel-net.open [data-open="${app}"]:visible`).first();
         if (await row.count()) await press(p, page, page, row, `the network's menu: ${app}`);
-        else await pressIcon(p, app, `the home screen: the icon of ${app}`);
+        else {
+            // THE APP IS NOT OPEN (the menu lists the open apps only): its icon is on the home screen, and THE MENU IS
+            // NOT LEFT OPEN OVER IT. It is left as a person leaves it for the home screen: by its own row "Home", which
+            // closes it and brings the home screen to the front. (Not the Escape key: a phone has none, and a walk
+            // presses what a person sees. Not a press beside the menu: that is a press on whatever is drawn there.)
+            await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s menu: "Home"');
+            await until("the network's menu closed and Home's home screen in front", async () => !(await page.locator("#panel-net.open").count()) && (await homeScreenUp(page)));
+            await pressIcon(p, app, `the home screen: the icon of ${app}`);
+        }
     }
     return until(`${app} under the dock`, frame);
 };
@@ -422,13 +439,22 @@ export const signOut = async (p) => {
         return hostOf(page) === `home.${ROOT}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
     });
 };
-/** Sign in again as `name` from Home, signed out: the name, then the passkey at the vault's page. */
+/**
+ * Sign in again as `name` from Home, signed out: the name, then the passkey at the vault's page. Over ONCE HOME HAS
+ * SETTLED as `name`: its home screen's icons drawn, or an app in front. (Home says who is in some tens of ms before
+ * it draws either, seen in WebKit: a person presses nothing before they see the screen, and a walk that looks in
+ * between sees neither the home screen nor an app.)
+ */
 export const signIn = async (p, name) => {
     const { page } = p;
     await press(p, page, page, '#welcome [data-do="sign-in"]:visible', "Home, signed out: Sign in");
     const did = new Set();
     await until(`Home as ${name} after signing in`, async () => {
-        if (hostOf(page) === `home.${ROOT}` && (await homeState(page)).account === name) return true;
+        const st = hostOf(page) === `home.${ROOT}` ? await homeState(page) : {};
+        if (st.account === name) {
+            if (st.active || (await homeScreenUp(page))) return true;
+            throw new Error(`Home says ${name} is in and has drawn neither its home screen's icons nor an app`);
+        }
         const go = page.locator("button.si-btn", { hasText: `Log in as ${name}` });
         if (!did.has("log in") && (await go.isVisible().catch(() => false))) {
             did.add("log in");
