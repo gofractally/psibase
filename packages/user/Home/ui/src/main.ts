@@ -88,10 +88,11 @@ import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
 import { answerHold } from "./answer-hold";
+import { answerParts } from "./answer-parts";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type AskHold, holdAsk } from "./ask-hold-frame";
 import "./roles.css";
-import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, type RoleRefusal, approvalBody, blockOffer, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, OUTSIDE_NO, OUTSIDE_OPEN, ROLE_APPROVE_ID, type RoleRefusal, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, notAsked, outsideQuestion, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -1185,6 +1186,8 @@ const draw = () => {
     document.title = active ? `${known?.name ?? active}${title ? `: ${title}` : ""}` : settingsPage.up ? "Settings" : "Home";
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
+    // (A sheet that is shown again has its answer where it was not a moment ago: held from here. `roleAnswers`)
+    roleAnswers.look();
     drawBar();
     $("bar").hidden = wanted ? wanted.app !== active : hostWanted ? hostWanted.app !== active : offer ? offer.askerApp !== active : !refused || refused.askerApp !== active;
     // (A bar that is shown again has its answers where they were not a moment ago: held from here. `barAnswers`)
@@ -4045,6 +4048,8 @@ type Asking = Asked & {
     busy?: boolean;
     /** In a role: THE DOCK'S OWN APPROVAL SHEET is up (no layer showed a page of its own), with the way its press is heard; and that the person approved. */
     approval?: { sheet: ApprovalSheet; answer(yes: boolean): void };
+    /** In a role: which time the dock's own sheet was put up, of all the times in this page (each is a question of its own: `roleAnswers`). */
+    approvalNo?: number;
     approved?: boolean;
     /** In a role: what the page of the layer in turn said for its plugin (it is asked again with it); whether that page is up; how many times it asked. */
     said?: string;
@@ -4080,6 +4085,17 @@ const drawAsking = () => {
 // before, Cancel, and the person's own last press. It composes no plan and counts nobody's approvals.
 // THE TARGET APP'S OWN DESCRIPTION of what is sent stays above, as its own page, and takes no press in a role (its
 // own "Approve" would send as the person). The asking app's call is answered "proposed" (or "sent", or the refusal).
+/**
+ * "APPROVE" OF THE DOCK'S OWN SHEET, AND WHEN IT TAKES A PRESS (answer-hold.ts; issue 2945). It is the sheet's one
+ * answer (marked as one by the builder that makes it, approvals.ts `approveAnswer`): it takes no press, and no Enter
+ * or Space, until it has stood where it is for the moment, counted from the sheet's drawing and from every move of
+ * it (a "Details" that was opened, the window turned, the sheet shown again, the height of the page above it:
+ * answer-parts.ts watches the sizes of what stands over it). THE KEYS ARE NOT GIVEN TO IT AS THE SHEET COMES UP: a
+ * key that was on its way for something else would approve. They stay on the window's title bar (`underAsking`), and
+ * go to "Approve" when its first hold ends, unless the person put them elsewhere meanwhile. "Cancel" and the
+ * window's close decide nothing and are never held.
+ */
+const roleAnswers = answerHold({ within: $("ask"), keys: () => document.activeElement, nowhere: document.body, parts: answerParts(() => [$("ask-body"), document.getElementById("ask-role")]) });
 const drawRoleAsk = () => {
     const had = document.getElementById("ask-role");
     const hadStrip = document.getElementById("ask-strip");
@@ -4088,7 +4104,7 @@ const drawRoleAsk = () => {
         had?.remove();
         hadStrip?.remove();
         $("ask").removeAttribute("data-layer");
-        return;
+        return roleAnswers.drew();
     }
     const refused = typeof mine.role === "object" ? mine.role : undefined;
     const layer = mine.layer;
@@ -4148,12 +4164,15 @@ const drawRoleAsk = () => {
             "div",
             { class: "row" },
             // (ONE PRIMARY ACTION: "Approve", where the dock's sheet is up. Keys are asked for only after it.)
-            ...(approval ? [el("button", { class: "press", type: "button", "data-do": "role-approve", id: "ask-role-approve" }, approval.sheet.approve)] : []),
+            ...(approval ? [approveAnswer(el, approval.sheet.approve)] : []),
             el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : approval ? approval.sheet.cancel : "Cancel"),
             ...(refused?.page ? [el("button", { class: "press quiet", type: "button", "data-do": "ask-role-page", id: "ask-role-page" }, `See ${roles.nameOf(inUse(who, rolePath))}'s page`)] : []),
             ...(back ? [el("button", { class: "press quiet", type: "button", "data-do": "role-back", id: "ask-role-back" }, "Back")] : []),
         ),
     );
+    // WHICH QUESTION IS UP IN THE WINDOW NOW, said as it is drawn (`roleAnswers`): the dock's own sheet, each time it
+    // is put up, is one; a layer's page, a refusal and a send under way are none.
+    roleAnswers.drew(approval ? `approve ${mine.approvalNo}` : undefined, { keys: { from: $("ask").querySelector("header"), to: () => document.getElementById(ROLE_APPROVE_ID) } });
 };
 let layerNo = 0;
 /** What the vault signed for sends in a role since the dock started: for a walk (how many keys, of how many needed). */
@@ -4231,9 +4250,10 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             mustApprove(relay, { shown: mine.shown ?? [], pageUp: !!mine.pageUp, approved: !!mine.approved }),
             () =>
                 new Promise<boolean>((answer) => {
+                    // (The keys are not given to "Approve" here: when its first hold has ended, `roleAnswers`.)
                     mine.approval = { sheet: approvalOf(relay, roles.nameOf), answer };
+                    mine.approvalNo = ++layerNo;
                     drawAsking();
-                    document.getElementById("ask-role-approve")?.focus({ preventScroll: true });
                 }),
             () => roles.vaultHolds(answer.keys, account, person),
         );
@@ -4575,6 +4595,7 @@ const endAsking = (undecided: boolean) => {
     if (undecided && !was.roleSend) carry?.undecided(was);
     $("ask").removeAttribute("data-own");
     document.getElementById("ask-role")?.remove();
+    roleAnswers.drew();
     document.getElementById("ask-strip")?.remove();
     $("ask").removeAttribute("data-layer");
     forget(was.frame);
@@ -4747,10 +4768,11 @@ let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; wa
  * THE BAR'S QUESTIONS, AND WHEN ONE OF THEIR ANSWERS TAKES A PRESS (answer-hold.ts; issue 2945). An answer (marked as
  * one by the builder that makes it, approvals.ts) takes no press, and no Enter or Space, until it has stood where it
  * is for the moment: counted from the question's drawing and from every move of it (the bar drawn again with other
- * words, the bar shown again, the window turned). Held, it is drawn so, and a press on it is stopped before the
- * page's own listener hears of it. The keys are neither taken nor given for it.
+ * words, the bar shown again, the window turned, the bar's own size changed with nobody drawing: answer-parts.ts).
+ * Held, it is drawn so, and a press on it is stopped before the page's own listener hears of it. The keys are
+ * neither taken nor given for it.
  */
-const barAnswers = answerHold({ within: $("bar"), keys: () => document.activeElement, nowhere: document.body });
+const barAnswers = answerHold({ within: $("bar"), keys: () => document.activeElement, nowhere: document.body, parts: answerParts(() => [$("bar")]) });
 const fillBar = () => {
     const bar = $("bar");
     if (wanted) {

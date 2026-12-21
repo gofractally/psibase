@@ -13,16 +13,18 @@
 //   #host-ask        an app asks for a host for its files (live)
 //   #outside-ask     an app wants to open a page of another network in a window of its own (live)
 //   #block-offer     an app asked again at once: the offer to block it (live; "Not now" is its close, never held)
-//   #role-approve    a send in a role: the dock's own sheet, before a key is used
+//   #role-approve    a send in a role: the dock's own sheet, before a key is used (live: "Approve" is its answer,
+//                    "Cancel" and the window's close are its closes; the keys go to "Approve" when its first hold ends)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
 //   #page-ask        another app's own page in the dock's sheet. NOT A PICTURE: the sheet and the frame are kept by
 //                    what keeps them in the dock's page (ask-hold-frame.ts, by the rule of ask-hold.ts), and the page
 //                    in the frame is PLAYED: it says nothing by itself, a walk says when it says hello, how tall it
 //                    is and when it grows, and reads every press and key it was given (`ASKED_PAGE`, `askPlay`)
-import { STANDING_MS, standingParts } from "../../../CommonApi/common/packages/common-lib/src/standing";
+import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
 import { answerHold } from "./answer-hold";
-import { approvalBody, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
+import { answerParts } from "./answer-parts";
+import { ROLE_APPROVE_ID, approvalBody, approveAnswer, blockOffer, hostQuestion, layerWords, outsideQuestion, refusalSaid, refusedBy } from "./approvals";
 import { askingWords, blockWords, namedApp, outsideWords } from "./arrive";
 import { ASK_HOLD_MS } from "./ask-hold";
 import { type HoldClock, holdAsk } from "./ask-hold-frame";
@@ -147,16 +149,20 @@ const played = (how: {
     /** Draws what the element shows now, as the dock's page draws it: the question (`up`), with long words or short; or nothing of it. */
     draw(up: boolean, long: boolean): void;
     long: boolean;
+    /** Where the keys go when the question's first hold ends, and from where (answer-hold.ts): none, they are neither taken nor given. */
+    keys?: { from: unknown; to(): HTMLElement | null };
+    /** The boxes whose size moves the answers (answer-parts.ts): none said, the element itself. */
+    sizes?: () => (Element | null)[];
 }): (() => void) => {
     const clock = playedClock();
-    const hold = answerHold({ within: how.within, keys: () => document.activeElement, nowhere: document.body, parts: { ...standingParts(clock.now), setTimer: (run, ms) => clock.later(run, ms), clearTimer: (timer) => clock.never(timer) } });
+    const hold = answerHold({ within: how.within, keys: () => document.activeElement, nowhere: document.body, parts: { ...answerParts(how.sizes ?? (() => [how.within]), clock.now), setTimer: (run, ms) => clock.later(run, ms), clearTimer: (timer) => clock.never(timer) } });
     const got: string[] = [];
     let asked = 1;
     let up = true;
     let long = how.long;
     const draw = () => {
         how.draw(up, long);
-        hold.drew(up ? `question ${asked}` : undefined, how.ms === undefined ? {} : { ms: how.ms });
+        hold.drew(up ? `question ${asked}` : undefined, { ...(how.ms === undefined ? {} : { ms: how.ms }), ...(how.keys ? { keys: how.keys } : {}) });
     };
     const heard = (event: MouseEvent) => {
         const on = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do]") : null;
@@ -304,41 +310,67 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
         });
         return;
     }
-    const account = long ? LONG_ACCOUNT : "Larimer LLC";
-    const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };
-    const nameOf = (of: string) => (of === shop.account ? account : of);
-    const relay = relayStart("alice", [shop], [
-        { sender: "", service: "profiles", method: "setProfile", data: "0a0b0c" },
-        { sender: "", service: "tokens", method: long ? "Approve: this one is free, and it is the dock that says so" : "credit", data: "" },
-    ]) as Relay;
-    const path = pathWords("alice", [shop]);
-    const askedBy = `${path} · asked by ${namedApp(asker.app, asker.name)}`;
-    const sheet = approvalOf(relay, nameOf);
-    const refused = word === "role-refused" ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page") : undefined;
-    const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
-    const row = el("div", { class: "row" });
-    if (word === "role-approve") row.append(el("button", { class: "press", type: "button", id: "ask-role-approve" }, sheet.approve));
-    row.append(el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", id: "ask-role-close" }, refused ? "Close" : sheet.cancel));
-    if (refused) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`));
-    const ask = el(
-        "section",
-        { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why", "data-own": "1", "data-layer": layer ? shop.account : "" },
-        el(
-            "header",
-            { tabindex: "-1" },
-            el("span", { id: "ask-mark" }, layer ? mark("auth-sig", "Auth Sig") : mark(asker.app, asker.name)),
-            el("div", { class: "grow" }, el("b", { id: "ask-app" }, refused ? refused.title : layer ? layer.app : sheet.title), el("small", { id: "ask-why" }, layer ? layer.why : askedBy)),
-            el("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": "Close" }, "×"),
-        ),
-        el("ol", { id: "ask-strip", "aria-label": "The steps of this send" }, ...stripOf(relay, nameOf).map((step) => el("li", { "data-account": step.account, "data-state": step.state }, step.label))),
-        el("div", { id: "ask-body" }),
-        el(
-            "div",
-            { id: "ask-role", "data-outcome": refused ? "refused" : "" },
-            el("div", { id: "ask-layer-box" }, ...(layer ? [el("iframe", { id: "ask-layer", title: `auth-sig asks for ${account}`, srcdoc: LAYER_PAGE })] : [])),
-            el("div", { id: "ask-approve", ...(word === "role-approve" ? {} : { hidden: "" }) }, ...(word === "role-approve" ? approvalBody(el, sheet) : [])),
-            el("div", { id: "ask-role-foot" }, ...(refused?.said ? [refusalSaid(el, refused.said)] : []), row),
-        ),
-    );
+    // THE WINDOW OF A SEND IN A ROLE, put together as main.ts `drawRoleAsk` puts it together: its parts once, and what
+    // they say each time it is drawn (`fill`).
+    const [marked, app, why] = [el("span", { id: "ask-mark" }), el("b", { id: "ask-app" }), el("small", { id: "ask-why" })];
+    const header = el("header", { tabindex: "-1" }, marked, el("div", { class: "grow" }, app, why), el("button", { class: "ask-x", id: "ask-x", type: "button", "data-do": "ask-close", "aria-label": "Close" }, "×"));
+    const strip = el("ol", { id: "ask-strip", "aria-label": "The steps of this send" });
+    const [box, list, foot] = [el("div", { id: "ask-layer-box" }), el("div", { id: "ask-approve" }), el("div", { id: "ask-role-foot" })];
+    const root = el("div", { id: "ask-role" }, box, list, foot);
+    const ask = el("section", { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why", "data-own": "1" }, header, strip, el("div", { id: "ask-body" }), root);
+    /** The words the list was last drawn with: it is drawn once for each time it is up (a redraw does not close a "Details" that was opened). */
+    let listed: boolean | undefined;
+    /** What the window says, with long names or short. `approving`: the dock's own sheet is up in it, with its "Approve". */
+    const fill = (wide: boolean, approving: boolean) => {
+        const asker = wide ? LONG_APP : SHORT_APP;
+        const account = wide ? LONG_ACCOUNT : "Larimer LLC";
+        const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };
+        const nameOf = (of: string) => (of === shop.account ? account : of);
+        const relay = relayStart("alice", [shop], [
+            { sender: "", service: "profiles", method: "setProfile", data: "0a0b0c" },
+            { sender: "", service: "tokens", method: wide ? "Approve: this one is free, and it is the dock that says so" : "credit", data: "" },
+        ]) as Relay;
+        const path = pathWords("alice", [shop]);
+        const sheet = approvalOf(relay, nameOf);
+        const refused = word === "role-refused" ? refusedBy(account, wide ? LONG_REASON : "Not on a Sunday", "page") : undefined;
+        const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
+        marked.replaceChildren(layer ? mark("auth-sig", "Auth Sig") : mark(asker.app, asker.name));
+        app.textContent = refused ? refused.title : layer ? layer.app : sheet.title;
+        why.textContent = layer ? layer.why : `${path} · asked by ${namedApp(asker.app, asker.name)}`;
+        strip.replaceChildren(...stripOf(relay, nameOf).map((step) => el("li", { "data-account": step.account, "data-state": step.state }, step.label)));
+        root.dataset.outcome = refused ? "refused" : "";
+        ask.dataset.layer = layer ? shop.account : "";
+        if (layer && !box.childElementCount) box.replaceChildren(el("iframe", { id: "ask-layer", title: `auth-sig asks for ${account}`, srcdoc: LAYER_PAGE }));
+        list.hidden = !approving;
+        if (!approving) list.replaceChildren();
+        else if (!list.childElementCount || listed !== wide) list.replaceChildren(...approvalBody(el, sheet));
+        listed = approving ? wide : undefined;
+        foot.replaceChildren(
+            ...(refused?.said ? [refusalSaid(el, refused.said)] : []),
+            el(
+                "div",
+                { class: "row" },
+                ...(approving ? [approveAnswer(el, sheet.approve)] : []),
+                el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : sheet.cancel),
+                ...(refused ? [el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`)] : []),
+            ),
+        );
+    };
     document.getElementById("stage")?.append(ask);
+    if (word !== "role-approve") return fill(!!long, false);
+    // THE DOCK'S OWN SHEET, LIVE: "Approve" is its one answer. As main.ts has it: the window comes up with the keys on
+    // its title bar (`underAsking`), the keys go to "Approve" when its first hold ends, and the window comes down at
+    // "Approve" (here; in the dock's page the send goes on in it) and at "Cancel" or its close.
+    answersUp = played({
+        within: ask,
+        long: !!long,
+        keys: { from: header, to: () => document.getElementById(ROLE_APPROVE_ID) },
+        sizes: () => [root],
+        draw(up, wide) {
+            const comes = up && (ask.hidden || !list.childElementCount);
+            ask.hidden = !up;
+            fill(wide, up);
+            if (comes) header.focus({ preventScroll: true });
+        },
+    });
 };

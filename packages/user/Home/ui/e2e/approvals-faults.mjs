@@ -41,6 +41,10 @@ const A_KEY = 'if (event.repeat === true && (event.key === "Enter" || event.key 
 const A_SAME = "if (question === up) watch?.look();";
 const A_NEW = "watch?.stop();\n                up = question;\n                held = true;";
 const A_WATCH = "standing(answers, how.ms ?? STANDING_MS, told, at.parts);";
+const A_KEYS = "if (has === was.from || has === null || has === undefined || has === at.nowhere) was.to()?.focus({ preventScroll: true });";
+const A_FIRST = "first = question === undefined ? undefined : how.keys;";
+/** The browser's parts for a question's answers: the sizes that are watched. */
+const PARTS = "src/answer-parts.ts";
 const A_DRAWN = '[data-answers][aria-disabled="true"] { opacity: 0.6; cursor: default; }';
 /** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
 const TAKEN_BACK = "keys given to a page that is first held are taken back as the dock hears that they left its document, before the walk looks; the unit tests hold this fault";
@@ -161,6 +165,16 @@ const FAULTS = [
     { name: `"Not now" of the offer to block an app, its close, is marked as an answer and held with it`, file: MADE, find: `el("button", { class: "press quiet", type: "button", "data-do": BLOCK_NO }, words.no)`, put: `el("button", { class: "press quiet", type: "button", "data-do": BLOCK_NO, [ANSWERS]: "" }, words.no)` },
     { name: "the close control a phone has for the offer to block an app is marked as an answer and held with it", file: MADE, find: `"data-do": BLOCK_NO, "aria-label": words.no, title: words.no }`, put: `"data-do": BLOCK_NO, [ANSWERS]: "", "aria-label": words.no, title: words.no }` },
     { name: "while a question's answers are held every press in it is stopped, its close's too", file: ANSWER, find: A_CLICK, put: A_CLICK.replace("!answer(event.target) || takes()", "takes()") },
+    // ---- a send in a role, the dock's own sheet: its one answer, the keys as it comes up, and what is opened in it ----
+    { name: `"Approve" of the dock's own sheet is not marked as an answer`, file: MADE, find: `"data-do": "role-approve", id: ROLE_APPROVE_ID, [ANSWERS]: ""`, put: `"data-do": "role-approve", id: ROLE_APPROVE_ID` },
+    { name: "the keys are given to the answer as its question is drawn, while it is first held", file: ANSWER, find: A_FIRST, put: `${A_FIRST}\n                how.keys?.to()?.focus({ preventScroll: true });` },
+    { name: "the keys are never given to the answer", file: ANSWER, find: A_KEYS, put: "void has;" },
+    { name: "the keys are not given to the answer from the dock's own place for them", file: ANSWER, find: A_KEYS, put: A_KEYS.replace("has === was.from || ", "") },
+    { name: "the keys are not given to the answer where nothing has them", file: ANSWER, find: A_KEYS, put: A_KEYS.replace(" || has === at.nowhere", "") },
+    { name: "the keys are taken to the answer from wherever the person put them", file: ANSWER, find: A_KEYS, put: "was.to()?.focus({ preventScroll: true });" },
+    { name: "the keys are given to the answer at the end of every hold, not of the first alone", file: ANSWER, find: "        first = undefined;\n        const has = at.keys();", put: "        const has = at.keys();" },
+    { name: "a key that was down before an answer had the keys presses it", file: ANSWER, find: `        ${A_KEY}\n`, put: "" },
+    { name: "the sizes of the boxes a question stands in are not watched: an answer that moved by one is held only at the press", file: PARTS, find: "for (const box of boxes()) if (box) sizes.observe(box);", put: "void boxes;" },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

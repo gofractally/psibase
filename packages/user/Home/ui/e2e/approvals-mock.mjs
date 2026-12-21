@@ -187,17 +187,33 @@ const refused = async ({ page, check }) => {
 /**
  * THE DOCK'S OWN QUESTIONS, each with what a walk needs to know of it: the state it is in, the element it is drawn
  * in, its ANSWERS by what the dock's page hears of a press on each (`data-do`), which of them is the primary one,
- * its close where it has one (nothing is decided by it), and HOW LONG ITS ANSWERS MUST HAVE STOOD: the pages' own
+ * its closes where it has any (nothing is decided by one), and HOW LONG ITS ANSWERS MUST HAVE STOOD: the pages' own
  * moment, 1000 ms (common-lib `STANDING_MS`), or the dock's own figure where the question kept one (1200 ms,
  * src/ask-hold.ts `ASK_HOLD_MS`). `typed`: a field of the page that the keys are in while the question comes up
- * (a person was typing). `keys`: where the dock keeps the keys while the question is first held, and where they go.
+ * (a person was typing). `keys`: the dock's own place for the keys while the question is first held (they go to the
+ * primary answer when that hold ends). `opens`: a thing of the question's own that a person opens, and the answers
+ * stand lower for it.
  * `long`: the long names an app's listing gives move its answers when the dock's page draws again with them ("wide":
  * in a wide window only; a phone's sentence names the account alone, and its answer stands where it stood).
  */
 const QUESTIONS = {
     host: { what: "the question about a host", within: "#bar", answers: { "host-yes": '#bar [data-do="host-yes"]', "host-no": '#bar [data-do="host-no"]' }, primary: "host-yes", ms: 1200, typed: "#find", long: true },
     outside: { what: "the question about a page of another network", within: "#bar", answers: { "outside-open": '#bar [data-do="outside-open"]', "outside-no": '#bar [data-do="outside-no"]' }, primary: "outside-open", ms: 1000, typed: "#find", long: true },
-    block: { what: "the offer to block an app", within: "#bar", answers: { "block-yes": '#bar [data-do="block-yes"]' }, primary: "block-yes", close: { does: "block-no", at: '#bar [data-do="block-no"]' }, ms: 1000, typed: "#find", long: "wide" },
+    block: { what: "the offer to block an app", within: "#bar", answers: { "block-yes": '#bar [data-do="block-yes"]' }, primary: "block-yes", closes: [{ what: '"Not now"', does: "block-no", at: '#bar [data-do="block-no"]' }], ms: 1000, typed: "#find", long: "wide" },
+    role: {
+        what: "the dock's own sheet of a send in a role",
+        within: "#ask",
+        answers: { "role-approve": "#ask-role-approve" },
+        primary: "role-approve",
+        closes: [
+            { what: '"Cancel"', does: "ask-close", at: "#ask-role-close" },
+            { what: "the window's close", does: "ask-close", at: "#ask-x" },
+        ],
+        ms: 1000,
+        keys: { from: "the title bar", at: "#ask > header" },
+        long: true,
+        opens: { what: 'the "Details" of an action', at: "#ask-approve-list summary" },
+    },
 };
 /** The question that is up (src/approvals-mock.ts `played`), and the ways this walk plays it and reads it. */
 const answering = (page, touch, q) => {
@@ -333,19 +349,58 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     got = await play.got();
     check(made && got.join() === q.primary && !(await up()), `${finger} on ${q.primary}, once it has stood: the dock's page hears that press, and the question is taken down`, got);
 
-    // ---- ITS CLOSE, by which nothing is decided: never held ----
-    if (q.close) {
+    // ---- ITS CLOSES, by which nothing is decided: never held ----
+    for (const close of q.closes ?? []) {
         await play.ask();
-        const [answer, shut] = [await looks(), await play.look(q.close.at)];
-        check(held(answer) && !!shut && shut.inSight && shut.mark === null && !shut.disabled && shut.through === 1, "while the answer is held the question's close carries no mark and is drawn whole, in sight", { answer, shut });
-        made = await play.tap(q.close.at);
+        const [answer, shut] = [await looks(), await play.look(close.at)];
+        check(held(answer) && !!shut && shut.inSight && shut.mark === null && !shut.disabled && shut.through === 1, `while the answer is held ${close.what} carries no mark and is drawn whole, in sight`, { answer, shut });
+        made = await play.tap(close.at);
         got = await play.got();
-        check(made && got.join() === q.close.does && !(await up()), `${finger} on the close while the answer is held: the dock's page hears it at once, and the question is taken down`, got);
+        check(made && got.join() === close.does && !(await up()), `${finger} on ${close.what} while the answer is held: the dock's page hears it at once, and the question is taken down`, got);
         await play.ask();
-        await play.keysTo(q.close.at);
+        await play.keysTo(close.at);
         await page.keyboard.press("Enter");
         got = await play.got();
-        check(got.join() === q.close.does && !(await up()), "Enter on the close while the answer is held: heard at once", got);
+        check(got.join() === close.does && !(await up()), `Enter on ${close.what} while the answer is held: heard at once`, got);
+    }
+
+    // ---- THE KEYS, AS IT COMES UP: on the dock's own place until the first hold is over, and no key that was down before answers ----
+    if (q.keys) {
+        const shut = q.closes[0];
+        await play.ask();
+        const came = await play.keys();
+        await play.pass(q.ms - 1);
+        const almostThere = await play.keys();
+        check(came === q.keys.from && almostThere === q.keys.from, `as ${q.what} comes up the keys are on ${q.keys.from}, and a millisecond before the moment is over they are there still: no answer has them`, { came, almostThere });
+        await play.pass(1);
+        check((await play.keys()) === q.primary, `once the moment is over the keys go to ${q.primary}`, await play.keys());
+        await page.keyboard.press("Enter");
+        got = await play.got();
+        check(got.join() === q.primary, `and Enter pressed there then is heard`, got);
+        // (A KEY THAT WAS DOWN AS THE QUESTION CAME UP, pressed for something else: let go once the answer has the
+        // keys, and let go after it repeated there.)
+        for (const key of ["Enter", "Space"]) {
+            const heard = [];
+            for (const repeats of [false, true]) {
+                await play.ask();
+                await page.keyboard.down(key);
+                await play.pass(q.ms);
+                heard.push(await play.keys());
+                if (repeats) await page.keyboard.down(key);
+                await page.keyboard.up(key);
+                heard.push(...(await play.got()), (await up()) ? "up" : "taken down");
+            }
+            check(heard.join() === [q.primary, "up", q.primary, "up"].join(), `${key} was down since before ${q.primary} had the keys: it answers nothing, neither let go there at once nor after it repeated there`, heard);
+        }
+        await play.ask();
+        await play.keysTo(shut.at);
+        await play.pass(q.ms);
+        check((await play.keys()) === shut.does, `the person put the keys on ${shut.what} while the answer was first held: they are there when the moment is over`, await play.keys());
+        await play.ask();
+        await page.evaluate(() => document.activeElement?.blur());
+        const none = await play.keys();
+        await play.pass(q.ms);
+        check(none === "nobody" && (await play.keys()) === q.primary, `nothing had the keys when the moment was over: they go to ${q.primary}`, { none, keys: await play.keys() });
     }
 
     // ---- each other answer, and Enter ----
@@ -396,7 +451,8 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
     if (q.long === true || (q.long === "wide" && page.viewportSize().width > 700)) {
         await play.ask();
         await play.pass(q.ms);
-        if (q.typed) await play.keysTo(q.typed);
+        // (Where the keys rest meanwhile: the field a person types in; or the dock's own place, where the person put them back.)
+        if (q.typed ?? q.keys?.at) await play.keysTo(q.typed ?? q.keys.at);
         const stood = await looks();
         await play.draw("long");
         const moved = await looks();
@@ -411,6 +467,7 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
             await page.keyboard.type("d");
             check((await play.keys()) !== "nobody" && (await play.value(q.typed)) === "abcd", "the keys are where they were, and what is typed there goes on", { keys: await play.keys(), value: await play.value(q.typed) });
         }
+        if (q.keys) check((await play.keys()) === q.keys.from, `the keys are where the person had put them, on ${q.keys.from}: those presses took them from nothing`, await play.keys());
         await play.pass(q.ms - 1);
         const still = await looks();
         made = await tap(q.primary);
@@ -418,10 +475,35 @@ const asked = (kind) => async ({ page, check, touch, picture }) => {
         check(held(still) && made && got.length === 0, "a millisecond before the moment after that move is over, they are held still", { still, got });
         await play.pass(1);
         const again = await looks();
+        if (q.keys) check(free(again) && (await play.keys()) === q.keys.from, `a later hold gives the keys to nothing: when it is over they are on ${q.keys.from} still`, { again, keys: await play.keys() });
         made = await tap(q.primary);
         got = await play.got();
         check(free(again) && made && got.join() === q.primary, "and once it is over they are free, and a press is heard", { again, got });
         await play.draw("short");
+    }
+
+    // ---- A THING OF THE QUESTION'S OWN IS OPENED, and the answers stand lower: nobody draws, nobody presses an answer ----
+    if (q.opens) {
+        await play.ask();
+        await play.pass(q.ms);
+        const stood = await looks();
+        made = await play.tap(q.opens.at);
+        const heldAtOnce = await page
+            .waitForFunction((answers) => answers.every((sel) => document.querySelector(sel)?.getAttribute("aria-disabled") === "true"), Object.values(q.answers), { timeout: 3000 })
+            .then(() => true, () => false);
+        const lower = await looks();
+        await picture("held again, a thing of its own opened");
+        check(free(stood) && made && names.some((name) => !sameBox(stood[name], lower[name])) && heldAtOnce && all(lower, (one) => one.through >= 0.55 && one.through <= 0.65), `${q.opens.what} was opened and the answers stand elsewhere: they are held again by that alone, and drawn so, before anybody presses one`, { stood, lower });
+        made = await tap(q.primary);
+        got = await play.got();
+        check(made && got.length === 0 && (await up()), "a press on one then answers nothing", got);
+        await play.pass(q.ms - 1);
+        const still = await looks();
+        await play.pass(1);
+        const again = await looks();
+        made = await tap(q.primary);
+        got = await play.got();
+        check(held(still) && free(again) && made && got.join() === q.primary, "a millisecond before the moment after that is over they are held still; once it is over a press is heard", { still, again, got });
     }
 
     // ---- THE WINDOW CHANGES ITS SIZE: nobody draws, the window's own word holds the answers ----
@@ -904,6 +986,7 @@ try {
         ["the question about a host, answered", "#host-ask", "host"],
         ["the question about a page of another network, answered", "#outside-ask", "outside"],
         ["the offer to block an app, answered", "#block-offer", "block"],
+        ["a send in a role, the dock's sheet, answered", "#role-approve", "role"],
     ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, asked(kind));
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, asked(kind));

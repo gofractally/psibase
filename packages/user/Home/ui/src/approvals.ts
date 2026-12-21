@@ -117,6 +117,13 @@ export const approvalBody = (el: El, sheet: ApprovalSheet): Node[] => [
     el("small", { id: "ask-approve-named" }, sheet.named),
     el("ol", { id: "ask-approve-list", "aria-label": "What is sent" }, ...sheet.actions.map((action) => el("li", {}, el("span", { class: "what app-said" }, action.line), el("details", {}, el("summary", {}, "Details"), el("code", {}, action.details))))),
 ];
+/** The name in the page of the sheet's one answer. */
+export const ROLE_APPROVE_ID = "ask-role-approve";
+/**
+ * THE SHEET'S ONE ANSWER, "Approve" (`word`: roles-core.ts `approvalOf`; pressed by `data-do` "role-approve"): keys
+ * are asked for only after it. "Cancel" beside it, and the window's own close, decide nothing: they are not answers.
+ */
+export const approveAnswer = (el: El, word: string): HTMLElement => el("button", { class: "press", type: "button", "data-do": "role-approve", id: ROLE_APPROVE_ID, [ANSWERS]: "" }, word);
 
 // ---------------------------------------------------------------------
 // A SEND IN A ROLE: A LAYER'S OWN PAGE
