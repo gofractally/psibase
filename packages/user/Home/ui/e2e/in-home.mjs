@@ -35,7 +35,15 @@
 // again whenever Home makes that frame again; one made while the tab is anywhere else is in the tab. So make a
 // locator after the page is open, not before the `goto` that opens it.
 //
-// It needs a Playwright Page and nothing else: no library of Home's and no browser of its own.
+// A QUESTION'S SHEET (an app's `/approve.html` that Home shows over the app that asked) is not the app's page and is
+// never what `appIn` answers. A walk that presses in one waits for it with `sheetIn`, at the foot of this file:
+//
+//   import { sheetIn } from "<...>/Home/ui/e2e/in-home.mjs";
+//   const sheet = await sheetIn(page, "tokens", root);   // the sheet's frame, once Home lets a press through to it
+//   await sheet.locator("#decline").click();             // and then the walk checks that the answer landed
+//
+// It needs a Playwright Page and nothing else: no library of Home's and no browser of its own. `sheetIn` is held
+// by a check of its own with no chain, in-home.selftest.mjs.
 
 const hostOf = (url) => {
     try {
@@ -304,4 +312,57 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
         getByTestId: (id) => scope().getByTestId(id),
         getByLabel: (text, options) => scope().getByLabel(text, options),
     };
+};
+
+/**
+ * A QUESTION'S SHEET, ONCE IT CAN TAKE A PRESS: the frame of `app`'s question page (`/approve.html`, or `/ask.html`)
+ * that Home shows over the app that asked. Resolves with the Playwright Frame when
+ *
+ *   - the tab is Home and has that frame, and
+ *   - HOME LETS A PRESS THROUGH TO IT: `#ask` has not the class `hold`, Home's one mark of a sheet it holds (in the
+ *     sheet's first moment, and whenever Home holds it again).
+ *
+ * WHY EVERY WALK THAT PRESSES IN A SHEET WAITS HERE FIRST (gofractally/psibase#2945). Home takes no press for a
+ * sheet in its first moment (`#ask.hold`: the frame has `pointer-events: none`) and slides the sheet's box in while
+ * that moment begins. Playwright waits for a frame that cannot take the pointer, EXCEPT while the frame or anything
+ * above it is transformed: then it does not ask, sends the press, the browser gives it to Home's own page, and
+ * `click()` returns as if the press were made. A button that is live the instant its question is drawn (a
+ * "Decline") loses its press that way once in a while, and nothing says so.
+ *
+ * AND THEN CHECK THAT THE ANSWER LANDED (the question gone, or the asking page saying its sentence): this waits for
+ * the sheet, it does not vouch for what the sheet did with the press.
+ *
+ *   const sheet = await sheetIn(tab, "tokens", root);
+ *   await sheet.locator("#decline").click();
+ *
+ * `path`: the question page's path, where it is not `/approve.html`. `timeout`: how long to wait, in ms.
+ * It throws, saying what it was waiting for, when the time is over.
+ */
+export const sheetIn = async (page, app, root, { home = "home", path = "/approve.html", timeout = OPEN_MS } = {}) => {
+    const appHost = `${app}.${root}`;
+    const homeHost = `${home}.${root}`;
+    const until = Date.now() + timeout;
+    let waiting = "the tab to be Home";
+    for (;;) {
+        if (hostOf(page.url()) === homeHost) {
+            const frame = page.frames().find((f) => f.parentFrame() === page.mainFrame() && !f.isDetached() && hostOf(f.url()) === appHost && pathOf(f.url()) === path);
+            if (!frame) waiting = `Home to show ${app}'s ${path} in its sheet`;
+            else {
+                // (In Home's sheet, and the sheet not held. Read in one look of Home's own document.)
+                const state = await frame
+                    .frameElement()
+                    .then((el) =>
+                        el.evaluate((el) => {
+                            const ask = el.closest("#ask");
+                            return ask ? (ask.classList.contains("hold") ? "held" : "free") : "elsewhere";
+                        }),
+                    )
+                    .catch(() => "gone");
+                if (state === "free") return frame;
+                waiting = state === "held" ? "Home to let a press through to the sheet (#ask still has hold)" : state === "elsewhere" ? `${app}'s ${path} to be in Home's sheet (it is in another frame)` : "the sheet's frame, which went away";
+            }
+        }
+        if (Date.now() >= until) throw new Error(`sheetIn: ${timeout} ms waiting for ${waiting}; the tab is at ${page.url()}`);
+        await page.waitForTimeout(LOOK_MS);
+    }
 };
