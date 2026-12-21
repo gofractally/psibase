@@ -782,6 +782,25 @@ fn takes() -> Vec<(String, Value)> {
             .step("erin", limit(1, BUY, 624_414, p(801)))
             .done(),
     );
+    out.push(
+        vec("rest-pool-at-limit", &["6", "9", "TS A2"], "Rule 6, standard (TS A2, note 11): after its own take a remainder does not meet the pool, whatever a base atom is worth in quote atoms: it rests. Market 1 at 100, fee 0.1%: a sell of 6,000,001 down to 99.5 sells 2,509,414 to the pool for 250,313,260 (fee 2,512) and leaves it at 1,002,509,414 : 99,749,686,740, just above 99.5; one base atom more would be paid 99 and leave it under 99.5, so the other 3,490,587 rest as an ask at 99.5 (the hand-over's test alone still counts that atom as room, and would return them). A buy takes 1,000,000 of the ask and the pool is not touched; a second sell at 99.5 then sells nothing and rests whole (by the hand-over's test alone it could neither trade nor rest: `nothing done`). POST ONLY IS AS IT WAS, by the hand-over's test alone: the same sell as post only is `would cross`. Market 2 at 0.01, fee 0.2%: a buy of 600,000,001 up to 660/65,536 buys 352,135,126 for 3,533,795 (fee 7,082); one base atom more would cost a quote atom and leave the pool above the limit, so the other 247,864,875 rest as a bid offering 2,496,198 (the hand-over's test alone counts 21 atoms of room); a sell is paid from the bid, a second buy at that price rests whole, and as post only it is `would cross`. Market 3, 65,536,000 : 660,002, stands a hair above 660/65,536: a sell down to that price could hand in 99 base atoms within it and be paid nothing, and the 100 the pool pays its first quote atom for would leave it under the price. The take makes no leg that is paid nothing (H2), so nothing is sold and the order rests whole (it was `nothing done`: the hand-over's test counts those 100 atoms as room).")
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .step("bob", limit(1, SELL, 6_000_001, p(796)))
+            .step("carol", take(1, BUY, 1_000_000, p(800), 0))
+            .step("bob", claim(1))
+            .step("dave", limit(1, SELL, 1_000_000, p(796)))
+            .step("dave", post(1, SELL, 1_000_000, p(796)))
+            .step("alice", create(1, 2, 100_000_000_000, 1_000_000_000, 2000))
+            .step("carol", limit(2, BUY, 600_000_001, (660, 65_536)))
+            .step("dave", take(2, SELL, 100_000_000, (655, 65_536), 0))
+            .step("carol", claim(3))
+            .step("bob", limit(2, BUY, 100_000_000, (660, 65_536)))
+            .step("bob", post(2, BUY, 100_000_000, (660, 65_536)))
+            .step("alice", create(1, 2, 65_536_000, 660_002, 3000))
+            .step("dave", limit(3, SELL, 1_000_000, (660, 65_536)))
+            .done(),
+    );
     out
 }
 

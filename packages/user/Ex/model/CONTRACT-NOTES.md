@@ -80,7 +80,9 @@ follow and the entry goes.
     remainder at `back(limit)` cannot cross unless the level limit stopped the loop, and then
     nothing rests (TS K1): `would cross` is reachable only for post only. TS 7's "open generation
     with `S = 0` and `R > 0`": not reachable (the last order takes all of `R`). Both are coded,
-    neither has a vector.
+    neither has a vector. (The first was NOT SO from the hand-over on the kept product, "Point 6"
+    4 below, until 2026-12-21: a remainder was sent back at the pool's edge. It is so again:
+    "A remainder rests at its price, on both sides" at the end of this file.)
 12. **A remainder that cannot join.** If joining would give 0 shares or overflow (TS A4, W6), the
     open generation is closed and a new one opened (`place-nearly-empty`). If a NEW generation
     cannot take it (amount under the minimum after the take): returned, not rested, `order = 0`
@@ -599,8 +601,10 @@ under which it is dearer than a bid at `p`. A buy's pool leg before an ask takes
 `X - base_limit` (`buy_room`); a sell's before a bid hands in at most `ceil(k / quote_limit) - X`,
 and nothing unless `Y > quote_limit` (`sell_room`). (It was the largest leg after which the
 pool's price, by its reserves, had not passed the level's.) `bid_crosses_pool` and
-`ask_crosses_pool` are the same test with room for one atom, so an order rests exactly where a
-take would not touch the pool before it.
+`ask_crosses_pool` are the same test with room for one atom: POST ONLY rests by it. (That is
+NOT exactly where a take would not touch the pool, by the rounding of the coarser token: a
+REMAINDER is asked one thing more since 2026-12-21, "A remainder rests at its price, on both
+sides" at the end of this file.)
 
 WITH NO ORDER AHEAD the tested model's limit is 1: the pool's last atom. For a buy that is N6 as
 it stood (the last base atom is not for sale). FOR A SELL IT IS NEW HERE: the pool leg hands in
@@ -947,3 +951,80 @@ its generation is due while it is alone in it, the figure by its shares while it
   as it stands at the action's end where it had the figures of the generation as it was closed;
   nothing moves either after a generation is closed within one action, so the event says the
   figures it has (the files written with and without it are the same, byte for byte).
+
+### A remainder rests at its price, on both sides (2026-12-21)
+
+The coordinator's choice, by stage 1's own written rule (TS A2 and note 11; no ruling on lending
+or margin): after a take that ended at the order's own limit the remainder RESTS at its price,
+whatever a base atom is worth in quote atoms; a remainder the level limit cut is still returned
+(TS K1), and so is one that would trade with the book.
+
+- **What was wrong.** Since "Point 6", 4, rule 6 tested a remainder against the pool by the
+  hand-over's test alone (`bid_crosses_pool`, `ask_crosses_pool`: room on the kept product,
+  `isqrt(floor(k / p)) + 1` and `isqrt(floor(k * p)) + 1`). The take's own bound is another test:
+  the pool's reserves, as a leg leaves them, against the limit, cross-multiplied (`buy_within`,
+  `sell_within`). The two differ by the rounding of the coarser token, so at the very place where
+  the limit had ended the take the hand-over still found "room", and the remainder was returned
+  (with nothing traded: `nothing done`, an order that could neither trade nor rest). Measured on
+  this tree before the mend (a scratch sweep, not kept), plain orders at a grid price that ended in
+  the pool: about 100 quote atoms a base atom, 948 of 960 sells returned and 1 of 960 buys; about 1,
+  335 of 1,360 sells and 273 of 1,080 buys; about 0.01, 1 of 760 sells and 734 of 743 buys.
+- **The two cases of the vector** (`rest-pool-at-limit`; every figure again in `tests/hand.rs` and
+  `tests/math.rs`, typed). 1,000,000,000 : 100,000,000,000, a sell of 6,000,001 down to 99.5:
+  2,509,414 sold for 250,313,260, the pool at 1,002,509,414 : 99,749,686,740 (99.50000005); one atom
+  more is paid 99 and leaves 99.4999998. The hand-over's limit of the quote reserve is
+  99,749,686,717, the reserve 23 over it, its room one atom: 3,490,587 were returned and now rest.
+  100,000,000,000 : 1,000,000,000, a buy of 600,000,001 up to 660 / 65,536: 352,135,126 bought for
+  3,533,795, the pool at 99,647,864,874 : 1,003,533,795; one atom more costs a quote atom and leaves
+  it over the limit. The hand-over's limit of the base reserve is 99,647,864,853, its room 21 atoms:
+  247,864,875 were returned and now rest.
+- **The mend tried first, and what it broke.** The cross test itself in TS A2's words, for post only
+  too (one atom more within the price on the reserves as they stand, in place of the hand-over's
+  room). Two things refused it, and it was put back: `tests/math.rs` `the_least_pool`,
+  `!bid_crosses_pool(2, 2, 2.0)`: on 2 : 1 that keeps 2 one atom costs 1 and leaves 1 : 2, exactly
+  2.0, within; the hand-over's limit is `isqrt(2 / 2) + 1 = 2`, no room. And the vector
+  `place-least-pool`, step 3, a post-only bid at 2 on that pool: the file says it rests, that test
+  said `would cross`. Every other file and hand test passed.
+- **The mend built: one condition more, at the remainder only** (`Model::rest_crosses`). A remainder
+  meets the POOL only where BOTH hold: the hand-over leaves room (the test as it was), AND the take
+  would make a pool leg within the remainder's price on the reserves as they stand: `buy_leg_within`
+  (one base atom, not the pool's last, leaves the pool not dearer than the price) and
+  `sell_leg_within` (the least sale the pool pays anything for, `least_paid_sale`, leaves it not
+  cheaper). The book test, `capped` and the minimum are untouched. Since the second half only ever
+  says "no" where the first said "yes", nothing that rested is returned now; no existing vector file
+  moved.
+- **Why the least PAID sale and not one atom.** Where a base atom is worth less than a quote atom
+  the pool pays nothing for one atom, and the take makes no leg that is paid nothing (H2). One atom
+  alone would say "the pool is met" where the take has just made no leg: 65,536,000 : 660,002 stands
+  a hair above 660 / 65,536; a sell down to that price could hand in 99 atoms within it for nothing,
+  and the 100 the pool pays its first quote atom for (the base reserve up to `ceil(k / (Y - 1))`)
+  leave 65,536,100 : 660,001, under the price. It was `nothing done`; it rests (the file's last
+  step; planted fault `SellLegWithinOneAtom`). A larger sale leaves the pool cheaper still, so the
+  least paid sale decides for every size; a buy of any size costs at least one atom, so one atom
+  decides there.
+- **Note 11 is so again.** With no level within the limit left (else the book test returns the
+  remainder) and the level limit not reached, the take loop ended because its pool leg, bounded by
+  the limit, was nothing: for a buy not one atom within the limit, for a sell no paid sale within
+  it. The remainder's price is the limit or back from it (lower for a buy, higher for a sell), so
+  the same holds at that price, and the second half says "no". A scratch search (not kept) over
+  47,520 made pools and plain orders at the pool's edge (five grid prices from 0.0005 to 99.5, pools
+  from 8 base atoms to over 10^13) found none where it says "yes" after the order's own take; 3,866
+  of them rest now that did not. So in this tree the pool half of a remainder's test is reached by
+  no action (the planted fault `LegWithinNever` fails no vector; its function is held by
+  `tests/math.rs`). It is kept for what ends a take besides the order's own limit, which stage 1
+  does not have.
+- **POST ONLY IS AS IT WAS**, by the hand-over's test alone, and so differs from a plain order at
+  two edges. Both are pinned or flagged, neither is mended here. (1) At the pool's edge a post-only
+  order is `would cross` where the same order placed plain trades nothing and rests whole
+  (`rest-pool-at-limit`, steps 4 and 5, 10 and 11). Asking post only the same two things moves no
+  existing file (tried: only those pinned steps turn). (2) `place-least-pool`, step 3: a post-only
+  bid at 2 on 2 : 1 rests, and a plain bid at 2 then buys one atom from that pool first (step 5).
+  That file's NOTE still says the post-only bid `would cross`; it has not said what the file does
+  since the hand-over. Left as it is: which answer is meant is the coordinator's to say.
+- **Planted faults** (`fault.rs`). Family `rest`, each failed by `rest-pool-at-limit`:
+  `RestAskByHandOver` (step 1: `order` "1" expected, "0"), `RestBidByHandOver` (step 7: "3", "0"),
+  `LegWithinByPriceNow` (the pool judged as it stands, with no leg: step 1), `SellLegWithinOneAtom`
+  (step 13: `nothing done`). No family, held by `tests/math.rs` `a_pool_leg_within_a_price`:
+  `LegWithinNever`, `LegWithinLastAtom`. The post-only steps are failed by `PostOnlyCrosses`. On the
+  model as it was before this commit the file differs at step 1 the same way, at step 7, and at step
+  13 (`nothing done`).

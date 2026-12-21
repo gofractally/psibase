@@ -59,6 +59,14 @@ faults! {
     RestBuyRoundsUp = "rest", "a buy remainder rests at the price above its limit";
     RestAfterLimit = "rest", "a remainder rests although max_levels stopped the take";
     RestUnderMinimum = "rest", "a remainder under the minimum rests";
+    // Rule 6's test of a remainder against the pool: the hand-over's test AND a pool leg the take
+    // would make within its price on the reserves as they stand (`buy_leg_within`, `sell_leg_within`).
+    RestAskByHandOver = "rest", "a sell's remainder is tested against the pool by the hand-over alone: where the order's own limit ended the take, the atom that limit refused counts as room and the remainder is returned";
+    RestBidByHandOver = "rest", "a buy's remainder is tested against the pool by the hand-over alone: where the order's own limit ended the take, the atoms that limit refused count as room and the remainder is returned";
+    LegWithinByPriceNow = "rest", "whether a pool leg is within a price is judged by the pool as it stands, not as the least leg would leave it";
+    SellLegWithinOneAtom = "rest", "a sell's least leg is taken to be one base atom where the pool pays nothing for one: a remainder is returned although the take makes no such leg";
+    LegWithinLastAtom = "", "the pool's last base atom counts as a leg a buy would make";
+    LegWithinNever = "", "no pool leg is ever within a price: a remainder never meets the pool";
     PostOnlyCrosses = "place", "post only does not test crossing";
     NearlyEmptyJoined = "place", "TS A4's nearly empty generation is joined";
     DueNotGrown = "take-level", "due not grown by a level leg";

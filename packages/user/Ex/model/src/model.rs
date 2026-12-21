@@ -620,16 +620,50 @@ impl Model {
         Some(if g.n == 1 { g.due } else { by_shares })
     }
 
-    /// TS 6, A2, H1: whether an order resting at `p` would trade there.
+    /// TS 6, A2, H1: whether an order resting at `p` would trade there (post
+    /// only: the pool by the hand-over's test, then the book).
     pub fn crosses(&self, market: u32, side: u8, p: Price) -> bool {
         let m = &self.markets[&market];
-        if side == BID {
+        let pool = if side == BID {
             bid_crosses_pool(m.x, m.k, p, self.faults)
-                || self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
         } else {
             ask_crosses_pool(m.x, m.y, m.k, p, self.faults)
-                || self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
+        };
+        pool || self.crosses_book(market, side, p)
+    }
+
+    /// The book test (TS 6, H1): the best level of the other side is at `p` or past it.
+    fn crosses_book(&self, market: u32, side: u8, p: Price) -> bool {
+        if side == BID {
+            self.best(market, ASK).is_some_and(|(k, _)| p.rank() >= k.2)
+        } else {
+            self.best(market, BID).is_some_and(|(k, _)| p.rank() <= k.2)
         }
+    }
+
+    /// Rule 6, A REMAINDER: whether what a take left would trade if it rested
+    /// at `p`. The book as [`Self::crosses`]. THE POOL only where BOTH hold:
+    /// the hand-over leaves room (the test of post only), AND the take, on
+    /// the reserves as they stand, would make a pool leg within `p` (TS A2's
+    /// own words; the take's own bound and its rule that a leg paid nothing
+    /// is not made). A take that the order's own limit ended leaves no such
+    /// leg, whatever a base atom is worth in quote atoms: its remainder
+    /// rests, a buy's and a sell's alike. (The hand-over counts from the
+    /// kept product and may count what the limit refused; alone it sent such
+    /// a remainder back.)
+    pub fn rest_crosses(&self, market: u32, side: u8, p: Price) -> bool {
+        let m = &self.markets[&market];
+        let f = self.faults;
+        let pool = if side == BID {
+            // PLANTED (RestBidByHandOver): by the hand-over alone.
+            bid_crosses_pool(m.x, m.k, p, f)
+                && (f.has(Fault::RestBidByHandOver) || buy_leg_within(m.x, m.y, m.k, p, f))
+        } else {
+            // PLANTED (RestAskByHandOver): by the hand-over alone.
+            ask_crosses_pool(m.x, m.y, m.k, p, f)
+                && (f.has(Fault::RestAskByHandOver) || sell_leg_within(m.x, m.y, m.k, p, f))
+        };
+        pool || self.crosses_book(market, side, p)
     }
 
     /// Rule 4b, a read: the LEAST amount of the market's other token with
@@ -1674,7 +1708,7 @@ impl Run {
         if l.left > 0
             && (!l.capped || f.has(Fault::RestAfterLimit))
             && (!too_small(l.left, at, bp, f) || f.has(Fault::RestUnderMinimum))
-            && !self.m.crosses(mk, book, at)
+            && !self.m.rest_crosses(mk, book, at)
         {
             // Buy: it offers quote_ceil(left, g); a figure that does not fit is not placed.
             let offered = if buy {
