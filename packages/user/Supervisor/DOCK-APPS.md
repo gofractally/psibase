@@ -39,8 +39,9 @@ own page.
   6), starts only in a frame. At the top of a tab it draws nothing, and the
   tab goes to Home with the app's FRONT page: no request, no account and
   nothing after `#` is carried (`UnionVote/site/ask-entry.js`; the approval
-  sheets of Profiles, Contacts and Files, each `ui/src/approve.ts`, and of
-  Relay, `Relay/ui/src/main.tsx`). It does not ask `onlyInHome()`, which
+  sheets of Profiles, Contacts and Files, each `ui/src/approve.ts`, of
+  Relay, `Relay/ui/src/main.tsx`, and of the Wallet,
+  `Tokens/ui/src/approve/main.ts`). It does not ask `onlyInHome()`, which
   would open the sheet as a place in the app.
 - Its test runs the entry as a browser does at load, with a played window
   (`packages/entry-at-load.mjs`): at its own address nothing started and the
@@ -70,12 +71,11 @@ that is not on it hands over.
 | `x-admin`, `x-proxy`, `x-signup` (and its `ready.html`) | A node's own services, answered by the node itself: not apps of the network, and Home frames none of them. |
 | The plugin tester (`CommonApi/common/packages/plugin-tester/ui`) | A legacy tool with a sign-in bar of its own at an app's address (`LoginBar`, on the old `Supervisor` class). Not changed here: it leaves with gofractally/psibase#2585. |
 | TEMPORARY: Config, Escrow, Evaluations, Workshop (each `ui/src/main.tsx`) | Legacy page: it cannot ask for permission inside Home; handed over when rewritten on the client plugin. (Its supervisor sends the page's own frame to the prompt, which refuses to be framed: seen in Escrow's walk. Commit d6a56476eb took the hand-over out of the four again. Config and Escrow can be framed by Home; Evaluations and Workshop have no `_csp` of their own, so Home shows a link that opens them at their own address.) |
-| TEMPORARY: the Wallet's `approve.html` (`Tokens/ui/src/approve/main.ts`) | The one sheet that still starts at the top of a tab, and still leaves by itself there after the answer (`lib/host.ts` `leaveTo`). Nothing leads there any more: the host's trip to it is gone (commit 625d6b193e) and no page can ask for it (commit 612269e2e2). It is to start only in a frame, as the others do (Profile's, commit d3e4a81d7a; Contacts', Files' and Relay's, commit f63cb08ed1), and then leaves this list. |
 
 **A REDIRECT MADE BY THE HOST.** Should the node itself ever answer an app's
 address with a redirect to Home, in place of each page's `onlyInHome()`, it
-must leave out every page on this list, the TEMPORARY rows included for as
-long as they stand: a page on the list that is answered with Home is a page
+must leave out every page on this list, the TEMPORARY row included for as
+long as it stands: a page on the list that is answered with Home is a page
 nobody can reach.
 
 ## 1. Let the dock frame your pages — there
@@ -264,11 +264,13 @@ gofractally/psibase#2905.)
   ```
 
   (On a host with no network above it there is no Home: nothing starts and
-  the tab stays.) Contacts' and Files' end the same way, and Relay's, whose
-  sheet is its app's entry, has the two lines for the sheet's path and
-  `onlyInHome()` for every other (`approve-entry.test.ts` of Contacts and of
-  Files, Relay's `main.test.ts`). The Wallet's does not do this yet: it is
-  named in the list above.
+  the tab stays.) Contacts', Files' and the Wallet's end the same way, and
+  Relay's, whose sheet is its app's entry, has the two lines for the sheet's
+  path and `onlyInHome()` for every other (`approve-entry.test.ts` of
+  Contacts and of Files, the Wallet's `approve/entry.test.ts`, Relay's
+  `main.test.ts`). What the Wallet's sheet still holds for the top of a tab
+  (`lib/host.ts` `leaveTo`, its focus listener) is reached by nothing now and
+  goes in a clean-up of its own.
 - WHERE HOME FRAMES IT: `Home/ui/src/main.ts` `ask` makes the frame and gives
   it `https://<owning app>.<network>/approve.html?request=<id>&user=<account>`.
   A frame is not the top of the tab, so the sheet starts there.
