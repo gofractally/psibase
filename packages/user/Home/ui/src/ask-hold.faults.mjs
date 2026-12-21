@@ -1,8 +1,8 @@
 // Plants faults, one at a time, in the rule of when the page of another app's question is drawn and when it takes a
-// press or a key (ask-hold.ts) and in what does the rule to the sheet and the frame (ask-hold-frame.ts), and says which
-// tests each turns red.
+// press or a key (ask-hold.ts), in what does the rule to the sheet and the frame (ask-hold-frame.ts), and in what
+// holds the answers of the dock's OWN questions (answer-hold.ts), and says which tests each turns red.
 //
-//   node src/ask-hold.faults.mjs [rule|frame]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/ask-hold.faults.mjs [rule|frame|answers]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part, what it imports and its tests are copied to a scratch folder of this run's own, inside this
@@ -167,10 +167,100 @@ const FRAME_FAULTS = [
     ["a sheet comes up with the height of the sheet before", '    at.sheet.style.removeProperty("--ask-h");\n', ""],
 ];
 
+// ---- the dock's own questions: when one of their answers takes a press (answer-hold.ts) ----
+const A_MARK = 'if (held) one.setAttribute(HELD, "true");\n            else one.removeAttribute(HELD);';
+const A_EDGE = 'held = edge === "moved";\n        mark();';
+const A_KEYS = "if (has === was.from || has === null || has === undefined || has === at.nowhere) was.to()?.focus({ preventScroll: true });";
+const A_IS = "return on !== null && on !== undefined && answers().includes(on as AnswerControl) ? on : undefined;";
+const A_ON = "(target as { closest?(selector: string): unknown } | null)?.closest?.(MARKED);";
+const A_TAKES = "watch?.look();\n        return !held;";
+const A_CLICK = "if (!answer(event.target) || takes()) return;\n        event.preventDefault();\n        event.stopPropagation();";
+const A_OWN = "const own = !answer(event.target) && (event.target as { closest?(selector: string): unknown } | null)?.closest?.(CONTROL);";
+const A_DOWN = "if (!own && !takes()) event.preventDefault();";
+const A_KEY = 'if (event.repeat === true && (event.key === "Enter" || event.key === " ") && answer(event.target)) event.preventDefault();';
+const A_SAME = "if (question === up) watch?.look();";
+const A_NEW = "watch?.stop();\n                up = question;\n                held = true;";
+const A_FIRST = "first = question === undefined ? undefined : how.keys;";
+const A_WATCH = "standing(answers, how.ms ?? STANDING_MS, told, at.parts);";
+const A_END = "over = true;\n            watch?.stop();";
+const M_WATCH = 'standing(at.answers, 0, (edge) => void (edge === "moved" && at.moved()), at.parts);';
+const ANSWER_FAULTS = [
+    ["a held answer is not marked", A_MARK, "one.removeAttribute(HELD);"],
+    ["an answer that has stood stays marked", A_MARK, 'one.setAttribute(HELD, "true");'],
+    ["a held answer is marked with no word (which says nothing to who reads the mark)", A_MARK, A_MARK.replace('"true"', '""')],
+    ["an answer never comes free", A_EDGE, A_EDGE.replace('edge === "moved"', "true")],
+    ["a move the watch tells of does not hold the answers", A_EDGE, A_EDGE.replace('edge === "moved"', "false")],
+    ["what the watch tells is kept and the answers are not marked for it until the page draws again", A_EDGE, 'held = edge === "moved";'],
+    ["the keys are given at the end of every hold, not of the first alone", "        first = undefined;\n        const has = at.keys();", "        const has = at.keys();"],
+    ["the keys are not given from the dock's own place for them", A_KEYS, A_KEYS.replace("has === was.from || ", "")],
+    ["the keys are not given where nothing has them (null)", A_KEYS, A_KEYS.replace("has === null || ", "")],
+    ["the keys are not given where nothing has them (none)", A_KEYS, A_KEYS.replace("has === undefined || ", "")],
+    ["the keys are not given where the body has them", A_KEYS, A_KEYS.replace(" || has === at.nowhere", "")],
+    ["the keys are taken from wherever the person put them", A_KEYS, "was.to()?.focus({ preventScroll: true });"],
+    ["the keys are given without telling the browser to scroll nothing for it", A_KEYS, A_KEYS.replace("focus({ preventScroll: true })", "focus()")],
+    ["the keys are given as the question is drawn, during its first hold", A_FIRST, `${A_FIRST}\n                how.keys?.to()?.focus({ preventScroll: true });`],
+    ["a question's place for the keys is the one of the question before", A_FIRST, "first = first ?? how.keys;"],
+    ["an answer of another element is held as this one's", A_IS, "return on !== null && on !== undefined ? on : undefined;"],
+    ["only a press on the answer's own element counts, not one on what is in it", A_ON, "target;"],
+    ["the place is not looked at as a press comes", A_TAKES, "return !held;"],
+    ["every press is taken", A_TAKES, "watch?.look();\n        return true;"],
+    ["no press is ever taken", A_TAKES, "watch?.look();\n        return false;"],
+    ["a held press is kept from its doing and still told to who hears after", A_CLICK, A_CLICK.replace("\n        event.stopPropagation();", "")],
+    ["a held press is not told on, and its doing is not kept from", A_CLICK, A_CLICK.replace("\n        event.preventDefault();", "")],
+    ["the close is held as an answer is", A_CLICK, A_CLICK.replace("!answer(event.target) || ", "")],
+    ["a press that begins on a held answer takes the keys", `        ${A_DOWN}\n`, ""],
+    ["a press that begins on an answer that has stood is kept from the keys too", A_DOWN, "if (!own) event.preventDefault();"],
+    ["a press that begins on anything in the element is kept from the keys while the answers are held, on its close too", A_DOWN, "if (!takes()) event.preventDefault();"],
+    ["a press that begins on a held answer is stopped on its way, and may take the keys", A_DOWN, "if (!own && !takes()) event.stopPropagation();"],
+    ["a press that begins beside the held answers, on the element's own ground, takes the keys", A_DOWN, "if (answer(event.target) && !takes()) event.preventDefault();"],
+    ["a held answer is taken for a control that is none: a press that begins on it takes the keys", A_OWN, A_OWN.replace("!answer(event.target) && ", "")],
+    ["a key that was down already presses an answer", `        ${A_KEY}\n`, ""],
+    ["a key pressed now is kept from an answer as one that was down is", A_KEY, A_KEY.replace("event.repeat === true && ", "")],
+    ["a held-down Enter presses an answer", A_KEY, A_KEY.replace('(event.key === "Enter" || event.key === " ")', 'event.key === " "')],
+    ["a held-down Space presses an answer", A_KEY, A_KEY.replace('(event.key === "Enter" || event.key === " ")', 'event.key === "Enter"')],
+    ["every key that was down is kept from an answer, not Enter and Space alone", A_KEY, A_KEY.replace('(event.key === "Enter" || event.key === " ") && ', "")],
+    ["a key that was down is kept from the close too", A_KEY, A_KEY.replace(" && answer(event.target)", "")],
+    ["what is heard in the element is heard after the others, not before", "for (const [type, run] of hears) at.within.addEventListener(type, run, true);", "for (const [type, run] of hears) at.within.addEventListener(type, run, false);"],
+    ["a press is not heard", '        ["click", click],\n', ""],
+    ["a press's beginning is not heard", '        ["mousedown", down],\n', ""],
+    ["a key is not heard", '        ["keydown", key],\n', ""],
+    ["the end of a motion in the element is not looked at", '        ["animationend", ended],\n', ""],
+    ["a motion in the element that was taken back is not looked at", '        ["animationcancel", ended],\n', ""],
+    ["the end of a change that glides is not looked at", '        ["transitionend", ended],\n', ""],
+    ["a change that glides and was taken back is not looked at", '        ["transitioncancel", ended],\n', ""],
+    ["the end of a motion is heard and the place is not looked at", "const ended = () => watch?.look();", "const ended = () => undefined;"],
+    ["the page's word that it drew is not looked at for a move", A_SAME, "if (question === up) void 0;"],
+    ["another question in the same element is taken for the one before", A_SAME, "if (question !== undefined && up !== undefined) watch?.look();"],
+    ["the watch of the question before is left running", A_NEW, A_NEW.replace("watch?.stop();\n                ", "")],
+    ["another question is not held from its drawing: it has what the last one's answers had", A_NEW, A_NEW.replace("\n                held = true;", "")],
+    ["a question's own figure is not kept: the pages' is used", A_WATCH, A_WATCH.replace("how.ms ?? STANDING_MS", "STANDING_MS")],
+    ["a question that says no figure is held twice the pages' moment", A_WATCH, A_WATCH.replace("how.ms ?? STANDING_MS", "how.ms ?? STANDING_MS * 2")],
+    ["a question that says no figure is held half the pages' moment", A_WATCH, A_WATCH.replace("how.ms ?? STANDING_MS", "how.ms ?? STANDING_MS / 2")],
+    ["what is drawn is not marked when the page says it drew", "            }\n            mark();\n", "            }\n"],
+    ["the page's word that something around the answers changed is not looked at", "        look() {\n            watch?.look();\n        },", "        look() {},"],
+    ["an element that is done with still takes a question", "            if (over) return;\n", ""],
+    ["the watch outlives the element", A_END, "over = true;"],
+    ["an element that is done with still hears what happens in it", "            for (const [type, run] of hears) at.within.removeEventListener(type, run, true);\n", ""],
+    ["a sheet's answers are held by the watch for the pages' moment: a move within it is not told", M_WATCH, M_WATCH.replace("at.answers, 0,", "at.answers, STANDING_MS,")],
+    ["a sheet is told when its answers have stood, not when they moved", M_WATCH, M_WATCH.replace('edge === "moved"', 'edge === "still"')],
+    ["a sheet is told at every word of the watch", M_WATCH, M_WATCH.replace('edge === "moved" && ', "")],
+    ["a sheet's answers are not looked at for what the page hears", "const looks = () => watch.look();", "const looks = () => undefined;"],
+    ["a sheet hears what happens in the page after the others, not before", "for (const type of hears) at.page.addEventListener(type, looks, true);", "for (const type of hears) at.page.addEventListener(type, looks, false);"],
+    ["a sheet's answers are not looked at as a press comes", 'const hears: MovesHeard[] = ["click", "animationend",', 'const hears: MovesHeard[] = ["animationend",'],
+    ["a sheet's answers are not looked at when a motion ends", '"click", "animationend", "animationcancel",', '"click", "animationcancel",'],
+    ["a sheet's answers are not looked at when a motion is taken back", '"animationend", "animationcancel", "transitionend",', '"animationend", "transitionend",'],
+    ["a sheet's answers are not looked at when a change that glides ends", '"animationcancel", "transitionend", "transitioncancel"];', '"animationcancel", "transitioncancel"];'],
+    ["a sheet's answers are not looked at when a change that glides is taken back", '"transitionend", "transitioncancel"];', '"transitionend"];'],
+    ["a sheet's word that it drew is not looked at", "        look: () => watch.look(),", "        look: () => undefined,"],
+    ["a sheet that is done with still hears what happens in the page", "            for (const type of hears) at.page.removeEventListener(type, looks, true);\n", ""],
+    ["a sheet's watch outlives it", "            watch.stop();\n", ""],
+];
+
 /** The parts: the file the faults go into, what it imports from beside it, and its tests. */
 const SETS = [
     { name: "rule", model: "ask-hold.ts", beside: ["ask-sheet.ts"], tests: "ask-hold.test.ts", faults: RULE_FAULTS },
     { name: "frame", model: "ask-hold-frame.ts", beside: ["ask-hold.ts", "ask-sheet.ts"], tests: "ask-hold-frame.test.ts", faults: FRAME_FAULTS },
+    { name: "answers", model: "answer-hold.ts", beside: [], tests: "answer-hold.test.ts", faults: ANSWER_FAULTS },
 ];
 /** `node src/ask-hold.faults.mjs rule`: one part only. */
 const only = process.argv[2];
