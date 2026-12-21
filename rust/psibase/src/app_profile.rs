@@ -18,6 +18,11 @@ pub const CATEGORIES: &[&str] = &[
 ];
 pub const MAX_NAME: usize = 40;
 pub const MAX_LINE: usize = 100;
+/// The most bytes of a person's files a listing may state that its app
+/// needs (`minQuota`): the file store's largest grant
+/// (`ipfs::apps::MAX_QUOTA`, 1 TiB). An app that states more could never
+/// be added.
+pub const MAX_MIN_QUOTA: u64 = 1 << 40;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct AppLinks {
@@ -38,12 +43,30 @@ pub struct AppProfile {
     pub category: String,
     #[serde(default)]
     pub links: AppLinks,
+    /// The bytes of a person's files the app needs to work, where the
+    /// 262,144 every added app is given are not enough. A person who adds
+    /// the app is asked for the larger of the two. At most
+    /// `MAX_MIN_QUOTA`. Absent: what every app is given is enough.
+    #[serde(default, rename = "minQuota", skip_serializing_if = "Option::is_none")]
+    pub min_quota: Option<u64>,
 }
 
 impl AppProfile {
     /// Reads and checks a `profile.json`: what the store would refuse is
     /// said here, in words, before anything is sent.
     pub fn parse(text: &str) -> Result<AppProfile, anyhow::Error> {
+        // (Said in the store's words, before the member is read as a number: a fraction, a negative number or
+        // text here is what the store shows as a listing it cannot read, and an app nobody can add.)
+        let stated = serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .and_then(|json| json.get("minQuota").cloned())
+            .filter(|stated| !stated.is_null());
+        if stated.is_some_and(|stated| !stated.as_u64().is_some_and(|bytes| bytes <= MAX_MIN_QUOTA))
+        {
+            return Err(anyhow::anyhow!(
+                "{APP_PROFILE}: \"minQuota\" is a whole number of bytes, at most 1,099,511,627,776 (the most of a person's files any app may be given)"
+            ));
+        }
         let profile: AppProfile =
             serde_json::from_str(text).map_err(|e| anyhow::anyhow!("{APP_PROFILE}: {e}"))?;
         let plain = |text: &str| text == text.trim() && !text.chars().any(|c| c.is_control());
@@ -109,5 +132,46 @@ mod tests {
         )
         .contains("https"));
         assert!(refused(r#"{"name":"A"}"#).contains("category"));
+    }
+
+    /// gofractally/psibase#2624. The fault this catches: a listing made with a `minQuota` the store cannot read
+    /// or the file store can never grant, which is then an app nobody can add.
+    #[test]
+    fn what_an_app_states_it_needs_of_a_persons_files_is_checked_when_its_listing_is_made() {
+        let with =
+            |stated: &str| format!(r#"{{"name":"A","category":"tools","minQuota":{stated}}}"#);
+        let read = |stated: &str| {
+            AppProfile::parse(&with(stated))
+                .map(|profile| profile.min_quota)
+                .map_err(|e| e.to_string())
+        };
+        // Absent, or null: what every app is given is enough.
+        assert_eq!(
+            AppProfile::parse(r#"{"name":"A","category":"tools"}"#)
+                .unwrap()
+                .min_quota,
+            None
+        );
+        assert_eq!(read("null"), Ok(None));
+        assert_eq!(read("0"), Ok(Some(0)));
+        assert_eq!(read("3145728"), Ok(Some(3_145_728)));
+        // The file store's largest grant is the most; one byte more is refused, in words.
+        assert_eq!(read("1099511627776"), Ok(Some(MAX_MIN_QUOTA)));
+        for bad in [
+            "1099511627777",
+            "18446744073709551615",
+            "-1",
+            "1.5",
+            "\"3 MB\"",
+            "\"262144\"",
+            "true",
+            "[1]",
+        ] {
+            let said = read(bad).unwrap_err();
+            assert!(
+                said.contains("\"minQuota\" is a whole number of bytes, at most 1,099,511,627,776"),
+                "{bad}: {said}"
+            );
+        }
     }
 }
