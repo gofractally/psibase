@@ -15,6 +15,8 @@
 //!   (gofractally/psibase#2591).
 //! * `joint_view_change`: the view change of a producer that joins a BFT
 //!   set (gofractally/psibase#2679).
+//! * `marked`: marked UI events leave a node only when their block is
+//!   irreversible, and how long that takes (gofractally/psibase#2856).
 //!
 //! Every run is reproducible: `SIM_SEED=<n>` reruns a test with the seed a
 //! failure printed; `SIM_LOG=1` prints the nodes' log with virtual time and
@@ -46,5 +48,6 @@ mod fuzz;
 mod harness;
 mod joint;
 mod joint_view_change;
+mod marked;
 mod regressions;
 mod routing;

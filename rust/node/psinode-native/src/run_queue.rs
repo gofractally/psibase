@@ -742,6 +742,30 @@ pub fn call_timer(bc: &Rc<BlockContext>, row: &TimerRow) -> TransactionTrace {
     finish_trace(&tc, &result)
 }
 
+/// Rust only (the C++ node has no outlet for marked events,
+/// gofractally/psibase#2857): an action the node itself calls on a
+/// node-local service, on the head state, in `rpc` mode with a write
+/// session and the empty account as its sender: what [`call_timer`] does
+/// for the timer's callback, with arguments. `x-notify::marked` is called
+/// this way (`psinode-http`, `marked.rs`), on the thread that owns the run
+/// queue.
+pub fn call_local(
+    system: &Rc<SystemContext>,
+    writer: &WriterPtr,
+    action: Action,
+) -> (Option<TransactionTrace>, Result<()>) {
+    let bc = match RunQueue::head_context(system, writer) {
+        Ok(bc) => bc,
+        Err(e) => return (None, Err(e)),
+    };
+    let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
+    let result = (|| -> Result<()> {
+        let _session = bc.db.start_write(writer.clone())?;
+        tc.exec_non_trx_action(0, action)
+    })();
+    (Some(finish_trace(&tc, &result)), result)
+}
+
 /// C++ `BlockContext::execAsyncAction`: an action in `rpc` mode
 /// (`x-http::startSession`).
 pub fn exec_async_action(bc: &Rc<BlockContext>, action: Action) -> (TransactionTrace, Result<()>) {

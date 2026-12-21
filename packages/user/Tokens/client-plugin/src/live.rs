@@ -93,7 +93,7 @@ use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
 use crate::named::Named;
-use crate::names;
+use crate::own_list;
 use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
 use psibase_client_plugin::live::Live;
@@ -117,6 +117,20 @@ thread_local! {
     /// A change was announced and the update it is part of is not known
     /// to be whole yet ([`settled`]).
     static UNSETTLED: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
+    /// How many times the person changed their own list of tokens (a name
+    /// of their own, the order, the groups: `own_list`).
+    static OWN_LIST: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Says that the person changed their own list of tokens on this device
+/// (`own_list`): the row kept of it is read again by the open queries
+/// that select it, and nothing else is: it is no change of the chain's.
+pub fn announce_own_list() {
+    let _ = OWN_LIST.try_with(|n| n.set(n.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
 }
 
 /// Says that history may have moved: a movement that names the user was
@@ -292,6 +306,13 @@ pub enum Need {
     Acceptances(u32),
     /// One request another app made of the wallet, by its id.
     Request(String),
+    /// What the person made of their list of tokens on this device: the
+    /// row the host keeps (`own_list::OwnList`), by the NUMBER of the
+    /// account it is asked for (the one signed in when a query is
+    /// answered). The number is part of what was read: a row read for one
+    /// account is never what another's query is answered from, though no
+    /// host signs a second account into a live instance.
+    OwnList(u64),
 }
 
 impl Need {
@@ -303,6 +324,9 @@ impl Need {
             // entry stays as it is.
             Need::History { after, .. } if *after != 0 => 0,
             Need::History { .. } | Need::AddressHistory { .. } => moves(),
+            // (The device's, and changed only by this plugin's own
+            // intents: no event of the chain makes it be read again.)
+            Need::OwnList(_) => OWN_LIST.with(Cell::get),
             _ => data(),
         }
     }
@@ -490,6 +514,7 @@ async fn read(need: &Need, floor: u32) -> Result<Outcome> {
             kept(connection(wallet.acceptances(Page::first(*first)).await?))
         }
         Need::Request(id) => kept(wallet.request(id.clone()).await?),
+        Need::OwnList(user) => kept(own_list::kept_of(*user).await?),
         Need::AddressHistory {
             token,
             address: a,
@@ -927,6 +952,53 @@ impl Root<'_> {
         self.app()?;
         self.get(Need::Acceptances(size(first)))
     }
+
+    /// The user's tokens as the person's own list shows them: in the
+    /// order they put them in, each under the name they gave it (beside
+    /// its unique name, never in its place), with a figure only for what
+    /// is not zero, and grouped by issuer where they asked for that. The
+    /// first hundred of the user's tokens (`more` says there are others).
+    /// `search`: what a person typed to find a token; a list of more
+    /// than 8 tokens is narrowed to those whose own name or unique name
+    /// has it, or whose issuer is exactly the account typed (held by its
+    /// number); empty: the whole list. The names, the order and the
+    /// groups are kept on this device, by the account's number, and are
+    /// nowhere on chain. Answered again when the person changes one of
+    /// them, and when a token's row changes. Null and failing as
+    /// `balances`.
+    fn token_list(&self, search: String) -> std::result::Result<Option<api::TokenList>, String> {
+        self.own()?;
+        // (Both reads are noted before either is looked at.)
+        let rows = self.get::<Connection<api::TokenFigures>>(Need::Figures(pcp::page::MAX_PAGE));
+        let own = self.get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()));
+        let (Some(rows), Some(own)) = (rows?, own?) else {
+            return Ok(None);
+        };
+        let more = rows.page_info.has_next_page;
+        let rows = rows.edges.into_iter().map(|edge| edge.node).collect();
+        Ok(Some(own_list::searched(
+            own_list::arrange(rows, more, &own)?,
+            &search,
+        )))
+    }
+
+    /// The person's own name for each of these tokens (at most 100), in
+    /// the order given: the name they gave it on this device
+    /// (`name_token`), empty where they gave none. Kept on this device
+    /// and nowhere on chain. Answered again when the person names a
+    /// token. It fails with `not-signed-in` if nobody is signed in.
+    fn own_names(&self, tokens: Vec<u32>) -> std::result::Result<Option<Vec<String>>, String> {
+        self.own()?;
+        if host::user().is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        Ok(self
+            .get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()))?
+            .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
+    }
 }
 
 /// One answer of a live query: the query run over the reads it selects,
@@ -1013,7 +1085,7 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         // rows and of reads; then the same values are named again. Where
         // the host fails that call, the reads fail with its words: an
         // answer is not given with accounts it could have named.
-        let named = names::worded_now(|| {
+        let named = pcp::names::kept::worded_now(|| {
             taken
                 .iter()
                 .map(|(_, _, worded)| worded())
