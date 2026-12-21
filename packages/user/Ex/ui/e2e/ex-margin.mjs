@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -37,6 +37,9 @@
 //   - "cover": A FORCED COVER AMONG THE PAST TRADES is a row as the others, its figures on one line, with History's
 //     words for it on a line under them at the row's left, whole and in view when the row is scrolled to; its colour
 //     is its side's (a sale's);
+//   - "max": IN SPOT, MAX IS AN AMOUNT THE ORDER BUTTON TAKES, where the exchange charges over the fee (a purchase in
+//     the market of a forced cover): the button is on after the press, and "You pay" is no more than what is held and
+//     nearly all of it;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -520,6 +523,22 @@ for (const engine of ENGINES) {
                 ok(read.oneLine && read.under >= -1 && read.left <= 16 && read.slack <= 20 && read.scrolls <= 0, "a forced cover among the past trades: its figures are not one line with the mark under them at the row's left, or the list is wider than its pane", read);
                 ok(read.arrow === "▼" && !!read.colours[1] && read.colours[0] === read.colours[1] && read.colours[0] !== read.colours[2], "a forced cover among the past trades: its colour is not its side's, a sale's", read.colours);
             }
+            await page.close();
+        }
+        // ---- "max": IN SPOT, MAX IS AN AMOUNT THE ORDER BUTTON TAKES. In the market of the mock's forced cover a purchase
+        // is charged over the fee: the page's own figure of the most (what is held, with room for the fee) would be
+        // refused for want of money. The plugin's reading is the judge: after Max is pressed the button is on, and
+        // "You pay" is no more than what is held and nearly all of it.
+        if (part("max") && !keptOnly) {
+            const page = await fresh("margin=covered");
+            await tap(page, "#modes button:not([aria-pressed=true])");
+            await page.waitForSelector("#form #avail");
+            await tap(page, "#form .types button:nth-child(2)");
+            await tap(page, "#form .pct button:last-child");
+            const taken = await page.waitForFunction(() => { const go = document.querySelector("#go"); return !!go && !go.disabled && /\d/.test(document.querySelector("#est")?.textContent ?? ""); }, null, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const read = await page.evaluate(() => ({ mode: document.querySelector("#modes [aria-pressed=true]")?.textContent, type: document.querySelector("#form .types [aria-pressed=true]")?.textContent, button: document.querySelector("#go")?.textContent, held: document.querySelector("#avail")?.textContent, pays: document.querySelector("#est")?.textContent, amount: document.querySelector("#amount")?.value }));
+            ok(read.mode === "Spot" && read.type === "Market" && num(read.held) > 0, "Max in Spot: the walk's premise, a market order in the Spot form with something held", read);
+            ok(taken && num(read.pays) <= num(read.held) && num(read.pays) >= num(read.held) * 0.99, "Max in Spot, where the exchange charges over the fee: the order button does not take the amount, or it is not nearly all that is held", read);
             await page.close();
         }
         if (ONLY) {

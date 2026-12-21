@@ -9,9 +9,9 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
+import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
 import { about, amount, units } from "./lib/num";
-import { quoteFloor } from "./lib/price";
+import { quoteCeil, quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
 import type { Page } from "./view";
@@ -238,6 +238,15 @@ describe("the margin order form, on a network", () => {
         // trade, its fee and what waits come to is written as it stands
         await mount("type=market&side=buy&amount=0.001", LIVE, answering({ ...back, at_most: back.at_most + 7n }), formOf(coverMarket, covered, coverSide, []), [coverMarket]);
         expect([back.at_most, text("#est")]).toEqual([back.quote + back.fee, `≈ ${amount(back.at_most + 7n, 4, 4)} issuer.#2`]);
+    });
+
+    it("You get, of a sale that waits, is never more than the person receives: what waits brings at its price, rounded DOWN to the atom", async () => {
+        // (the plugin's reading of a sale that waits, with one atom more waiting: there the two roundings differ)
+        const rests = said<Quote>("quote-margin-rests", "quote"), odd = { ...rests, rests: rests.rests + 1n, at_most: rests.at_most + 1n }; // prettier-ignore
+        const brings = quoteFloor(odd.rests, odd.rests_at!);
+        expect([odd.quote, quoteCeil(odd.rests, odd.rests_at!) - brings]).toEqual([0n, 1n]);
+        await mount("type=limit&side=sell&price=2.25&amount=40.0001", LIVE, answering(odd), form);
+        expect([text("#l-est"), text("#est")]).toEqual(["You get", `${amount(brings, 2, 2)} issuer.#2`]);
     });
 
     it("the fee line: Fee with the market's rate and the quote's fee; where the quote says a surcharge, Fee alone with the quote's fee, and right under it the surcharge, the quote's own figure in the same token: of a purchase the quote token, of a sale the base", async () => {
@@ -669,6 +678,49 @@ describe("the spot form, over the plugin's answers of the play to a forced cover
         const none = said<Quote>("quote-off-grid", "quote");
         await typed(none, market, { price: "2.201", amount: "40" });
         expect([none.at_most, text("#est")]).toEqual([0n, "—"]);
+    });
+
+    it("Max, and a part of it, after a forced cover: the plugin's reading is the judge. The page's own figure would take more than is held, by what the exchange charges over the fee there; Max is the amount the reading passes, nearly all that is held, and 50% is half of that", async () => {
+        const after = { ...said<Market[]>("markets-covered", "markets")[0] }, have = 5_000_000n; // prettier-ignore
+        // (a plugin that reads any amount at the rate of its own reading of the trade back: the trade, the fee and the charge over it)
+        const reads = (of: bigint): Quote => ({ ...back, base: of, quote: (of * back.quote) / back.base, fee: (of * back.fee) / back.base + 1n, at_most: (of * back.at_most) / back.base + 1n });
+        const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (h(reads(order.amount)), () => undefined) } as unknown as Partial<ExHooks>;
+        const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        await settle();
+        const atoms = () => BigInt(Math.round(Number((document.querySelector("#amount") as HTMLInputElement).value) * 10 ** after.base.precision));
+        // (the premise: the page's own figure, what is held at the last price with room for twice the fee, is refused money)
+        const own = BigInt(Math.floor((Number(have) / 10 ** after.quote.precision / priceOf(after.last!, after) / (1 + (2 * after.fee_ppm) / 1e6)) * 1e6)) * BigInt(10 ** (after.base.precision - 6));
+        expect([back.surcharge > 0n, reads(own).at_most > have]).toEqual([true, true]);
+        await press("#form .pct button:last-child");
+        await settle();
+        const most = atoms();
+        expect([most > 0n, reads(most).at_most <= have, reads(most).at_most * 1000n >= have * 998n]).toEqual([true, true, true]);
+        await press("#form .pct button:nth-child(2)");
+        await settle();
+        expect([document.querySelector("#form .pct button:nth-child(2)")?.textContent, atoms() * 2n <= most, atoms() * 2n >= most - 200n]).toEqual(["50%", true, true]);
+    });
+
+    it("Max: a reading that comes after the person has typed an amount of their own changes nothing", async () => {
+        const after = { ...said<Market[]>("markets-covered", "markets")[0] }, have = 5_000_000n; // prettier-ignore
+        const reads = (of: bigint): Quote => ({ ...back, base: of, quote: (of * back.quote) / back.base, fee: (of * back.fee) / back.base + 1n, at_most: (of * back.at_most) / back.base + 1n });
+        // (a plugin whose readings come when they are let go)
+        const held: (() => void)[] = [];
+        const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (held.push(() => h(reads(order.amount))), () => undefined) } as unknown as Partial<ExHooks>;
+        const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        const box = () => (document.querySelector("#amount") as HTMLInputElement).value;
+        await press("#form .pct button:last-child");
+        // (the press wrote the page's own figure at once, and its reading is out)
+        expect([Number(box()) > 0, held.length > 0]).toEqual([true, true]);
+        await type("#amount", "0.0001");
+        await act(async () => held.splice(0).forEach((say) => say()));
+        await settle();
+        await act(async () => held.splice(0).forEach((say) => say()));
+        await settle();
+        expect(box()).toBe("0.0001");
     });
 
     it("You get, of a sale, is not that figure (it is of the token handed over): what the sale trades for, as the quote says it, and what the part that waits would bring at its price", async () => {

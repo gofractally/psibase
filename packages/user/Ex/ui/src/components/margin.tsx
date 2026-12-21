@@ -28,7 +28,7 @@ import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Orde
 import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
-import { baseFloor, quoteCeil } from "../lib/price";
+import { baseFloor, quoteFloor } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
@@ -431,7 +431,8 @@ export function MarginForm(props: {
     const owedToken = owes ? tokenOf(market, owes.token) : null;
     const after = does && does.owes_token !== null ? tokenOf(market, does.owes_token) : null;
     const coin = (v: Quantity, t: TokenInfo) => <>{read(v, t)} <Tok t={t} m={market} /></>; // prettier-ignore
-    const restsQuote = q?.rests_at && q.rests > 0n ? quoteCeil(q.rests, q.rests_at) : 0n;
+    // (what the part of a sale that waits would bring at its price, ROUNDED DOWN: never more than the person receives)
+    const restsQuote = q?.rests_at && q.rests > 0n ? quoteFloor(q.rests, q.rests_at) : 0n;
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee, what the pool's protection
     // charges, what rests): no sum of the page's. (You get, of a sale: what it trades for, and what the rest would.)
     const sum = q ? (buy ? q.at_most : q.quote + restsQuote) : 0n;
