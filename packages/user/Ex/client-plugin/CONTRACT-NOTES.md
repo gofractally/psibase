@@ -1542,6 +1542,19 @@ now and the forced-cover price. How the service files a loan is in
   load and after. The exchange's event 10 carries the same two balances
   and they are not shown from it: they decide only WHEN an answer is
   said (next).
+- THE RECEIPT NAMES THE BLOCK (`api::Receipt.block`, a trailing
+  optional). The plugin says every open answer again, as it stands,
+  when a press goes out and at every block: a view could not tell
+  which answer is its press's. An APPLIED intent's receipt says the
+  block its action was applied in, as the host said it of the plugin's
+  own transaction (`host::Applied.block`), which is the number the
+  answers are stamped with: the first answer stamped with it or later
+  is the press's (and, of a margin account, whole: next), none stamped
+  before it is. The receipt is given when the host answers, so its
+  block is known or it is not: a host that names none, a refusal, and
+  an intent that makes no transaction of the plugin's own say `null`.
+  What the plugin reckons for its own reading of the history where the
+  host named none (a block after the last heard of) is not said.
 - ONE BLOCK, OR NOT SAID (`query::World::one_block`,
   `tests/one_block.rs`). What is owed is the picture's, what is held the
   wallet's, and they reach the plugin apart: right after a margin trade

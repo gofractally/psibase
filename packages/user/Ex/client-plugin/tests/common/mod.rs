@@ -545,6 +545,9 @@ pub struct Host {
     pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
+    /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
+    /// node that does not say it).
+    pub names_no_block: bool,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -885,6 +888,7 @@ impl Host {
             fail_after: None,
             reform: None,
             fail_writes: false,
+            names_no_block: false,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -1105,7 +1109,7 @@ impl Host {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
-                    block: Some(self.stamp()),
+                    block: (!self.names_no_block).then(|| self.stamp()),
                 };
                 (OK, psio::to_pssz(&done))
             }

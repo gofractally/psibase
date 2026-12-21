@@ -609,3 +609,97 @@ fn all_since(host: &mut Host, view: &Query) -> Vec<(u32, Whole)> {
         .map(|(block, _, said)| (*block, told(said)))
         .collect()
 }
+
+// ------------------------------------------------ the receipt's block
+
+/// A sale from the margin account at any price: the receipt, as given.
+fn sells_from_margin(host: &mut Host, amount: u64) -> Receipt {
+    let worst = RatioInput {
+        quote: 1,
+        base: 1_000,
+    };
+    host.intent(
+        "take",
+        psio::to_pssz(&(
+            1u32,
+            "SELL".to_string(),
+            amount,
+            worst,
+            0u64,
+            Some("MARGIN".to_string()),
+        )),
+    )
+}
+
+/// THE RECEIPT OF AN INTENT SAYS THE BLOCK ITS ACTION WAS APPLIED IN, in
+/// the number the answers are stamped with: a view finds the answer of
+/// its press by it. Half of a position is closed (the loan is paid down).
+/// The plugin says the open answer again when the press goes out and
+/// when it comes back, as it stood, and at the blocks after: of every
+/// answer since the press, none stamped before the receipt's block shows
+/// the account after the close, and the FIRST stamped with it or with a
+/// later one does (it is whole: `World::one_block`).
+fn the_close_is_the_first_answer_of_the_receipts_block_or_later(wallet_late: bool) {
+    let (mut host, view, _, held) = a_position_both_have_said();
+    host.wallet.on_its_way = false;
+    host.wallet.late = wallet_late;
+    let receipt = sells_from_margin(&mut host, held.0 .0 / 2);
+    let closed = chains(&host, "alice");
+    host.block();
+    host.block();
+    let answers = all_since(&mut host, &view);
+    let block = receipt.block.expect("the block of an applied action");
+    let earlier = answers.iter().filter(|(stamp, _)| *stamp < block);
+    assert_eq!(
+        earlier.filter(|(_, whole)| *whole != held).count(),
+        0,
+        "an answer stamped before block {block} is not the account as it was: {answers:?}"
+    );
+    let first = answers.iter().find(|(stamp, _)| *stamp >= block);
+    assert_eq!(
+        first.map(|(_, whole)| *whole),
+        Some(closed),
+        "the first answer stamped {block} or later is the close's: {answers:?}"
+    );
+}
+
+#[test]
+fn the_close_is_the_first_answer_of_the_receipts_block_or_later_the_wallet_in_step() {
+    the_close_is_the_first_answer_of_the_receipts_block_or_later(false);
+}
+
+#[test]
+fn the_close_is_the_first_answer_of_the_receipts_block_or_later_the_wallet_late() {
+    the_close_is_the_first_answer_of_the_receipts_block_or_later(true);
+}
+
+/// A REFUSED INTENT NAMES NO BLOCK: nothing was applied. (More is moved
+/// into the margin account than the person has.)
+#[test]
+fn a_refused_intents_receipt_names_no_block() {
+    let (mut host, _view, _, _) = a_position_both_have_said();
+    let receipt = host.intent(
+        "to_margin",
+        psio::to_pssz(&(1u32, QUOTE, 4_000_000_000_000u64)),
+    );
+    assert_eq!(
+        (receipt.state.as_str(), receipt.block),
+        (state::REFUSED, None),
+        "{receipt:?}"
+    );
+}
+
+/// WHERE THE HOST NAMES NO BLOCK THE RECEIPT NAMES NONE: what the plugin
+/// reckons for itself then (a block after the last it heard of) is not
+/// said to the view.
+#[test]
+fn where_the_host_names_no_block_the_receipt_names_none() {
+    let (mut host, _view, _, held) = a_position_both_have_said();
+    host.names_no_block = true;
+    let receipt = sells_from_margin(&mut host, held.0 .0 / 2);
+    assert_eq!(
+        (receipt.state.as_str(), receipt.block),
+        (state::APPLIED, None),
+        "{receipt:?}"
+    );
+}
