@@ -1805,7 +1805,7 @@ mod tests {
     #[test]
     fn coming_back_to_an_app_asks_for_its_marked_plugin_and_another_file_starts_it_again() {
         use crate::apps::tests::plugin_asked;
-        use crate::driver::tests::{answered, file, hears_from, node_told, shop_runs};
+        use crate::driver::tests::{file, files_answered, hears_from, node_told, shop_runs};
         use crate::site_changed::tests::files_say;
         let (mut driver, sites, _home) = shop_runs("tui-site");
         hears_from(&mut driver, 30);
@@ -1830,7 +1830,7 @@ mod tests {
         // And back to shop: its view is entered.
         press(&mut app, &mut driver, &["F1"]);
         assert_eq!(app.front.as_deref(), Some("shop"));
-        answered(&mut driver);
+        files_answered(&mut driver);
         app.settle(&mut driver);
         let view = "/cli/cli.wasm".to_string();
         assert_eq!(
