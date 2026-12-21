@@ -92,6 +92,35 @@ Still read by a call, on the Issue page, when the issuer presses for it:
 approval page (`ui/src/approve`) are as they were: calls and the plugin's
 events.
 
+### A token's coin (`coins`)
+
+gofractally/psibase#2848. A token's picture is DATA its issuer registered
+(the token service's `setIcon`: the content id of a file), and no issuer's
+plugin is run or asked to show a token (`src/coins.rs`).
+
+- `coins(tokens)`: for each token asked about (at most 100), in the order
+  asked, what the wallet has to show: `svg`, the text of a drawing that
+  passed the check, or empty; `image`, true where the picture is an image
+  a view asks of the content store by the token's `icon` as before. Both
+  empty: the wallet's own lettered disc. Answered at once and again when a
+  picture was read.
+- WHOSE PICTURE IS READ: a token's the person accepted, or issues. Nothing
+  of a token somebody merely sent, or that a link names, is fetched.
+- HOW: the Files app's plugin reads the file by its content id
+  (`ipfs.apps.app_read_id`, at most 32 KiB, so of a larger file no byte is
+  fetched); the bytes are held to that id here again.
+- A DRAWING (`image/svg+xml`, by how the bytes begin) is held to the allow
+  list (`api/src/drawing.rs`: at most 16 KiB, one whole `svg` document with
+  a `viewBox`, shapes, paths, text, gradients, clip paths and masks, plain
+  attributes, no reference outside itself) WHEN IT IS SHOWN, whoever stored
+  it: an issuer can register any file without `set_icon`. One that fails is
+  not shown and nothing is said. A view shows the text only as an image of
+  a `data:` address made by one function (`ui/src/lib/coins.ts`).
+- KEPT ON THE DEVICE by content id (at most 200 pictures; past that the
+  oldest gives way), so a picture is read once and is never out of date;
+  what is kept is checked again each time it is read from there.
+- `set_icon` takes a drawing too and says the rule it breaks to the issuer.
+
 ### The person's own list of their tokens (`tokenList`, `ownNames`)
 
 gofractally/psibase#2848, stage A. The list of the user's tokens is the

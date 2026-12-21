@@ -6702,8 +6702,13 @@ The image is stored in the content store (the Files app, `ipfs`), and the token 
 the stored file's handle. Two transactions: the Files app's, then this plugin's.
 
 1. The plugin checks the image: `image/png`, `image/jpeg` or `image/webp`, not empty, at most
-   32 KiB (the size is the token service's limit too). It refuses, before anything is stored,
-   where the user is not the token's issuer or the token is cancelled.
+   32 KiB (the size is the token service's limit too); or an SVG DRAWING (`image/svg+xml`),
+   not empty, at most 16 KiB, and one the wallet's allow list for a drawing admits
+   (`api::drawing`: one whole `svg` document with a `viewBox`, made of shapes, paths, text,
+   gradients, clip paths and masks, with plain attributes, referring to nothing outside
+   itself; no script, style, image, use, link, filter or animation). A drawing that breaks a
+   rule is refused with that rule's words. It refuses, before anything is stored, where the
+   user is not the token's issuer or the token is cancelled.
 2. It asks the Files app's plugin whether the wallet may keep files for the user
    (`ipfs.apps.app_usage`). The first time it may not: the plugin asks for room
    (`app_request`, 1 MiB), the Files app asks the user once, and this call ends with the kind
@@ -6717,24 +6722,38 @@ the stored file's handle. Two transactions: the Files app's, then this plugin's.
    that is not known leaves the image.
 
 The image is the user's file. If they delete it from their files, the token shows no icon. A
-page asks for the image through its own host, at `/proxy/ipfs/ipfs/<content id text>`.
+page asks for an image that is not a drawing through its own host, at
+`/proxy/ipfs/ipfs/<content id text>`. A DRAWING IS NEVER ASKED OF A HOST AS AN IMAGE: the
+wallet's plugin reads the file by its content id (`ipfs.apps.app_read_id`, at most 32 KiB),
+holds the bytes to that id and to the allow list AGAIN, and answers the drawing's text in the
+live field `coins(tokens)`; the page shows it as an image of a `data:` address. The check when
+a drawing is SHOWN is the one that guards the person looking: `setIcon` on chain takes any
+content id, so a drawing can be registered without this method. One that fails the check is
+shown as the wallet's lettered disc, and nothing is said of it.
 
 - Arguments: `token` the number of a token the user issues, which gets the icon; `image` the image's
-  bytes, at most 32 KiB and not empty (in JSON
-  the bytes are hex digits); `mime` one of `image/png`, `image/jpeg`, `image/webp`.
-- Caller: the wallet's own view (`OwnView`, `callers.rs:139`), signed in.
+  bytes, at most 32 KiB (a drawing: 16 KiB) and not empty (in JSON
+  the bytes are hex digits); `mime` one of `image/png`, `image/jpeg`, `image/webp`,
+  `image/svg+xml`.
+- Caller: the wallet's own view (`OwnView`, `callers.rs:152`), signed in.
 - On chain: the Files app's write; then `setIcon(token, handle)`.
 - Emits: the command events; then `token_changed` (`icon`). The receipt says "Icon set for
   <label> (<n> bytes)".
 - Refused when: not the own view; not signed in; the token rule; `The icon is empty`; `An icon may
-  be at most 32 KiB`; `An icon must be image/png, image/jpeg or image/webp, not <mime>`; `Only a
+  be at most 32 KiB`; `An icon is a PNG, JPEG or WebP image or an SVG drawing, not <mime>`; for a
+  drawing, the rule it breaks (`api::drawing`: `An icon that is an SVG drawing may be at most 16
+  KiB.`, and one sentence each for what is not one whole document, an element, an attribute, a
+  value or a reference an icon may not have, the root, and text outside a text element); `Only a
   token's issuer sets its icon: <token> is issued by @<issuer>.`; `<token> is cancelled: its icon
   cannot be changed.`; the Files app's own refusals.
 - See also: `remove_icon`.
 
-Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2574`;
-`packages/user/Tokens/client-plugin/src/plugin.rs:4162`;
-`packages/user/Tokens/plugin/src/logic.rs:117` (`check_icon`), `:130` (`icon_handle`)
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3536`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:4700`;
+`packages/user/Tokens/plugin/src/logic.rs:128` (`check_icon`), `:141` (`icon_handle`);
+`packages/user/Tokens/client-plugin/api/src/drawing.rs:350` (`allowed`), `:476` (`read`);
+`packages/user/Tokens/client-plugin/src/coins.rs:311` (`check_drawing`), `:254` (the read when
+it is shown); tests `packages/user/Tokens/client-plugin/tests/coins.rs`
 
 ##### `remove_icon` (plugin method)
 
@@ -7329,6 +7348,130 @@ The app reads nothing more. If it asks again, the user is asked again.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2801`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:5255`
+
+##### `name_token` (plugin method)
+
+`name_token(token: u32, name: String)`
+
+Gives a token a name of the person's own, or takes that name away.
+
+The name is shown first where the wallet lists the person's tokens, always with the token's unique
+name beside it. It is one row of the plugin's kept table on this device, under the NUMBER of the
+signed-in account: nothing of it is on chain and nothing of it is sent to anybody. A name stays
+when its token leaves the list, so the token comes back under it; past 500 names the oldest name
+of a token that is not listed gives way to a new one.
+
+- Arguments: `token` the number of the token to name; `name` the person's own name for it, at most
+  24 characters of one line with the spaces around it dropped, or empty to take the name away.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:210`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` or `ownNames` are answered again.
+- Refused when: not the own view; not signed in; a name that is longer: `A name of your own is at
+  most 24 characters.`; a name that holds a line break, a tab or another control character: `A name of your own is one
+  line of text.`; a name that holds a character that is not shown or that turns the text around
+  it, or nothing that is shown: `A name of your own has no character that is not shown: type it
+  again.`; with a name, the token rule (a name is taken away from any number); a new name when 500
+  names are kept and each is of a token in the list: `You have named 500 of the tokens in your
+  list on this device: take a name away first.`; another page of the wallet wrote the list first, four
+  times over: `Your list was changed elsewhere at the same moment: try again.`
+- See also: `move_token`, `group_by_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3975`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5825`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:514`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:277`
+
+##### `move_token` (plugin method)
+
+`move_token(token: u32, beside: u32, after: bool)`
+
+Moves a token in the person's order of their tokens.
+
+A token the person never moved is listed after those they did, by its number. The order is kept
+on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `token` the number of the token to move; `beside` the number of the token it is put
+  next to; `after` false to put it just before `beside`, true to put it just after.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:211`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; `token` or `beside` is not a token the wallet
+  lists for the person, or they are the same token: `That token is not in your list.`; the list
+  was written elsewhere at the same moment, as `name_token`.
+- See also: `name_token`, `move_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3982`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5836`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:528`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:277`
+
+##### `move_issuer` (plugin method)
+
+`move_issuer(issuer: String, down: bool)`
+
+Moves the group of one issuer's tokens one place up or down in the list grouped by issuer.
+
+At the end it would leave, nothing moves. The issuer is held by its number, so an account is one
+issuer whatever it is written as. Kept on this device. No transaction.
+
+- Arguments: `issuer` the account that issues the group's tokens, as a row of the list gave it;
+  `down` false to move the group one place up, true to move it one place down.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:212`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; an account that issues none of the listed
+  tokens: `None of your tokens is issued by that account.`; the list was written elsewhere at the
+  same moment, as `name_token`.
+- See also: `group_by_issuer`, `fold_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3989`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5842`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:538`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
+
+##### `group_by_issuer` (plugin method)
+
+`group_by_issuer(on: bool)`
+
+Groups the person's list of tokens by issuer, or lists every token in the one order again.
+
+Kept on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `on` true to group the list by issuer, false to list every token in the one order.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:213`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; the list was written elsewhere at the same
+  moment, as `name_token`.
+- See also: `move_issuer`, `fold_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3992`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5848`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:552`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
+
+##### `fold_issuer` (plugin method)
+
+`fold_issuer(issuer: String, folded: bool)`
+
+Folds the group of one issuer's tokens away in the list grouped by issuer, or opens it again.
+
+Kept on this device, under the number of the signed-in account. No transaction.
+
+- Arguments: `issuer` the account that issues the group's tokens, as a row of the list gave it;
+  `folded` true to fold the group away, false to open it.
+- Caller: the wallet's own view. Class `OwnView` (`callers.rs:214`).
+- On chain: nothing.
+- Emits: nothing. The open live queries that select `tokenList` are answered again.
+- Refused when: not the own view; not signed in; an account that issues none of the listed
+  tokens: `None of your tokens is issued by that account.`; the list was written elsewhere at the
+  same moment, as `name_token`.
+- See also: `group_by_issuer`, `move_issuer`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3995`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5854`;
+`packages/user/Tokens/client-plugin/src/own_list.rs:560`; test
+`packages/user/Tokens/client-plugin/tests/own_list.rs:415`
 
 #### Methods (c): API for other apps' client plugins
 
@@ -11432,6 +11575,7 @@ dependency). The table lists every outside call the code makes. Paths without a 
 | WASI: `random_get` | 16 random bytes for a request's id | `plugin.rs:592` |
 | crate `client_picture` | a compiled query from memory | `lib.rs:57` |
 | Files app's plugin (`ipfs.apps`): `app_usage`, `app_request`, `app_write` | `set_icon`: whether the wallet may keep files for the user, asking for room (1 MiB) the first time, and storing the image as `apps/tokens/icons/<token>` | `plugin.rs:4179` |
+| Files app's plugin (`ipfs.apps`): `app_read_id` | the live field `coins`: a token's picture read by its content id, at most 32 KiB, for a token the person accepted or issues; the bytes are held to the id and, a drawing, to the allow list | `coins.rs:258` |
 | profiles plugin: `profile` | `profile_of` | `plugin.rs:2780` |
 | tokens service actions | see the next table | |
 

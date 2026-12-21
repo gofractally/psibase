@@ -22,7 +22,7 @@
 //! app's client plugin, the network's own, BY THE CONTENT ID THE TOKEN
 //! HAS (`app_read_id`, gofractally/psibase#2982): wherever its issuer
 //! keeps the file, and whether a person stored it with `set_icon` or a
-//! service that is an issuer registered a file of its own site. At most
+//! service that is an issuer registered a file of its own. At most
 //! the token service's size of an icon is asked for, so of a larger file
 //! no byte is fetched; and the bytes are taken only where their content
 //! id is the token's, which is held here again (this plugin shows
