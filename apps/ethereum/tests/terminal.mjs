@@ -15,6 +15,15 @@
 //      IS ON, the name and the code are typed on the Vault's page, and the terminal is then signed in as the
 //      account. The tab goes back to Home.
 //
+//   `coinsInTheTerminal` and `coinAskedInTheTerminal`, IN THE MONEY FLOW, with the app's page open in Home:
+//   a. THE PAGE TO THE TERMINAL: after a coin's withdrawal was asked for on the page, `clpsi open eth --headless`
+//      lists every coin of the bridge on its first screen, each by the label the page shows it by, with what is
+//      held of it, what is in the vault of it and what of that is locked IN THE COIN'S OWN PLACES; and its
+//      Activity (4) lists the request, of that coin;
+//   b. THE TERMINAL TO THE PAGE: a withdrawal of another coin is asked for in the terminal view (3, Down to the
+//      coin, w, the address, the amount); the open page, with nothing pressed in it and not loaded anew, shows
+//      the row, of that coin.
+//
 //   `besideThePage`, LATE, with the app's page open in Home:
 //   2. `clpsi open eth --headless` is dumped: it says who is signed in, and what is in the vault and what is
 //      locked are the page's own figures; and of the account's own Ethereum wallet it says its ONE LINE, in the
@@ -48,6 +57,17 @@ const dumps = (out) => out.split("----\n").slice(0, -1);
 const figure = (screen, label) => {
     const found = new RegExp(`${label}\\s+(\\d+\\.\\d+) ETH`).exec(screen ?? "");
     return found ? Number(found[1]) : undefined;
+};
+/**
+ * A coin's line among the first screen's Coins, by its label: what is held of it, what is in the vault of it and
+ * what of that is locked, each AS WRITTEN (the coin's own places are part of what is held to).
+ */
+const coinLine = (screen, label) => {
+    const parts = (screen ?? "")
+        .split("\n")
+        .map((line) => line.trim().split(/\s+/))
+        .find((line) => line[0] === label && line.length === 4);
+    return parts ? { held: parts[1], reserve: parts[2], locked: parts[3] } : undefined;
 };
 const until = async (check, what, fn, ms = T, every = 150) => {
     for (const end = Date.now() + ms; ; ) {
@@ -149,6 +169,61 @@ export const signedIn = async (w) => {
 };
 
 /**
+ * A COIN'S WITHDRAWAL ASKED ON THE PAGE, SEEN IN THE TERMINAL VIEW (one step). `t`: the terminal `signedIn`
+ * answered. `w`: `a`, `step`, `check`, `name`, `unreloaded()`. `coins`: each coin's label and its three figures as
+ * the terminal writes them. `asked`: the request, as Activity writes its amount ("3.00000000 eth.#7").
+ */
+export const coinsInTheTerminal = async (t, w, coins, asked) => {
+    const { a, step, check, name } = w;
+    await step(a, `A MOVE OUT OF A COIN ASKED ON THE PAGE shows in the terminal view: clpsi open eth lists every coin of the bridge on its first screen by the label the page shows it by, each figure with the coin's own places (${coins.map((coin) => `${coin.label}: ${coin.held} held, ${coin.reserve} in the vault, ${coin.locked} locked`).join("; ")}); and its Activity lists the request, ${asked}, as queued`, async () => {
+        await t.run(["vault", "unlock", "--password-stdin"], t.password + "\n");
+        const shown = await t.view(`until:Signed_in_as until:In_the_vault ${coins.map((coin) => `until:${coin.label} until:${coin.held}`).join(" ")} dump 4 until:${asked.replaceAll(" ", "_")} dump`);
+        const [first, activity] = dumps(shown.out);
+        check(shown.code === 0 && first && activity, `clpsi open eth ended with ${shown.code}: ${words(shown.out + shown.err).slice(-600)}`);
+        // FAULT CAUGHT: the terminal view showing ETH alone; a coin's figures with ETH's places; a coin called by
+        // what its contract says of itself.
+        for (const coin of coins) {
+            const line = coinLine(first, coin.label);
+            check(line && line.held === coin.held && line.reserve === coin.reserve && line.locked === coin.locked, `of ${coin.label} the terminal's first screen says ${JSON.stringify(line)}, not ${JSON.stringify({ held: coin.held, reserve: coin.reserve, locked: coin.locked })}: ${words(first).slice(0, 900)}`);
+        }
+        const row = activity.split("\n").find((line) => line.includes(asked));
+        check(row && /\bqueued\b/.test(row), `the terminal's Activity says of ${asked}: ${JSON.stringify(words(row ?? ""))}; its screen: ${words(activity).slice(0, 900)}`);
+        await w.unreloaded();
+        return `Activity: "${words(row)}"`;
+    });
+};
+
+/**
+ * A COIN'S WITHDRAWAL ASKED IN THE TERMINAL VIEW, SEEN ON THE OPEN PAGE (one step). `w`, as for `besideThePage`
+ * (`rows()`, `presses()`, `unreloaded()`). `coin`: its `label`; `down`, how many coins are above it in the
+ * terminal's list; `to` (0x and 40 digits); `amount`; `row`, the page's words for the request ("Move out 200
+ * eth.usdt").
+ */
+export const coinAskedInTheTerminal = async (t, w, coin) => {
+    const { a, step, check } = w;
+    await step(a, `A MOVE OUT OF ${coin.label} ASKED IN THE TERMINAL VIEW (3, Down to the coin, w, the address, ${coin.amount}, Enter) shows in the open page WITH NOTHING PRESSED there and no reload: her row, of that coin, waiting for a batch with Cancel`, async () => {
+        const rowsBefore = await w.rows();
+        const pressesBefore = w.presses();
+        const began = Date.now();
+        const label = coin.label.replaceAll(" ", "_");
+        const asked = await t.view(`until:Signed_in_as 3 until:Withdraw_eth: until:${label} ${"Down ".repeat(coin.down)}until:Withdraw_${label}: w until:To_(0x text:${coin.to} Enter until:Amount_of_${label} text:${coin.amount} Enter until:The_withdrawal_is_asked_for dump`);
+        const said = Date.now();
+        check(asked.code === 0, `the terminal's withdrawal ended with ${asked.code}: ${words(asked.out + asked.err).slice(-600)}`);
+        // FAULT CAUGHT: the terminal's withdrawal sent with ETH's token (the page's row would be of eth, at another
+        // scale); the page showing only what was asked for in it.
+        const want = JSON.stringify([`${coin.row} | waiting for a batch | Cancel`, ...rowsBefore]);
+        let have;
+        await until(check, "the open page to show the terminal's request", async () => (have = JSON.stringify(await w.rows())) === want, T, 100).catch((e) => {
+            throw new Error(`${e.message}; the page shows ${have}`);
+        });
+        const seen = Date.now();
+        check(w.presses() === pressesBefore, `${w.presses() - pressesBefore} presses were made on the page meanwhile`);
+        await w.unreloaded();
+        return `on the page ${seen - began} ms after the terminal's command began, ${Math.max(0, seen - said)} ms after it said "The withdrawal is asked for"`;
+    });
+};
+
+/**
  * THE TERMINAL VIEW BESIDE THE OPEN PAGE (three steps). `t`: the terminal `signedIn` answered. `w`, as above, and
  * `to` (an Ethereum address, 0x and 40 digits) and the page's own readers: `rows()` ("Under way", a line a row),
  * `said(testid)`, `press(locator)`, `presses()` (how many presses the walk has made), `cancelOf(at)` (the Cancel
@@ -183,7 +258,7 @@ export const besideThePage = async (t, w) => {
         const rowsBefore = await w.rows();
         const pressesBefore = w.presses();
         const began = Date.now();
-        const asked = await t.view(`until:Signed_in_as 3 until:Withdraw_ETH w text:${w.to} Enter text:${AMOUNT} Enter until:The_withdrawal_is_asked_for dump`);
+        const asked = await t.view(`until:Signed_in_as 3 until:Withdraw_eth: w until:To_(0x text:${w.to} Enter until:Amount_of_eth text:${AMOUNT} Enter until:The_withdrawal_is_asked_for dump`);
         const said = Date.now();
         check(asked.code === 0, `the terminal's withdrawal ended with ${asked.code}: ${words(asked.out + asked.err).slice(-500)}`);
         // FAULT CAUGHT: the page shows only what was asked for in it (its own optimistic row), and not what the
