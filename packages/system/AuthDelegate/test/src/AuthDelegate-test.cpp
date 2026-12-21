@@ -258,6 +258,34 @@ TEST_CASE("auth-delg: a new account does not close an ownership ring")
    CHECK(!t.from("ringa"_a).to<Accounts>().exists("ringlater"_a).returnVal());
 }
 
+TEST_CASE("auth-delg: newNamed accepts primary spellings regardless of encoding")
+{
+   DefaultTestChain t;
+   auto             alice    = t.addAccount("alice"_a);
+   auto             delegate = t.from(alice).to<AuthDelegate>();
+   auto             accounts = t.from(alice).to<Accounts>();
+   constexpr auto   mode     = NewAccountMode::requireNew;
+
+   static_assert(!"bluebird"_a.isHashed());
+   static_assert("abcdefghijklmnopqrstuvwx"_a.isHashed());
+   for (std::string name : {"bluebird", "abcdefghijklmnopqrstuvwx"})
+   {
+      auto id = AccountNumber{name};
+      REQUIRE(delegate.newNamed(name, alice, mode).succeeded());
+      auto account = accounts.getAccount(id).returnVal();
+      REQUIRE(account.has_value());
+      CHECK(account->displayName() == name);
+      CHECK(account->authService == AuthDelegate::service);
+      CHECK(delegate.getOwner(id).returnVal() == alice);
+      CHECK(delegate.newNamed(name, alice, mode).failed("account already exists"));
+   }
+
+   for (auto bad : {"bluebird+1", "#ozfpdizuzqoya", "bad name"})
+      CHECK(delegate.newNamed(bad, alice, mode).failed("invalid account name"));
+   CHECK(delegate.newNamed("short", alice, mode).failed("account name must be at least"));
+   CHECK(delegate.newNamed("x-reserved", alice, mode).failed("prefix is reserved"));
+}
+
 SCENARIO("An owner acts as an account it owns")
 {
    DefaultTestChain t;

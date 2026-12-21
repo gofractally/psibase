@@ -103,7 +103,7 @@ namespace SystemService
                       psibase::AccountNumber owner,
                       NewAccountMode         mode);
 
-      /// Create a hash-backed primary account with its full spelling.
+      /// Create a primary account from its full spelling, whether reversible or hashed.
       bool newNamed(std::string name, psibase::AccountNumber owner, NewAccountMode mode);
 
       /// Returns the owner of `account`, if any
