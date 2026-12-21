@@ -68,7 +68,10 @@ pub const EVENT_KIND_SHIFT: u32 = 56;
 pub const EVENT_TYPE_BITS: u64 = (1 << EVENT_KIND_SHIFT) - 1;
 /// `eventKindBits`
 pub const EVENT_KIND_BITS: u64 = !EVENT_TYPE_BITS;
-/// `numEventKinds`
+/// `numEventKinds`. THE ONE COUNT OF KINDS: the host call
+/// (`native_functions`), a block's counts of events (`block_context`) and
+/// the tester (`psitest`) all use this one, so the assertion below that
+/// no kind's bit is a bit of the notify mark holds of each of them.
 pub const NUM_EVENT_KINDS: u32 = 2;
 /// `maxUiEventFilters`
 pub const MAX_UI_EVENT_FILTERS: usize = 64;
@@ -97,10 +100,56 @@ pub const fn event_kind_bit(kind: u32) -> u64 {
     1 << (EVENT_KIND_SHIFT + kind)
 }
 
+/// `eventRealKindBits`: the bits of the kinds there are. What is above
+/// them in the top byte is not a kind (the notify mark, below).
+pub const EVENT_REAL_KIND_BITS: u64 = ((1 << NUM_EVENT_KINDS) - 1) << EVENT_KIND_SHIFT;
+
+// The notify mark (`UiEvent.hpp`, gofractally/psibase#2853): what a service
+// may write in the top byte of an event's type, above the kinds.
+//
+// THE PRIVACY RULE: the mark is kept ONLY on a UI event whose audience is
+// named accounts (`EventReaders`). A public event, an event for a key and
+// a history event never carry it, whatever the service wrote. So whatever
+// is done with a marked event later (a wake-up of a person's device) can
+// only ever reach accounts the service named in that event.
+
+/// `eventNotifyBit` (bit 58): this event is worth telling its readers of
+/// when no page of theirs is open.
+pub const EVENT_NOTIFY_BIT: u64 = 1 << 58;
+/// `eventSpareBit` (bit 59): never kept.
+pub const EVENT_SPARE_BIT: u64 = 1 << 59;
+/// `eventSoonShift`, `eventSoonBits` (bits 60 to 63): how soon, one of 16
+/// steps (`eventSoonSeconds`; `psibase::UI_EVENT_SOON_SECONDS`); kept only
+/// with the notify bit.
+pub const EVENT_SOON_SHIFT: u32 = 60;
+pub const EVENT_SOON_BITS: u64 = 0xf << EVENT_SOON_SHIFT;
+/// `eventMarkBits`: everything of the mark.
+pub const EVENT_MARK_BITS: u64 = EVENT_NOTIFY_BIT | EVENT_SOON_BITS;
+// A KIND'S BIT IS NEVER A BIT OF THE MARK. A kind's bit is
+// 1 << (56 + kind): a third kind would be bit 58, the notify bit, and
+// every event of it would read as marked. Whoever adds a kind moves the
+// mark first (and its twin: `UiEvent.hpp`, the same assertion).
+const _: () = assert!(
+    EVENT_REAL_KIND_BITS & (EVENT_MARK_BITS | EVENT_SPARE_BIT) == 0,
+    "an event kind's bit is a bit of the notify mark"
+);
+
+/// `eventKeptMark`: what the node keeps of the top byte a service wrote in an
+/// event's type: the notify bit and the how-soon step, on a UI event with
+/// named readers that has the notify bit; nothing otherwise.
+pub const fn event_kept_mark(written: u64, kind: u32, named_readers: bool) -> u64 {
+    if kind == 0 && named_readers && written & EVENT_NOTIFY_BIT != 0 {
+        written & EVENT_MARK_BITS
+    } else {
+        0
+    }
+}
+
 /// `eventMatches`: whether a subscription with this mask is sent an event
-/// of this type.
+/// of this type. The kind is tested on the kinds there are: no mask
+/// selects by a bit of the mark.
 pub const fn event_matches(r#type: u64, mask: u64) -> bool {
-    (r#type & mask & EVENT_KIND_BITS) != 0 && (r#type & mask & EVENT_TYPE_BITS) != 0
+    (r#type & mask & EVENT_REAL_KIND_BITS) != 0 && (r#type & mask & EVENT_TYPE_BITS) != 0
 }
 
 // ---------------------------------------------------------------------------
@@ -231,11 +280,14 @@ pub enum Audience {
 
 /// An event the node delivers (C++ `wellFormed`, `copyRun`): its body as
 /// a subscriber is sent it, with the service that emitted it and its kind
-/// written in whatever the service wrote there.
+/// written in whatever the service wrote there. Of the top byte the
+/// service wrote, only the notify mark is kept, and only where the privacy
+/// rule allows it ([`event_kept_mark`]).
 #[derive(Debug, Clone)]
 pub struct CheckedEvent {
     pub service: u64,
-    /// The event bit and the kind bit
+    /// The event bit, the kind bit and, on a UI event with named readers,
+    /// the notify mark
     pub r#type: u64,
     pub audience: Audience,
     /// The packed `UiEventBody`
@@ -250,11 +302,13 @@ pub fn check_event(caller: AccountNumber, kind: u32, event: &[u8]) -> Option<Che
         return None;
     }
     let decoded: UiEvent = psio::from_pssz(event).ok()?;
-    let bit = decoded.body.decode().ok()?.r#type & EVENT_TYPE_BITS;
+    let written = decoded.body.decode().ok()?.r#type;
+    let bit = written & EVENT_TYPE_BITS;
     if bit.count_ones() != 1 {
         return None;
     }
-    let r#type = bit | event_kind_bit(kind);
+    let named = matches!(decoded.audience, EventAudience::EventReaders(_));
+    let r#type = bit | event_kind_bit(kind) | event_kept_mark(written, kind, named);
     // The body: [u16 size of its fixed part][u64 service][u64 type] ...
     let mut body = decoded.body.into_bytes();
     if body.len() < 18 || u16::from_le_bytes([body[0], body[1]]) < 16 {
@@ -376,6 +430,16 @@ pub struct EventLimits {
     /// come to a block before it ends the subscribers with the most
     /// waiting.
     pub lag_budget_ms: AtomicU32,
+    /// The outbox ([`Outbox`]): how many blocks above the last
+    /// irreversible one it keeps a record of. One more, and the oldest
+    /// goes with its marked events.
+    pub outbox_blocks: AtomicU32,
+    /// The outbox: how many marked events may wait for their block to be
+    /// irreversible. Over it, the oldest go.
+    pub outbox_events: AtomicU32,
+    /// The outbox: how many bytes of their data may wait. Over it, the
+    /// oldest go.
+    pub outbox_bytes: AtomicU32,
 }
 
 impl Default for EventLimits {
@@ -383,6 +447,9 @@ impl Default for EventLimits {
         EventLimits {
             max_subscribers: AtomicU32::new(4096),
             lag_budget_ms: AtomicU32::new(50),
+            outbox_blocks: AtomicU32::new(marked_bounds::OUTBOX_BLOCKS),
+            outbox_events: AtomicU32::new(marked_bounds::OUTBOX_EVENTS),
+            outbox_bytes: AtomicU32::new(marked_bounds::OUTBOX_BYTES),
         }
     }
 }
@@ -416,6 +483,28 @@ pub struct Counters {
     pub subscribers: AtomicU32,
     /// Whether the dispatch thread was over its budget at the last block
     pub overloaded: AtomicBool,
+    /// The outbox: marked events given to the outlet, their block being
+    /// irreversible
+    pub marked_handed: AtomicU64,
+    /// The outbox: blocks given to the outlet (a block with no marked
+    /// event is not)
+    pub marked_blocks: AtomicU64,
+    /// The outbox: marked events of blocks that did not become
+    /// irreversible, or that nothing here could show to have (a fork;
+    /// blocks that did not come through this thread)
+    pub marked_taken_back: AtomicU64,
+    /// The outbox: marked events dropped at one of its bounds, not taken
+    /// by the outlet, or waiting when the hand-off was turned off
+    pub marked_dropped: AtomicU64,
+    /// The outbox: marked events waiting now
+    pub marked_waiting: AtomicU64,
+    /// The outbox: how many blocks the newest block this thread had was
+    /// ahead of the block handed over, at the last hand-over: how long a
+    /// marked event waited for final, in blocks. Written before the
+    /// outlet is called with that block.
+    pub marked_lag: AtomicU64,
+    /// The outbox: the most that ever was
+    pub marked_lag_max: AtomicU64,
 }
 
 /// A block that became the head, with the events its transactions
@@ -430,6 +519,375 @@ pub struct PublishedBlock {
     pub producer: AccountNumber,
     pub commit_num: BlockNum,
     pub events: Vec<EmittedEvent>,
+}
+
+// ---------------------------------------------------------------------------
+// The outbox: marked events that wait for their block to be irreversible
+// ---------------------------------------------------------------------------
+
+/// Every bound of the hand-off of marked events
+/// (gofractally/psibase#2856), in one place, with what each means. They
+/// are constants of the node today: an option for one of them has to be
+/// taken by both nodes' option parsers (the C++ node has no outlet and
+/// would accept it and do nothing). Whoever makes one an option finds it
+/// here and nowhere else. What goes over a bound is dropped and counted
+/// ([`Counters::marked_dropped`]); nothing here ever waits.
+pub mod marked_bounds {
+    /// The outbox keeps a record of at most this many blocks above the
+    /// last irreversible one. One more, and the oldest goes with its
+    /// marked events. It is how far the commit point may fall behind the
+    /// head before marked events are lost: with a block a second, about
+    /// 17 minutes. (The default of [`super::EventLimits::outbox_blocks`].)
+    pub const OUTBOX_BLOCKS: u32 = 1024;
+    /// At most this many marked events wait in the outbox for their
+    /// block to be irreversible. Over it, the oldest go. (The default of
+    /// [`super::EventLimits::outbox_events`].)
+    pub const OUTBOX_EVENTS: u32 = 16_384;
+    /// At most this many bytes of their data wait there (an event's data
+    /// is at most 2,048 bytes). Over it, the oldest go. (The default of
+    /// [`super::EventLimits::outbox_bytes`].)
+    pub const OUTBOX_BYTES: u32 = 4 << 20;
+    /// At most this many released blocks wait for the node's thread to
+    /// call `x-notify` (`psinode-http`, `marked.rs`). One more is not
+    /// taken: its marked events are dropped.
+    pub const CALLS_WAITING: u64 = 256;
+    /// The executing thread does not say where its commit point is while
+    /// the dispatch thread has this many blocks waiting, which is the
+    /// stream's own bound on blocks (a block beyond it is dropped too):
+    /// the next commit point says as much and more.
+    pub const COMMIT_NOT_SAID_BEHIND: u64 = crate::ui_event_stream::MAX_BLOCKS_WAITING;
+}
+
+/// Where the marked events of irreversible blocks go
+/// (gofractally/psibase#2856): whoever runs the node-local service
+/// `x-notify` gives the hub one. Called on the dispatch thread; an
+/// implementation passes the block to its own thread and returns.
+pub trait MarkedOutlet: Send + Sync {
+    /// The marked events of one irreversible block, in the order they
+    /// were emitted. `false`: not taken (too much waits there already, or
+    /// the node is stopping). Nothing was queued then, and the block's
+    /// events are counted as dropped.
+    fn marked(&self, block: psibase::MarkedBlock) -> bool;
+}
+
+/// A block the outbox has a record of: one above the last irreversible
+/// block it knows.
+struct OutboxBlock {
+    num: BlockNum,
+    id: Checksum256,
+    time_us: i64,
+    /// Its marked events. Empty for most blocks: an empty list holds no
+    /// memory.
+    events: Vec<psibase::MarkedEvent>,
+    /// The bytes of their data
+    bytes: usize,
+}
+
+/// The events that carry the notify mark ([`EVENT_NOTIFY_BIT`]), kept
+/// until their block is irreversible and then given to the outlet, a
+/// block at a time, in order. **The wait for final is here, in the node:
+/// what leaves through the outlet can never be taken back.**
+///
+/// What it keeps is one chain: the blocks that became the head since the
+/// last irreversible block it knows, each the next of the one before it
+/// (by id, as the block's header names its parent). A block that is not
+/// the next of the last one replaces what is at and above its number; if
+/// what is left does not end in its parent, nothing shows how the two
+/// relate and everything kept goes. So a block is in the chain only while
+/// every block between it and the newest one was seen here.
+///
+/// Irreversible is the node's own word ([`Outbox::committed`]: the fork
+/// database's commit point, with that block's id), not a block header's
+/// `commitNum`, which under BFT is one producer's claim that nothing
+/// checks. The blocks of the chain up to the irreversible one are
+/// released when the chain's block of that number **is** that block; when
+/// it is another block, the chain kept is of a fork that lost and all of
+/// it goes.
+///
+/// Nothing here is given out twice (a block leaves the chain when it is
+/// given out), and nothing that is taken back is given out at all. What
+/// can be lost: the marked events of blocks that did not come through the
+/// dispatch thread one after the other (the node was catching up, or the
+/// thread was too far behind and blocks were dropped on the way to it),
+/// and what is over a bound. Each is counted ([`Counters`]).
+///
+/// Not thread safe: the dispatch thread's, inside the [`Dispatcher`].
+pub struct Outbox {
+    outlet: Arc<dyn MarkedOutlet>,
+    limits: Arc<EventLimits>,
+    counters: Arc<Counters>,
+    /// Oldest first; the numbers have no gap.
+    chain: VecDeque<OutboxBlock>,
+    /// The last irreversible block the node named
+    committed: Option<(BlockNum, Checksum256)>,
+    /// Marked events waiting, and the bytes of their data
+    events: usize,
+    bytes: usize,
+}
+
+impl Outbox {
+    pub fn new(
+        outlet: Arc<dyn MarkedOutlet>,
+        limits: Arc<EventLimits>,
+        counters: Arc<Counters>,
+    ) -> Outbox {
+        Outbox {
+            outlet,
+            limits,
+            counters,
+            chain: VecDeque::new(),
+            committed: None,
+            events: 0,
+            bytes: 0,
+        }
+    }
+
+    /// How many blocks it has a record of
+    pub fn blocks(&self) -> usize {
+        self.chain.len()
+    }
+    /// How many marked events wait
+    pub fn waiting(&self) -> usize {
+        self.events
+    }
+
+    fn told(&self) {
+        self.counters
+            .marked_waiting
+            .store(self.events as u64, Ordering::Relaxed);
+    }
+
+    /// Forgets the newest block kept. Its events are taken back.
+    fn pop_back(&mut self) {
+        if let Some(block) = self.chain.pop_back() {
+            self.events -= block.events.len();
+            self.bytes -= block.bytes;
+            self.counters
+                .marked_taken_back
+                .fetch_add(block.events.len() as u64, Ordering::Relaxed);
+        }
+    }
+
+    /// Nothing kept is known to be on the chain that goes on: all of it
+    /// is taken back.
+    fn take_back_all(&mut self) {
+        if self.events != 0 {
+            self.counters
+                .marked_taken_back
+                .fetch_add(self.events as u64, Ordering::Relaxed);
+        }
+        self.chain.clear();
+        self.events = 0;
+        self.bytes = 0;
+    }
+
+    /// The hand-off is turned off: what waits is dropped.
+    fn turned_off(&mut self) {
+        if self.events != 0 {
+            self.counters
+                .marked_dropped
+                .fetch_add(self.events as u64, Ordering::Relaxed);
+        }
+        self.chain.clear();
+        self.events = 0;
+        self.bytes = 0;
+        self.told();
+    }
+
+    /// A block became the head; `marked`: its events that carry the mark,
+    /// in order.
+    pub fn block(
+        &mut self,
+        num: BlockNum,
+        id: Checksum256,
+        previous: Checksum256,
+        time_us: i64,
+        marked: impl Iterator<Item = psibase::MarkedEvent>,
+    ) {
+        let next = self
+            .chain
+            .back()
+            .is_some_and(|last| last.id == previous && last.num.wrapping_add(1) == num);
+        if !next {
+            // Another block of this number or of a lower one was the head
+            // before: it and what was built on it are replaced.
+            while self.chain.back().is_some_and(|last| last.num >= num) {
+                self.pop_back();
+            }
+            // What is left ends in this block's parent, or nothing shows
+            // that this block is built on it.
+            let on_it = self
+                .chain
+                .back()
+                .is_none_or(|last| last.id == previous && last.num.wrapping_add(1) == num);
+            if !on_it {
+                self.take_back_all();
+            }
+        }
+        let events: Vec<psibase::MarkedEvent> = marked.collect();
+        let bytes: usize = events.iter().map(|e| e.data.len()).sum();
+        self.events += events.len();
+        self.bytes += bytes;
+        self.chain.push_back(OutboxBlock {
+            num,
+            id,
+            time_us,
+            events,
+            bytes,
+        });
+        self.bound();
+        self.release();
+        self.told();
+    }
+
+    /// Over a bound, the oldest go: first the oldest events, then the
+    /// oldest blocks' records.
+    fn bound(&mut self) {
+        let max_events = self.limits.outbox_events.load(Ordering::Relaxed) as usize;
+        let max_bytes = self.limits.outbox_bytes.load(Ordering::Relaxed) as usize;
+        if self.events > max_events || self.bytes > max_bytes {
+            let mut dropped = 0;
+            for block in self.chain.iter_mut() {
+                if self.events <= max_events && self.bytes <= max_bytes {
+                    break;
+                }
+                if !block.events.is_empty() {
+                    dropped += block.events.len();
+                    self.events -= block.events.len();
+                    self.bytes -= block.bytes;
+                    block.events = Vec::new();
+                    block.bytes = 0;
+                }
+            }
+            self.counters
+                .marked_dropped
+                .fetch_add(dropped as u64, Ordering::Relaxed);
+        }
+        let max_blocks = (self.limits.outbox_blocks.load(Ordering::Relaxed) as usize).max(1);
+        while self.chain.len() > max_blocks {
+            if let Some(block) = self.chain.pop_front() {
+                self.events -= block.events.len();
+                self.bytes -= block.bytes;
+                self.counters
+                    .marked_dropped
+                    .fetch_add(block.events.len() as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The node says that this block is irreversible (and with it every
+    /// block it is built on).
+    pub fn committed(&mut self, num: BlockNum, id: Checksum256) {
+        if self.committed.is_none_or(|(known, _)| num >= known) {
+            self.committed = Some((num, id));
+        }
+        self.release();
+        self.told();
+    }
+
+    /// Gives out the blocks of the chain that are irreversible.
+    fn release(&mut self) {
+        let Some((committed, committed_id)) = self.committed else {
+            return;
+        };
+        let Some(first) = self.chain.front().map(|block| block.num) else {
+            return;
+        };
+        if committed < first {
+            // Below everything kept: it settles nothing here.
+            return;
+        }
+        // (the numbers have no gap)
+        let at = (committed - first) as usize;
+        let Some(block) = self.chain.get(at) else {
+            // Above everything kept: the node knew before this thread was
+            // given the block. It is settled when the block comes.
+            return;
+        };
+        if block.num != committed || block.id != committed_id {
+            // The chain kept is not the one that became irreversible:
+            // its block of that number never will be, nor what is built
+            // on it, and nothing shows which blocks below it the two
+            // chains share.
+            self.take_back_all();
+            return;
+        }
+        let newest = self.chain.back().map_or(committed, |block| block.num);
+        for _ in 0..=at {
+            let Some(block) = self.chain.pop_front() else {
+                break;
+            };
+            if block.events.is_empty() {
+                continue;
+            }
+            let n = block.events.len() as u64;
+            self.events -= block.events.len();
+            self.bytes -= block.bytes;
+            let lag = u64::from(newest.saturating_sub(block.num));
+            self.counters.marked_lag.store(lag, Ordering::Relaxed);
+            if lag > self.counters.marked_lag_max.load(Ordering::Relaxed) {
+                self.counters.marked_lag_max.store(lag, Ordering::Relaxed);
+            }
+            let taken = self.outlet.marked(psibase::MarkedBlock {
+                block: block.num,
+                id: block.id,
+                time: block.time_us,
+                events: block.events,
+            });
+            if taken {
+                self.counters.marked_handed.fetch_add(n, Ordering::Relaxed);
+                self.counters.marked_blocks.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.counters.marked_dropped.fetch_add(n, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The head is this block, and the blocks on the way to it did not
+    /// come through here.
+    pub fn head_is(&mut self, num: BlockNum, id: Checksum256) {
+        while self.chain.back().is_some_and(|last| last.num > num) {
+            self.pop_back();
+        }
+        if !self
+            .chain
+            .back()
+            .is_none_or(|last| last.num == num && last.id == id)
+        {
+            self.take_back_all();
+        }
+        self.told();
+    }
+}
+
+/// The marked events among a block's checked events, as they are handed
+/// over: a UI event with named readers that carries the mark
+/// ([`event_kept_mark`] left it on nothing else). The empty account names
+/// nobody; an event that names nobody else is not handed over.
+fn marked_events(events: &[CheckedEvent]) -> impl Iterator<Item = psibase::MarkedEvent> + '_ {
+    events.iter().filter_map(|event| {
+        if event.r#type & EVENT_NOTIFY_BIT == 0 {
+            return None;
+        }
+        let Audience::Readers(accounts) = &event.audience else {
+            return None;
+        };
+        let readers: Vec<AccountNumber> = accounts
+            .iter()
+            .filter(|account| **account != 0)
+            .map(|account| AccountNumber::new(*account))
+            .collect();
+        if readers.is_empty() {
+            return None;
+        }
+        let body: UiEventBody = psio::from_pssz(&event.body).ok()?;
+        Some(psibase::MarkedEvent {
+            service: AccountNumber::new(event.service),
+            r#type: event.r#type,
+            readers,
+            data: body.data,
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +966,9 @@ pub struct Dispatcher {
     /// The sockets the last `deliver` gave something
     served: Vec<u64>,
     frames: u64,
+    /// The marked events that wait for their block to be irreversible.
+    /// `None`: the hand-off is off, and nothing is kept for it.
+    outbox: Option<Outbox>,
     /// For how long a block is kept
     pub lifetime: Duration,
 }
@@ -531,7 +992,42 @@ impl Dispatcher {
             lossy: false,
             served: Vec::new(),
             frames: 0,
+            outbox: None,
             lifetime: LIFETIME,
+        }
+    }
+
+    /// Turns the hand-off of marked events on (they go to `outlet` once
+    /// their block is irreversible) or off (`None`: what waits is dropped
+    /// and nothing more is kept).
+    pub fn set_outlet(&mut self, outlet: Option<Arc<dyn MarkedOutlet>>) {
+        match (outlet, &mut self.outbox) {
+            (Some(outlet), Some(outbox)) => outbox.outlet = outlet,
+            (Some(outlet), None) => {
+                self.outbox = Some(Outbox::new(
+                    outlet,
+                    self.limits.clone(),
+                    self.counters.clone(),
+                ))
+            }
+            (None, outbox) => {
+                if let Some(mut outbox) = outbox.take() {
+                    outbox.turned_off();
+                }
+            }
+        }
+    }
+
+    /// The outbox, if the hand-off is on (how much it holds, for whoever
+    /// measures).
+    pub fn outbox(&self) -> Option<&Outbox> {
+        self.outbox.as_ref()
+    }
+
+    /// The node says that this block is irreversible.
+    pub fn committed(&mut self, block_num: BlockNum, block_id: Checksum256) {
+        if let Some(outbox) = &mut self.outbox {
+            outbox.committed(block_num, block_id);
         }
     }
 
@@ -1227,6 +1723,24 @@ impl Dispatcher {
             self.open = None;
             self.recent.clear();
             self.reset(block.block_num);
+            // The block itself is whole, whatever was lost of its
+            // transactions' deliveries. (A block that was dropped on the
+            // way here is missed by the outbox itself: the next one is not
+            // built on the last one it has.)
+            if let Some(outbox) = &mut self.outbox {
+                let events: Vec<CheckedEvent> = block
+                    .events
+                    .iter()
+                    .filter_map(|e| check_event(e.service, e.kind, &e.event))
+                    .collect();
+                outbox.block(
+                    block.block_num,
+                    block.block_id,
+                    block.previous,
+                    block.time_us,
+                    marked_events(&events),
+                );
+            }
         } else {
             let forked = self.have_last && block.previous != self.last_id;
             // The block whose transactions were delivered as they were
@@ -1281,6 +1795,15 @@ impl Dispatcher {
                 .events
                 .fetch_add((events.len() - sent) as u64, Ordering::Relaxed);
             self.deliver(block.block_num, &events[sent..]);
+            if let Some(outbox) = &mut self.outbox {
+                outbox.block(
+                    block.block_num,
+                    block.block_id,
+                    block.previous,
+                    block.time_us,
+                    marked_events(&events),
+                );
+            }
             self.recent.push_back(RecentBlock {
                 block_num: block.block_num,
                 expires: now + self.lifetime,
@@ -1307,6 +1830,9 @@ impl Dispatcher {
         self.last_num = block_num;
         self.last_id = block_id;
         self.recent.clear();
+        if let Some(outbox) = &mut self.outbox {
+            outbox.head_is(block_num, block_id);
+        }
         // (whoever was sent part of a block in progress is among everyone)
         if self.open.take().is_some() {
             self.counters.abandoned.fetch_add(1, Ordering::Relaxed);
@@ -1458,6 +1984,32 @@ impl UiEventHub {
         if self.enabled() {
             self.stream.head_is(block_num, block_id);
         }
+    }
+
+    /// The fork database's commit point moved to this block: it and every
+    /// block it is built on are irreversible. With the hand-off of marked
+    /// events off: one check, nothing else.
+    pub fn committed(&self, block_num: BlockNum, block_id: Checksum256) {
+        if self.enabled() {
+            self.stream.committed(block_num, block_id);
+        }
+    }
+
+    // ---- the thread that runs x-notify ----
+
+    /// Turns the hand-off of marked events on (they go to `outlet`, a
+    /// block at a time, once their block is irreversible) or off. Off is
+    /// how a hub starts: nothing is kept aside and nothing is called until
+    /// this says otherwise.
+    pub fn set_marked_outlet(&self, outlet: Option<Arc<dyn MarkedOutlet>>) {
+        if self.enabled() {
+            self.stream.set_outlet(outlet);
+        }
+    }
+
+    /// Whether the hand-off of marked events is on.
+    pub fn marked_outlet_on(&self) -> bool {
+        self.stream.outlet_on()
     }
 
     // ---- any thread ----
@@ -1971,6 +2523,138 @@ mod tests {
         assert!(event_matches(UI | 4, UI | 4));
         assert!(!event_matches(UI | 4, HISTORY | 4));
         assert!(!event_matches(UI | 4, UI | 2));
+        // The kind is tested on the kinds there are: a mask cannot select
+        // by a bit of the mark, and a marked event matches as its kind.
+        let marked = UI | EVENT_NOTIFY_BIT | (4 << EVENT_SOON_SHIFT) | 4;
+        assert!(event_matches(marked, UI | 4));
+        assert!(event_matches(marked, EVENT_KIND_BITS | 4));
+        assert!(!event_matches(marked, HISTORY | 4));
+        assert!(!event_matches(marked, EVENT_NOTIFY_BIT | 4));
+        assert!(!event_matches(
+            marked,
+            EVENT_SOON_BITS | EVENT_SPARE_BIT | 4
+        ));
+        assert!(!event_matches(marked, EVENT_MARK_BITS | EVENT_TYPE_BITS));
+    }
+
+    /// The notify mark (gofractally/psibase#2853). The same events, with the
+    /// same types expected, are in the C++ node's test ("the notify mark is
+    /// kept only on a UI event with named readers", `UiEventsTests.cpp`):
+    /// the two nodes are held to one answer.
+    #[test]
+    fn the_notify_mark_is_kept_only_on_a_ui_event_with_named_readers() {
+        let caller = account("tokens");
+        let soon = |step: u64| step << EVENT_SOON_SHIFT;
+        let to_alice = |bits: u64| packed("", bits, "x", Some(&["alice"]), [0; 32]);
+        let type_of = |kind: u32, event: &[u8]| check_event(caller, kind, event).unwrap().r#type;
+        let mut group = [0u8; 32];
+        group[5] = 1;
+
+        // 1. On a PUBLIC UI event: dropped.
+        assert_eq!(
+            type_of(0, &public(1 | EVENT_NOTIFY_BIT | soon(4), "x")),
+            1 | UI
+        );
+        // ... and on an event for a key, and on a history event with
+        // named readers.
+        assert_eq!(
+            type_of(
+                0,
+                &packed("", 1 | EVENT_NOTIFY_BIT | soon(4), "x", None, group)
+            ),
+            1 | UI
+        );
+        assert_eq!(
+            type_of(1, &to_alice(1 | EVENT_NOTIFY_BIT | soon(4))),
+            1 | HISTORY
+        );
+        // 2. On a UI event with named readers: kept, with its how-soon
+        // bits, every step.
+        for step in 0..16u64 {
+            assert_eq!(
+                type_of(0, &to_alice(2 | EVENT_NOTIFY_BIT | soon(step))),
+                2 | UI | EVENT_NOTIFY_BIT | soon(step),
+                "step {step}"
+            );
+        }
+        // 3. The how-soon bits without the notify bit: dropped.
+        assert_eq!(type_of(0, &to_alice(4 | soon(15))), 4 | UI);
+        // 4. The spare bit: dropped, with the notify bit and without.
+        assert_eq!(type_of(0, &to_alice(8 | EVENT_SPARE_BIT)), 8 | UI);
+        assert_eq!(
+            type_of(
+                0,
+                &to_alice(8 | EVENT_SPARE_BIT | EVENT_NOTIFY_BIT | soon(6))
+            ),
+            8 | UI | EVENT_NOTIFY_BIT | soon(6)
+        );
+        // The kind bits a service writes are still not its to choose.
+        assert_eq!(
+            type_of(0, &to_alice(16 | HISTORY | EVENT_NOTIFY_BIT)),
+            16 | UI | EVENT_NOTIFY_BIT
+        );
+        // An unmarked event is as it was.
+        assert_eq!(type_of(0, &to_alice(32)), 32 | UI);
+
+        // What a subscriber is sent: the mark in the type, to the readers
+        // named and to nobody else; a filter is not changed by it.
+        let mut d = dispatcher();
+        let (alice, bob, by_mark) = (sink(1), sink(2), sink(3));
+        let now = Instant::now();
+        d.subscribe(
+            alice.clone(),
+            subscription(vec![filter("tokens", UI | EVENT_TYPE_BITS, "alice", 0, 0)]),
+            now,
+        );
+        d.subscribe(
+            bob.clone(),
+            subscription(vec![filter("tokens", ALL, "bob", 0, 0)]),
+            now,
+        );
+        // A mask of the mark's bits and no kind matches nothing.
+        d.subscribe(
+            by_mark.clone(),
+            subscription(vec![filter(
+                "tokens",
+                EVENT_MARK_BITS | EVENT_SPARE_BIT | EVENT_TYPE_BITS,
+                "alice",
+                0,
+                0,
+            )]),
+            now,
+        );
+        give(
+            &mut d,
+            block(
+                2,
+                vec![
+                    emitted("tokens", 0, to_alice(1 | EVENT_NOTIFY_BIT | soon(4))),
+                    emitted("tokens", 0, public(2 | EVENT_NOTIFY_BIT | soon(4), "p")),
+                    emitted("tokens", 0, to_alice(4)),
+                ],
+            ),
+        );
+        assert_eq!(
+            alice.events(),
+            vec![(
+                2,
+                0,
+                vec![
+                    (
+                        "tokens".to_string(),
+                        1 | UI | EVENT_NOTIFY_BIT | soon(4),
+                        "x".to_string()
+                    ),
+                    ("tokens".to_string(), 2 | UI, "p".to_string()),
+                    ("tokens".to_string(), 4 | UI, "x".to_string()),
+                ]
+            )]
+        );
+        assert_eq!(
+            bob.events(),
+            vec![(2, 0, vec![("tokens".to_string(), 2 | UI, "p".to_string())])]
+        );
+        assert!(by_mark.events().is_empty());
     }
 
     #[test]
@@ -2679,5 +3363,452 @@ mod tests {
         // More services than one subscription may name
         let many = subscription((0..65).map(|i| filter("tokens", ALL, "", i, 0)).collect());
         assert!(parse_subscription(&psio::to_pssz(&many)).is_none());
+    }
+
+    // ---- the outbox (gofractally/psibase#2856) ----
+
+    /// An outlet that keeps what it is given.
+    #[derive(Default)]
+    struct Outlet {
+        blocks: Mutex<Vec<psibase::MarkedBlock>>,
+        /// It takes nothing
+        full: AtomicBool,
+    }
+    impl MarkedOutlet for Outlet {
+        fn marked(&self, block: psibase::MarkedBlock) -> bool {
+            if self.full.load(Ordering::SeqCst) {
+                return false;
+            }
+            self.blocks.lock().unwrap().push(block);
+            true
+        }
+    }
+    impl Outlet {
+        fn blocks(&self) -> Vec<psibase::MarkedBlock> {
+            std::mem::take(&mut *self.blocks.lock().unwrap())
+        }
+        /// What it was given since the last look: `5:a,b` is block 5 with
+        /// the events whose data is a and b.
+        fn taken(&self) -> Vec<String> {
+            self.blocks()
+                .iter()
+                .map(|b| {
+                    format!(
+                        "{}:{}",
+                        b.block,
+                        b.events
+                            .iter()
+                            .map(|e| String::from_utf8_lossy(&e.data).into_owned())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
+                })
+                .collect()
+        }
+    }
+    const MARK: u64 = EVENT_NOTIFY_BIT | (4 << EVENT_SOON_SHIFT);
+    /// An event of `tokens` for alice that carries the mark
+    fn marked(data: &str) -> EmittedEvent {
+        emitted(
+            "tokens",
+            0,
+            packed("", 1 | MARK, data, Some(&["alice"]), [0; 32]),
+        )
+    }
+    /// Block `n` of another chain than [`id`]'s
+    fn other_id(n: u32, chain: u8) -> Checksum256 {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&n.to_be_bytes());
+        bytes[31] = chain;
+        Checksum256::from(bytes)
+    }
+    fn other_block(
+        n: u32,
+        chain: u8,
+        previous: Checksum256,
+        events: Vec<EmittedEvent>,
+    ) -> PublishedBlock {
+        PublishedBlock {
+            block_id: other_id(n, chain),
+            previous,
+            ..block(n, events)
+        }
+    }
+    /// A dispatcher whose hand-off is on.
+    fn with_outlet() -> (Dispatcher, Arc<Outlet>) {
+        let mut d = dispatcher();
+        let outlet = Arc::new(Outlet::default());
+        d.set_outlet(Some(outlet.clone()));
+        (d, outlet)
+    }
+    /// (handed, blocks handed, taken back, dropped, waiting)
+    fn outbox_counts(d: &Dispatcher) -> (u64, u64, u64, u64, u64) {
+        let c = &d.counters;
+        (
+            c.marked_handed.load(Ordering::Relaxed),
+            c.marked_blocks.load(Ordering::Relaxed),
+            c.marked_taken_back.load(Ordering::Relaxed),
+            c.marked_dropped.load(Ordering::Relaxed),
+            c.marked_waiting.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn the_hand_off_is_off_until_it_is_turned_on() {
+        let mut d = dispatcher();
+        give(&mut d, block(5, vec![marked("a")]));
+        d.committed(5, id(5));
+        assert!(d.outbox().is_none());
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 0, 0));
+
+        // Turned on: the blocks from now on, and none from before.
+        let outlet = Arc::new(Outlet::default());
+        d.set_outlet(Some(outlet.clone()));
+        give(&mut d, block(6, vec![marked("b")]));
+        d.committed(6, id(6));
+        assert_eq!(outlet.taken(), ["6:b"]);
+        assert_eq!(outbox_counts(&d), (1, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_marked_event_is_handed_over_once_when_its_block_is_irreversible() {
+        let (mut d, outlet) = with_outlet();
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    marked("a"),
+                    emitted("tokens", 0, public(2, "not marked")),
+                    marked("b"),
+                ],
+            ),
+        );
+        // The head, and not irreversible: nothing leaves.
+        assert!(outlet.taken().is_empty());
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 0, 2));
+        give(&mut d, block(6, vec![]));
+        // A header's own commitNum (block 6 says 5) releases nothing: it
+        // is one producer's word.
+        assert!(outlet.taken().is_empty());
+
+        d.committed(5, id(5));
+        let blocks = outlet.blocks();
+        assert_eq!(
+            blocks,
+            [psibase::MarkedBlock {
+                block: 5,
+                id: id(5),
+                time: 5_000_000,
+                events: vec![
+                    psibase::MarkedEvent {
+                        service: account("tokens"),
+                        r#type: 1 | UI | MARK,
+                        readers: vec![account("alice")],
+                        data: b"a".to_vec(),
+                    },
+                    psibase::MarkedEvent {
+                        service: account("tokens"),
+                        r#type: 1 | UI | MARK,
+                        readers: vec![account("alice")],
+                        data: b"b".to_vec(),
+                    },
+                ],
+            }]
+        );
+        assert_eq!(outbox_counts(&d), (2, 1, 0, 0, 0));
+
+        // Once: said again, and passed by a later block, it is not given
+        // again; and a block with no marked event makes no call.
+        d.committed(5, id(5));
+        d.committed(6, id(6));
+        give(&mut d, block(7, vec![]));
+        d.committed(7, id(7));
+        assert!(outlet.taken().is_empty());
+        assert_eq!(outbox_counts(&d), (2, 1, 0, 0, 0));
+        // (the record of a block goes when the block is irreversible)
+        assert_eq!(d.outbox().unwrap().blocks(), 0);
+        // Block 5 waited one block for final: block 6 was the newest
+        // block when it was handed over.
+        let lag = |d: &Dispatcher| {
+            (
+                d.counters.marked_lag.load(Ordering::Relaxed),
+                d.counters.marked_lag_max.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(lag(&d), (1, 1));
+        // Blocks 8 to 11, and the commit point jumps to 10: block 8
+        // waited three blocks, block 10 one; then block 11 none.
+        give(&mut d, block(8, vec![marked("c")]));
+        give(&mut d, block(9, vec![]));
+        give(&mut d, block(10, vec![marked("d")]));
+        give(&mut d, block(11, vec![marked("e")]));
+        d.committed(10, id(10));
+        assert_eq!(outlet.taken(), ["8:c", "10:d"]);
+        assert_eq!(lag(&d), (1, 3));
+        d.committed(11, id(11));
+        assert_eq!(outlet.taken(), ["11:e"]);
+        assert_eq!(lag(&d), (0, 3));
+    }
+
+    #[test]
+    fn only_an_event_that_carries_the_mark_and_names_somebody_is_handed_over() {
+        let (mut d, outlet) = with_outlet();
+        let mut group = [0u8; 32];
+        group[0] = 1;
+        give(
+            &mut d,
+            block(
+                5,
+                vec![
+                    // The service set the bits; the node did not keep them
+                    emitted("tokens", 0, public(1 | MARK, "public")),
+                    emitted("tokens", 0, packed("", 1 | MARK, "key", None, group)),
+                    emitted(
+                        "tokens",
+                        1,
+                        packed("", 1 | MARK, "history", Some(&["alice"]), [0; 32]),
+                    ),
+                    // Named readers and no mark
+                    emitted(
+                        "tokens",
+                        0,
+                        packed("", 1, "plain", Some(&["alice"]), [0; 32]),
+                    ),
+                    // The mark, and nobody: the empty account names nobody,
+                    // and so does a list of no accounts. THE NODE KEEPS THE
+                    // MARK ON BOTH (a UI event with named readers): "marked"
+                    // is not "has a reader", and this is where that is held.
+                    emitted(
+                        "tokens",
+                        0,
+                        packed("", 1 | MARK, "nobody", Some(&[""]), [0; 32]),
+                    ),
+                    emitted(
+                        "tokens",
+                        0,
+                        packed("", 1 | MARK, "no list", Some(&[]), [0; 32]),
+                    ),
+                    emitted(
+                        "symbol",
+                        0,
+                        packed("", 2 | MARK, "kept", Some(&["alice", "", "bob"]), [0; 32]),
+                    ),
+                ],
+            ),
+        );
+        d.committed(5, id(5));
+        let blocks = outlet.blocks();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            blocks[0].events,
+            [psibase::MarkedEvent {
+                service: account("symbol"),
+                r#type: 2 | UI | MARK,
+                readers: vec![account("alice"), account("bob")],
+                data: b"kept".to_vec(),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_node_may_say_irreversible_before_the_block_comes() {
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(4, vec![]));
+        d.committed(6, id(6));
+        give(&mut d, block(5, vec![marked("a")]));
+        // Block 5 is below the commit point, and whether it is the block 5
+        // under that block 6 is not shown until block 6 is here.
+        assert!(outlet.taken().is_empty());
+        give(&mut d, block(6, vec![marked("b")]));
+        assert_eq!(outlet.taken(), ["5:a", "6:b"]);
+        assert_eq!(outbox_counts(&d), (2, 2, 0, 0, 0));
+    }
+
+    #[test]
+    fn a_block_that_is_forked_away_is_never_handed_over() {
+        // The head goes 5, 6, then another 6 on the same 5.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("a")]));
+        give(&mut d, block(6, vec![marked("gone")]));
+        give(&mut d, other_block(6, 1, id(5), vec![marked("c")]));
+        assert_eq!(outbox_counts(&d), (0, 0, 1, 0, 2));
+        d.committed(6, other_id(6, 1));
+        assert_eq!(outlet.taken(), ["5:a", "6:c"]);
+        assert_eq!(outbox_counts(&d), (2, 2, 1, 0, 0));
+
+        // The switch goes below everything kept: 5 and 6, then another 5.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("gone")]));
+        give(&mut d, block(6, vec![marked("gone too")]));
+        give(&mut d, other_block(5, 1, id(4), vec![marked("d")]));
+        give(&mut d, other_block(6, 1, other_id(5, 1), vec![]));
+        d.committed(5, other_id(5, 1));
+        assert_eq!(outlet.taken(), ["5:d"]);
+        assert_eq!(outbox_counts(&d), (1, 1, 2, 0, 0));
+
+        // The node says another block 5 is irreversible than the one kept
+        // (its blocks did not come through here): nothing kept is handed
+        // over, ever.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("gone")]));
+        give(&mut d, block(6, vec![marked("gone too")]));
+        d.committed(5, other_id(5, 1));
+        d.committed(6, other_id(6, 1));
+        d.committed(6, id(6));
+        assert!(outlet.taken().is_empty());
+        assert_eq!(outbox_counts(&d), (0, 0, 2, 0, 0));
+
+        // The fork that lost had the higher block: 5, 6, 7, then another
+        // 6. Block 7 goes with the 6 it was built on.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("a")]));
+        give(&mut d, block(6, vec![marked("gone")]));
+        give(&mut d, block(7, vec![marked("gone too")]));
+        give(&mut d, other_block(6, 1, id(5), vec![]));
+        d.committed(7, other_id(7, 1));
+        assert!(outlet.taken().is_empty());
+        give(&mut d, other_block(7, 1, other_id(6, 1), vec![marked("e")]));
+        assert_eq!(outlet.taken(), ["5:a", "7:e"]);
+        assert_eq!(outbox_counts(&d), (2, 2, 2, 0, 0));
+    }
+
+    #[test]
+    fn a_block_that_is_not_built_on_what_is_kept_takes_it_all_back() {
+        // Block 6 never came through here (it was dropped on the way, or
+        // the node caught up over it): whether block 5 is under block 7 is
+        // not shown, and it is not handed over.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("unknown")]));
+        give(&mut d, block(7, vec![marked("b")]));
+        assert_eq!(outbox_counts(&d), (0, 0, 1, 0, 1));
+        d.committed(7, id(7));
+        assert_eq!(outlet.taken(), ["7:b"]);
+
+        // The head is said to be a block whose way there was not seen.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("unknown")]));
+        d.head_is(9, id(9));
+        d.committed(9, id(9));
+        assert!(outlet.taken().is_empty());
+        assert_eq!(outbox_counts(&d), (0, 0, 1, 0, 0));
+
+        // The head is said to be a block that is kept: what is above it
+        // goes, the rest stays.
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("a")]));
+        give(&mut d, block(6, vec![marked("gone")]));
+        // (as the fork database says it: a block that was the head before)
+        d.last_id = id(4);
+        d.head_is(5, id(5));
+        d.committed(5, id(5));
+        assert_eq!(outlet.taken(), ["5:a"]);
+        assert_eq!(outbox_counts(&d), (1, 1, 1, 0, 0));
+    }
+
+    #[test]
+    fn the_outbox_is_bounded_and_the_oldest_go() {
+        // Events
+        let (mut d, outlet) = with_outlet();
+        d.limits.outbox_events.store(3, Ordering::Relaxed);
+        give(&mut d, block(5, vec![marked("a"), marked("b")]));
+        give(&mut d, block(6, vec![marked("c"), marked("d")]));
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 2, 2));
+        d.committed(6, id(6));
+        assert_eq!(outlet.taken(), ["6:c,d"]);
+
+        // Bytes of data
+        let (mut d, outlet) = with_outlet();
+        d.limits.outbox_bytes.store(10, Ordering::Relaxed);
+        give(&mut d, block(5, vec![marked("123456")]));
+        give(&mut d, block(6, vec![marked("7890")]));
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 0, 2));
+        give(&mut d, block(7, vec![marked("x")]));
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 1, 2));
+        d.committed(7, id(7));
+        assert_eq!(outlet.taken(), ["6:7890", "7:x"]);
+
+        // Blocks that wait to be irreversible
+        let (mut d, outlet) = with_outlet();
+        d.limits.outbox_blocks.store(4, Ordering::Relaxed);
+        give(&mut d, block(5, vec![marked("a")]));
+        for n in 6..=8 {
+            give(&mut d, block(n, vec![]));
+        }
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 0, 1));
+        give(&mut d, block(9, vec![marked("z")]));
+        assert_eq!(d.outbox().unwrap().blocks(), 4);
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 1, 1));
+        // The commit point is below what is kept now: it settles nothing
+        d.committed(5, id(5));
+        assert!(outlet.taken().is_empty());
+        d.committed(9, id(9));
+        assert_eq!(outlet.taken(), ["9:z"]);
+        assert_eq!(outbox_counts(&d), (1, 1, 0, 1, 0));
+    }
+
+    #[test]
+    fn what_the_outlet_does_not_take_is_dropped_and_counted() {
+        let (mut d, outlet) = with_outlet();
+        outlet.full.store(true, Ordering::SeqCst);
+        give(&mut d, block(5, vec![marked("a"), marked("b")]));
+        d.committed(5, id(5));
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 2, 0));
+        // Not kept for another try
+        outlet.full.store(false, Ordering::SeqCst);
+        give(&mut d, block(6, vec![marked("c")]));
+        d.committed(6, id(6));
+        assert_eq!(outlet.taken(), ["6:c"]);
+        assert_eq!(outbox_counts(&d), (1, 1, 0, 2, 0));
+    }
+
+    #[test]
+    fn turning_the_hand_off_off_drops_what_waits() {
+        let (mut d, outlet) = with_outlet();
+        give(&mut d, block(5, vec![marked("a")]));
+        d.set_outlet(None);
+        assert!(d.outbox().is_none());
+        assert_eq!(outbox_counts(&d), (0, 0, 0, 1, 0));
+        d.set_outlet(Some(outlet.clone()));
+        d.committed(5, id(5));
+        give(&mut d, block(6, vec![]));
+        d.committed(6, id(6));
+        assert!(outlet.taken().is_empty());
+        // Turned on while it is on: the outlet is replaced, what waits
+        // stays
+        give(&mut d, block(7, vec![marked("b")]));
+        let second = Arc::new(Outlet::default());
+        d.set_outlet(Some(second.clone()));
+        d.committed(7, id(7));
+        assert!(outlet.taken().is_empty());
+        assert_eq!(second.taken(), ["7:b"]);
+    }
+
+    #[test]
+    fn the_hub_hands_marked_events_over_on_its_own_thread() {
+        let hub = UiEventHub::new(EventLimits::default());
+        hub.start();
+        let outlet = Arc::new(Outlet::default());
+        assert!(!hub.marked_outlet_on());
+        // Off: the commit point is not even put in the channel
+        hub.publish(block(4, vec![marked("before")]));
+        hub.committed(4, id(4));
+        hub.set_marked_outlet(Some(outlet.clone()));
+        assert!(hub.marked_outlet_on());
+        hub.publish(block(5, vec![marked("a")]));
+        hub.publish(block(6, vec![]));
+        hub.drain();
+        assert!(outlet.taken().is_empty());
+        hub.committed(5, id(5));
+        hub.drain();
+        assert_eq!(outlet.taken(), ["5:a"]);
+        hub.set_marked_outlet(None);
+        assert!(!hub.marked_outlet_on());
+        hub.publish(block(7, vec![marked("off")]));
+        hub.committed(7, id(7));
+        hub.drain();
+        assert!(outlet.taken().is_empty());
+        assert_eq!(hub.counters.marked_handed.load(Ordering::Relaxed), 1);
+        hub.stop();
     }
 }
