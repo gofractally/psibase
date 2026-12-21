@@ -989,35 +989,66 @@ async fn listing(account: &str, path: String) -> Result<Option<(Id, BTreeMap<usi
 }
 
 /// What is held of a file of parts, made what its folder lists now
-/// (`store` knows the list):
+/// (`store` knows the list). THE FILE IS EVERY PART THE LIST HAS, in the
+/// order of their numbers from 0 on, and A PART THAT IS NOT FULL DOES NOT
+/// END IT: one can lie before the last (two devices of the person stored
+/// one part at the same moment, and the one that had not filled it came
+/// second; or the network undid a storing that filled a part after the
+/// next was begun), and what its owner wrote after it is theirs all the
+/// same.
 ///
-///   - a held FULL part is kept while its id is the listed one, and
-///     fetched again where it is another (its owner stored it again with
-///     less in it, `free_space`); one that is not listed any more ends
-///     the file there;
-///   - the rest is `parts::read`'s: the part that was not full, where its
-///     id is another, and what follows it.
+///   - a held part is kept while its id is the listed one, and fetched
+///     again where it is another (its owner added to it, or stored it
+///     again with less in it: `free_space`);
+///   - a listed part that is not held is fetched;
+///   - THE FIRST NUMBER THE LIST LACKS ENDS THE FILE, as a part does that
+///     is there no more or does not open. So a list with a part 1 and no
+///     part 0 is a file of NO parts: what part 1 holds is shown again
+///     once its owner has stored a part 0 (their next line begins one).
+///
+/// (A storing has no list: it asks about the last part it holds and reads
+/// by number from there, `parts::read`, and so sees a part another device
+/// began at its next look, as it sees that device's lines.)
 async fn read_listed<S: parts::Store<Id = Id>>(
     store: &S,
     mut held: Vec<Part<S::What, Id>>,
     listed: &BTreeMap<usize, Id>,
 ) -> Result<Vec<Part<S::What, Id>>> {
-    for n in 0..held.len() {
-        if !held[n].full {
-            break;
-        }
-        if listed.get(&n) == Some(&held[n].id) {
-            continue;
-        }
-        match parts::Store::get(store, n).await? {
-            Some((what, id, full)) => held[n] = Part { what, id, full },
-            None => {
-                held.truncate(n);
+    let mut n = 0;
+    while n < parts::MOST {
+        // (A part that is held under the id the list gives is not read again.)
+        let as_listed = held
+            .get(n)
+            .is_some_and(|part| listed.get(&n) == Some(&part.id));
+        if !as_listed {
+            // (A part the list lacks is not there, and nothing is asked for it: the store's `get`.)
+            let Some((what, id, full)) = parts::Store::get(store, n).await? else {
                 break;
+            };
+            let part = Part { what, id, full };
+            match held.get_mut(n) {
+                Some(place) => *place = part,
+                None => held.push(part),
             }
         }
+        n += 1;
     }
-    parts::read(store, &held).await
+    held.truncate(n);
+    Ok(held)
+}
+
+/// The parts a folder lists now, each with its id (none: there is no such
+/// folder), FOR A FREEING (`free_space`). A freeing looks at every part
+/// of a file and may store any of them again, so it reads the file as a
+/// look does, by this list ([`read_listed`]): a part is then never stored
+/// from what is held where another device of the person's added to it
+/// since. A message's storing need not: it stores the last part alone,
+/// which `parts::read` asks about.
+async fn listed_parts(account: &str, path: String) -> Result<BTreeMap<usize, Id>> {
+    Ok(listing(account, path)
+        .await?
+        .map(|(_, listed)| listed)
+        .unwrap_or_default())
 }
 
 /// `account`'s file of the team as it is now, with its folder's id:
@@ -1937,8 +1968,10 @@ async fn read_conversation_once(
             let entries = said(&mine);
             changed |= held.direct.insert(my_file.clone(), entries.clone()) != Some(entries);
             held.direct_parts.insert(my_file.clone(), mine);
-        } else if mine_gone {
-            // (Nothing of the person's file is held any longer: what was is shown no more.)
+        } else if mine_gone || my_listed {
+            // (The folder is there no more, or it was listed and has no first part: nothing of the
+            // person's file is held any longer, and what was is shown no more. Their next line begins
+            // a first part, and what the folder has after it is the file's again: `read_listed`.)
             let before = held.direct.remove(&my_file);
             held.direct_parts.remove(&my_file);
             changed |= before.is_some_and(|before| !before.is_empty());
@@ -2958,10 +2991,12 @@ impl ApiHandler for Teams {
                 // message that is being sent is neither written over nor writes over this, `turn`.)
                 let _turn = turn(&user, format!("d/{team}/{peer}")).await;
                 let line = with_held(&team, |held| line_of(held, &user, &conversation));
-                let store = DirectFileOf::new(&joined, &user, peer, None, device.as_ref());
+                // (Every part as the folder lists it now: `listed_parts`.)
+                let listed = listed_parts(&user, format!("d/{team}/{peer}")).await?;
+                let store = DirectFileOf::new(&joined, &user, peer, Some(&listed), device.as_ref());
                 let (held, _) = held_direct(&joined, &user, peer).await;
                 store.knows(held.first());
-                let mut mine = parts::read(&store, &held).await?;
+                let mut mine = read_listed(&store, held, &listed).await?;
                 for n in 0..mine.len() {
                     let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
                     if gone.is_empty() {
@@ -2987,15 +3022,17 @@ impl ApiHandler for Teams {
                 // (In the file's turn: as for one teammate, above.)
                 let _turn = turn(&user, format!("t/{team}")).await;
                 let lines = lines_of(&joined);
+                // (Every part as the folder lists it now: `listed_parts`.)
+                let listed = listed_parts(&user, format!("t/{team}")).await?;
                 let store = TeamFile {
                     team: &joined,
                     account: &user,
-                    listed: None,
+                    listed: Some(&listed),
                     device: device.as_ref(),
                     another: Cell::new(false),
                 };
                 let (held, _) = held_file(&joined, &user);
-                let mut mine = parts::read(&store, &held).await?;
+                let mut mine = read_listed(&store, held, &listed).await?;
                 for n in 0..mine.len() {
                     // The parts that hold something of THIS conversation past its limit; what they hold of
                     // other channels past theirs goes in the same storing.

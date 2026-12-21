@@ -625,7 +625,8 @@ fn a_part_the_device_did_not_take_is_not_vouched_for_by_a_later_look_that_it_kep
 
         // STARTED AGAIN. The folder has the id the device kept last, and the first part on the device
         // is still the one from before its second line. It is NOT shown for what bobby stores: it is
-        // not the part the device was told of, so the folder is listed and the part is read.
+        // not the part the device was told of, so the folder is listed and the part is read. (The part
+        // after it is the one the list names, by its id: it is shown from the device, and not read.)
         let asked = world.asked();
         let me = again(&world, me);
         assert_eq!(
@@ -635,8 +636,7 @@ fn a_part_the_device_did_not_take_is_not_vouched_for_by_a_later_look_that_it_kep
                 vec![
                     folders(&members),
                     format!("list {} t/T", cast.bobby),
-                    format!("read {} t/T/0", cast.bobby),
-                    format!("read {} t/T/1", cast.bobby)
+                    format!("read {} t/T/0", cast.bobby)
                 ]
             )
         );
@@ -4112,5 +4112,223 @@ fn a_call_that_names_a_teammate_while_the_team_is_read_for_the_first_time_waits_
             })
         });
         assert_eq!((waited, shown), (true, Some(Ok(texts(&["Hello"])))));
+    });
+}
+
+// ---- a part that is not full does not end a file (the folder's list says which parts there are) ----
+
+/// A short line of `member`'s in the team's first channel, for the test's pen.
+fn short(member: &str, n: u64, word: &str) -> Entry {
+    entry(
+        &format!("{member}-{word}"),
+        "general",
+        minute(10 + n),
+        word,
+        &[],
+    )
+}
+
+/// The first word of each line that part `n` of `member`'s file of the team holds, as it is stored.
+/// (Read by the test's pen, which stores the part again as it is: asked for last in a scene.)
+fn stored_in_part(world: &World, member: &str, team: &str, n: usize) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    world.rewrite_part(member, team, n, |stored| {
+        words = first_words(&stored.entries);
+    });
+    words
+}
+
+#[test]
+fn a_members_file_with_a_part_that_is_not_full_before_its_last_is_shown_whole() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        // BOBBY'S FILE: a full part, and a second with one line.
+        fill(&world, cast.bobby, &team, 0..1);
+        world.rewrite_part(cast.bobby, &team, 1, |stored| {
+            stored.entries.push(short(cast.bobby, 1, "One"))
+        });
+        me.refresh(&team);
+        let first = format!("{}/0", cast.bobby);
+        assert_eq!(said(&me, &team), all(&[&first, "One"]));
+
+        // TWO DEVICES OF BOBBY'S STORED THE SECOND PART AT THE SAME MOMENT. One filled it and began a third;
+        // the other's storing, which had not filled it, came second and lies over it. The second part is
+        // not full, and the third is after it.
+        world.rewrite_part(cast.bobby, &team, 1, |stored| {
+            stored.entries.push(short(cast.bobby, 2, "Two"))
+        });
+        world.rewrite_part(cast.bobby, &team, 2, |stored| {
+            stored.entries.push(short(cast.bobby, 3, "Three"))
+        });
+        let asked = world.asked();
+        me.refresh(&team);
+        // HIS FILE IS EVERY PART HIS FOLDER HAS: the part that is not full does not end it.
+        let whole = all(&[&first, "One", "Two", "Three"]);
+        assert_eq!(said(&me, &team), whole);
+        // (His folder's list says which parts are others than those held: the two are read, and no other.)
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/1", cast.bobby),
+                format!("read {} t/T/2", cast.bobby)
+            ]
+        );
+        // THE DEVICE KEEPS IT SO: started again, nothing is read and all of it is shown.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
+            (whole.clone(), vec![folders(&members)])
+        );
+        // ON A DEVICE THAT KEPT NOTHING every part is read, and all of it is shown.
+        let other = world.device_named(cast.me, "another");
+        assert_eq!(said(&other, &team), whole);
+    });
+}
+
+#[test]
+fn a_file_for_one_teammate_whose_first_part_the_network_undid_is_shown_again_once_it_has_a_first_part(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        // THE PERSON WROTE TO BOBBY until their file for him had a second part, and one line more.
+        let mut written = two_parts_for(&world, &me, &team, cast.bobby);
+        let later = written.split_off(written.len() - 1);
+        assert_eq!(
+            said_alone(&bobby, &team, cast.me),
+            [&written[..], &later[..]].concat()
+        );
+        // THE NETWORK UNDID THE STORINGS OF THE FIRST PART: it is in Files no more. The second is.
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        assert!(world.shared(|world| world.files.remove(&place)).is_some());
+
+        // A FILE IS ITS PARTS 0, 1, 2... WITHOUT A GAP: a folder with a part 1 and no part 0 is a file of no
+        // parts. For bobby, and for the person too once this device has looked: what is held is what the
+        // folder has, and what was written is shown no more.
+        bobby.refresh(&team);
+        me.refresh(&team);
+        assert_eq!(
+            (
+                said_alone(&bobby, &team, cast.me),
+                said_alone(&me, &team, cast.bobby)
+            ),
+            (vec![], vec![])
+        );
+        // THE PERSON WRITES TO BOBBY AGAIN: the line begins a first part, and what the folder has after it
+        // is the file's again, for both. (What the undone part held is gone.)
+        me.write(minute(30), &team, &alone(cast.bobby), says("Again"));
+        bobby.refresh(&team);
+        me.refresh(&team);
+        let now = [&later[..], &["Again".to_string()][..]].concat();
+        assert_eq!(
+            (
+                said_alone(&bobby, &team, cast.me),
+                said_alone(&me, &team, cast.bobby)
+            ),
+            (now.clone(), now)
+        );
+    });
+}
+
+/// THE PERSON'S FILE AS TWO DEVICES OF THEIRS LEFT IT, and as this device holds it after a look: a
+/// full part, a second that is not full ("One"), and a third after it ("Three").
+fn with_a_part_that_is_not_full_before_the_last(cast: &Cast) -> Scene {
+    let scene = garden(cast);
+    fill(&scene.world, cast.me, &scene.team, 0..1);
+    for (n, word) in [(1, "One"), (2, "Three")] {
+        scene.world.rewrite_part(cast.me, &scene.team, n, |stored| {
+            stored.entries.push(short(cast.me, n as u64, word))
+        });
+    }
+    scene.me.refresh(&scene.team);
+    scene
+}
+
+#[test]
+fn space_freed_in_a_part_that_is_not_full_before_the_last_leaves_what_another_device_added_to_it() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = with_a_part_that_is_not_full_before_the_last(cast);
+        // Messages are kept a day. TWO DAYS ON ANOTHER DEVICE OF THE PERSON'S, WHICH HAS NOT SEEN THE THIRD
+        // PART, ADDS A LINE TO THE SECOND.
+        me.set_history(minute(20), &team, "general", 1);
+        let later = minute(20) + 2 * DAY_MS;
+        world.rewrite_part(cast.me, &team, 1, |stored| {
+            stored
+                .entries
+                .push(entry("late", "general", later, "Late", &[]))
+        });
+        // THE PERSON FREES THE SPACE on this device, which has not looked since: the second part is stored
+        // again without its old line, AND WITH THE LINE THE OTHER DEVICE ADDED.
+        me.clock(later);
+        let _: String = me.call("free_space", (team.clone(), "general".to_string()));
+        assert_eq!(stored_in_part(&world, cast.me, &team, 1), all(&["Late"]));
+    });
+}
+
+#[test]
+fn space_freed_in_such_a_part_of_the_file_for_one_teammate_leaves_what_another_device_added_to_it()
+{
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // THE PERSON WROTE TO BOBBY until their file for him had a second part. THEN THE FIRST WAS STORED
+        // AGAIN WITH ITS FIRST LINE ALONE (a storing that came late): it is not full, and the second is
+        // after it. This device looked.
+        two_parts_for(&world, &me, &team, cast.bobby);
+        world.rewrite_direct_part(cast.me, cast.bobby, &team, 0, |stored| {
+            stored.entries.truncate(1)
+        });
+        me.refresh(&team);
+        // Messages are kept a day. TWO DAYS ON ANOTHER DEVICE OF THE PERSON'S ADDS A LINE TO THE FIRST PART.
+        me.set_history(minute(20), &team, &alone(cast.bobby), 1);
+        let later = minute(20) + 2 * DAY_MS;
+        world.rewrite_direct_part(cast.me, cast.bobby, &team, 0, |stored| {
+            stored.entries.push(entry("late", "", later, "Late", &[]))
+        });
+        // THE PERSON FREES THE SPACE on this device: the first part is stored again without its old line,
+        // AND WITH THE LINE THE OTHER DEVICE ADDED.
+        me.clock(later);
+        let _: String = me.call("free_space", (team.clone(), alone(cast.bobby)));
+        assert_eq!(
+            stored_words_alone(&world, cast.me, cast.bobby, &team),
+            all(&["Late"])
+        );
+    });
+}
+
+#[test]
+fn a_line_written_after_the_last_part_was_undone_leaves_what_another_device_added_to_the_one_before(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = with_a_part_that_is_not_full_before_the_last(cast);
+        // THE NETWORK UNDOES THE STORING THAT BEGAN THE THIRD PART: it is there no more. And another
+        // device of the person's, which had not seen it, adds a line to the second.
+        let third = (cast.me.to_string(), format!("t/{team}/2"));
+        world.shared(|world| world.files.remove(&third));
+        world.rewrite_part(cast.me, &team, 1, |stored| {
+            stored.entries.push(short(cast.me, 4, "Late"))
+        });
+        // THE PERSON WRITES on this device, which has not looked since. The second part is the last now:
+        // IT IS ASKED ABOUT BEFORE IT IS ADDED TO, and the other device's line stays.
+        me.write(minute(20), &team, "general", says("Four"));
+        assert_eq!(
+            stored_in_part(&world, cast.me, &team, 1),
+            all(&["One", "Late", "Four"])
+        );
     });
 }
