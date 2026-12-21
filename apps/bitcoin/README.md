@@ -37,6 +37,8 @@ apps/bitcoin/
     src/live.rs         what it keeps of the bridge, how the service's events change it, and its answers
     tests/              the node and the wallet's plugin played: live.rs, schema.rs, page_queries.rs
   site/               the page (React, TypeScript; BDK in WebAssembly follows the wallet's coins)
+    src/main.tsx          all a browser loads first: at the app's own address it hands the tab to Home
+                          (common-lib `onlyInHome`) and loads nothing more; else it loads and starts start.tsx
     src/queries/          what the page shows of the bridge, as queries; prepared by the build into src/generated
     src/lib/live.ts       the page's open live queries; hooks/use-live-query.ts for a component
     src/fixtures/         the plugin's own answers (written by its tests), which the page's tests read
@@ -76,6 +78,12 @@ older than the tree (it knows nothing of long account names) and must not
 be used.
 
 ## The page
+
+The app is used in Home, never at its own address
+(gofractally/psibase#2892): opened at `btc.<network>/<place>` as a tab of
+its own, the page sends the tab to `home.<network>/@btc/<place>` and draws
+nothing. `site/src/main.test.ts` plays that, and the walk's last step does
+it in a browser.
 
 Three screens for three things, and Settings:
 
