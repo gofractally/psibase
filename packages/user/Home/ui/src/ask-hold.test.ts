@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { STANDING_MS } from "../../../CommonApi/common/packages/common-lib/src/standing";
-import { ASK_HOLD_MS, sheetCameIn, sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
+import { ASK_HOLD_MS, sheetCameIn, sheetGone, sheetGreeted, sheetKeyed, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
 import { ASK_SHEET } from "./ask-sheet";
 
 // (Each of these is held against faults planted in ask-hold.ts: src/ask-hold.faults.mjs.)
@@ -104,6 +104,40 @@ describe("when the page in the sheet takes a press or a key", () => {
     it("is not held again by a hello or a load heard a second time", () => {
         expect(sheetStands(sheetGreeted(up(), 5000), 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
         expect(sheetStands(sheetLoaded(up(), 5000), 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+    });
+});
+
+describe("the keys of the page in the sheet: while it is first held, and when it is held again", () => {
+    it("may not have them before it is drawn, nor while it is first held, however its height changes meanwhile", () => {
+        expect(sheetKeyed(sheetGreeted(sheetLoaded(opened(), 100), 150), 1e9)).toBe(false);
+        for (const now of [200, 200 + HOLD - 1]) expect(sheetKeyed(up(), now)).toBe(false);
+        // (The sheet came up at 200 and moved at 1000, before it was ever free: that is its first hold still.)
+        const early = sheetSaid(up(), 352, 1000);
+        for (const now of [1000, 200 + HOLD, 1000 + HOLD - 1]) expect(sheetKeyed(early, now)).toBe(false);
+    });
+    it("may have them from the moment its first hold ends", () => {
+        expect(sheetKeyed(up(), 200 + HOLD)).toBe(true);
+        expect(sheetKeyed(up(), 1e9)).toBe(true);
+        expect(sheetKeyed(sheetSaid(up(), 352, 1000), 1000 + HOLD)).toBe(true);
+    });
+    it("keeps them when its height changes after that: held again, it takes no press, and a key still goes to what has the keys", () => {
+        const grown = sheetSaid(up(), 352, 5000);
+        for (const now of [5000, 5000 + HOLD - 1]) expect([sheetStands(grown, now).held, sheetKeyed(grown, now)]).toEqual([true, true]);
+        expect([sheetStands(grown, 5000 + HOLD).held, sheetKeyed(grown, 5000 + HOLD)]).toEqual([false, true]);
+    });
+    it("keeps them where the height changes again while it is held again", () => {
+        const twice = sheetSaid(sheetSaid(up(), 352, 5000), 400, 5000 + HOLD - 200);
+        for (const now of [5000 + HOLD - 200, 5000 + HOLD, 5000 + 2 * HOLD - 201]) expect([sheetStands(twice, now).held, sheetKeyed(twice, now)]).toEqual([true, true]);
+    });
+    it("is first held to the millisecond: a height that changes at the moment the first hold ends holds it AGAIN, one a millisecond sooner holds it FIRST still", () => {
+        expect(sheetKeyed(sheetSaid(up(), 352, 200 + HOLD), 200 + HOLD)).toBe(true);
+        const sooner = sheetSaid(up(), 352, 200 + HOLD - 1);
+        expect(sheetKeyed(sooner, 200 + 2 * HOLD - 2)).toBe(false);
+        expect(sheetKeyed(sooner, 200 + 2 * HOLD - 1)).toBe(true);
+    });
+    it("may have none once it went elsewhere, whatever it had", () => {
+        expect(sheetKeyed(sheetGone(up()), 1e9)).toBe(false);
+        expect(sheetKeyed(sheetGone(sheetSaid(up(), 352, 5000)), 5000)).toBe(false);
     });
 });
 

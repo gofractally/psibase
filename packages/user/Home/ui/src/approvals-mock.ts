@@ -30,15 +30,18 @@ const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
 
 /**
  * ANOTHER APP'S OWN PAGE IN THE DOCK'S SHEET, PLAYED. Two buttons one over the other, 52 px from top to top, under two
- * lines of its own; a line that comes late over the buttons (`grow`) moves them down, and with 52 px of it "Approve"
- * stands exactly where "Decline" stood. IT SAYS NOTHING BY ITSELF: `played` in its window is how a walk has it say
+ * lines of its own and A FIELD TO TYPE IN (as the approval pages of Contacts and of Files have one); a line that
+ * comes late over the buttons (`grow`) moves them down, and with 52 px of it "Approve" stands exactly where "Decline"
+ * stood. IT SAYS NOTHING BY ITSELF: `played` in its window is how a walk has it say
  * its hello and its height (its own, or what the walk gives), has it grow, and has it put its keys on a button; and
  * `played.got` is every press and every key the page was given, with what it was given on.
  *
  * `#page-ask-live` IS THE SAME PAGE PLAYING ITSELF, for somebody who looks: it says its hello as it loads and its
- * height a moment later, and a third button of its own makes it grow by 52 px each time it is pressed.
+ * height a moment later, and a third button of its own makes it grow by 52 px each time it is pressed. AND IT GROWS
+ * BY ITSELF, ONCE, a moment after the first letter typed in its field (a line that comes late while a person types):
+ * the sheet is held again, and what is typed meanwhile is in the field.
  */
-const ASKED_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;font:14px/1.45 system-ui,sans-serif"><main id="page" style="padding:16px"><p style="margin:0 0 12px;font-weight:600">Send 0.2500 PSI to @psitube?</p><p style="margin:0 0 12px">From your wallet, once.</p><div id="late" style="height:0;overflow:hidden">Your balance after it: 11.7500 PSI</div><button id="approve" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0 0 8px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit">Approve</button><button id="decline" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit">Decline</button></main><script>
+const ASKED_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;font:14px/1.45 system-ui,sans-serif"><main id="page" style="padding:16px"><p style="margin:0 0 12px;font-weight:600">Send 0.2500 PSI to @psitube?</p><p style="margin:0 0 12px">From your wallet, once.</p><input id="note" type="text" autocomplete="off" aria-label="Note" placeholder="Note" style="display:block;box-sizing:border-box;width:100%;height:36px;margin:0 0 12px;padding:0 10px;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit"><div id="late" style="height:0;overflow:hidden">Your balance after it: 11.7500 PSI</div><button id="approve" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0 0 8px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit">Approve</button><button id="decline" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit">Decline</button></main><script>
 const got = [];
 for (const type of ["pointerdown", "pointerup", "touchstart", "touchend", "click", "keydown", "keyup"]) addEventListener(type, (event) => got.push({ type, on: (event.target && event.target.id) || "page", key: event.key || "" }), true);
 const say = (message) => parent.postMessage({ dock: 1, ...message }, "*");
@@ -59,6 +62,7 @@ window.played = {
 const LIVE = `<script>
 document.getElementById("page").insertAdjacentHTML("beforeend", '<button id="more" type="button" style="display:block;margin:12px 0 0;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline">Show my balance</button>');
 document.getElementById("more").addEventListener("click", () => window.played.grow(52));
+document.getElementById("note").addEventListener("input", () => setTimeout(() => window.played.grow(52), 1200), { once: true });
 window.played.hello();
 setTimeout(() => window.played.height(), 400);
 </script>`;
@@ -131,7 +135,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             el("div", { class: "grow" }, el("b", { id: "ask-app" }, words.app), el("small", { id: "ask-why" }, words.why)),
             el("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": words.close, title: words.close }, "×"),
         );
-        const ask = el("section", { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why" }, header, el("div", { id: "ask-body" }, frame));
+        const body = el("div", { id: "ask-body" }, frame);
+        const ask = el("section", { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why" }, header, body);
         const clock = playedClock();
         /** What was heard of the frame, in order: its load, and what its page said. */
         const heard: { type: string; height?: unknown }[] = [];
@@ -158,6 +163,8 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
                 went.times++;
             }, 0);
         window.addEventListener("blur", keysWent);
+        // (As main.ts `askPressed`: a press that began on the sheet's own body, and on nothing in it.)
+        body.addEventListener("mousedown", (event) => void (event.target === event.currentTarget && hold.pressed(event)));
         const play = window as unknown as { askPlay?: { heard: typeof heard; went: typeof went; holdMs: number; clock: { stop(): void; pass(ms: number): void } } };
         play.askPlay = { heard, went, holdMs: ASK_HOLD_MS, clock };
         askedUp = () => {

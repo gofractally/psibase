@@ -24,7 +24,10 @@ const UNLOADED = "if (loadedAt === undefined) return { shown: true, held: true, 
 const SINCE = "const free = Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs;";
 const ENDS = "return now < free ? { shown: true, held: true, height, again: free } : { shown: true, held: false, height, again: undefined };";
 const TAKEN = "if (sheet.gone || tall === undefined || tall === sheet.height) return sheet;";
-const CHANGED = "return { ...sheet, height: tall, changedAt: now };";
+const CHANGED = "return { ...sheet, height: tall, changedAt: now, ...(over ? { freed: true as const } : {}) };";
+const KEYED = "return stands.shown && (!stands.held || sheet.freed === true);";
+const FREE_ONCE = "const over = !sheetStands(sheet, now).held;";
+const KEPT = "...(over ? { freed: true as const } : {})";
 const LOADED = "(sheet.loadedAt !== undefined ? sheet : { ...sheet, loadedAt: now });";
 const GREETED = "(sheet.greetedAt !== undefined ? sheet : { ...sheet, greetedAt: now });";
 
@@ -54,10 +57,10 @@ const RULE_FAULTS = [
     ["when to look again is said from now, not from when the sheet last moved", ENDS, ENDS.replace("again: free }", "again: now + sheet.holdMs }")],
     ["when to look again is not said", ENDS, ENDS.replace("again: free }", "again: undefined }")],
     ["a free page is said to be looked at again", ENDS, ENDS.replace("held: false, height, again: undefined }", "held: false, height, again: free }")],
-    ["a changed height does not hold the page again", CHANGED, "return { ...sheet, height: tall, changedAt: sheet.changedAt ?? now };"],
-    ["a height that changes while the page is held does not start the hold again (counted from the first change)", CHANGED, "return { ...sheet, height: tall, changedAt: sheet.changedAt !== undefined && now < sheet.changedAt + sheet.holdMs ? sheet.changedAt : now };"],
-    ["only a taller sheet holds the page again", CHANGED, "return { ...sheet, height: tall, changedAt: sheet.height !== undefined && tall < sheet.height ? (sheet.changedAt ?? now) : now };"],
-    ["a changed height holds the page and is not given to the sheet", CHANGED, "return { ...sheet, height: sheet.height ?? tall, changedAt: now };"],
+    ["a changed height does not hold the page again", CHANGED, CHANGED.replace("changedAt: now", "changedAt: sheet.changedAt ?? now")],
+    ["a height that changes while the page is held does not start the hold again (counted from the first change)", CHANGED, CHANGED.replace("changedAt: now", "changedAt: sheet.changedAt !== undefined && now < sheet.changedAt + sheet.holdMs ? sheet.changedAt : now")],
+    ["only a taller sheet holds the page again", CHANGED, CHANGED.replace("changedAt: now", "changedAt: sheet.height !== undefined && tall < sheet.height ? (sheet.changedAt ?? now) : now")],
+    ["a changed height holds the page and is not given to the sheet", CHANGED, CHANGED.replace("height: tall", "height: sheet.height ?? tall")],
     ["the height the sheet has, said again, holds the page again", TAKEN, "if (sheet.gone || tall === undefined) return sheet;"],
     ["the height is compared as the page said it, not as the sheet has it", TAKEN, "if (sheet.gone || tall === undefined || said === sheet.height) return sheet;"],
     ["what is not a height gives the sheet its least", TAKEN, "if (sheet.gone) return sheet;\n    if (tall === undefined) return sheet.height === undefined ? { ...sheet, height: 160, changedAt: now } : sheet;\n    if (tall === sheet.height) return sheet;"],
@@ -68,17 +71,26 @@ const RULE_FAULTS = [
     ["a page that went elsewhere is drawn again", "if (sheet.gone) return { shown: false, held: true, height, again: undefined };\n", ""],
     ["a page that went elsewhere is not drawn, and takes a press", "if (sheet.gone) return { shown: false, held: true, height, again: undefined };", "if (sheet.gone) return { shown: false, held: false, height, again: undefined };"],
     ["a page that went elsewhere gives the sheet the height it says after", TAKEN, "if (tall === undefined || tall === sheet.height) return sheet;"],
+    ["the first hold lets the keys through: a page that is drawn may have them", KEYED, "return stands.shown;"],
+    ["a later hold takes the keys from the page", KEYED, "return stands.shown && !stands.held;"],
+    ["only a page that was held again may have the keys", KEYED, "return stands.shown && sheet.freed === true;"],
+    ["a page that is not drawn may have the keys it had", KEYED, "return !stands.held || sheet.freed === true;"],
+    ["that the page was free once is not kept", KEPT, "...(over ? {} : {})"],
+    ["a height that changes while the page is first held ends the first hold", FREE_ONCE, "const over = true;"],
+    ["a height that changes while the page is held again makes that its first hold", KEPT, "freed: over || undefined"],
 ];
 
 const HEIGHT = 'if (stands.height !== undefined) at.sheet.style.setProperty("--ask-h", `${stands.height}px`);';
 const COVER = 'if (stands.shown) delete at.frame.dataset.waiting;\n        else at.frame.dataset.waiting = "1";';
 const PARK = "if (at.keys() === at.frame) at.bar.focus({ preventScroll: true });";
-const OUT = "if (!takes) park();";
-const MOVED = "if (!over && !takes) park();";
-const TAKES = "takes = !stands.held && at.pressable();";
-const INERT = 'at.frame.toggleAttribute("inert", !takes);';
-const WAIT = 'at.sheet.classList.toggle("hold", stands.held && !sheet.gone);';
-const FREED = "if (freed && takes) {";
+const OUT = "if (!keyed) park();";
+const MOVED = "if (!over && !keyed) park();";
+const TAKES = "keyed = sheetKeyed(sheet, now) && at.pressable();";
+const INERT = 'at.frame.toggleAttribute("inert", !keyed);';
+const WAIT = "waits = stands.held && !sheet.gone;";
+const HAD = "const had = keyed;";
+const PRESSED = "if (!over && waits) press.preventDefault();";
+const FREED = "if (keyed && !had) {";
 const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
 const KEYS = "at.frame.focus({ preventScroll: true });";
 const AGAIN = "if (stands.again !== undefined) timer = at.clock.later(look, stands.again - now);";
@@ -101,22 +113,35 @@ const FRAME_FAULTS = [
     ["the pointer is held and the keys are let through (inert only while the page is not drawn)", INERT, 'at.frame.toggleAttribute("inert", !stands.shown || !at.pressable());'],
     ["the frame is never without press and key", INERT, 'at.frame.toggleAttribute("inert", false);'],
     ["the frame never takes a press again", INERT, 'at.frame.toggleAttribute("inert", true);'],
-    ["the keys are left in the page as a hold begins", `        ${OUT}\n`, ""],
+    ["the keys are left in a page that went elsewhere with them in it", `        ${OUT}\n`, ""],
+    ["a later hold makes the frame inert", INERT, 'at.frame.toggleAttribute("inert", !keyed || stands.held);'],
+    ["a later hold takes the keys from the page to the title bar", OUT, "if (!keyed || stands.held) park();"],
+    ["a later hold gives the keys to the frame at its end, although they were elsewhere", HAD, "const had = keyed && !(waits && !stands.held);"],
+    ["a later hold holds the keys as the first does: the page may have them only while the sheet does not say wait", TAKES, "keyed = !stands.held && at.pressable();"],
+    ["the first hold lets the keys through: the page may have them as soon as it is drawn", TAKES, "keyed = stands.shown && at.pressable();"],
     ["the keys are taken out of a page that may have them", OUT, "park();"],
     ["the frame is made inert before the keys are taken out of it", `${OUT}\n        ${INERT}`, `${INERT}\n        ${OUT}`],
     ["the keys are taken to the title bar from whatever has them", PARK, "at.bar.focus({ preventScroll: true });"],
     ["the keys are taken to the title bar without telling the browser to scroll nothing for it", PARK, "if (at.keys() === at.frame) at.bar.focus();"],
     ["keys a held page took by itself are left in it", MOVED, "if (over) return;"],
-    ["keys a page took by itself are taken back only while the hold's time runs (not before it is drawn, not where it may not be pressed)", MOVED, "if (!over && held && shown) park();"],
+    ["keys a page took by itself are taken back only while the sheet says wait and the page is drawn (not before it is drawn, not where it may not be pressed)", MOVED, "if (!over && waits && shown) park();"],
+    ["keys a page took while its sheet is held again are taken back", MOVED, "if (!over && (!keyed || waits)) park();"],
     ["keys are taken back from a page that may have them", MOVED, "if (!over) park();"],
-    ["keys are taken back from the page of a sheet that came down", MOVED, "if (!takes) park();"],
-    ["the sheet does not say wait while the page is held", WAIT, 'at.sheet.classList.toggle("hold", false);'],
-    ["the sheet says wait for ever", WAIT, 'at.sheet.classList.toggle("hold", true);'],
-    ["the sheet says wait for a page that went elsewhere", WAIT, 'at.sheet.classList.toggle("hold", stands.held);'],
-    ["a page that may not be pressed takes presses after the hold", TAKES, "takes = !stands.held;"],
-    ["the keys are given to the page as soon as it is drawn, during the hold", FREED, "if ((first || freed) && at.pressable()) {"],
-    ["the keys are given back to the page while a later hold lasts", FREED, "if ((freed && takes) || (shown && stands.held && at.pressable())) {"],
-    ["the keys are not given when a hold ends", FREED, "if (freed && takes && first) {"],
+    ["keys are taken back from the page of a sheet that came down", MOVED, "if (!keyed) park();"],
+    ["the sheet does not say wait while the page is held", WAIT, "waits = false;"],
+    ["the sheet says wait for ever", WAIT, "waits = true;"],
+    ["the sheet says wait for a page that went elsewhere", WAIT, "waits = stands.held;"],
+    ["a later hold lets the pointer through: the sheet says wait only while it holds the keys too", WAIT, "waits = stands.held && !sheet.gone && !keyed;"],
+    ["a press on the held sheet's body takes the keys from what has them", PRESSED, "if (over) return;"],
+    ["a press on the sheet's body is kept from the keys where the sheet does not say wait", PRESSED, "if (!over) press.preventDefault();"],
+    ["a press on the sheet's body is kept from the keys after the sheet came down", PRESSED, "if (waits) press.preventDefault();"],
+    ["a press on the sheet's body is kept from the keys only while the sheet is held again", PRESSED, "if (!over && waits && keyed) press.preventDefault();"],
+    ["a press on the sheet's body is kept from the keys only while the sheet is first held", PRESSED, "if (!over && waits && !keyed) press.preventDefault();"],
+    ["a page that may not be pressed takes presses after the hold", TAKES, "keyed = sheetKeyed(sheet, now);"],
+    ["the keys are given to the page as soon as it is drawn, during the hold", FREED, "if ((first || (keyed && !had)) && at.pressable()) {"],
+    ["the keys are given to the page as a later hold begins, from where the person had left them to nobody", FREED, "if ((keyed && !had) || (keyed && stands.held)) {"],
+    ["the keys are not given when the first hold ends", FREED, "if (keyed && !had && first) {"],
+    ["the keys are given only where the sheet no longer says wait: not to a page whose first hold was over when it was looked at late", FREED, "if (keyed && !had && !stands.held) {"],
     ["the keys are given without telling the browser to scroll nothing for it", KEYS, "at.frame.focus();"],
     ["the frame has the keys and the page's own window is not given the focus", "                at.frame.contentWindow?.focus();\n", ""],
     ["the page's own window is given the focus before the frame has the keys", `${KEYS}\n                at.frame.contentWindow?.focus();`, `at.frame.contentWindow?.focus();\n                ${KEYS}`],

@@ -28,6 +28,13 @@
 //   - EVERY LATER HEIGHT THAT IS NOT THE ONE THE SHEET HAS holds the page again, for the whole of `holdMs` from that
 //     change. The same height said again changes nothing and holds nothing; neither does what is not a height
 //     (ask-sheet.ts `sheetHeight`: not a number, not finite, zero, under zero).
+//   - THE FIRST HOLD HOLDS THE KEYS TOO; A LATER ONE HOLDS THE POINTER ONLY (`sheetKeyed`). The first hold is the one
+//     from the sheet's opening until its page was free once: a sheet that appears must not take a key the person
+//     was pressing for something else. A height that changes AFTER the page was free once moves what is under the
+//     pointer or a finger, and that is what is held; a key goes to what has the keys wherever that stands, so
+//     taking the keys then would protect nothing the page's own buttons do not hold for themselves (the library's
+//     `standing` holds them after a move), and it would break typing: a person who types in a field of the page as
+//     the page grows would lose a second of letters, and their place, at every change.
 //   - A PAGE THAT WENT ELSEWHERE in its frame is not drawn again, whatever it says.
 //
 // A HEIGHT IS GIVEN TO THE SHEET AT ONCE, IN ONE STEP (dock.css: the sheet's body has no glide; a height that was
@@ -63,6 +70,8 @@ export type SheetHold = {
     readonly changedAt?: number;
     /** The sheet has come in: nothing moves it any more. */
     readonly cameIn?: true;
+    /** The page was free once: its first hold is over, and a hold from here on is a later one. */
+    readonly freed?: true;
     /** The page went elsewhere in its frame. */
     readonly gone?: true;
 };
@@ -71,7 +80,7 @@ export type SheetHold = {
 export type SheetStands = {
     /** The page is drawn. */
     readonly shown: boolean;
-    /** The page takes no press and no key. */
+    /** The page takes no press of the pointer or a finger. (And no key either while this is its first hold: `sheetKeyed`.) */
     readonly held: boolean;
     /** The height the sheet's body is to have of the page's saying; undefined: none was said, and the style sheet's own stands. */
     readonly height: number | undefined;
@@ -88,19 +97,6 @@ export const sheetLoaded = (sheet: SheetHold, now: number): SheetHold => (sheet.
 /** The page's hello was taken (by the slot's rule, slot.ts). Said again, it is the same hello. */
 export const sheetGreeted = (sheet: SheetHold, now: number): SheetHold => (sheet.greetedAt !== undefined ? sheet : { ...sheet, greetedAt: now });
 
-/** The page says how tall it is. What is not a height, and the height the sheet has, change nothing; nor does a page that went elsewhere. */
-export const sheetSaid = (sheet: SheetHold, said: unknown, now: number): SheetHold => {
-    const tall = sheetHeight(said);
-    if (sheet.gone || tall === undefined || tall === sheet.height) return sheet;
-    return { ...sheet, height: tall, changedAt: now };
-};
-
-/** The sheet has come in: its coming-in ended, or nothing of it moves at all. */
-export const sheetCameIn = (sheet: SheetHold): SheetHold => (sheet.cameIn ? sheet : { ...sheet, cameIn: true });
-
-/** The page went elsewhere in its frame: it is not drawn again and takes nothing, whatever it says after. */
-export const sheetGone = (sheet: SheetHold): SheetHold => (sheet.gone ? sheet : { ...sheet, gone: true });
-
 /** How the sheet stands at `now`. */
 export const sheetStands = (sheet: SheetHold, now: number): SheetStands => {
     const { loadedAt, greetedAt, height, changedAt } = sheet;
@@ -114,3 +110,32 @@ export const sheetStands = (sheet: SheetHold, now: number): SheetStands => {
     const free = Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs;
     return now < free ? { shown: true, held: true, height, again: free } : { shown: true, held: false, height, again: undefined };
 };
+
+/**
+ * WHETHER THE PAGE MAY HAVE THE KEYS at `now`. Not before it is drawn, and not while it is FIRST held; from the moment
+ * it was free once it may, for good, held again or not: A LATER HOLD HOLDS THE POINTER AND NOT THE KEYS. (Not a page
+ * that went elsewhere: it is not drawn.)
+ */
+export const sheetKeyed = (sheet: SheetHold, now: number): boolean => {
+    const stands = sheetStands(sheet, now);
+    return stands.shown && (!stands.held || sheet.freed === true);
+};
+
+/**
+ * The page says how tall it is. What is not a height, and the height the sheet has, change nothing; nor does a page
+ * that went elsewhere. A height that changes while the sheet stands free ends the first hold for good: the page was
+ * free once (by the clock that is handed in: whether anybody looked at the sheet meanwhile is not asked).
+ */
+export const sheetSaid = (sheet: SheetHold, said: unknown, now: number): SheetHold => {
+    const tall = sheetHeight(said);
+    if (sheet.gone || tall === undefined || tall === sheet.height) return sheet;
+    // (THE FIRST HOLD IS OVER where the sheet stands free as its height changes; and what is over stays over: `...sheet`.)
+    const over = !sheetStands(sheet, now).held;
+    return { ...sheet, height: tall, changedAt: now, ...(over ? { freed: true as const } : {}) };
+};
+
+/** The sheet has come in: its coming-in ended, or nothing of it moves at all. */
+export const sheetCameIn = (sheet: SheetHold): SheetHold => (sheet.cameIn ? sheet : { ...sheet, cameIn: true });
+
+/** The page went elsewhere in its frame: it is not drawn again and takes nothing, whatever it says after. */
+export const sheetGone = (sheet: SheetHold): SheetHold => (sheet.gone ? sheet : { ...sheet, gone: true });

@@ -114,6 +114,13 @@ const made = (more: { pressable?: () => boolean; before?: Record<string, string>
             }
             now = to;
         },
+        /** The clock goes on by `ms` and NOTHING that was to be run by then is run yet: a look that comes late. */
+        late: (ms: number) => void (now += ms),
+        /** A press on the sheet's own body, as it is told: how many times it was kept from what a press does by itself (taking the keys). */
+        press: () => {
+            const press = { kept: 0, preventDefault: () => void press.kept++ };
+            return press;
+        },
     };
 };
 /** A sheet whose frame loaded, whose page said hello and that it is 300 tall, all at one moment: drawn, and held from then. */
@@ -250,24 +257,26 @@ describe("the page that was just drawn", () => {
 });
 
 describe("the page whose sheet changes its height after it could be pressed", () => {
-    it("has the keys taken out of it to the sheet's title bar (nothing scrolled for it) and takes no press and no key, at once, and the sheet has the new height", () => {
+    it("keeps the keys and is not made inert: the sheet says wait and has the new height, at once, and nothing else is done", () => {
         const a = free();
         expect(a.keys()).toBe(a.frame);
         a.hold.said(352);
-        expect(a.since()).toEqual(["--ask-h: 352px", 'keys to the title bar {"preventScroll":true}', "inert", "hold"]);
-        expect(a.keys()).toBe(a.places.header);
+        expect(a.since()).toEqual(["--ask-h: 352px", "hold"]);
+        expect(a.keys()).toBe(a.frame);
+        expect([a.frame.inert, a.sheet.hold]).toEqual([false, true]);
         expect(a.frame.dataset.waiting).toBeUndefined();
     });
-    it("is held for the hold's whole time from the change, and has the keys again after it", () => {
+    it("says wait for the hold's whole time from the change, and nothing is done about the keys when that ends", () => {
         const a = free();
         a.hold.said(352);
         a.since();
         a.pass(HOLD - 1);
         expect(a.since()).toEqual([]);
         a.pass(1);
-        expect(a.since()).toEqual(["takes", "no hold", 'keys to the frame {"preventScroll":true}', "the page's window has the focus"]);
+        expect(a.since()).toEqual(["no hold"]);
+        expect(a.keys()).toBe(a.frame);
     });
-    it("is held from the LAST change where the height changes again meanwhile: three heights within 20 ms are held from the third", () => {
+    it("says wait from the LAST change where the height changes again meanwhile: three heights within 20 ms are held from the third", () => {
         const a = free();
         a.hold.said(561);
         a.pass(2);
@@ -278,9 +287,9 @@ describe("the page whose sheet changes its height after it could be pressed", ()
         // (Where the hold of the first of them would have ended.)
         a.pass(HOLD - 18);
         expect(a.since()).toEqual([]);
-        expect([a.frame.inert, a.sheet.hold]).toEqual([true, true]);
+        expect([a.frame.inert, a.sheet.hold]).toEqual([false, true]);
         a.pass(17);
-        expect([a.frame.inert, a.sheet.hold]).toEqual([true, true]);
+        expect([a.frame.inert, a.sheet.hold]).toEqual([false, true]);
         a.pass(1);
         expect([a.frame.inert, a.sheet.hold]).toEqual([false, false]);
         expect(a.sheet.vars).toEqual({ "--ask-h": "579px" });
@@ -295,19 +304,30 @@ describe("the page whose sheet changes its height after it could be pressed", ()
         a.hold.said(579);
         expect(a.waits()).toEqual([1000 + HOLD + 18 + HOLD]);
     });
-    it("does not take the keys out of what else has them, nor gives them to the page after, where the person had put them elsewhere", () => {
-        const a = free();
-        a.keysTo(a.places.close);
-        a.hold.said(352);
-        a.pass(HOLD);
-        expect(a.since()).toEqual(["--ask-h: 352px", "inert", "hold", "takes", "no hold"]);
-        expect(a.keys()).toBe(a.places.close);
+    it("leaves the keys where the person had them when the change came, while it says wait and after: on the sheet's close, on its title bar, on the page's body, nowhere", () => {
+        for (const place of ["close", "header", "body", "nowhere"] as const) {
+            const a = free();
+            const on = place === "nowhere" ? null : a.places[place];
+            a.keysTo(on);
+            a.hold.said(352);
+            a.pass(HOLD);
+            expect(a.since()).toEqual(["--ask-h: 352px", "hold", "no hold"]);
+            expect(a.keys()).toBe(on);
+        }
     });
     it("is left as it is by the height the sheet has, said again, and by what is not a height", () => {
         const a = free();
         for (const said of [300, 299.2, Number.NaN, 0, -1, "352"]) a.hold.said(said);
         expect(a.since()).toEqual([]);
         expect(a.waits()).toEqual([]);
+    });
+    it("is given the keys where the first hold's time was up and nobody had looked yet when the height changed: the first hold is over all the same, and the sheet says wait on", () => {
+        const a = up();
+        a.since();
+        a.late(HOLD + 5);
+        a.hold.said(352);
+        expect(a.since()).toEqual(["--ask-h: 352px", "takes", 'keys to the frame {"preventScroll":true}', "the page's window has the focus"]);
+        expect([a.frame.inert, a.sheet.hold]).toEqual([false, true]);
     });
 });
 
@@ -377,16 +397,17 @@ describe("the page that puts the keys on itself (the frame's being inert does no
         a.pass(HOLD);
         expect(a.keys()).toBe(a.frame);
     });
-    it("has them taken back while it is held for a changed height, each time it takes them", () => {
+    it("keeps them while its sheet says wait for a changed height, from wherever it took them: nothing is taken back", () => {
         const a = free();
         a.hold.said(352);
         a.since();
         for (const after of [10, 400, HOLD - 411]) {
             a.pass(after);
+            a.keysTo(a.places.header);
             a.keysTo(a.frame);
             a.hold.keysMoved();
-            expect(a.since()).toEqual([BAR]);
-            expect(a.keys()).toBe(a.places.header);
+            expect(a.since()).toEqual([]);
+            expect(a.keys()).toBe(a.frame);
         }
     });
     it("has them taken back before it is drawn, after it went elsewhere, and where it may not be pressed at all", () => {
@@ -427,6 +448,31 @@ describe("the page that puts the keys on itself (the frame's being inert does no
         a.hold.keysMoved();
         expect(a.since()).toEqual([]);
         expect(a.keys()).toBe(a.frame);
+    });
+});
+
+describe("a press on the sheet's own body, which lies over the page while the sheet says wait", () => {
+    it("is kept from taking the keys from what has them: before the page is drawn, while it is first held, and while it is held again", () => {
+        const covered = made();
+        const first = up();
+        const again = free();
+        again.hold.said(352);
+        for (const a of [covered, first, again]) {
+            const press = a.press();
+            a.hold.pressed(press);
+            expect(press.kept).toBe(1);
+        }
+    });
+    it("is left to the browser where the sheet does not say wait: the page is free, it went elsewhere, or the sheet came down", () => {
+        const gone = up();
+        gone.hold.gone();
+        const down = up();
+        down.hold.end();
+        for (const a of [free(), gone, down]) {
+            const press = a.press();
+            a.hold.pressed(press);
+            expect(press.kept).toBe(0);
+        }
     });
 });
 

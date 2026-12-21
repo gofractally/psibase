@@ -7,28 +7,40 @@
 //     before); then the height the page said, given AT ONCE (dock.css: no glide), and given before the frame is
 //     uncovered, so that the page is first seen in a sheet of its own height;
 //   - `data-waiting` on the frame while the page is not drawn (dock.css: not drawn);
-//   - `inert` on the frame while the page is held: no press, and the person's Tab does not walk into it;
+//   - `inert` on the frame while the page may not have the keys (it is not drawn, or FIRST held): no press, and the
+//     person's Tab does not walk into it;
 //   - AND IT HEARS WHEN THE SHEET HAS COME IN (`up`): the page is held while anything the frame is in still moves;
-//   - the class `hold` on the sheet while the page is held (dock.css: the pointer, and the cursor that says wait);
-//     not for a page that went elsewhere, which nobody waits for.
+//   - the class `hold` on the sheet while the page is held, first or again (dock.css: the pointer, what lies over the
+//     page, and the cursor that says wait); not for a page that went elsewhere, which nobody waits for.
 //
-// THE KEYS. The pointer alone is not enough: a button of the page that has the keys takes Enter and Space wherever
-// it now stands. AS A HOLD BEGINS WITH THE KEYS IN THE PAGE THEY ARE PUT ON THE SHEET'S TITLE BAR (the dock's own
-// place for them, where they were as the sheet came up). Not `blur()` on the frame: Playwright's WebKit 27.2 then
-// leaves the frame's document with the keys (seen: Enter reached the page). AND `inert` DOES NOT KEEP A PAGE FROM
-// PUTTING THE KEYS ON A BUTTON OF ITS OWN BY ITS OWN SCRIPT (seen: that WebKit lets a framed page at any time,
-// Chromium 159 one the person pressed in a moment ago; the frame was `inert` both times). So whoever made the
-// sheet says when the keys moved (`keysMoved`: its window's blur, a task later), and KEYS THAT GOT INTO A HELD PAGE
-// ARE PUT BACK ON THE TITLE BAR. Between the page's taking them and that, the page has them: a page that takes them
-// over and over has them part of the time. That is the limit of what can be done from outside a frame.
-// WHEN A HOLD ENDS THE KEYS GO TO THE PAGE, which is where the person's answer goes (and the page's own "wait a
-// moment" starts from its window's focus): `focus({ preventScroll: true })`, so that nothing of the dock's is
+// THE KEYS, WHILE THE SHEET IS FIRST HELD (from its opening until its page was free once). A sheet that appears must
+// not take a key the person was pressing for something else, and the pointer alone does not see to that. The keys
+// are on the sheet's title bar as it comes up (the dock's own place for them), the frame is `inert`, AND `inert` DOES
+// NOT KEEP A PAGE FROM PUTTING THE KEYS ON A BUTTON OF ITS OWN BY ITS OWN SCRIPT (seen: Playwright's WebKit 27.2 lets
+// a framed page at any time, Chromium 159 one the person pressed in a moment ago; the frame was `inert` both times).
+// So whoever made the sheet says when the keys moved (`keysMoved`: its window's blur, a task later), and KEYS THAT
+// GOT INTO A PAGE THAT MAY NOT HAVE THEM ARE PUT BACK ON THE TITLE BAR. (Not `blur()` on the frame: that WebKit then
+// leaves the frame's document with the keys; seen: Enter reached the page.) Between the page's taking them and that,
+// the page has them: a page that takes them over and over has them part of the time. That is the limit of what can
+// be done from outside a frame.
+// WHEN THE FIRST HOLD ENDS THE KEYS GO TO THE PAGE, which is where the person's answer goes (and the page's own "wait
+// a moment" starts from its window's focus): `focus({ preventScroll: true })`, so that nothing of the dock's is
 // scrolled for it. NOT WHERE THE PERSON PUT THE KEYS ON SOMETHING ELSE MEANWHILE (the sheet's close, the dock's
 // top bar): keys taken from there would send an Enter meant for that into the page.
 //
+// THE KEYS, WHEN THE SHEET IS HELD AGAIN (its height changed after the page was free once): NOTHING IS DONE ABOUT
+// THEM. The frame is not made inert, the keys are not taken from the page, a page that takes them keeps them, and
+// nothing is given to anybody when the hold ends: what had the keys before the change has them while the sheet says
+// wait and after it, be it a field of the page the person is typing in or something of the dock's they put them on.
+// What a change of size can lead astray is a press of the pointer or a finger, and that is held (ask-hold.ts).
+// AND A PRESS ON THE HELD SHEET IS NOT TO TAKE THE KEYS EITHER (`pressed`): it lands on the sheet's own body, which
+// lies over the page (dock.css), and a press by itself takes the keys to what was pressed (seen in both engines,
+// pointer and finger: the letters typed after such a press went to the dock's page, and the field had lost them).
+// Whoever made the sheet says the press as it begins, and it is kept from that while the sheet says wait.
+//
 // This file names no browser object and reads no clock of its own: it is given the sheet, the frame, the sheet's
 // title bar, the clock and what has the keys.
-import { sheetCameIn, sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
+import { sheetCameIn, sheetGone, sheetGreeted, sheetKeyed, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
 
 /** A box the frame is in, and the next one out: what of it is being moved now, each with the word of its ending. */
 export type FrameBox = {
@@ -71,8 +83,13 @@ export type AskHold = {
      * is not waited for, and where there is none (the person asked for no motion) the sheet has come in at once.
      */
     up(): void;
-    /** The keys went somewhere (said a task after the window's blur, which is how a page's taking them is heard of): out of a held page they are taken again. */
+    /** The keys went somewhere (said a task after the window's blur, which is how a page's taking them is heard of): out of a page that may not have them they are taken again. */
     keysMoved(): void;
+    /**
+     * A press began ON THE SHEET'S OWN BODY, not on anything in it (the body's `mousedown`, which is what takes the
+     * keys to what was pressed; a finger's press has one too): while the sheet says wait it is kept from that.
+     */
+    pressed(press: { preventDefault(): void }): void;
     /** The sheet comes down: nothing is done to it or to the frame from here on. */
     end(): void;
     /** Whether the page is drawn. */
@@ -99,9 +116,10 @@ export const holdAsk = (at: {
     let over = false;
     let timer: unknown;
     let shown = false;
-    let held = false;
-    /** The page may have the keys and be pressed: it is drawn, not held, and what a person presses at all. */
-    let takes = false;
+    /** The sheet says wait: its page is held, first or again, and is not one that went elsewhere. */
+    let waits = false;
+    /** The page may have the keys: it is drawn, its first hold is over, and it is what a person presses at all. */
+    let keyed = false;
     /** The keys, where the page has them, are put on the sheet's title bar. */
     const park = () => {
         if (at.keys() === at.frame) at.bar.focus({ preventScroll: true });
@@ -117,17 +135,18 @@ export const holdAsk = (at: {
         if (stands.height !== undefined) at.sheet.style.setProperty("--ask-h", `${stands.height}px`);
         if (stands.shown) delete at.frame.dataset.waiting;
         else at.frame.dataset.waiting = "1";
-        takes = !stands.held && at.pressable();
-        // (A page that may not have the keys and has them: a hold began with them in it.)
-        if (!takes) park();
-        at.frame.toggleAttribute("inert", !takes);
-        at.sheet.classList.toggle("hold", stands.held && !sheet.gone);
+        const had = keyed;
+        keyed = sheetKeyed(sheet, now) && at.pressable();
+        // (A page that may not have the keys and has them: it went elsewhere with them in it.)
+        if (!keyed) park();
+        at.frame.toggleAttribute("inert", !keyed);
+        waits = stands.held && !sheet.gone;
+        at.sheet.classList.toggle("hold", waits);
         const first = stands.shown && !shown;
-        const freed = held && !stands.held;
         shown = stands.shown;
-        held = stands.held;
         if (first) at.drawn?.();
-        if (freed && takes) {
+        // (THE PAGE MAY HAVE THE KEYS FROM NOW: its first hold ended. Once: a hold that ends later gives nobody anything.)
+        if (keyed && !had) {
             const on = at.keys();
             if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {
                 at.frame.focus({ preventScroll: true });
@@ -161,7 +180,10 @@ export const holdAsk = (at: {
         said: (said) => heard(sheetSaid(sheet, said, at.clock.now())),
         gone: () => heard(sheetGone(sheet)),
         keysMoved() {
-            if (!over && !takes) park();
+            if (!over && !keyed) park();
+        },
+        pressed(press) {
+            if (!over && waits) press.preventDefault();
         },
         end() {
             over = true;

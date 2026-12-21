@@ -4441,13 +4441,15 @@ const ask = (asked: Asked) => {
     // THE PAGE IS NOT DRAWN, AND TAKES NO PRESS AND NO KEY, BY ONE RULE (ask-hold.ts; done to the sheet and this frame
     // by ask-hold-frame.ts, from the moment the frame is made). Not drawn before its hello was taken AND a height it
     // said was given to the sheet: nobody sees the page in a sheet of another height than its own (issue 2945). No
-    // press and no key until the sheet has stood still for `ASK_HOLD_MS`, from the last of the load, the hello and ANY later change of the height
-    // (the asking page chose when this came up, and a press the person was already making for that page must not
-    // land on this one's button; a sheet that moves again is as new to the hand). WHEN A HOLD ENDS the page is where
-    // the person's next press goes: it is given the keyboard and the window's focus, so that its own "wait a moment
-    // before Approve can be pressed" starts then and not at the first press; not where the person put the keys on
-    // something else of the dock's meanwhile. A PAGE THAT PUTS THE KEYS ON ITSELF WHILE IT MAY NOT HAVE THEM has them
-    // taken back to the sheet's title bar: the dock hears of it as its own window's blur (`keysWent`).
+    // press and no key until the sheet has stood still for `ASK_HOLD_MS`, from the last of the load and the hello
+    // (the asking page chose when this came up, and a press or a key the person was already making for that page is
+    // not this one's answer). WHEN THAT FIRST HOLD ENDS the page is where the person's next press goes: it is given
+    // the keyboard and the window's focus, so that its own "wait a moment before Approve can be pressed" starts then
+    // and not at the first press; not where the person put the keys on something else of the dock's meanwhile. A
+    // PAGE THAT PUTS THE KEYS ON ITSELF WHILE IT MAY NOT HAVE THEM has them taken back to the sheet's title bar: the
+    // dock hears of it as its own window's blur (`keysWent`). ANY LATER CHANGE OF THE HEIGHT HOLDS THE POINTER AGAIN
+    // for as long, AND NOT THE KEYS: what has them keeps them (a field of the page the person is typing in), and a
+    // press on the held sheet does not take them either (`askPressed`).
     // (`pressable`: IN A ROLE the description is read and not pressed, the dock's own press is under it: `drawRoleAsk`.)
     mine.hold = holdAsk({
         sheet: $("ask"),
@@ -4544,6 +4546,13 @@ const underAsking = (on: boolean) => {
  */
 const keysWent = () => window.setTimeout(() => asking?.hold?.keysMoved(), 0);
 window.addEventListener("blur", keysWent);
+/**
+ * A PRESS BEGAN ON THE SHEET'S OWN BODY, and on nothing in it. While the sheet says wait its body lies over the page
+ * (dock.css), and a press there would by itself take the keys from what has them: the page's field a person is
+ * typing in, as the page grew. It is kept from that (ask-hold-frame.ts `pressed`).
+ */
+const askPressed = (event: MouseEvent) => void (event.target === event.currentTarget && asking?.hold?.pressed(event));
+$("ask-body").addEventListener("mousedown", askPressed);
 
 /** The approval page comes down. `undecided`: the person closed it, and the supervisor is told nothing was decided. */
 const endAsking = (undecided: boolean) => {

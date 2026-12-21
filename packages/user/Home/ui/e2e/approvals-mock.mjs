@@ -9,9 +9,13 @@
 // kept by what keeps them in the dock's page (src/ask-hold-frame.ts, by the rule of src/ask-hold.ts), and the page in
 // the frame says its hello and its height when this walk has it say them, grows when this walk has it grow, and keeps
 // every press and key it is given. What is checked is what a person sees and what the page is given: that the page
-// is not drawn before the sheet has its height, that a press or a key made while the sheet has not stood still
-// reaches nobody (so too where the page put its keys on a button of its own meanwhile: the dock takes them back as
-// it hears of it, and the keys are pressed after that), and that one made after it reaches the button under it. THE
+// is not drawn before the sheet has its height, that a press or a key made while the sheet is FIRST held reaches
+// nobody (so too where the page put its keys on a button of its own meanwhile: the dock takes them back as it hears
+// of it, and the keys are pressed after that), and that one made after it reaches the button under it. A SHEET THAT
+// IS HELD AGAIN, for a height that changed after its page was free, HOLDS THE POINTER AND NOT THE KEYS: a press
+// reaches nobody and takes the keys from nobody, and what had the keys has them while the sheet says wait and after
+// (a person who types in a field of the page loses no letter; a key goes to what has the keys, and the page's own
+// buttons are its own to hold). THE
 // SHEET'S CLOCK IS THIS WALK'S (it stands still but for what the walk lets pass), so that "while it is held" is not
 // how fast this machine is. A place is pressed only where it is in sight. A PRESS THAT IS TO REACH THE PAGE IS MADE
 // ONLY ONCE `#ask` NO LONGER HAS THE CLASS `hold` (`free`): that is the one thing a walk of a sheet waits on, and it
@@ -258,6 +262,10 @@ const playing = async (page, touch) => {
         dockGot: () => page.evaluate(() => window.dockGot.splice(0)),
         /** THE ONE THING A WALK OF A SHEET WAITS ON before a press that is to reach the page: the sheet no longer says wait. */
         free: () => page.waitForFunction(() => !document.getElementById("ask").classList.contains("hold"), null, { timeout: 2000 }),
+        /** The page's field to type in: what is in it, and whether it has the keys (the page's keys are on it, and the page's window has the focus). */
+        field: () => frame.evaluate(() => ({ value: document.getElementById("note").value, keys: document.activeElement?.id === "note" && document.hasFocus() })),
+        /** What of the page has the keys: a button's or the field's name; "nothing of it" where the page's window has not the focus. */
+        keysOn: () => frame.evaluate(() => (document.hasFocus() ? document.activeElement?.id || "the page's body" : "nothing of it")),
         /** How tall the page is by itself. */
         own: () => frame.evaluate(() => window.played.own()),
         /** The middle of a button of the page, in the window. ONLY WHERE ALL OF IT IS IN SIGHT: inside its frame and inside the window. */
@@ -338,6 +346,9 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     const held = at;
     check(dimmed(held.sign), "while the sheet is held its page is seen dimmed: the sheet's own ground lies over all of it, half through, and nothing of it moves", held.sign);
     // WHILE THE SHEET IS NEW (the clock stands still: no time has passed since the page was drawn).
+    await page.keyboard.press("Enter");
+    const keyed = await play.got();
+    check(held.keys === "the title bar" && keyed.length === 0, "and while it is first held the keys are not the page's: they are on the sheet's title bar, as it came up, and Enter reaches nobody in the page", { keys: held.keys, page: told(keyed) });
     const decline = await play.where("decline");
     await play.press(decline);
     let to = await reached(play, 1);
@@ -367,11 +378,13 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     const approve = await play.where("approve");
     if (Math.abs(approve.x - decline.x) > 1 || Math.abs(approve.y - decline.y) > 1) throw new Error(`the played page is not what this walk takes it for: Approve does not stand where Decline stood (${JSON.stringify({ approve, decline })})`);
     await picture("grown");
-    // (THE KEYS FIRST, before any press of the pointer: a press on the held sheet lands in the dock's own page, and would take the keys there by itself.)
+    // THE SHEET IS HELD AGAIN: THE POINTER, NOT THE KEYS. A key goes to what has the keys wherever that stands (the
+    // page's own buttons are its own to hold: common-lib `standing` does it for a page that uses it; this played page
+    // holds nothing), so the keys are where they were and Enter reaches the button that has them.
+    const on = await play.keysOn();
     await page.keyboard.press("Enter");
-    await page.keyboard.press("Space");
     to = await reached(play);
-    check(to.nobody, "the page grew by 52 px while it had the keys on its Decline: Enter and Space reach nobody while the sheet is held again", to.found);
+    check(grown.keys === "the page" && on === "decline" && pressed(to.got, "decline") && to.onlyThePage, "the page grew by 52 px while it had the keys on its Decline: they are still there while the sheet is held again, and Enter reaches what has the keys", { keys: grown.keys, on, ...to.found });
     await play.press(decline);
     to = await reached(play, 1);
     check(to.nobody, "Approve stands where Decline stood: a press at that place reaches nobody, neither the page nor a button of the dock's", to.found);
@@ -379,14 +392,9 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     await play.press(lower);
     to = await reached(play, 1);
     check(to.nobody, "nor does a press at Decline where it stands now", to.found);
-    // (A page may put its keys on a button of its own at any time, held or not, and its frame's being inert does not
-    // keep it from that: the dock takes them back when it hears that they left its own document.)
-    await play.takesKeys("approve");
     at = await play.sheet();
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("Space");
-    to = await reached(play);
-    check(at.keys === "the title bar" && to.nobody, "the page puts its keys on Approve while it is held: the dock takes them back to its title bar, and Enter and Space then reach nobody", { keys: at.keys, ...to.found });
+    const still = await play.keysOn();
+    check(at.keys === "the page" && still === "decline", "and neither press took the keys from the page's Decline", { keys: at.keys, on: still });
     const steps = [...new Set(growing.seen.map(([tall]) => tall))];
     check(steps.length <= 2 && Math.abs(steps.at(-1) - (before.frame.height + 52)) < 1 && (steps.length === 1 || Math.abs(steps[0] - before.frame.height) < 1), "the sheet takes its new height in one step: on every picture its frame is as tall as before or as tall as the page now says", { seen: steps, before: before.frame.height, pictures: growing.seen.length, ...(growing.late ? { late: true } : {}) });
 
@@ -403,7 +411,7 @@ const lateAndGrown = async ({ page, check, touch, picture }) => {
     check(to.nobody, "nor does a press at Approve a millisecond before the hold's time since the last change", to.found);
     await play.pass(1);
     at = await play.sheet();
-    check(!at.held && at.keys === "the page" && (await play.frame.evaluate(() => document.hasFocus())), "when the sheet has stood still for the hold's time again it no longer says wait, and the keys are in the page again", { held: at.held, keys: at.keys });
+    check(!at.held && at.keys === "the page" && (await play.frame.evaluate(() => document.hasFocus())), "when the sheet has stood still for the hold's time again it no longer says wait, and the keys are in the page as before", { held: at.held, keys: at.keys });
     await play.free();
     await play.press(await play.where("decline"));
     to = await reached(play);
@@ -487,7 +495,7 @@ const pressedAsItComesIn = async ({ page, check, touch, picture }) => {
     check(pressed(to.got, "decline") && to.onlyThePage, "and a press at Decline reaches Decline", to.found);
 };
 
-/** A page taller than the room under the bar; and the person's keys on the sheet's close while the sheet is held. */
+/** The person's keys on the sheet's close while the sheet is first held; and a page taller than the room under the bar. */
 const tallAndClosed = async ({ page, check, touch, picture }) => {
     const play = await playing(page, touch);
     const HOLD = play.hold;
@@ -495,11 +503,16 @@ const tallAndClosed = async ({ page, check, touch, picture }) => {
     await play.stop();
     await play.says("hello");
     await play.says("height");
+    // THE PERSON PUTS THE KEYS ON THE SHEET'S CLOSE WHILE THE SHEET IS FIRST HELD: when that hold ends the keys go to the
+    // page only from where nobody has them, and these stay.
+    // (A person's Tab or Shift+Tab, said by where it leaves the keys: which controls Tab stops at is the engine's.)
+    await page.evaluate(() => document.getElementById("ask-x").focus({ preventScroll: true }));
     await play.pass(HOLD);
     const first = await play.sheet();
+    check(!first.held && first.keys === "ask-x", "the keys the person put on the sheet's close while it was first held are still there when the hold ends", { held: first.held, keys: first.keys });
     await play.says("grow", 3000);
     await play.pass(HOLD);
-    let at = await play.sheet();
+    const at = await play.sheet();
     const inside = await play.frame.evaluate(() => [document.documentElement.scrollHeight, innerHeight]);
     await picture("tall");
     check(
@@ -507,18 +520,85 @@ const tallAndClosed = async ({ page, check, touch, picture }) => {
         "a page taller than the room under the bar: the sheet ends inside the stage, its title bar is where it was, and the page scrolls inside its frame",
         { body: at.body.bottom, stage: at.stage.bottom, window: at.window[1], header: [first.header, at.header], scrolled: at.scrolled, page: inside },
     );
-    check(at.keys === "the page", "and the keys are in the page when that hold ends", at.keys);
-    // THE PAGE HAS ITS KEYS ON APPROVE; it grows; the person puts the keys on the sheet's close while it is held.
-    await play.does("keysTo", "approve");
-    await play.says("grow", 20);
-    // (A person's Tab or Shift+Tab, said by where it leaves the keys: which controls Tab stops at is the engine's.)
-    await page.evaluate(() => document.getElementById("ask-x").focus({ preventScroll: true }));
-    await play.pass(HOLD);
-    at = await play.sheet();
-    check(at.keys === "ask-x", "the keys the person put on the sheet's close while it was held are still there when the hold ends", at.keys);
     await page.keyboard.press("Enter");
     const got = await play.got();
-    check(got.length === 0, "and Enter there reaches nobody in the page", told(got));
+    check(got.length === 0, "and Enter on the sheet's close reaches nobody in the page", told(got));
+};
+
+/**
+ * THE PERSON TYPES IN A FIELD OF THE PAGE, AND THE PAGE GROWS IN THE MIDDLE OF THE TYPING. A sheet that is held AGAIN
+ * holds the pointer and not the keys: what had the keys has them while the sheet says wait and after it, wherever
+ * that is (the page's field; the sheet's title bar, where the person put them), and a page may take them as it could
+ * while it was free.
+ */
+const typedAsItGrows = async ({ page, check, touch, picture }) => {
+    const play = await playing(page, touch);
+    const HOLD = play.hold;
+    await play.hears();
+    await play.stop();
+    await play.says("hello");
+    await play.says("height");
+    await play.pass(HOLD);
+    await play.free();
+    // THE PERSON PRESSES IN THE FIELD AND TYPES.
+    await play.press(await play.where("note"));
+    await page.keyboard.type("lunch");
+    // THE PAGE GROWS BY 52 PX IN THE MIDDLE OF THE TYPING, as a line that came late does.
+    await play.says("grow", 52);
+    let at = await play.sheet();
+    await page.keyboard.type(" on");
+    let field = await play.field();
+    await picture("typing, held again");
+    check(at.held && dimmed(at.sign) && field.value === "lunch on" && field.keys, "the page grew by 52 px in the middle of the typing: the sheet says wait, and every letter typed since is in the field, which has the keys", { held: at.held, field });
+    // THE POINTER IS HELD ALL THE SAME: a press at a button reaches nobody, and takes the keys from nobody.
+    await play.got();
+    await play.press(await play.where("decline"));
+    let to = await reached(play, 1);
+    check(to.nobody, "a press at Decline while the sheet is held again reaches nobody: not the page, and of the dock's own page only the sheet's body", to.found);
+    await page.keyboard.type(" Friday");
+    field = await play.field();
+    check(field.value === "lunch on Friday" && field.keys, "and that press took the keys from nobody: what is typed after it is in the field too", field);
+    await play.pass(HOLD - 1);
+    await page.keyboard.type(",");
+    await play.pass(1);
+    at = await play.sheet();
+    await page.keyboard.type(" at noon");
+    field = await play.field();
+    check(!at.held && field.value === "lunch on Friday, at noon" && field.keys, "when that hold ends nothing was done about the keys: the field has them as before, and what is typed goes on where it was", { held: at.held, field });
+
+    // THE PERSON HAS THE KEYS ELSEWHERE AS THE PAGE GROWS AGAIN: on the sheet's title bar, by a press on it. They are
+    // there while the sheet says wait and after: nothing gives them to the page.
+    const bar = await page.locator("#ask-app").boundingBox();
+    await play.press({ x: bar.x + bar.width / 2, y: bar.y + bar.height / 2 });
+    await play.dockGot();
+    at = await play.sheet();
+    if (at.keys !== "the title bar") throw new Error(`the dummy-hooks page is not what this walk takes it for: a press on the sheet's title bar leaves the keys on ${at.keys}`);
+    await play.says("grow", 20);
+    const during = await play.sheet();
+    await play.pass(HOLD);
+    at = await play.sheet();
+    await play.got();
+    await page.keyboard.type("x");
+    const typed = await play.got();
+    field = await play.field();
+    check(
+        during.held && during.keys === "the title bar" && !at.held && at.keys === "the title bar" && typed.length === 0 && field.value === "lunch on Friday, at noon",
+        "the person's keys were on the sheet's title bar as the page grew again: they are there while the sheet says wait and after it, and a letter typed then is not given to the page",
+        { during: [during.held, during.keys], after: [at.held, at.keys], page: told(typed), field: field.value },
+    );
+    // A PAGE MAY PUT THE KEYS ON A BUTTON OF ITS OWN while its sheet is held again, as it could while it was free: the
+    // dock takes them back only from a page that is FIRST held.
+    await play.says("grow", 20);
+    await play.takesKeys("approve");
+    at = await play.sheet();
+    const on = await play.keysOn();
+    check(at.held && at.keys === "the page" && on === "approve", "the page puts its keys on its Approve while the sheet is held again: they stay there (the dock takes the keys back only while a sheet is first held)", { held: at.held, keys: at.keys, on });
+    await play.pass(HOLD);
+    await play.free();
+    await play.got();
+    await play.press(await play.where("decline"));
+    to = await reached(play);
+    check(pressed(to.got, "decline") && to.onlyThePage, "and once the sheet no longer says wait a press at Decline reaches Decline", to.found);
 };
 
 let browser;
@@ -543,6 +623,7 @@ try {
         ["a played page in the sheet, its height said late, then grown", "#page-ask", lateAndGrown],
         ["a played page in the sheet, three heights at first sight", "#page-ask", threeAtFirstSight],
         ["a played page in the sheet, long words, taller than the room", "#page-ask-long", tallAndClosed],
+        ["a played page in the sheet, typed in as it grows", "#page-ask", typedAsItGrows],
     ]) {
         await part(browser, `1280x800, ${name}`, { width: 1280, height: 800, state }, steps);
         await part(browser, `390x844 dark, ${name}`, { ...phone, state }, steps);

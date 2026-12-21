@@ -71,7 +71,9 @@
 //   #page-ask, #page-ask-long  another app's own page in the dock's sheet, PLAYED for a walk: it says nothing by itself
 //                          (approvals-mock.ts)
 //   #page-ask-live (also -long)  the same page playing itself, for somebody who looks: it comes up, is held (seen
-//                          dimmed) and then takes a press; its third button makes it grow, and it is held again
+//                          dimmed) and then takes a press; its third button makes it grow, and it is held again:
+//                          the pointer, not the keys. It grows by itself too, once, a moment after the first letter
+//                          typed in its field: what is typed meanwhile is in the field
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
