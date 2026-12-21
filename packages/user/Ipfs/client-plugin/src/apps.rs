@@ -16,7 +16,8 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, GrantRequest, Usage, MAX_FILE, MAX_READ_ID,
+    events, tier, ApiHandler, AppEntry, AppFolder, Folder, GrantRequest, Place, Usage, MAX_FILE,
+    MAX_PLACES, MAX_READ_ID,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -73,6 +74,15 @@ fn calling_app() -> Result<String> {
         .map_err(|_| Error::new("the caller is not an app"))?
         .to_string();
     Ok(app)
+}
+
+/// An app the Files page names, as its number. The null account (an
+/// empty text reads as it) is no app: nothing is granted to it or ended.
+fn app_named(app: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(app)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{app:?} is not an app")))
 }
 
 fn own_view() -> Result<()> {
@@ -189,6 +199,123 @@ const NOT_ONE_CHUNK: &str =
     "a file is read by its id only where it is one chunk: that id names a file of several, or a folder";
 const NOT_A_MOST: &str = "say the most bytes to read: 1 to 1,048,576";
 const TOO_LARGE: &str = "that file is larger than the most asked for";
+
+/// The entries of the folder at the full path `at` of an account's
+/// files, each with its content id; none: no folder is there. An entry
+/// the store names by something that is not a content id is a fault of
+/// the whole list.
+async fn list_at(account: &str, at: &str) -> Result<Option<Vec<AppEntry>>> {
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
+        let Some(page) = node::folder(account, at, &after, None).await? else {
+            return Ok(None);
+        };
+        for entry in page.entries {
+            entries.push(entry_of(entry)?);
+        }
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(Some(entries))
+}
+
+/// The folder at the full path `at` of an account's files: ITS id and
+/// its entries, both from the node's one read of the folder (the folder
+/// query answers the id of the folder it lists). A folder of more than a
+/// page is read in pages, and every page says the folder's id: a page of
+/// another id is a page of another folder (something was stored there
+/// meanwhile), and the call is refused, never answered with the entries
+/// of one folder under the id of another. None: no folder is there.
+async fn folder_at(account: &str, at: &str) -> Result<Option<Folder>> {
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    let mut id: Option<Cid> = None;
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
+        let Some(page) = node::folder(account, at, &after, None).await? else {
+            if id.is_some() {
+                return Err(Error::new(CHANGED));
+            }
+            return Ok(None);
+        };
+        let Some(of) = Cid::parse(&page.id).filter(|of| !of.is_raw()) else {
+            return Err(Error::new(
+                "the file store named a folder by something that is not a folder's content id",
+            ));
+        };
+        if *id.get_or_insert(of) != of {
+            return Err(Error::new(CHANGED));
+        }
+        for entry in page.entries {
+            entries.push(entry_of(entry)?);
+        }
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(id.map(|id| Folder {
+        id: id.to_bytes(),
+        entries,
+    }))
+}
+
+/// A folder read in pages had another id at a later page.
+const CHANGED: &str = "that folder changed while it was read: ask again";
+
+/// An entry as the node lists it, with its content id in binary.
+fn entry_of(entry: crate::api::Entry) -> Result<AppEntry> {
+    let Some(cid) = Cid::parse(&entry.handle) else {
+        return Err(Error::new(
+            "the file store named a file by something that is not a content id",
+        ));
+    };
+    Ok(AppEntry {
+        name: entry.name,
+        kind: entry.kind,
+        size: entry.size,
+        id: cid.to_bytes(),
+    })
+}
+
+/// A place of `app`'s folder in an account's files, as the node is asked
+/// for it: the account as the text of its NUMBER (so a name and the text
+/// of a hashed name's number are one account), and the full path, which
+/// is inside `apps/<app>/` whatever `path` says. Refused: an account
+/// that cannot be one, a path that cannot be a path inside the folder.
+fn place_of(app: &str, account: &str, path: &str) -> Result<(String, String)> {
+    let number = AccountNumber::from_exact(account)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{account:?} is not an account")))?;
+    Ok((number.to_string(), full(app, &inside(path)?)))
+}
+
+/// The content ids at `places` of `app`'s folder. EVERY place is read
+/// before the node is asked anything: one that cannot be a place refuses
+/// the call, and so does a list longer than the cap (nothing is cut).
+async fn ids_at(app: &str, places: &[Place]) -> Result<Vec<Option<[u8; 36]>>> {
+    if places.len() > MAX_PLACES {
+        return Err(Error::new(format!(
+            "at most {MAX_PLACES} places in one question ({} asked)",
+            places.len()
+        )));
+    }
+    let mut asked = Vec::with_capacity(places.len());
+    for (at, place) in places.iter().enumerate() {
+        asked.push(
+            place_of(app, &place.account, &place.path)
+                .map_err(|refusal| Error::new(format!("place {}: {}", at + 1, refusal.text())))?,
+        );
+    }
+    Ok(node::ids(&asked)
+        .await?
+        .into_iter()
+        .map(|found| found.map(|cid| cid.to_bytes()))
+        .collect())
+}
 
 /// What the chain says of a `setAppPath` with no grant.
 const NO_GRANT: &str = "that app has no grant to store in your files";
@@ -309,24 +436,7 @@ impl ApiHandler for Apps {
     async fn app_list(&self, path: String) -> Result<Option<Vec<AppEntry>>> {
         let app = calling_app()?;
         let at = full(&app, &inside(&path)?);
-        let user = user()?;
-        let mut entries = Vec::new();
-        let mut after = String::new();
-        for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
-            let Some(page) = node::folder(&user, &at, &after, None).await? else {
-                return Ok(None);
-            };
-            entries.extend(page.entries.into_iter().map(|entry| AppEntry {
-                name: entry.name,
-                kind: entry.kind,
-                size: entry.size,
-            }));
-            if !page.more {
-                break;
-            }
-            after = page.end;
-        }
-        Ok(Some(entries))
+        list_at(&user()?, &at).await
     }
 
     async fn app_read(&self, path: String) -> Result<Option<Vec<u8>>> {
@@ -390,10 +500,33 @@ impl ApiHandler for Apps {
         if names.is_empty() {
             return Err(Error::new("name a file"));
         }
-        let account = AccountNumber::from_exact(&account)
-            .map_err(|_| Error::new(format!("{account} is not an account")))?
-            .to_string();
-        read_at(&account, &full(&app, &names)).await
+        let (account, at) = place_of(&app, &account, &names.join("/"))?;
+        read_at(&account, &at).await
+    }
+
+    async fn app_folder(&self, path: String) -> Result<Option<Folder>> {
+        let app = calling_app()?;
+        let at = full(&app, &inside(&path)?);
+        folder_at(&user()?, &at).await
+    }
+
+    async fn app_folder_of(&self, account: String, path: String) -> Result<Option<Folder>> {
+        let app = calling_app()?;
+        let (account, at) = place_of(&app, &account, &path)?;
+        folder_at(&account, &at).await
+    }
+
+    async fn app_ids_of(&self, places: Vec<Place>) -> Result<Vec<Option<[u8; 36]>>> {
+        ids_at(&calling_app()?, &places).await
+    }
+
+    async fn app_id_of(&self, account: String, path: String) -> Result<Option<[u8; 36]>> {
+        let app = calling_app()?;
+        Ok(ids_at(&app, &[Place { account, path }])
+            .await?
+            .first()
+            .copied()
+            .flatten())
     }
 
     async fn app_read_id(&self, id: [u8; 36], most: u32) -> Result<Option<Vec<u8>>> {
@@ -435,8 +568,7 @@ impl ApiHandler for Apps {
     async fn app_set_quota(&self, app: String, quota: u64) -> Result<String> {
         own_view()?;
         user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let mut transaction = host::transaction();
         transaction.add("grant", psio::to_pssz(&(number, quota)));
         let applied = transaction.submit().await?;
@@ -448,8 +580,7 @@ impl ApiHandler for Apps {
     async fn app_end(&self, app: String, delete: bool) -> Result<String> {
         own_view()?;
         let user = user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let folder = node::app_folder(&user, &app).await?;
         let mut transaction = host::transaction();
         transaction.add("revoke", psio::to_pssz(&(number,)));

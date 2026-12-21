@@ -1,6 +1,8 @@
 // How the page says things: addresses, sizes, kinds of file, and why
 // something did not happen. Words a person sees: files, folder, site,
 // upload, download, unpin, storage, refund (../../MOCK.md).
+import { accountNumberFromString } from "@shared/lib/account-codec";
+
 import type { Cost, Entry } from "./plugin";
 
 export const num = (value: number | string): number => Number(value);
@@ -26,25 +28,60 @@ export const within = (path: string, folder: string): boolean =>
 
 export type Place = { account: string; path: string };
 
-/** The account and folder an address of the page names; none: the first page. */
+/**
+ * The account and folder an address of the page names; none: the first
+ * page. The account is read UNESCAPED, as each name is: it is written
+ * escaped (`inAddress`).
+ */
 export const placeOf = (pathname: string): Place | null => {
     const match = /^\/@([^/]*)(\/.*)?$/.exec(pathname);
     if (!match) return null;
+    let account: string;
     let names: string[];
     try {
+        account = decodeURIComponent(match[1]);
         names = namesOf(match[2] ?? "").map(decodeURIComponent);
     } catch {
         return null;
     }
-    return { account: match[1], path: `/${names.join("/")}` };
+    return { account, path: `/${names.join("/")}` };
 };
 
-const encoded = (path: string) =>
-    namesOf(path).map(encodeURIComponent).join("/");
+/**
+ * A NAME AS IT IS WRITTEN INTO AN ADDRESS: of a file or a folder, or the
+ * text of an account. Every byte that is not unreserved in a URL (A-Z a-z
+ * 0-9 - . _ ~) is %XX. "#" begins an address's fragment, "?" its query and
+ * "%" an escape: a name may have any of them, and THE TEXT OF AN ACCOUNT
+ * WHOSE NAME IS HASHED BEGINS WITH "#" (gofractally/psibase#2718), which
+ * written as it is makes `/@#…` the path `/@` and a fragment. The store's
+ * gateway and the terminal view write the same (../../../core/src/lib.rs,
+ * `in_address`); one file holds all to it (../../../vectors/address-names.json).
+ */
+export const inAddress = (name: string): string =>
+    encodeURIComponent(name).replace(
+        /[!'()*]/g,
+        (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+
+/**
+ * Whether two texts are ONE ACCOUNT: by number, never by text. A name and
+ * the "#" text of its number are two texts of one account
+ * (rust/psibase_client_plugin/src/names.rs). Text that is no account's is
+ * the same only as itself.
+ */
+export const sameAccount = (a: string, b: string): boolean => {
+    if (a === b) return true;
+    const number = accountNumberFromString(a);
+    return number !== 0n && number === accountNumberFromString(b);
+};
+
+const encoded = (path: string) => namesOf(path).map(inAddress).join("/");
 
 /** A folder's address in the page. */
 export const folderAddress = (account: string, path: string): string =>
-    path === "/" ? `/@${account}/` : `/@${account}/${encoded(path)}/`;
+    path === "/"
+        ? `/@${inAddress(account)}/`
+        : `/@${inAddress(account)}/${encoded(path)}/`;
 
 /** "Copy link": a file's or a folder's address by its name. */
 export const linkByName = (
@@ -55,7 +92,7 @@ export const linkByName = (
 ): string =>
     kind === "folder"
         ? `${origin}${folderAddress(account, path)}`
-        : `${origin}/@${account}/${encoded(path)}`;
+        : `${origin}/@${inAddress(account)}/${encoded(path)}`;
 
 /** "Copy link by content": the address that names what is in it. */
 export const linkByContent = (origin: string, entry: Entry): string =>

@@ -644,6 +644,22 @@ mod tests {
                 Some(std::path::PathBuf::from("out.bin"))
             )
         );
+        // `#` is a character of a word like any other, first or inside (a file may be named by an account's
+        // number, written `#` and 13 characters): the place reaches the plugin as it was typed.
+        for place in ["@alice/to/#lahl5g6q6hxia", "to/a#b", "#lahl5g6q6hxia"] {
+            let line = plugin.command_line("ls", &[place.to_string()]).unwrap();
+            assert_eq!(
+                (line.json, line.files.len()),
+                (format!(r#"{{"path":"{place}"}}"#), 0)
+            );
+        }
+        assert_eq!(
+            plugin
+                .command_line("upload", &words("a.txt --to @me/to/#box"))
+                .unwrap()
+                .json,
+            r##"{"to":"@me/to/#box"}"##
+        );
         // A number is written as one; text that looks like one stays text where text is asked for.
         assert_eq!(
             plugin
