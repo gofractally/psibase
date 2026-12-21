@@ -267,6 +267,13 @@ client plugin (`clpsi`, the Supervisor) writes every 64-bit number as a JSON
 NUMBER, whatever its size, and that one form is what Favor's plugin reads: a
 number's digits in a string are refused, as a fraction or a sign is.
 
+An account is named as people write it. A name too long for its number to
+spell (the number is then a hash of the name) is spelled by its row in
+Accounts. Every account a row of Favor names was an account when the row was
+written, and Accounts removes none, so such a row is always there; were it
+not, the field fails with "A record of Favor names an account the network
+has no name for". No answer names anybody by an empty name.
+
 Every list is a connection: 25 rows where no size is given, at most 50, with
 opaque cursors both ways. A page reads only its own rows.
 

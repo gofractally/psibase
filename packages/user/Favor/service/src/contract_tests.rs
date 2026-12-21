@@ -3294,6 +3294,55 @@ fn a_figure_above_2_to_the_53_is_answered_as_a_number_and_read_exactly() {
     }
 }
 
+/// An account whose name is too long for its number to spell (the number
+/// is a hash of the name) is named in full wherever an answer names it:
+/// the spelling is the row Accounts keeps. (A row of Favor names no
+/// account Accounts has no row for: the actions check each one when the
+/// row is written. Were there one, the field fails in words and answers no
+/// empty name: `words::spelled` and its test in the query service.)
+#[test]
+fn a_person_with_a_long_name_is_named_in_full_wherever_they_are_named() {
+    const NAME: &str = "abcdefghijklmnopqrstuvwx";
+    let f = Fixture::new();
+    let long: psibase::AccountName = NAME.parse().unwrap();
+    let l = long.number();
+    assert!(l.is_hashed());
+    f.chain.new_account(long).unwrap();
+    // L extends A good will; A records a favor L showed them.
+    f.line(l, A, 100 * S, 0, true);
+    let quoted = f.preview_result(A, l, USD, 2 * S, "long-name-0001", None);
+    assert_eq!(quoted["data"]["quote"]["payee"], NAME, "{quoted}");
+    let q: Preview = serde_json::from_value(quoted["data"]["quote"].clone()).unwrap();
+    assert_eq!(q.payee, l);
+    f.ok(vec![q.action(A)]);
+    // The tie, asked for by the name and listed.
+    assert_eq!(f.tie(A, l, USD)["peer"], NAME);
+    let people = f.field(A, "{people(first:5){nodes{peer}}}", "people");
+    assert_eq!(people["nodes"], json!([{ "peer": NAME }]));
+    // History: the one it is about, and who it went on to.
+    let entries = "{history(first:5){nodes{kind peer from to}}}";
+    assert_eq!(
+        f.field(A, entries, "history")["nodes"],
+        json!([{ "kind": SHOWN_TO_YOU, "peer": NAME, "from": null, "to": NAME }])
+    );
+    assert_eq!(
+        f.field(l, entries, "history")["nodes"],
+        json!([{ "kind": SHOWN_BY_YOU, "peer": "alice", "from": "alice", "to": null }])
+    );
+    // A request made for one account only names it.
+    f.ok(vec![Wrapper::pack_from(A).create_request(
+        crypto::secret_hash(&[7; 32]),
+        USD,
+        S,
+        f.time() + 600,
+        Some(l),
+    )]);
+    assert_eq!(
+        f.field(A, "{requests(first:5){nodes{from}}}", "requests")["nodes"],
+        json!([{ "from": NAME }])
+    );
+}
+
 /// A favor that goes by way of somebody is in one unit from end to end:
 /// it moves the ties of that unit and touches no tie of another, although
 /// the same people are tied in the others, and more directly.

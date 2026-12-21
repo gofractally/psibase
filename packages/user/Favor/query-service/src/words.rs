@@ -121,6 +121,32 @@ pub fn told(receipt: &Receipt) -> Result<Told, &'static str> {
     })
 }
 
+/// What is said where a row of Favor names an account the network keeps
+/// no spelling of.
+pub const NO_SUCH_ACCOUNT: &str = "A record of Favor names an account the network has no name for";
+
+/// An account's name as people write it. A number that spells its own
+/// name says it. One that does not (a name too long for a number: the
+/// number is a hash of it) is spelled by its row in Accounts, which
+/// `kept` reads; it is asked for no other number.
+///
+/// Every account a row of Favor names was an account when the row was
+/// written (the actions check it), and Accounts removes none. So a hashed
+/// number with no row, or with a row that spells nothing, is a record
+/// that is not as the service writes them: it is an error
+/// ([`NO_SUCH_ACCOUNT`]), and no empty name is answered for it.
+pub fn spelled(
+    id: AccountNumber,
+    kept: impl FnOnce(AccountNumber) -> Option<String>,
+) -> Result<String, &'static str> {
+    if !id.is_hashed() {
+        return Ok(id.to_string());
+    }
+    kept(id)
+        .filter(|name| !name.is_empty())
+        .ok_or(NO_SUCH_ACCOUNT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +412,32 @@ mod tests {
 
     /// A receipt whose kind is a number no kind has is an error, in
     /// words: it is not told as an entry of some other kind.
+    #[test]
+    fn an_account_is_named_by_its_spelling_or_not_at_all() {
+        // A short name is its own number: nothing is looked up.
+        assert_eq!(
+            spelled(account!("alice"), |_| panic!("not asked")),
+            Ok("alice".to_string())
+        );
+        // A long one is a hash, and is spelled by the row Accounts keeps.
+        let long: psibase::AccountName = "abcdefghijklmnopqrstuvwx".parse().unwrap();
+        assert!(long.number().is_hashed());
+        assert_eq!(
+            spelled(long.number(), |id| {
+                assert_eq!(id, long.number());
+                Some("abcdefghijklmnopqrstuvwx".to_string())
+            }),
+            Ok("abcdefghijklmnopqrstuvwx".to_string())
+        );
+        // With no row, or a row that spells nothing, there is no name to
+        // give: that is said, and no empty name is answered.
+        assert_eq!(spelled(long.number(), |_| None), Err(NO_SUCH_ACCOUNT));
+        assert_eq!(
+            spelled(long.number(), |_| Some(String::new())),
+            Err(NO_SUCH_ACCOUNT)
+        );
+    }
+
     #[test]
     fn a_receipt_of_no_kind_is_an_error_and_not_an_entry() {
         let mut odd = receipt(Kind::ShownToYou, Some("bob"), None, 9, 0, "");

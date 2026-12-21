@@ -37,7 +37,7 @@ pub mod words;
 #[allow(non_snake_case)]
 mod service {
     use crate::pages::{self, connection, merged, nothing, slice, taken};
-    use crate::words::{figures, told};
+    use crate::words::{figures, spelled, told};
     use favor::{now, Line, Lines, Preferences, Receipt, Receipts, Requests, RouteKeys, Unit};
     use psibase::services::http_server;
     use psibase::*;
@@ -93,22 +93,20 @@ mod service {
     }
 
     // The route and ledger use numbers. Only public spellings belong in
-    // the wallet's history, requests and payment preview.
-    fn account_name(id: AccountNumber) -> String {
-        if id.is_hashed() {
+    // an answer. A number that spells nothing and has no row in Accounts
+    // has no name: the field fails, in words (`words::spelled`).
+    fn account_name(id: AccountNumber) -> Answer<String> {
+        Ok(spelled(id, |id| {
             psibase::services::accounts::Wrapper::call()
                 .getAccount(id)
                 .map(|row| row.display_name())
-                .unwrap_or_default()
-        } else {
-            id.to_string()
-        }
+        })?)
     }
 
-    fn tie_of(line: &Line, you: AccountNumber) -> Tie {
+    fn tie_of(line: &Line, you: AccountNumber) -> Answer<Tie> {
         let seen = figures(line, you);
-        Tie {
-            peer: account_name(seen.peer),
+        Ok(Tie {
+            peer: account_name(seen.peer)?,
             unit: line.unit.0,
             shown_to_you: seen.shown_to_you,
             shown_by_you: seen.shown_by_you,
@@ -120,7 +118,7 @@ mod service {
             their_fee_ppm: seen.their_fee_ppm,
             your_forwarding: seen.your_forwarding,
             their_forwarding: seen.their_forwarding,
-        }
+        })
     }
 
     /// Something that was recorded for you. `kind` is a number
@@ -173,10 +171,10 @@ mod service {
             id: receipt.id.to_string(),
             kind: said.kind.number(),
             unit: receipt.unit.0,
-            peer: said.peer.map(account_name),
+            peer: said.peer.map(account_name).transpose()?,
             amount: said.amount,
-            from: receipt.incoming.map(account_name),
-            to: receipt.outgoing.map(account_name),
+            from: receipt.incoming.map(account_name).transpose()?,
+            to: receipt.outgoing.map(account_name).transpose()?,
             received: receipt.received,
             sent: receipt.sent,
             earned: said.earned,
@@ -315,9 +313,12 @@ mod service {
                     false,
                 )
             };
-            Ok(connection(rows, &asked, pages::person_cursor, |line| {
-                tie_of(&line, you)
-            }))
+            Ok(connection(
+                rows.each(|line| tie_of(&line, you))?,
+                &asked,
+                pages::person_cursor,
+                |tie| tie,
+            ))
         }
 
         /// Your tie with one person in one unit (its code); none if there is none.
@@ -326,9 +327,9 @@ mod service {
             let line = Lines::with_service(favor::SERVICE)
                 .get_index_by_pair()
                 .get(&favor::pair_key(Unit(unit), you, peer));
-            Ok(line
-                .filter(|line| line.low == you || line.high == you)
-                .map(|line| tie_of(&line, you)))
+            line.filter(|line| line.low == you || line.high == you)
+                .map(|line| tie_of(&line, you))
+                .transpose()
         }
 
         fn settings(&self) -> Answer<Settings> {
@@ -397,17 +398,23 @@ mod service {
             } else {
                 taken(index.range(range).map(keyed), asked.limit, false)
             };
-            Ok(connection(rows, &asked, pages::hash_cursor, |request| {
-                Request {
+            let said = |request: favor::Request| -> Answer<Request> {
+                Ok(Request {
                     hash: request.hash.to_vec(),
                     unit: request.unit.0,
                     amount: request.amount,
                     expires_at: seconds(request.expires_at),
-                    from: request.payer.map(account_name),
+                    from: request.payer.map(account_name).transpose()?,
                     used: request.consumed,
                     revoked: request.revoked,
-                }
-            }))
+                })
+            };
+            Ok(connection(
+                rows.each(said)?,
+                &asked,
+                pages::hash_cursor,
+                |request| request,
+            ))
         }
 
         /// A way for you to record a favor of `amount` (in the smallest
@@ -455,7 +462,7 @@ mod service {
                 fee: context.total - amount,
                 total: context.total,
                 unit,
-                payee: account_name(payee),
+                payee: account_name(payee)?,
                 expires_at: seconds(context.expires_at),
                 reference: reference.to_vec(),
                 encoded_route,
