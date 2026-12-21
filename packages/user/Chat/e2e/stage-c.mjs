@@ -18,7 +18,9 @@
 //     TRANSACTION of either device.
 //   - TYPING is said on the other page, and goes when the field is emptied.
 //   - AWAY: with the other page gone the head says "Direct" no more, and a message goes by the mailbox again: Sent, a
-//     transaction of the sender's device.
+//     transaction of the sender's device. A PICTURE OF 100 KB, more than the mailbox takes, waits on the device with no
+//     transaction; when the other side is back and has answered, the devices connect again and it goes over the
+//     channel, drawn there from a blob at its own size.
 //
 // "NO TRANSACTION" is held by the walk's own devices: each one's requests to the node's `push_transaction` are
 // counted. Each account's fuel is asked for by the account's own Home page and held to be the same where the node
@@ -36,6 +38,7 @@
 // plugin shows is compared under either of its texts). PASS / FAIL lines; exit 1 on any FAIL, on a RED (a press on
 // something that is not in the window) and on a refused passkey prompt. Pictures: the run folder (chat-lib.mjs).
 import path from "node:path";
+import zlib from "node:zlib";
 
 import { appFrame, byAccount, finish, isAccount, kindWords, launch, newDevice, openChat, originOf, press, runFolder, saysAccount, sheetOf, signUp, sleep, TAG, testName, textsOf, until } from "./chat-lib.mjs";
 
@@ -137,8 +140,11 @@ const shownAfter = async (d, text, since, ms = 20000) => {
 /** What the app's own plugin answers to a query that takes nothing (`channels`, `status`), asked in the app's frame through the page library. */
 const chatSays = (d, what) => F(d).evaluate(async (what) => (await import("/common/common-lib.js")).clientPlugin().call(what, {}), what);
 const channelsOf = async (d) => (F(d) ? await chatSays(d, "channels") : []);
-/** A verified channel to `account` that the chain introduced. */
-const verifiedTo = async (d, account) => (await channelsOf(d)).find((c) => isAccount(c.account, account) && c.verified && c.via === "chain");
+/**
+ * A verified channel to `account` that the chain introduced, verified after `since` (the plugin outlives a page, and
+ * until the new page has said it is there the plugin still lists the connections of the page before).
+ */
+const verifiedTo = async (d, account, since = 0) => (await channelsOf(d)).find((c) => isAccount(c.account, account) && c.verified && c.via === "chain" && Number(c.verified_ms) >= since);
 /** What the conversation's head says of how it travels: "Direct", or nothing. */
 const routeOf = async (d) => ((await at(d, "route").count()) ? flat(await at(d, "route").first().innerText()) : "");
 /**
@@ -154,6 +160,24 @@ const fuelOf = (d) =>
             return balance === undefined || balance === null ? { why: said?.errors?.[0]?.message ?? `HTTP ${answer.status}` } : { balance: String(balance) };
         }, d.account)
         .catch((e) => ({ why: String(e.message ?? e).split("\n")[0] }));
+/** A valid PNG of random dots (RGB): about three bytes a dot, whatever the compression. */
+const dotsPng = (width, height) => {
+    const raw = Buffer.alloc((width * 3 + 1) * height);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width * 3; x++) raw[y * (width * 3 + 1) + 1 + x] = Math.floor(Math.random() * 256);
+    const chunk = (kind, data) => {
+        const body = Buffer.concat([Buffer.from(kind, "latin1"), data]);
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(data.length);
+        const sum = Buffer.alloc(4);
+        sum.writeUInt32BE(zlib.crc32(body) >>> 0);
+        return Buffer.concat([head, body, sum]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header.set([8, 2, 0, 0, 0], 8);
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+};
 const notRun = new Set();
 /**
  * WHAT SOMETHING COST THE WALK'S OWN DEVICES AND ACCOUNTS, from now until `done()` (which watches four more seconds):
@@ -277,6 +301,49 @@ try {
         hold((await stateOf(C, "while you were away")) === "sent", `with nobody there it says: ${await stateOf(C, "while you were away")}`);
         hold(C.pushed - pushed >= 1, `her device pushed ${C.pushed - pushed} transaction(s)`);
         return `her device pushed ${C.pushed - pushed} transaction(s) for it`;
+    });
+    const mine = F(C).locator('[data-testid="message"]:has([data-testid="attachment-picture"])');
+    await step(`a picture of 100 KB is more than the mailbox takes: it waits on ${carol}'s device, with no transaction of it`, async () => {
+        const png = dotsPng(190, 180);
+        const pushed = C.pushed;
+        await at(C, "file-input").setInputFiles({ name: "large.png", mimeType: "image/png", buffer: png });
+        await wait("the file in the field's bar", () => at(C, "picked").isVisible(), 10000);
+        const picked = flat(await at(C, "picked").innerText());
+        await press(at(C, "send"));
+        await wait("her own picture", () => mine.last().isVisible(), 30000);
+        await wait("the bubble to say it waits", async () => (await mine.last().getAttribute("data-state")) === "waiting", 20000);
+        // (For three seconds: it stays so, and nothing is pushed for it.)
+        await sleep(3000);
+        hold((await mine.last().getAttribute("data-state")) === "waiting" && C.pushed === pushed, `it says ${await mine.last().getAttribute("data-state")}, and her device pushed ${C.pushed - pushed} transaction(s)`);
+        return `the PNG is ${png.length} bytes; the bar said "${picked}"; the bubble says: ${flat(await mine.last().innerText()).slice(0, 160)}`;
+    });
+    await step(`${dave} comes back and has the mailbox's message; he answers (by the mailbox): the devices connect again by the chain's signal, and the picture goes over the channel and is drawn on his page, 190 by 180`, async () => {
+        const t0 = Date.now();
+        const pushed = [C.pushed, D.pushed];
+        await openChat(D);
+        const open = F(D).locator('[data-testid="conversation"]');
+        const row = F(D).locator('[data-testid="conv-row"]', { hasText: named(carol) }).first();
+        await wait("the conversation on his page", async () => {
+            if (await open.count()) return true;
+            if (await row.isVisible()) await press(row);
+            return undefined;
+        }, 60000, 500);
+        await wait("the mailbox's message", () => msg(D, "while you were away").first().isVisible(), 60000);
+        // (Without an introducer nothing connects by itself: his hello goes beside his next message, in its transaction.)
+        await send(D, "back again");
+        await wait("his answer on her page", () => msg(C, "back again").first().isVisible(), 60000);
+        await wait("a verified channel again, on his device", () => verifiedTo(D, carol, t0), 90000);
+        const again = Date.now() - t0;
+        const theirs = F(D).locator('[data-testid="message"] [data-testid="attachment-picture"]');
+        await wait("the picture on his page", () => theirs.last().isVisible(), 60000);
+        const drawn = await wait("the picture to be drawn", async () => {
+            const d = await theirs.last().evaluate((img) => ({ src: img.src.slice(0, 5), width: img.naturalWidth, height: img.naturalHeight, complete: img.complete }));
+            return d.complete && d.width > 0 ? d : undefined;
+        }, 20000);
+        hold(drawn.src === "blob:" && drawn.width === 190 && drawn.height === 180, JSON.stringify(drawn));
+        await wait("her picture's bubble to say it arrived", async () => ["delivered", "read"].includes(await mine.last().getAttribute("data-state")), 60000);
+        await shot(D, "dave-picture");
+        return `${again} ms from his page being asked for to the channel being verified again (his answer in that time); his page's picture: ${drawn.src}…, ${drawn.width}x${drawn.height}; transactions meanwhile (the mailbox's message taken, his answer, the hellos): ${carol} ${C.pushed - pushed[0]}, ${dave} ${D.pushed - pushed[1]}`;
     });
 
     for (const line of notRun) console.log(`NOT RUN ${line}`);
