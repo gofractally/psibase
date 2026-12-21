@@ -157,3 +157,21 @@ describe("the role a page's call runs in, once the dock knows it (roleForCall)",
         expect(refused).toEqual([STILL_CONFIRMING]);
     });
 });
+
+// NAMES, BY THE TREE'S SHARED RULE (gofractally/psibase#2845): the account a page acts as is an account, and its name
+// may begin with a digit. One name that reads back from its number, one that is hashed, one of the longest.
+describe("the account a legacy page acts as, by the tree's shared rule (#2845)", () => {
+    const names = ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"];
+    it("a page used as an account whose name begins with a digit was told nobody (its plugins: \"who you act as is not known to this page\"): the dock's answer names the account", async () => {
+        for (const as of names) {
+            expect(roleOfAnswer({ role: "role", as }), as).toEqual({ role: "role", as });
+            const t = doors();
+            const p = roleOfPage("union-vote", t.d);
+            t.say({ type: ROLES_ASK_REPLY, id: t.posted[0].id, role: "role", as });
+            expect(await p, as).toEqual({ role: "role", as });
+        }
+    });
+    it("what is no account's name was taken for the account acted as: a hyphen at its end, two together; more than 24 characters, none, or what is not text is nobody", () => {
+        for (const as of ["larimer-", "larimer--llc", "a".repeat(25), "", 7, null]) expect(roleOfAnswer({ role: "role", as }), String(as)).toEqual({ role: "role", as: undefined });
+    });
+});

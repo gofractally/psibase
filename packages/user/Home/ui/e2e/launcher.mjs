@@ -25,9 +25,11 @@
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> [WALK_BROWSER=webkit] [VIEW=1280x900] [SHOTS=<dir>]
 //   [PLAYWRIGHT_CORE=<dir>] [CHROME=<executable>]
-//   WALK_BLOCK=<a file the batch's proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
+//       node with-proxy.mjs launcher.mjs <https-port>
+// ./with-proxy.mjs brings up the walks' proxy (./walk-proxy.mjs) for the run, stops it when the walk has ended, and
+// sets what the walk reads of it:
+//   WALK_BLOCK=<the file the proxy reads: the hosts it refuses, a line each; "*": all> and, WebKit:
 //   WALK_PROXY=http://127.0.0.1:<port>; Chromium: WALK_RELAYS="*=<port>,appstore.<host>=<port>" (the proxy's relays)
-//       node launcher.mjs <https-port>
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -35,6 +37,7 @@ import https from "node:https";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { atRest, menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 import { badgesShown, calm, icon, intoSight, look, order, phone, pressOn, screensOf, seen, toScreenOf, until as untilIn, wide } from "./launcher-steps.mjs";
@@ -118,9 +121,9 @@ const step = async (label, fn) => {
 
 // ------------------------------------------------------------------ the browser
 // (THE WALK CAN TAKE THE NETWORK AWAY FROM THE BROWSER: a line in WALK_BLOCK, as live.mjs does. WebKit goes through
-// the batch's proxy, which is told each name. Chromium uses no proxy (through one it asks for its maker's hosts): it
-// is told the chain's names itself, as ports of this machine where the batch's relays pass each connection to the
-// node as it is, and no other name is any address.)
+// the walks' proxy (./walk-proxy.mjs), which is told each name. Chromium uses no proxy (through one it asks for its
+// maker's hosts): it is told the chain's names itself, as ports of this machine where the proxy's relays pass each
+// connection to the node as it is, and no other name is any address.)
 fs.writeFileSync(BLOCK, "");
 if (ENGINE === "webkit") {
     need(process.env.WALK_PROXY, "WALK_PROXY is not set");
@@ -179,16 +182,23 @@ hearErrors(page);
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
 const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height && box.x >= 0 && box.x + box.width <= vp.width;
-const atRest = async (p, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
+// (WHERE A THING COMES TO REST, `atRest`, is the walks' library's (MultiAuth ui/e2e/press.mjs): a menu that slides in
+// is drawn at its closed place for its first frames, and two looks that agree there are not rest.)
+/**
+ * A ROW OF ONE OF HOME'S PANELS is pressed by the library's own press: once its panel is at rest, where the row is
+ * drawn then, and a row the dock drew anew under the look is found again. What the library says as a RED (the row
+ * out of the window, or under something else) is a failure here, as it is for this file's own `press`.
+ */
+const pressRow = async (p, selector, what) => {
+    const before = reds.length;
+    const label = await pressByTheLibrary({ tag, presses: 0 }, p, p, selector, what);
+    need(reds.length === before, reds.slice(before).join("; "));
+    return label;
+};
+/** A row of the account's menu: looked for once the menu is drawn for good (the library's wait), then pressed the same way. */
+const pressMenuRow = async (p, selector, what) => {
+    await menuDrawnForGood(p, "#panel-me.open", "the account's menu");
+    return pressRow(p, selector, what);
 };
 /** A press on a thing of a page that is not the launcher's (the bar, a menu, the sign-in pages): where it is drawn, in the window, with nothing over it. */
 const press = async (p, selector, what, at) => {
@@ -239,7 +249,7 @@ const toFront = async (p = page) => {
     if (!(await p.locator("#desktop:not([hidden])").isVisible().catch(() => false))) {
         await press(p, "#net", "the bar's network button");
         await p.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-        await press(p, p.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
+        await pressRow(p, p.locator('#panel-net.open [data-do="desktop"]:visible').first(), "the network's menu, Home's own page");
     }
     await p.locator("#desktop:not([hidden])").waitFor({ state: "visible", timeout: T });
     await p.waitForFunction(() => window.__home?.store?.read === true && !document.getElementById("launcher-root").hidden && document.querySelector("#track .slot"), null, { timeout: T });
@@ -676,7 +686,7 @@ await step(`6. ${A} signs out and in again: the layout is as it was left`, async
     await other.locator("#track .slot .launch").first().waitFor({ state: "visible", timeout: T });
     const otherDoc = (await homeState(other)).doc;
     await openMe();
-    await press(page, page.locator('#panel-me.open [data-do="sign-out"]:visible').first(), "the account's menu: Sign out");
+    await pressMenuRow(page, page.locator('#panel-me.open [data-do="sign-out"]:visible').first(), "the account's menu: Sign out");
     let leave = 0;
     await until("Home as nobody", async () => {
         if (hostOf(page) === `home.${root}` && (await homeState()).account === null && (await page.locator("#welcome:not([hidden])").isVisible())) return true;
@@ -709,7 +719,7 @@ await step(`6. ${A} signs out and in again: the layout is as it was left`, async
 await step(`7. ANOTHER ACCOUNT in the same browser (${B}, a new one) sees nothing of it: its own apps on one page, no folder, nothing kept; back as ${A}, the layout is there`, async () => {
     await openMe();
     const first = page;
-    page = await signUp(first, B, () => press(first, first.locator('#panel-me.open [data-do="switch"]').first(), "the account's menu: Log in to another account"));
+    page = await signUp(first, B, () => pressMenuRow(first, first.locator('#panel-me.open [data-do="switch"]').first(), "the account's menu: Log in to another account"));
     await toFront();
     const other = await homeState();
     need(other.account === B, `Home is ${other.account}`);
@@ -720,7 +730,7 @@ await step(`7. ANOTHER ACCOUNT in the same browser (${B}, a new one) sees nothin
     // (Back as the first: the menu's row for the account this device knows.)
     await openMe();
     lastOpened = undefined;
-    await press(page, page.locator(`#panel-me.open [data-switch="${A}"]`).first(), `the account's menu: ${A}`);
+    await pressMenuRow(page, page.locator(`#panel-me.open [data-switch="${A}"]`).first(), `the account's menu: ${A}`);
     const back = await backAs(page, A);
     page = back.home;
     await toFront();
