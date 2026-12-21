@@ -25,12 +25,13 @@
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, TokenId, TokenInfo } from "../hooks";
+import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteCeil } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
-import { Answer, type Answered, calmly } from "./answer";
+import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 import { Of, Pair, Tok } from "./token";
 
@@ -304,6 +305,8 @@ export function MarginForm(props: {
      */
     const whyNot = (reads: NonNullable<typeof q>): [Refused | null, boolean] => {
         const plain = (says: string): Refused => ({ says, most: null, borrows: null, below: null, above: null });
+        // (a reading that could not be had says nothing of the order: the page's words for what failed the read, as the spot form says them)
+        if (reads.unread !== undefined) return [plain(unreadSaid(reads.unread).text), false];
         if (type === "limit" && amount > 0n && reads.minimum > 0n && amount < reads.minimum) return [plain(`Minimum ${px.base(reads.minimum)} ${base} at this price`), false];
         if (type === "market" && reads.refused === "order too small") return [plain(`Minimum ${buy ? px.quote(reads.least_take) + " " + quote : px.base(reads.least_take) + " " + base}`), false];
         if (!reads.refused) return [null, false];
@@ -317,6 +320,11 @@ export function MarginForm(props: {
     // (kept through the moment a new reading has not come; as one text, so that the same verdict is the same value)
     const keptSays = useKept(scope, says === undefined ? undefined : key(says));
     const [verdict, verdictFolded] = useMemo((): [Refused | null | undefined, boolean | undefined] => (keptSays === undefined ? [undefined, undefined] : (JSON.parse(keptSays, (_k, x) => (typeof x === "string" && /^\d+n$/.test(x) ? BigInt(x.slice(0, -1)) : x)) as [Refused | null, boolean])), [keptSays]);
+    // A READING THAT COULD NOT BE HAD: the button says so (`whyNot`), and what failed the read stands under the button
+    // behind "Details" for as long as the button says it (the spot form's rule, `form.tsx`; kept between two keys as the
+    // button's words are).
+    const unread = useUnread(scope, q);
+    const unreadDetails = useMemo(() => (unread?.raw ? { ...unread, text: "" } : null), [unread]);
     const empty = amount === 0n || !priceText;
     const full = type === "limit" && props.orders.length >= MAX_ORDERS;
     const stopIs = type === "stop" && trigger > 0 ? stopKind(side, trigger, P) : null;
@@ -402,6 +410,9 @@ export function MarginForm(props: {
     // the line stands once the amount is at the most that can wait, or nothing can)
     const heldPaid = units(buy ? held.quote : held.base, paid.precision), mostPaid = units(most, px.bp) * (buy ? typedPrice : 1); // prettier-ignore
     const moreAtAPrice = stops && !!features.order_most && type === "limit" && !crosses && !!owes && heldPaid > mostPaid * 1.001 && (most === 0n || amount * 1000n >= part(100) * 999n);
+    // (under the button: what a press was answered with; not what the button says itself by now, of which only the
+    // "Details" of a reading that could not be had stand there)
+    const answered: Answered = msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg;
     const level = (ppm: number | null | undefined, holds: boolean, id: string) =>
         features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
     return (
@@ -543,8 +554,7 @@ export function MarginForm(props: {
                     </div>
                 )}
                 <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off === null && trade && type !== "stop" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText}</button>
-                {/* (what a press was answered with; not what the button says itself by now) */}
-                <div id="msg" role="status" className={calmly(msg) ? "calm" : undefined}><Answer answer={msg === off ? "" : msg} /></div>
+                <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
             </div>
         </section>
     ); // prettier-ignore
@@ -633,7 +643,7 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
  * its button is off and the reason stands in the sheet's message line (`why`); what a press was answered with stands
  * there before it, until something in the sheet is changed.
  */
-function Frame(props: { title: ReactNode; ok: string; done: string; why?: string | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
+function Frame(props: { title: ReactNode; ok: string; done: string; why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState<Answered>("");
@@ -643,6 +653,8 @@ function Frame(props: { title: ReactNode; ok: string; done: string; why?: string
         if (d && !d.open) d.showModal?.();
     }, []);
     const why = props.why ?? null;
+    /** What a press was answered with, where it is what the line says (a reading that could not be had stands before it). */
+    const answer = msg && (why === null || typeof why === "string") ? msg : null;
     const go = async () => {
         if (why !== null) return;
         const intent = props.send();
@@ -658,7 +670,7 @@ function Frame(props: { title: ReactNode; ok: string; done: string; why?: string
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
                 <div className="body">{props.children}</div>
-                <div id="dmsg" role="status" className={msg ? (calmly(msg) ? "calm" : undefined) : why !== null ? "why" : undefined}>{msg ? <Answer answer={msg} /> : why}</div>
+                <div id="dmsg" role="status" className={answer ? (calmly(answer) ? "calm" : undefined) : why !== null ? "why" : undefined}>{answer ? <Answer answer={answer} /> : why !== null && <Answer answer={why} />}</div>
                 <div className="foot">
                     <button type="button" className="ghost" value="no" onClick={props.close}>Cancel</button>
                     <button type="submit" className="primary" id="ok" disabled={busy || props.disabled || why !== null}>{props.ok}</button>
@@ -688,12 +700,14 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
     const worst = useLive(`mg-cw:${id}:${side}:${worstText}`, worstText ? () => hooks.parse_price(id, side, worstText) : null);
     const order: OrderInput | null = worst && amount > 0n ? { market: id, mode: "MARGIN", side, amount, limit: worst.limit, kind: "STANDARD", expires: null, auto: false } : null;
     const q = useLive(`mg-cq:${key(order)}`, order ? () => hooks.quote(order, 0n) : null);
+    // (a reading that could not be had, as a failure is said, with what failed it behind Details: the page's sheets' rule)
+    const unread = useUnread(`mg-cq:${id}:${side}`, q);
     const refusal = useRefusal(m, m?.base);
     if (!m || !px || !owes) return null;
     const b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />, t = tokenOf(m, owes.token); // prettier-ignore
     const does = q && q.base > 0n ? q.margin : null;
     const clear = !!does && does.owes_after === 0n;
-    const why = q && (q.refused || q.base === 0n) ? (refusal(q.refused ?? "nothing done", q.refusal)?.says ?? words("nothing done")) : null;
+    const why = unread ?? (q && (q.refused || q.base === 0n) ? (refusal(q.refused ?? "nothing done", q.refusal)?.says ?? words("nothing done")) : null);
     return (
         <Frame title={<>Close <Pair m={m} /> {long ? "long" : "short"}</>} ok={of === 100 ? "Close position" : `Close ${of}%`} done={of === 100 ? "Position closed" : "Position reduced"} why={why} disabled={!does} close={close}
             send={() => (order ? hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN") : null)}>

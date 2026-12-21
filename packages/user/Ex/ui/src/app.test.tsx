@@ -2130,6 +2130,72 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect(sheetSays(doc)).toEqual(["Sell", "", false]);
     });
 
+    it("the margin order form: what an order would do could not be read: its button is off and says so in the spot form's words, by the kind of what failed the read; that text is under the button behind Details, and nowhere else; nothing is offered; when the reading is had again both are gone", async () => {
+        const doc = await page("margin=long&type=limit&amount=0.01"), mock = mockOf(); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        const UNREAD = "quote 41 of alice42 could not be read at node-7";
+        await until(() => doc.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!go() && !go().disabled);
+        mock.unreadable(UNREAD);
+        await type(field(doc, "#amount"), "0.02");
+        await until(() => go().disabled);
+        // the button says it; under it Details alone, closed: the words are not said twice
+        expect([go().textContent, go().disabled, line(doc, "#msg")]).toEqual(["Not available now", true, ["Details", "", ["Details", "false", null]]]);
+        expect([doc.querySelector("#msg .said"), CAME.test(doc.querySelector("#form")!.textContent!), doc.querySelector("#toast"), doc.querySelector("#offers")]).toEqual([null, false, null, null]);
+        await press(doc, "#msg .det");
+        expect(line(doc, "#msg")[2]).toEqual(["Details", "true", UNREAD]);
+        // what failed the read names a kind that has its own words: the button says those
+        mock.unreadable("lost: request 41 of alice42 at node-7");
+        await type(field(doc, "#amount"), "0.03");
+        await until(() => go().textContent === "Connection lost");
+        expect([go().disabled, line(doc, "#msg")[2]]).toEqual([true, ["Details", "false", null]]);
+        // another reason of the button's has no Details under it: no price (the amount still typed), no amount
+        const price = field(doc, "#price").value;
+        await type(field(doc, "#price"), "");
+        expect([go().textContent, doc.querySelector("#msg")?.textContent]).toEqual(["Enter a price", ""]);
+        await type(field(doc, "#price"), price);
+        await until(() => go().textContent === "Connection lost");
+        await type(field(doc, "#amount"), "");
+        expect([go().textContent, doc.querySelector("#msg")?.textContent]).toEqual(["Enter an amount", ""]);
+        // had again: the button is to press and nothing stands under it
+        mock.unreadable(null);
+        await type(field(doc, "#amount"), "0.01");
+        await until(() => !go().disabled);
+        expect([go().textContent, doc.querySelector("#msg")?.textContent]).toEqual(["Buy BTC", ""]);
+    });
+
+    it("a margin sheet (closing a position): a reading that could not be had is the reason its button is off, in the same words, with what failed the read behind Details; nothing is sent; had again, nothing stands against it", async () => {
+        const doc = await page("margin=long&atab=positions"), mock = mockOf(), take = vi.spyOn(mock, "take"); // prettier-ignore
+        const UNREAD = "quote 41 of alice42 could not be read at node-7";
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await until(() => !!doc.querySelector("#positions [data-close]"));
+        await press(doc, "#positions [data-close]");
+        await until(() => !!ok() && !ok().disabled);
+        // (a press that the wallet said no to: its answer stands in the line)
+        mock.fail("declined");
+        await press(doc, "#dlg #ok");
+        await until(() => line(doc)[0] === "Declined");
+        expect(take.mock.calls.length).toBe(1);
+        // THEN THE READING COULD NOT BE HAD: the line is that reason, which stands before what the press was answered with
+        mock.unreadable(UNREAD);
+        await press(doc, '#dlg #c-part [data-v="75"]');
+        await until(() => !!doc.querySelector("#dlg #dmsg .det"));
+        expect([line(doc), ok().disabled, CAME.test(doc.querySelector("#dlg")!.textContent!)]).toEqual([["Not available now", "why", ["Details", "false", null]], true, false]);
+        await press(doc, "#dlg #dmsg .det");
+        expect(line(doc)[2]).toEqual(["Details", "true", UNREAD]);
+        await press(doc, "#dlg #ok");
+        expect(take.mock.calls.length).toBe(1);
+        // (a kind that has its own words)
+        mock.unreadable("lost: request 41 of alice42 at node-7");
+        await press(doc, '#dlg #c-part [data-v="50"]');
+        await until(() => line(doc)[0] === "Connection lost");
+        expect([ok().disabled, line(doc)[2]]).toEqual([true, ["Details", "false", null]]);
+        // HAD AGAIN: nothing against the close
+        mock.unreadable(null);
+        await press(doc, '#dlg #c-part [data-v="25"]');
+        await until(() => !ok().disabled);
+        expect([ok().textContent, ok().disabled, line(doc)[2]]).toEqual(["Close 25%", false, null]);
+    });
+
     it("the mock's address plays a failure of every press: ?fail=closed is the wallet's question closed, ?fail=host a failure of the sending", async () => {
         let doc = await page("fail=closed");
         await deposit(doc, "5");

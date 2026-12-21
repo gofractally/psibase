@@ -159,6 +159,38 @@ describe("the margin screens name a token one way: the page's component", () => 
     });
 });
 
+describe("two markets of the same two tokens (`?markets=twin`): the margin tables tell them apart by the fee, as the page's own tables do", () => {
+    const cell = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+    /** A market's name in a place: its words, and the fee as the piece of its own after the two names (null: no fee is written). */
+    const named = (e: Element | null | undefined) => [cell(e), (e?.matches(".pair-fee") ? e : e?.querySelector(".pair-fee"))?.querySelector(":scope > .fee")?.textContent ?? null];
+    /** The market as a cell names it (the pair, with its fee where it has one), apart from the tags after it. */
+    const market = (row: Element) => row.querySelector("td .pair-fee") ?? row.querySelector("td .pair");
+    it("the Positions row, a margin order's row, a margin stop's row, and the History's lines that only a margin account has (a forced cover, a move); with no other such market none of them writes a fee", async () => {
+        for (const [twin, name, fee] of [["&markets=twin", "BTC/USD 0.10%", " 0.10%"], ["", "BTC/USD", null]] as const) {
+            // THE POSITIONS ROW, and the order waiting on loan in Open orders
+            let doc = await page("margin=waiting&atab=positions" + twin);
+            await until("the position", () => !!doc.querySelector("#positions .pm"));
+            expect([twin, named(one(doc, "#positions .pm"))]).toEqual([twin, [name, fee]]);
+            await press(doc, '#atabs [data-atab="orders"]');
+            const onLoan = [...doc.querySelectorAll("#acct tr[data-mark]")].filter((row) => [...row.querySelectorAll(".tag")].some((tag) => tag.textContent === "Margin"));
+            expect([twin, onLoan.map((row) => named(row.querySelector(".pairname")))]).toEqual([twin, [[name, fee]]]);
+            await act(async () => root?.unmount());
+            // A MARGIN STOP'S ROW
+            doc = await page("margin=stops&atab=orders" + twin);
+            await until("the stops", () => doc.querySelectorAll("#acct tr[data-stop]").length === 2);
+            expect([twin, [...doc.querySelectorAll("#acct tr[data-stop]")].map((row) => [named(market(row)), cell(row.querySelector("td .tag"))])]).toEqual([twin, [[[name, fee], "Margin"], [[name, fee], "Margin"]]]);
+            await act(async () => root?.unmount());
+            // THE HISTORY: a forced cover's line, and a move of collateral made now
+            doc = await page("margin=covered&atab=history" + twin);
+            await until("the history", () => !!doc.querySelector("#hlines tr[data-what=FORCED_COVER]"));
+            await act(async () => void (await mock().to_margin(1, 2, 5_000n)));
+            await until("the move's line", () => !!doc.querySelector("#hlines tr[data-what=MOVE]"));
+            expect([twin, named(one(doc, "#hlines tr[data-what=FORCED_COVER]").children[2]), named(one(doc, "#hlines tr[data-what=MOVE]").children[2]), cell(one(doc, "#hlines tr[data-what=MOVE] .tag"))]).toEqual([twin, [name, fee], [name, fee], "Moved to margin"]);
+            await act(async () => root?.unmount());
+        }
+    });
+});
+
 describe("a pool's shares in the margin screens", () => {
     it("are called by the name they have in that market (its maker's; where the maker gave none, by their pool), drawn as the two coins of the pool, and never by the wallet's word for them (an issuer and a number)", async () => {
         vi.resetModules();
