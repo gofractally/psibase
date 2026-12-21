@@ -446,6 +446,9 @@ pub mod tables {
         /// block, app, type and data waited for it already: two events
         /// that are the same in all of that are one notice.
         pub same: u64,
+        /// Times a server's published schema was read, to see whether it
+        /// words notices.
+        pub schema_reads: u64,
     }
 
     /// The next notice's place in line, how many devices there are, and
@@ -477,9 +480,11 @@ pub mod tables {
     /// ONLY ON A TEST NODE (x-admin's word: a node started in its test
     /// mode, or a chain in the tester): a wake-up is not sent; it is
     /// written to `SentTable` and answered as a push service that says
-    /// `status`; and the service's clock runs `skew_ms` ahead. (A setting
-    /// and not a build: the chain tests run the one service that is
-    /// shipped.) On any other node the row is not read.
+    /// `status`; and the service's clock runs `skew_ms` ahead. A wake-up
+    /// for an address at the host `closed` is sent as on any node all the
+    /// same: a host no socket opens to. (A setting and not a build: the
+    /// chain tests run the one service that is shipped.) On any other
+    /// node the row is not read.
     #[table(name = "TestTable", index = 11, db = "Subjective")]
     #[derive(
         Debug,
@@ -496,6 +501,9 @@ pub mod tables {
         pub status: u16,
         pub retry_after: u32,
         pub skew_ms: u64,
+        /// A host (with its port, if the address names one) that is sent
+        /// to as on any node. Empty: none.
+        pub closed: String,
     }
     impl Test {
         #[primary_key]
@@ -1056,6 +1064,9 @@ pub mod service {
         let code: Option<CodeRow> = kv_get(&db, &code_key(PACKAGES)).ok().flatten();
         if !code.is_some_and(|row| row.codeHash != Checksum256::default()) {
             return false;
+        }
+        subjective_tx! {
+            figures(now_ms(), |figures| figures.schema_reads += 1);
         }
         let answer = psibase::native::call_or_abort(
             crate::Wrapper::SERVICE,
@@ -1708,7 +1719,9 @@ pub mod service {
         let authorization = wire::vapid::authorization(&input, &signature, &key.1);
         let ttl = limits.hold_s.to_string();
         let urgency = if wake.urgent { "high" } else { "normal" };
-        if let Some(test) = test_row().filter(|test| test.status != 0) {
+        let written =
+            test_row().filter(|test| test.status != 0 && test.closed != wake.endpoint.authority());
+        if let Some(test) = written {
             // (No seconds: the push service says no time.)
             let retry_after = (test.retry_after != 0).then(|| test.retry_after.to_string());
             subjective_tx! {
@@ -2595,6 +2608,7 @@ pub mod service {
             "locked": figures.locked, "denied": figures.denied,
             "asked": figures.asked, "askDied": figures.ask_died,
             "same": figures.same,
+            "schemaReads": figures.schema_reads,
         })
     }
 
@@ -2654,11 +2668,16 @@ pub mod service {
         retry_after: Option<u32>,
         #[serde(rename = "skewMs")]
         skew_ms: Option<u64>,
+        closed: Option<String>,
+        /// False: the devices are not looked at after.
+        look: Option<bool>,
     }
 
     /// ONLY ON A TEST NODE: what its wake-ups are answered with instead
-    /// of being sent, how far ahead its clock runs, and what it did not
-    /// send.
+    /// of being sent, how far ahead its clock runs, the host no socket
+    /// opens to, and what it did not send. A POST looks at the devices
+    /// after, as a timer's call does, unless it says `"look": false`
+    /// (where that look would end in a wake-up that cannot leave).
     fn serve_test(request: &HttpRequest) -> Option<HttpReply> {
         if !test_node() {
             return refused(request, 404, "bad", "not a test node");
@@ -2679,9 +2698,14 @@ pub mod service {
                 if let Some(skew_ms) = set.skew_ms {
                     row.skew_ms = skew_ms;
                 }
+                if let Some(closed) = &set.closed {
+                    row.closed = closed.clone();
+                }
                 table.put(&row).unwrap();
             }
-            tick(now_ms());
+            if set.look != Some(false) {
+                tick(now_ms());
+            }
         }
         let sent: Vec<serde_json::Value> = SentTable::read()
             .get_index_pk()
