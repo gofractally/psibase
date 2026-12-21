@@ -3003,3 +3003,217 @@ fn none_older_is_said_anew_when_a_reload_replaces_the_tape() {
         );
     }
 }
+
+/// THE JOIN'S LOAN WORLD (`Ex/tests`, the join's second world), on the
+/// mock: margin and the band open; market 1 made by carol, 10,000,000 base
+/// and 20,000,000 quote atoms in its pool at 0.3%, which is what lends; bob
+/// short (2,000,000 quote in his margin account, 400,000 base sold from it
+/// on a loan); `who` with 200,000 quote in their margin account and 200,000
+/// base bought from it on a loan of the quote they lack. The block is
+/// ended. Whoever a test has sign in, signs in after this.
+fn loan_world(who: &str) -> Host {
+    let mut ledger = ledger();
+    if !["alice", "bob", "carol"].contains(&who) {
+        for id in [BASE, QUOTE, OTHER] {
+            ledger
+                .issue(&Address::spot(who), id, 1_000_000_000, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(who), id, 500_000_000, terms::OWN)
+                .unwrap();
+        }
+    }
+    let mut host = Host::on(ledger);
+    host.act(
+        "ex",
+        Action::Two(Action2::SetOpen {
+            bits: bit::MARGIN | bit::BAND,
+        }),
+    )
+    .unwrap();
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: 10_000_000,
+            quote_amount: 20_000_000,
+            fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
+        },
+    )
+    .unwrap();
+    for (person, collateral, side, amount) in [
+        ("bob", 2_000_000, SELL, 400_000),
+        (who, 200_000, BUY, 200_000),
+    ] {
+        host.act(
+            person,
+            Action::ToMargin {
+                market: 1,
+                token: QUOTE,
+                amount: collateral,
+            },
+        )
+        .unwrap();
+        host.act(person, margin_take(side, amount)).unwrap();
+    }
+    host.block();
+    host
+}
+
+/// The quote of a market order from the margin account, at any price, as a form asks it.
+fn margin_quote(side: u8, amount: u64) -> String {
+    let (side, limit) = if side == SELL {
+        ("SELL", (1, 1_000))
+    } else {
+        ("BUY", (1_000, 1))
+    };
+    format!(
+        "{{ quote(market: 1, mode: \"MARGIN\", side: \"{side}\", amount: {amount}, limitQuote: {}, limitBase: {}, atLeast: 0) {{ base quote fee atMost returned refused surcharge refusal {{ kind token most mostBorrow }} margin {{ uses borrows borrowsNow repays heldAfter {{ base quote }} owesToken owesAfter collateralAfter interestDayAfter holdsAfter levelAfter atAfter {{ base quote }} inADayAfter {{ base quote }} }} }} }}",
+        limit.0, limit.1
+    )
+}
+
+/// A MARGIN ORDER'S QUOTE ASKED ALONE IS THE ONE ASKED BESIDE THE PERSON'S
+/// POSITIONS. `who` signs in and the quote is ALL that is asked of the
+/// module. `who` signs in anew: the market is on show first (anybody's
+/// view of it, which asks nothing of the person), and the quote is all
+/// that is asked of the person. `who` signs in anew: their positions are
+/// opened first (as they are on the page, beside the form) and the same
+/// quote is asked. The three are one answer; it is handed back. (The
+/// positions stay open.)
+fn alone_as_beside_the_positions(host: &mut Host, who: &str, side: u8, amount: u64) -> Value {
+    let text = margin_quote(side, amount);
+    host.sign_in(who);
+    let alone = host.now(&text);
+    host.sign_in(who);
+    let _market = host.open("{ market(id: 1) { pool { base quote } } }");
+    let over_the_market = host.now(&text);
+    host.sign_in(who);
+    let _positions = host.open(POSITIONS);
+    let beside = host.now(&text);
+    assert_eq!(
+        alone, beside,
+        "{who}: the margin quote asked alone, and asked beside the person's positions"
+    );
+    assert_eq!(
+        over_the_market, beside,
+        "{who}: the margin quote asked with the market on show and nothing else of the person, and asked beside the person's positions"
+    );
+    alone["quote"].clone()
+}
+
+/// A MARGIN ORDER'S QUOTE, ASKED ALONE, IS THE PERSON'S OWN. (As it was
+/// met by the join: with nothing else of the person asked, the quote of a
+/// margin order was answered as nobody's, the figures of the trade with no
+/// loan and no refusal.) In the join's loan world a purchase on a larger
+/// loan and then a sale that pays part of it back are each quoted alone:
+/// what the quote says is borrowed and paid back, what the account holds
+/// after, what is owed after and the collateral are THE CHAIN'S OWN, the
+/// same order made on a copy of the chain at the time the picture is of.
+/// Then the order is made, and the block ends.
+fn a_margin_quote_asked_alone_is_the_persons_own(who: &str) {
+    let mut host = loan_world(who);
+    for (side, amount) in [(BUY, 50_000u64), (SELL, 100_000)] {
+        let q = alone_as_beside_the_positions(&mut host, who, side, amount);
+        let m = &q["margin"];
+        let mut chain = chain_as_pictured(&host);
+        let made = chain
+            .act(who, &margin_take(side, amount))
+            .expect("the scene: the chain takes the order");
+        assert_eq!(
+            (n(&m["borrows"]), n(&m["repays"])),
+            lent(&made),
+            "{who}: what the quote says is borrowed and paid back is not what the chain lends and takes back: {q}"
+        );
+        // (The scene: the quote token is owed, before and after, so the base held is the collateral.)
+        let row = |token: u32| chain.model.ledger.balance(&Address::margin(who, 1), token);
+        assert_eq!(
+            (
+                pair(&m["heldAfter"]),
+                n(&m["owesAfter"]),
+                n(&m["collateralAfter"])
+            ),
+            ((row(BASE), row(QUOTE)), owed_on(&chain, who), row(BASE)),
+            "{who}: what the quote says is held and owed after is not the chain's rows after: {q}"
+        );
+        host.act(who, margin_take(side, amount)).unwrap();
+        host.block();
+    }
+}
+
+#[test]
+fn a_margin_quote_asked_alone_is_the_persons_own_under_a_name_that_is_spelled() {
+    a_margin_quote_asked_alone_is_the_persons_own("alice");
+}
+
+/// The exchange names an account by NUMBER: a person whose name is hashed
+/// is held to the same.
+#[test]
+fn a_margin_quote_asked_alone_is_the_persons_own_under_a_name_that_is_hashed() {
+    a_margin_quote_asked_alone_is_the_persons_own(HASHED);
+}
+
+/// AND THE REFUSAL IS THE PERSON'S OWN. A purchase whose loan the person's
+/// collateral does not carry (anybody with enough in the account would be
+/// let make it): asked alone, the quote says the refusal the chain gives
+/// the person for that order.
+fn a_margin_quote_asked_alone_says_the_persons_own_refusal(who: &str) {
+    let mut host = loan_world(who);
+    let (side, amount) = (BUY, 600_000);
+    let q = alone_as_beside_the_positions(&mut host, who, side, amount);
+    let refused = chain_would(&host, who, &margin_take(side, amount))
+        .expect_err("the scene: the chain refuses the order");
+    assert_eq!(
+        q["refused"],
+        json!(refused),
+        "{who}: the quote's refusal is not the chain's: {q}"
+    );
+}
+
+#[test]
+fn a_margin_quote_asked_alone_says_the_persons_own_refusal_under_a_name_that_is_spelled() {
+    a_margin_quote_asked_alone_says_the_persons_own_refusal("alice");
+}
+
+#[test]
+fn a_margin_quote_asked_alone_says_the_persons_own_refusal_under_a_name_that_is_hashed() {
+    a_margin_quote_asked_alone_says_the_persons_own_refusal(HASHED);
+}
+
+/// NOBODY SIGNED IN, A MARGIN ORDER'S QUOTE ASKED ALONE says the trade
+/// itself, as the chain would make it for somebody with the funds, and no
+/// loan: nobody has a margin account (`Quote::margin`: null, nobody signed
+/// in). It is answered, and not refused: a visitor is shown what the order
+/// would trade at.
+#[test]
+fn nobody_signed_in_a_margin_quote_asked_alone_says_the_trade_and_no_loan() {
+    let mut host = loan_world("alice");
+    host.sign_in("");
+    let view = host.open(&margin_quote(BUY, 50_000));
+    let q = host.latest(&view)["quote"].clone();
+    let would = chain_would(&host, "carol", &take(1, BUY, 50_000, 1_000, 1))
+        .expect("the scene: the chain takes the order");
+    let ex_model::Answer::Take(trade) = would.result else {
+        panic!("the scene: a take's answer");
+    };
+    let figure = |name: &str| {
+        let v = &q[name];
+        v.as_u64().or_else(|| v.as_str()?.parse().ok())
+    };
+    assert_eq!(
+        (
+            (figure("base"), figure("quote"), figure("fee")),
+            q["refused"].is_null(),
+            q["margin"].is_null()
+        ),
+        (
+            (Some(trade.base), Some(trade.quote), Some(trade.fee)),
+            true,
+            true
+        ),
+        "{q}"
+    );
+}
