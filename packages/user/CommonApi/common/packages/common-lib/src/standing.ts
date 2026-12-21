@@ -4,10 +4,14 @@
 // moment to make: the person aims, and the press lands a little later. If
 // the buttons move in between (the window the page is shown in was made
 // taller, the page was scrolled, a line above them came or went), the
-// press lands on whatever stands there NOW. Seen on 21 Dec 2026
-// (gofractally/psibase#2945): a question's buttons went down by one
-// button's height a moment after they were drawn, and a press aimed at
-// "Decline" landed where "Approve" then was.
+// press lands on whatever stands there NOW.
+//
+// What was seen (21 Dec 2026, gofractally/psibase#2945): a question is
+// drawn into a frame that the page around it then makes taller in steps,
+// a new height at every picture for about a tenth of a second; and once
+// a page that stood scrolled in the short frame came back to its top as
+// the frame grew, everything in it 52 px lower on the screen. NO PRESS
+// WAS SEEN TO LAND ON ANOTHER BUTTON. The rule is here so that none can.
 //
 // THE RULE: a button takes a press only when every button it could be
 // mistaken for has stood where it is, in a window of the same size and
