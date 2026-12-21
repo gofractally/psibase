@@ -856,10 +856,12 @@ impl Run {
         {
             return no("fault: margin");
         }
+        // PLANTED (MgLentOutUnsaid): the transfer is tried, and the ledger refuses it.
         if from.kind == kind::POOL
             && from.trustee == EX
             && self.m.ledger.balance(&from, token) < amount
             && self.m.s2.margin.lent(from.tag as u32, token) > 0
+            && !self.f().has(Fault::MgLentOutUnsaid)
         {
             return no(crate::margin::text::LENT_OUT);
         }

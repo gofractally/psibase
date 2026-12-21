@@ -811,6 +811,28 @@ pub fn fetched_at(b: u64, side: u8, at: crate::math::Price, f: Faults) -> Option
     }
 }
 
+/// HOW A MARGIN ORDER'S LOAN IS SPLIT between the part of the order that
+/// trades at once and the part that rests. The margin row's own `held` atoms
+/// trade first: of the `take` atoms the order hands over at once, the loan
+/// `b` gives `min(b, take - held)` (nothing, where the row held them all),
+/// and what is left of the loan rests. `held` is what the row held BEFORE
+/// the loan came in. Answers (the loan that trades, the loan that rests).
+pub fn loan_split(b: u64, take: u128, held: u128, f: Faults) -> (u64, u64) {
+    // PLANTED (MgSplitLoanFirst): the loan trades first and the row's own funds rest.
+    let lacks = if f.has(Fault::MgSplitLoanFirst) {
+        take
+    } else {
+        take.saturating_sub(held)
+    };
+    // PLANTED (MgSplitAllRests): the whole loan is counted to the part that rests.
+    let trades = if f.has(Fault::MgSplitAllRests) {
+        0
+    } else {
+        lacks.min(b as u128) as u64
+    };
+    (trades, b - trades)
+}
+
 /// THE RATE'S WHOLE PERIODS: how many periods of `period` seconds have
 /// passed whole since `rate_time`, and the time up to which they are then
 /// counted (`rate_time` and those periods on). (`period` is never 0, rule
@@ -1363,8 +1385,7 @@ impl Run {
             offered as u128
         };
         let b = self.margin_fund(mk, token, take.0 + rests)?;
-        let b_take = take.0.saturating_sub(held).min(b as u128) as u64;
-        let b_rest = b - b_take;
+        let (b_take, b_rest) = loan_split(b, take.0, held, f);
         // What the loan that trades fetched, and what the loan that rests will
         // fetch at the order's price.
         let brought = fetched(take.1, b_take, take.0, f)
