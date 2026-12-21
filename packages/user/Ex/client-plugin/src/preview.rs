@@ -346,6 +346,7 @@ struct Owed {
     collateral: u64,
     interest_day: u64,
     holds: bool,
+    level: u32,
     counted: u64,
 }
 
@@ -373,6 +374,14 @@ fn owed_in(model: &Model, id: u32, pool: (u64, u64, u128)) -> Option<Owed> {
             k: pool.2,
         }
     };
+    // THE SERVICE'S OPENING TEST, on the position as it is filed, with `figure` in the 1.25's place.
+    let test = |figure: u32| {
+        let pos = margin::PositionParams {
+            open_margin_ppm: figure,
+            ..pp
+        };
+        margin::opening_ok(d.shares, d.sd, ratio, pool, m.fee_ppm, &pos, Faults::NONE)
+    };
     Some(Owed {
         token: p.token,
         amount,
@@ -382,8 +391,15 @@ fn owed_in(model: &Model, id: u32, pool: (u64, u64, u128)) -> Option<Owed> {
             .balance(&Address::margin(ME, id), collateral_token),
         interest_day: (margin::interest(margin::fp(amount), d.rate, 86_400, Faults::NONE)
             >> margin::FP) as u64,
-        // THE 1.25: the service's opening test, on the position as it is filed.
-        holds: margin::opening_ok(d.shares, d.sd, ratio, pool, m.fee_ppm, &pp, Faults::NONE),
+        // THE 1.25: that test with the market's own figure.
+        holds: test(pp.open_margin_ppm),
+        // THE LEVEL: the largest figure with which that test still holds. The test is one comparison, the
+        // collateral as the service counts it against what the loan needs TIMES THE FIGURE, so this is the
+        // first over the second in millionths, rounded down; and `holds` is the level being at or over the
+        // market's figure. Nothing is worked out here: the model's own test is asked (as `rate_ppm` asks
+        // `per_year`), up to 34 times. The figure is a u32 in that test: a level over 4,294.967295 is said
+        // as that.
+        level: math::largest(u32::MAX as u64, |figure| test(figure as u32)) as u32,
         counted: margin::counted(p.units, ratio).unwrap_or(u64::MAX),
     })
 }
@@ -434,6 +450,7 @@ pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
             units: p.units.to_string(),
             counted: o.counted,
         },
+        level: o.level,
     }))
 }
 
@@ -672,6 +689,7 @@ pub fn quote(
                     holds_after: owed.as_ref().is_none_or(|o| o.holds),
                     at_after: None,
                     in_a_day_after: None,
+                    level_after: owed.as_ref().map(|o| o.level),
                 });
             }
         }
@@ -768,6 +786,7 @@ pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> M
         out.held_after = held_in(model, m);
         out.owes_after = owed.as_ref().map_or(0, |o| o.amount);
         out.holds_after = owed.as_ref().is_none_or(|o| o.holds);
+        out.level_after = owed.as_ref().map(|o| o.level);
     };
     let mut out = MoveQuote::default();
     // The most this move can move now: of what the account it leaves holds, the largest
