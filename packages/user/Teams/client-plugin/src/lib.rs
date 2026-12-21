@@ -186,6 +186,12 @@ struct Held {
     /// began ([`read_team_now`]): else what it read of the person's file
     /// is older than what is held.
     own_changes: u64,
+    /// THE ENTRIES THIS INSTANCE STORED ITSELF INTO THE PART IT LAST WROTE
+    /// of the person's own file of the team (none) and of their file for
+    /// each teammate, with that part's number ([`put_back`]). BESIDE what
+    /// is held and never in it: a look makes what is held what the folder
+    /// has.
+    wrote: BTreeMap<Option<String>, (usize, Vec<Entry>)>,
     read: bool,
     /// How far each conversation was read, as the device holds it ([`kept::Marks`]).
     /// A conversation that is not here was not asked for yet.
@@ -1401,11 +1407,108 @@ fn stored_own(user: &str, team: &str, mine: Vec<Part<Stored, Id>>) {
     });
 }
 
+/// A STORING KEEPS THE LINES THIS INSTANCE STORED ITSELF AND THE PART NOW
+/// LACKS. A storing reads the part it adds to as Files has it, and stores
+/// the whole part in its place. Where the network undid an earlier storing
+/// of this instance (its block was dropped, and the queue has not applied
+/// it again yet, or gave it up), the part that is fetched is the part from
+/// before that storing: to add to it as it is would store the new line
+/// WITHOUT the earlier one, which was answered as stored.
+///
+/// So what this instance stored into the part it last wrote of a file is
+/// remembered ([`Held`]), and a storing into that part puts back those of
+/// them the part lacks. NOT what is past its conversation's limit: a line
+/// the part lacks and that is past it was taken out (another device of
+/// the person's freed the space) and stays out. NOT A CHANGE OF THE LIMIT
+/// either. Put back, it would count from the day it was made: where the
+/// network undid it and a look has since shown the conversation without
+/// it, what was written under the limit that is shown would be past the
+/// old one at once, for everybody, and gone from its writers' files at
+/// their next storing. A message that is put back is only there again;
+/// the limit is the person's to set again. What this instance frees
+/// itself it remembers no longer ([`forget`]): it does not put that
+/// back, whatever it hears of the limit afterwards. When the next part
+/// begins, what was remembered of the part before is let go.
+///
+/// WHAT THIS DOES NOT DO. It brings back nothing another device stored.
+/// Where another device freed a line under a limit this instance has not
+/// read yet, or under one that this instance then hears was made longer
+/// before, the line is not past the limit as this instance knows it and
+/// is put back once (a picture it had is gone); where it is past the
+/// limit for the others, every reader leaves it out and the next storing
+/// or freeing that knows the limit takes it out. And what is remembered
+/// ends with the instance: a line stored before the plugin was started
+/// again, or into a part before the last, is not put back.
+///
+/// `wrote`: what was remembered of this part (none: nothing, or of
+/// another part). `past`: whether an entry is past its limit.
+fn put_back(entries: &mut Vec<Entry>, wrote: Option<&[Entry]>, past: impl Fn(&Entry) -> bool) {
+    for entry in wrote.unwrap_or_default() {
+        let lacked = !entries.iter().any(|held| held.id == entry.id);
+        if lacked && entry.kind != fold::KEEP && !past(entry) {
+            entries.push(entry.clone());
+        }
+    }
+}
+
+/// The number of the part a storing adds to (`parts::write`): the last
+/// where it is not full, else a new one.
+fn written_part<T>(parts: &[Part<T, Id>]) -> usize {
+    parts.len() - usize::from(parts.last().is_some_and(|last| !last.full))
+}
+
+/// What this instance stored itself into part `n` of `user`'s file (`of`:
+/// none, their own file of the team; else their file for that teammate),
+/// where that is the part it last wrote. OF WHAT IS HELD FOR `user`, as
+/// [`remember`] and [`forget`] are: a storing that was under way when
+/// another account signed in to the instance is given nothing of what
+/// that account stored.
+fn wrote(user: &str, team: &str, of: Option<&str>, n: usize) -> Option<Vec<Entry>> {
+    held_mut(user, team, |held| {
+        held.wrote
+            .get(&of.map(str::to_string))
+            .filter(|(part, _)| *part == n)
+            .map(|(_, entries)| entries.clone())
+    })
+    .flatten()
+}
+
+/// The entries of a part as it is stored that are this instance's own:
+/// those that were remembered of it (`wrote`) and those added now (the
+/// part did not have them: `had`).
+fn own_of(entries: &[Entry], wrote: Option<&[Entry]>, had: &BTreeSet<String>) -> Vec<Entry> {
+    let wrote = wrote.unwrap_or_default();
+    entries
+        .iter()
+        .filter(|entry| !had.contains(&entry.id) || wrote.iter().any(|own| own.id == entry.id))
+        .cloned()
+        .collect()
+}
+
+/// Part `n` of that file was stored, with these entries of this
+/// instance's own in it: they are what is remembered of the file now.
+fn remember(user: &str, team: &str, of: Option<&str>, n: usize, own: Vec<Entry>) {
+    held_mut(user, team, |held| {
+        held.wrote.insert(of.map(str::to_string), (n, own));
+    });
+}
+
+/// This instance freed these entries of that file itself: they are
+/// remembered no longer.
+fn forget(user: &str, team: &str, of: Option<&str>, gone: &[Entry]) {
+    held_mut(user, team, |held| {
+        if let Some((_, own)) = held.wrote.get_mut(&of.map(str::to_string)) {
+            own.retain(|entry| !gone.iter().any(|freed| freed.id == entry.id));
+        }
+    });
+}
+
 /// Adds to the person's own file of the team and stores the part it went
 /// in (`f` is given that part: the last one, or a new one). Read again
 /// first, so that what another device of theirs stored is not written over;
-/// and in the file's turn, so that what another storing of this instance
-/// adds is not ([`turn`]).
+/// in the file's turn, so that what another storing of this instance adds
+/// is not ([`turn`]); and with what this instance stored into that part
+/// and the part lacks put back ([`put_back`]).
 async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Result<()> {
     let user = host::user();
     room().await?;
@@ -1424,17 +1527,25 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     let mine = parts::read(&store, &held).await?;
     let before = mine.len();
     let lines = lines_of(team);
+    let n = written_part(&mine);
+    let wrote = wrote(&user, &team.id, None, n);
+    let mut own = Vec::new();
     let mine = parts::write(&store, mine, Stored::default(), |part| {
+        // (What this instance stored into this part and the part lacks: `put_back`.)
+        put_back(&mut part.entries, wrote.as_deref(), |e| is_past(&lines, e));
         // What is past its channel's limit is left out of the part that is stored anyway: no transaction of
         // its own. (A message with pictures waits for the person's press, `free_space`, which takes the
         // pictures out too.)
         part.entries
             .retain(|e| !(e.pictures.is_empty() && is_past(&lines, e)));
+        let had: BTreeSet<String> = part.entries.iter().map(|e| e.id.clone()).collect();
         f(part)?;
+        own = own_of(&part.entries, wrote.as_deref(), &had);
         part.v = 1;
         Ok(())
     })
     .await?;
+    remember(&user, &team.id, None, n, own);
     // ANOTHER PART BEGAN: the device is told that it is one of the kept ones, and that the folder's id is not
     // known (the id the folder had before is never said of a part that was stored since).
     if mine.len() != before {
@@ -2197,12 +2308,21 @@ async fn change_direct(
         }
     };
     let line = with_held(&team.id, |held| line_of(held, &user, &format!("@{peer}")));
+    let n = written_part(&mine);
+    let wrote = wrote(&user, &team.id, Some(peer), n);
+    let mut own = Vec::new();
     let mine = parts::write(&file, mine, fresh, |part| {
+        // (What this instance stored into this part and the part lacks: `put_back`.)
+        put_back(&mut part.entries, wrote.as_deref(), |e| fold::past(e, line));
         part.entries
             .retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
-        f(&mut part.entries)
+        let had: BTreeSet<String> = part.entries.iter().map(|e| e.id.clone()).collect();
+        f(&mut part.entries)?;
+        own = own_of(&part.entries, wrote.as_deref(), &had);
+        Ok(())
     })
     .await?;
+    remember(&user, &team.id, Some(peer), n, own);
     // ANOTHER PART BEGAN: the device is told that it is one of the kept ones, and that the folder's id is not
     // known.
     if mine.len() != before {
@@ -2998,7 +3118,12 @@ impl ApiHandler for Teams {
                 store.knows(held.first());
                 let mut mine = read_listed(&store, held, &listed).await?;
                 for n in 0..mine.len() {
-                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
+                    // (A part that is stored again has what this instance stored into it and it lacks put
+                    // back, as by any storing: `put_back`.)
+                    let mut entries = mine[n].what.entries.clone();
+                    let wrote = wrote(&user, &team, Some(peer), n);
+                    put_back(&mut entries, wrote.as_deref(), |e| fold::past(e, line));
+                    let (stay, gone) = fold::sweep(&entries, &|_| line);
                     if gone.is_empty() {
                         continue;
                     }
@@ -3007,6 +3132,7 @@ impl ApiHandler for Teams {
                     // A part that was full stays closed, however little is left in it: nothing is ever added to it.
                     part.v = if mine[n].full { fold::CLOSED } else { 1 };
                     let (id, full) = parts::Store::put(&store, n, &part).await?;
+                    forget(&user, &team, Some(peer), &gone);
                     freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
                     mine[n] = Part {
@@ -3034,11 +3160,15 @@ impl ApiHandler for Teams {
                 let (held, _) = held_file(&joined, &user);
                 let mut mine = read_listed(&store, held, &listed).await?;
                 for n in 0..mine.len() {
+                    // (A part that is stored again has what this instance stored into it and it lacks put
+                    // back, as by any storing: `put_back`.)
+                    let mut entries = mine[n].what.entries.clone();
+                    let wrote = wrote(&user, &team, None, n);
+                    put_back(&mut entries, wrote.as_deref(), |e| is_past(&lines, e));
                     // The parts that hold something of THIS conversation past its limit; what they hold of
                     // other channels past theirs goes in the same storing.
-                    let (stay, gone) = fold::sweep(&mine[n].what.entries, &|conv| {
-                        lines.get(conv).copied().unwrap_or(0)
-                    });
+                    let (stay, gone) =
+                        fold::sweep(&entries, &|conv| lines.get(conv).copied().unwrap_or(0));
                     if !gone.iter().any(|e| e.conv == conversation) {
                         continue;
                     }
@@ -3046,6 +3176,7 @@ impl ApiHandler for Teams {
                     part.entries = stay;
                     part.v = if mine[n].full { fold::CLOSED } else { 1 };
                     let (id, full) = parts::Store::put(&store, n, &part).await?;
+                    forget(&user, &team, None, &gone);
                     freed += gone.iter().map(|e| psio::to_pssz(e).len()).sum::<usize>();
                     pictures.extend(gone.into_iter().flat_map(|e| e.pictures).map(|p| p.file));
                     mine[n] = Part {

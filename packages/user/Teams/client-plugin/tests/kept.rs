@@ -19,7 +19,7 @@ use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
 use teams_client_plugin::api::{Found, History, Line, NewMessage, NewPicture, Thread, MAX_TEXT};
-use teams_client_plugin::fold::{Entry, CLOSED, DAY_MS, TEXT};
+use teams_client_plugin::fold::{Entry, Stored, CLOSED, DAY_MS, TEXT};
 
 /// Who plays: the person whose page it is, two teammates, and one who is
 /// on no team.
@@ -4363,5 +4363,359 @@ fn a_line_written_after_the_last_part_was_undone_leaves_what_another_device_adde
             stored_in_part(&world, cast.me, &team, 1),
             all(&["One", "Late", "Four"])
         );
+    });
+}
+
+// ---- a storing keeps the lines this instance stored itself and the part it fetches lacks ----
+
+/// WHERE A LINE IS WRITTEN in these scenes: in the team's first channel (it goes to the writer's own
+/// file of the team), or to one teammate alone (it goes to the writer's file for them). Each scene is
+/// played in both.
+#[derive(Clone, Copy)]
+enum Where {
+    Channel,
+    Alone,
+}
+impl Where {
+    /// The conversation, as the one who writes with `peer` in it names it.
+    fn conversation(self, peer: &str) -> String {
+        match self {
+            Where::Channel => "general".to_string(),
+            Where::Alone => alone(peer),
+        }
+    }
+    /// Where part `n` of the file is stored that `writer`'s lines go to.
+    fn part(self, writer: &str, peer: &str, team: &str, n: usize) -> (String, String) {
+        let path = match self {
+            Where::Channel => format!("t/{team}/{n}"),
+            Where::Alone => format!("d/{team}/{peer}/{n}"),
+        };
+        (writer.to_string(), path)
+    }
+    /// THE FIRST WORD OF EACH MESSAGE that part holds as it is stored, in the part's order. (Read by
+    /// the test's pen, which stores a part again: the bytes that were found are put back after it, so
+    /// the file is as it was.)
+    fn stored(self, world: &World, writer: &str, peer: &str, team: &str, n: usize) -> Vec<String> {
+        let place = self.part(writer, peer, team, n);
+        let bytes = world.shared(|world| world.files[&place].clone());
+        let mut entries = Vec::new();
+        match self {
+            Where::Channel => world.rewrite_part(writer, team, n, |stored| {
+                entries = stored.entries.clone();
+            }),
+            Where::Alone => world.rewrite_direct_part(writer, peer, team, n, |stored| {
+                entries = stored.entries.clone();
+            }),
+        }
+        undo(world, &place, &bytes);
+        entries
+            .iter()
+            .filter(|entry| entry.kind == TEXT)
+            .filter_map(|entry| entry.text.split(' ').next().map(str::to_string))
+            .collect()
+    }
+}
+
+fn in_both(play: impl Fn(&Cast, Where)) {
+    each(|cast| {
+        play(cast, Where::Channel);
+        play(cast, Where::Alone);
+    })
+}
+
+/// The bytes that are stored at `place`.
+fn bytes_at(world: &World, place: &(String, String)) -> Vec<u8> {
+    world.shared(|world| world.files[place].clone())
+}
+
+/// THE NETWORK UNDOES STORINGS: what is stored at `place` is these bytes again.
+fn undo(world: &World, place: &(String, String), bytes: &[u8]) {
+    world.shared(|world| world.store_file(&place.0, &place.1, bytes.to_vec()));
+}
+
+#[test]
+fn a_line_whose_storing_the_network_undid_is_stored_again_with_the_persons_next_line() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let place = at.part(cast.me, cast.bobby, &team, 0);
+        let stored = || at.stored(&world, cast.me, cast.bobby, &team, 0);
+        me.write(minute(1), &team, &conversation, says("Base"));
+        let before = bytes_at(&world, &place);
+
+        // THE PERSON WRITES A LINE: it is stored, and answered. THE NETWORK UNDOES THAT STORING, and they
+        // write again before it is stored anew: the part the second storing fetches is WITHOUT the line.
+        // IT IS PUT BACK, and stored with the new one.
+        me.write(minute(2), &team, &conversation, says("One"));
+        undo(&world, &place, &before);
+        me.write(minute(3), &team, &conversation, says("Two"));
+        assert_eq!(stored(), ["Base", "One", "Two"]);
+
+        // BOTH ARE UNDONE. What was put back before is put back again, with what was stored since.
+        undo(&world, &place, &before);
+        me.write(minute(4), &team, &conversation, says("Three"));
+        assert_eq!(stored(), ["Base", "One", "Two", "Three"]);
+    });
+}
+
+#[test]
+fn a_line_that_an_earlier_storing_wrote_over_when_it_was_applied_again_is_stored_again() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let place = at.part(cast.me, cast.bobby, &team, 0);
+        me.write(minute(1), &team, &conversation, says("Base"));
+        // THE PERSON WRITES TWO LINES. The network undoes both storings and applies the first again:
+        // the part is as the first left it, WITHOUT THE SECOND LINE.
+        me.write(minute(2), &team, &conversation, says("One"));
+        let with_one = bytes_at(&world, &place);
+        me.write(minute(3), &team, &conversation, says("Two"));
+        undo(&world, &place, &with_one);
+        // THE APP LOOKS: what is held is what the folder has, and the second line is shown no more. THE
+        // PERSON'S NEXT LINE IS STORED WITH IT.
+        me.refresh(&team);
+        me.write(minute(4), &team, &conversation, says("Three"));
+        assert_eq!(
+            at.stored(&world, cast.me, cast.bobby, &team, 0),
+            ["Base", "One", "Two", "Three"]
+        );
+    });
+}
+
+#[test]
+fn a_line_another_device_of_the_persons_freed_is_not_put_back() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        // THE PERSON WROTE A LINE WITH A PICTURE on this device, and said that messages are kept a day.
+        // Two days on ANOTHER DEVICE OF THEIRS FREES THE SPACE: the line is in the file no more.
+        me.write(minute(1), &team, &conversation, old_picture());
+        me.set_history(minute(2), &team, &conversation, 1);
+        let later = minute(2) + 2 * DAY_MS;
+        let other = world.device_named(cast.me, "another");
+        other.clock(later);
+        let _: String = other.call("free_space", (team.clone(), conversation.clone()));
+
+        // THIS DEVICE WRITES AGAIN: the part it fetches lacks the old line, which this device stored
+        // itself. IT IS PAST ITS LIMIT, and stays out.
+        me.write(later, &team, &conversation, says("New"));
+        assert_eq!(at.stored(&world, cast.me, cast.bobby, &team, 0), ["New"]);
+    });
+}
+
+#[test]
+fn what_another_device_of_the_persons_stored_is_not_put_back_by_this_one() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let place = at.part(cast.me, cast.bobby, &team, 0);
+        me.write(minute(1), &team, &conversation, says("Mine"));
+        let before = bytes_at(&world, &place);
+        // ANOTHER DEVICE OF THE PERSON'S WRITES A LINE; this one writes after it, into the same part.
+        let other = world.device_named(cast.me, "another");
+        other.write(minute(2), &team, &conversation, says("Theirs"));
+        me.write(minute(3), &team, &conversation, says("More"));
+
+        // THE NETWORK UNDOES BOTH STORINGS, and this device writes again. WHAT IT STORED ITSELF IS PUT
+        // BACK; what the other device stored is that device's to put back.
+        undo(&world, &place, &before);
+        me.write(minute(4), &team, &conversation, says("Last"));
+        assert_eq!(
+            at.stored(&world, cast.me, cast.bobby, &team, 0),
+            ["Mine", "More", "Last"]
+        );
+    });
+}
+
+#[test]
+fn space_freed_after_the_network_undid_a_storing_leaves_the_line_that_storing_held() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let place = at.part(cast.me, cast.bobby, &team, 0);
+        let stored = || at.stored(&world, cast.me, cast.bobby, &team, 0);
+        me.write(minute(1), &team, &conversation, old_picture());
+        me.set_history(minute(2), &team, &conversation, 1);
+        let later = minute(2) + 2 * DAY_MS;
+        let before = bytes_at(&world, &place);
+
+        // TWO DAYS ON THE PERSON WRITES A LINE, and the network undoes its storing. THEY FREE THE SPACE:
+        // the part is stored again without the old line, AND WITH THE LINE THE UNDONE STORING HELD.
+        me.write(later, &team, &conversation, says("One"));
+        undo(&world, &place, &before);
+        let _: String = me.call("free_space", (team.clone(), conversation.clone()));
+        assert_eq!(stored(), ["One"]);
+
+        // THE NETWORK UNDOES THE FREEING TOO: the old line is in the part again. The person writes. Of
+        // what this device remembers only what it freed is forgotten: THE LINE IS PUT BACK ONCE MORE.
+        undo(&world, &place, &before);
+        me.write(later + 60_000, &team, &conversation, says("Two"));
+        assert_eq!(stored(), ["Old", "One", "Two"]);
+    });
+}
+
+#[test]
+fn a_line_the_person_freed_on_this_device_is_not_put_back_when_the_limit_proves_longer() {
+    in_both(|cast, at| {
+        // (Here the one who writes is bobby. The limit is set by the person who made the team: of its
+        // first channel it is theirs alone to set, and of a conversation of two it is either's.)
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let (theirs, mine) = (at.conversation(cast.me), at.conversation(cast.bobby));
+        bobby.write(minute(1), &team, &theirs, old_picture());
+        me.set_history(minute(2), &team, &mine, 1);
+        bobby.refresh(&team);
+        // A MINUTE ON THE LIMIT IS MADE THIRTY DAYS. Bobby's device does not look. Two days on bobby
+        // frees the space under the limit the device knows, a day: the old line goes, with its picture.
+        me.set_history(minute(3), &team, &mine, 30);
+        let later = minute(2) + 2 * DAY_MS;
+        bobby.clock(later);
+        let _: String = bobby.call("free_space", (team.clone(), theirs.clone()));
+
+        // THE DEVICE LOOKS: the limit was made longer before the line was past it. Bobby writes. The part
+        // lacks the old line, which this device stored and which is past no limit now: IT WAS FREED HERE,
+        // AND IS NOT PUT BACK.
+        bobby.refresh(&team);
+        bobby.write(later + 60_000, &team, &theirs, says("New"));
+        assert_eq!(at.stored(&world, cast.bobby, cast.me, &team, 0), ["New"]);
+    });
+}
+
+#[test]
+fn what_was_stored_into_a_part_is_not_put_into_the_part_after_it() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let second = at.part(cast.me, cast.bobby, &team, 1);
+        // THE PERSON WRITES UNTIL THEIR FILE HAS A SECOND PART: the first is full, and the line written
+        // last began the next.
+        let mut written = Vec::new();
+        while !world.shared(|world| world.files.contains_key(&second)) {
+            assert!(written.len() < 8, "no part was ever full");
+            let word = format!("Long-{}", written.len());
+            let at_ms = minute(1 + written.len() as u64);
+            me.write(at_ms, &team, &conversation, long(&word));
+            written.push(word);
+        }
+        // THE SECOND PART HOLDS THAT LINE ALONE: what this device stored into the first is let go.
+        assert_eq!(
+            at.stored(&world, cast.me, cast.bobby, &team, 1),
+            written[written.len() - 1..]
+        );
+    });
+}
+
+#[test]
+fn what_is_remembered_of_one_file_is_not_put_into_another() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // THE PERSON WRITES IN A CHANNEL, TO BOBBY ALONE AND TO CAROL ALONE: three files of theirs.
+        let files = [
+            (Where::Channel, cast.bobby, "G"),
+            (Where::Alone, cast.bobby, "B"),
+            (Where::Alone, cast.carol, "C"),
+        ];
+        let write = |minutes: u64, n: usize| {
+            for (i, (at, peer, letter)) in files.iter().enumerate() {
+                let (at_ms, words) = (minute(minutes + i as u64), says(&format!("{letter}{n}")));
+                me.write(at_ms, &team, &at.conversation(peer), words);
+            }
+        };
+        write(1, 0);
+        let before = files.map(|(at, peer, _)| {
+            let place = at.part(cast.me, peer, &team, 0);
+            (bytes_at(&world, &place), place)
+        });
+        // They write in each once more, AND THE NETWORK UNDOES THE THREE STORINGS. They write in each
+        // again: EACH FILE HAS ITS OWN LINE BACK, and no other's.
+        write(4, 1);
+        for (bytes, place) in &before {
+            undo(&world, place, bytes);
+        }
+        write(7, 2);
+        assert_eq!(
+            files.map(|(at, peer, _)| at.stored(&world, cast.me, peer, &team, 0)),
+            [["G0", "G1", "G2"], ["B0", "B1", "B2"], ["C0", "C1", "C2"]]
+        );
+    });
+}
+
+#[test]
+fn a_change_of_the_limit_whose_storing_the_network_undid_is_not_put_back() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        let place = at.part(cast.me, cast.bobby, &team, 0);
+        me.write(minute(1), &team, &conversation, says("Base"));
+        let before = bytes_at(&world, &place);
+        // THE PERSON SAYS THAT MESSAGES ARE KEPT A DAY: it is stored, and answered. THE NETWORK UNDOES THAT
+        // STORING, and the app looks: the conversation is shown without a limit.
+        me.set_history(minute(2), &team, &conversation, 1);
+        undo(&world, &place, &before);
+        me.refresh(&team);
+
+        // TWO DAYS ON THEY WRITE. THE CHANGE OF THE LIMIT IS NOT PUT BACK WITH THE LINE: it would count
+        // from two days ago, and the first line would be past it at once, for everybody.
+        me.write(minute(2) + 2 * DAY_MS, &team, &conversation, says("New"));
+        let days = me
+            .call::<_, History>("history", (team.clone(), conversation.clone()))
+            .days;
+        assert_eq!(
+            (shown(&me, &team, &conversation), days),
+            (Ok(texts(&["Base", "New"])), 0)
+        );
+    });
+}
+
+#[test]
+fn a_storing_under_way_when_another_account_signed_in_is_given_nothing_that_account_stored() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, "general", says("Mine"));
+        // THE PERSON WRITES AGAIN, and Files has not said yet which part their file ends in…
+        let send = |words: &str| psio::to_pssz(&(team.clone(), "general".to_string(), says(words)));
+        let (second, theirs) = (send("Second"), send("Theirs"));
+        let bobby = cast.bobby;
+        me.on(move |host| {
+            host.park = Some(("ipfs", "app_id_of"));
+            host.begin("send", second);
+            // …WHEN BOBBY SIGNS IN TO THE INSTANCE AND WRITES in the same channel: his line is stored into
+            // his own file, and remembered for him. Then Files answers the person's storing.
+            host.sign_in(bobby);
+            host.begin("send", theirs);
+            host.release();
+        });
+        // WHAT THE PERSON'S STORING STORES HAS NOTHING OF BOBBY'S IN IT. (Where a host puts a write that
+        // comes after the sign-in is the host's affair. The played one puts it in the files of whoever is
+        // signed in then: the part is read where it lies, as the person's plugin sealed it.)
+        let late = bytes_at(&world, &(cast.bobby.to_string(), format!("t/{team}/0")));
+        let context = format!("teams/1/file/{team}/{}/0", cast.me);
+        let stored =
+            teams_client_plugin::open_with(&world.secret_of(cast.me, &team), &context, &late)
+                .and_then(|plain| psio::from_pssz::<Stored>(&plain).ok())
+                .map(|stored| first_words(&stored.entries));
+        assert_eq!(stored, Some(all(&["Mine", "Second"])));
     });
 }
