@@ -1032,7 +1032,11 @@ fn a_file_by_its_id_is_taken_from_a_store_that_is_believed_about_nothing() {
 fn a_file_by_its_id_is_the_same_whoever_is_signed_in_and_asks_and_changes_nothing() {
     // Fault caught: the answer depends on the signed-in account (its
     // files, its grants), or the read needs a grant, a question or a
-    // transaction.
+    // transaction; or the plugin has a rule of its own about who is
+    // signed in. (WITH NOBODY SIGNED IN THIS PLAYS A HOST THAT ANSWERS.
+    // A node that bills does not: it answers only a request somebody is
+    // billed for, and there the read fails as every query does. That is
+    // the node's gate, not this plugin's.)
     let mut answers = Vec::new();
     for user in ["alice", "bob", ""] {
         let mut host = Host::start();

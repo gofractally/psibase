@@ -23,10 +23,16 @@
 //!
 //! A FILE BY ITS CONTENT ID (`app_read_id`, gofractally/psibase#2982) is
 //! the one read that is not of an app's folder: a small stored file,
-//! whoever's files name it. It hands an app nothing that is not
-//! everybody's: the store answers a file by its id to whoever asks, in
-//! both of its tiers, and reads nothing about who that is (its query
-//! service's chunk door and `GET /ipfs/<id>`).
+//! whoever's files name it. It adds no reader: the store answers a file
+//! by its id, in both of its tiers, the same to whoever the node answers
+//! at all, and reads nothing about who that is (its query service's
+//! chunk door and `GET /ipfs/<id>`). A node that bills answers only a
+//! request somebody is billed for (the HTTP service's gate, before any
+//! app runs), so the read goes out as the signed-in person's, like every
+//! query, and fails like every query where nobody is signed in. AN ID IS
+//! NOT A SECRET FROM OTHER ACCOUNT HOLDERS: whoever has an account and
+//! learns an id reads the file, so nothing private is stored in the
+//! clear under one.
 //!
 //! TODAY: the `files` tier only (`tier::FILES`; `x-files` has no folders
 //! of accounts yet), and a file of at most 1,048,576 bytes, written in
@@ -149,7 +155,9 @@ interface! {
         /// A STORED FILE OF ONE CHUNK, BY ITS CONTENT ID (`ID_BYTES`),
         /// whoever's files name it. `most`: the most bytes the caller
         /// takes, 1 to `MAX_READ_ID`. None: the store has no file under
-        /// that id. Asks nobody, and is the same whoever is signed in.
+        /// that id. Asks nobody, and is the same whoever is signed in
+        /// (the plugin asks for no account; the node's own gate is on
+        /// this read as on every query).
         ///
         /// The file's SIZE is asked first: one larger than `most` is
         /// refused and no byte of it is fetched. What is answered is at
