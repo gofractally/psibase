@@ -32,7 +32,7 @@
 
 #![allow(dead_code)]
 
-use ipfs_client_api::apps::{id_of, AppEntry, Place, MAX_FILE, MAX_PLACES};
+use ipfs_client_api::apps::{id_of, AppEntry, Folder, Place, MAX_FILE, MAX_PLACES};
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
@@ -167,6 +167,9 @@ pub struct Shared {
     pub refused: BTreeSet<String>,
 }
 
+/// What Files says of a folder that changed while Files read it.
+pub const FOLDER_CHANGED: &str = "that folder changed while it was read: ask again";
+
 /// A FOLDER's content id as this kit makes one: version 1, the codec of
 /// a folder (0x70), sha2-256, 32, the digest of what the kit writes of
 /// its entries. (A file's is Files' own definition, `apps::id_of`.)
@@ -236,6 +239,26 @@ impl Shared {
         )
     }
 
+    /// THE FOLDER `path` of `account`'s folder of this app AS FILES ANSWERS
+    /// ONE (`app_folder`, `app_folder_of`): its own id WITH its entries,
+    /// from one read, so the entries are those of exactly the folder that
+    /// has the id. None: there is no such folder (a path that names a file
+    /// is none too).
+    ///
+    /// (The real Files reads a folder of more than 200 entries in pages,
+    /// each of which says the folder's id, and REFUSES the call where the
+    /// folder changed between two of them: "that folder changed while it
+    /// was read: ask again". Nothing mixed is ever answered. No folder
+    /// here is that large: a test says when Files refuses so,
+    /// [`Host::folder_changed`].)
+    pub fn folder_at(&self, account: &str, path: &str) -> Option<Folder> {
+        let entries = self.list_at(account, path)?;
+        Some(Folder {
+            id: self.id_at(account, path)?,
+            entries,
+        })
+    }
+
     /// The content id of what is at `path` of `account`'s folder of this
     /// app: a file's is of its bytes; a folder's is of its entries, each
     /// with its name and its own id. None: nothing is there.
@@ -301,6 +324,12 @@ pub struct Host {
     /// WHILE IT IS SET: every question of Files' for ids fails (the one for many places, and the one for
     /// a place by itself), and nothing else of Files' does.
     pub fail_ids: bool,
+    /// ONCE: the next folder (anybody's) Files is asked for whose path
+    /// begins so CHANGED WHILE FILES READ IT. Files answers nothing mixed
+    /// of such a folder: it refuses the call, "that folder changed while
+    /// it was read: ask again" (the world's log says the listing as of any
+    /// other).
+    pub folder_changed: Option<&'static str>,
     /// ONCE: done to what the device keeps just before the plugin's next write to it is applied (another page
     /// of the person's on this device wrote meanwhile).
     #[allow(clippy::type_complexity)]
@@ -336,6 +365,7 @@ impl Host {
             failing: None,
             fail_under: None,
             fail_ids: false,
+            folder_changed: None,
             meanwhile: None,
             streams: BTreeSet::new(),
             items: BTreeMap::new(),
@@ -376,12 +406,19 @@ impl Host {
                 quota: 16 * 1024 * 1024,
                 used: 0,
             }),
-            ("ipfs", "app_list") => {
+            ("ipfs", "app_folder") => {
                 let (path,): (String,) = psio::from_pssz(body).unwrap();
                 world.log.push(format!("list {user} {path}"));
-                psio::to_pssz(&world.list_at(&user, &path))
+                if self
+                    .folder_changed
+                    .take_if(|start| path.starts_with(*start))
+                    .is_some()
+                {
+                    return Err(FOLDER_CHANGED.to_string());
+                }
+                psio::to_pssz(&world.folder_at(&user, &path))
             }
-            ("ipfs", "app_list_of") => {
+            ("ipfs", "app_folder_of") => {
                 let (account, path): (String, String) = psio::from_pssz(body).unwrap();
                 world.log.push(format!("list {account} {path}"));
                 if let Some(why) = world.refusal(&[Place {
@@ -390,7 +427,14 @@ impl Host {
                 }]) {
                     return Err(why);
                 }
-                psio::to_pssz(&world.list_at(&account, &path))
+                if self
+                    .folder_changed
+                    .take_if(|start| path.starts_with(*start))
+                    .is_some()
+                {
+                    return Err(FOLDER_CHANGED.to_string());
+                }
+                psio::to_pssz(&world.folder_at(&account, &path))
             }
             ("ipfs", "app_ids_of") => {
                 let (places,): (Vec<Place>,) = psio::from_pssz(body).unwrap();
@@ -591,12 +635,14 @@ impl Host {
                     _ => Vec::new(),
                 };
                 let listed: Option<String> = match method {
-                    ("ipfs", "app_list") => psio::from_pssz::<(String,)>(&envelope.body)
+                    ("ipfs", "app_folder") => psio::from_pssz::<(String,)>(&envelope.body)
                         .ok()
                         .map(|a| a.0),
-                    ("ipfs", "app_list_of") => psio::from_pssz::<(String, String)>(&envelope.body)
-                        .ok()
-                        .map(|a| a.1),
+                    ("ipfs", "app_folder_of") => {
+                        psio::from_pssz::<(String, String)>(&envelope.body)
+                            .ok()
+                            .map(|a| a.1)
+                    }
                     _ => None,
                 };
                 let under = |start: &str| {

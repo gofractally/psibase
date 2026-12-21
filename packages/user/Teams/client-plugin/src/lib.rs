@@ -30,7 +30,10 @@
 //! device's tables say nothing in the clear. WHETHER A KEPT PART IS STILL
 //! WHAT ITS OWNER STORES is asked of Files without reading it: the id of
 //! a member's folder says that nothing under it changed, and where it is
-//! another the folder's list says which parts did ([`read_file`]).
+//! another the folder's list says which parts did ([`read_file`]). A
+//! FOLDER IS LISTED WITH ITS OWN ID, from one read of it (Files'
+//! `app_folder`, `app_folder_of`), and what is read by a list is held
+//! under the id that came with that list ([`listing`]).
 //!
 //! WHAT WAITS FOR THE PERSON, for the app's icon: [`badge`].
 //!
@@ -70,7 +73,7 @@ use kept::Id;
 use key_roots_client_api as keys;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, rt, Error, Notify, Remote, Result};
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Teams;
@@ -703,6 +706,11 @@ struct TeamFile<'a> {
     listed: Option<&'a BTreeMap<usize, Id>>,
     /// The store on this device, where it is open.
     device: Option<&'a Secret>,
+    /// A PART THAT WAS FETCHED WAS NOT WHAT THE LIST SAID OF IT (it has
+    /// another id, or is not there): its owner stored between the list
+    /// and the read. What was read is then not what the list's id names,
+    /// and the folder's id is not known of it ([`read_file`]).
+    another: Cell<bool>,
 }
 impl TeamFile<'_> {
     fn path(&self, n: usize) -> String {
@@ -757,14 +765,23 @@ impl parts::Store for TeamFile<'_> {
                 .await?
         };
         let Some(stored) = stored else {
+            // (Listed, and there no more.)
+            self.another.set(self.listed.is_some());
             return Ok(None);
         };
+        let id = files::id_of(&stored);
+        if self
+            .listed
+            .is_some_and(|listed| listed.get(&n) != Some(&id))
+        {
+            self.another.set(true);
+        }
         // A part that does not open under the team's secret is not a member's word: the file ends before it.
         let Some((what, full)) = open_part(self.team, self.account, n, &stored)? else {
             return Ok(None);
         };
         self.keep(n, &stored).await;
-        Ok(Some((what, files::id_of(&stored), full)))
+        Ok(Some((what, id, full)))
     }
     async fn put(&self, n: usize, what: &Stored) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(what);
@@ -871,21 +888,33 @@ async fn ids_now(places: Vec<files::Place>) -> Vec<Result<Option<Id>>> {
     now
 }
 
-/// The parts the folder `path` of `account`'s files has now, each with
-/// its id: its files that are named as a part is. (The folder is listed:
-/// one request, which reads no part.)
-async fn listing(account: &str, path: String) -> Result<BTreeMap<usize, Id>> {
-    let entries = if account == host::user() {
-        files().app_list(path).await?
+/// The folder `path` of `account`'s files as it is stored now: ITS OWN ID
+/// WITH THE PARTS IT HAS, each with its id (its files that are named as a
+/// part is), FROM ONE READ OF THE FOLDER (Files' `app_folder`,
+/// `app_folder_of`: one request, which reads no part). The parts are
+/// those of exactly the folder that has this id, so what is read by this
+/// list is held under THIS id and never under one that was asked for
+/// apart from it: the folder's owner may store between two questions.
+/// None: there is no such folder.
+///
+/// A folder Files could not read as one (it changed while Files read it:
+/// Files refuses, and answers nothing mixed) is a folder that could not
+/// be read, as any failure here is: nothing asks again by itself.
+async fn listing(account: &str, path: String) -> Result<Option<(Id, BTreeMap<usize, Id>)>> {
+    let folder = if account == host::user() {
+        files().app_folder(path).await?
     } else {
-        files().app_list_of(account.to_string(), path).await?
+        files().app_folder_of(account.to_string(), path).await?
     };
-    Ok(entries
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|entry| entry.kind == "file")
-        .filter_map(|entry| Some((part_number(&entry.name)?, entry.id)))
-        .collect())
+    Ok(folder.map(|folder| {
+        let parts = folder
+            .entries
+            .into_iter()
+            .filter(|entry| entry.kind == "file")
+            .filter_map(|entry| Some((part_number(&entry.name)?, entry.id)))
+            .collect();
+        (folder.id, parts)
+    }))
 }
 
 /// What is held of a file of parts, made what its folder lists now
@@ -930,6 +959,15 @@ async fn read_listed<S: parts::Store<Id = Id>>(
 /// each part's id, and a part is fetched only where what is held of it is
 /// not what is listed ([`read_listed`]).
 ///
+/// THE ID THE FILE IS HELD UNDER IS THE ONE THAT CAME WITH THE LIST
+/// ([`listing`]), not `now`: `now` was asked for before the list, and says
+/// only that something changed. And it is held under that id only where
+/// every part that was fetched IS the one the list names: where one is
+/// another (its owner stored between the list and the read) the folder's
+/// id is NOT KNOWN of what is held, and the next look lists it again.
+/// Else a storing that is undone afterwards would leave what was undone
+/// held under the id the folder has again.
+///
 /// What a part that was fetched again does not name any more of its
 /// owner's pictures is kept on this device no longer.
 async fn read_file(
@@ -945,12 +983,17 @@ async fn read_file(
     if folder == Some(now) {
         return Ok((held, folder));
     }
-    let listed = listing(account, format!("t/{}", team.id)).await?;
+    let (id, listed) = match listing(account, format!("t/{}", team.id)).await? {
+        Some((id, listed)) => (Some(id), listed),
+        // (The folder is there no more: it has no parts, and no id.)
+        None => (None, BTreeMap::new()),
+    };
     let store = TeamFile {
         team,
         account,
         listed: Some(&listed),
         device,
+        another: Cell::new(false),
     };
     let before = pictures_in(&held);
     let parts = read_listed(&store, held, &listed).await?;
@@ -960,10 +1003,11 @@ async fn read_file(
             kept::erase_picture(device, &team.id, number, picture).await;
         }
     }
+    let folder = id.filter(|_| !store.another.get());
     // (After the parts it speaks of, each by its id: a part the device did not take is another than the one
     // named here, and the folder's id is then not believed of it.)
-    store.keep_file(Some(&now), &parts).await;
-    Ok((parts, Some(now)))
+    store.keep_file(folder.as_ref(), &parts).await;
+    Ok((parts, folder))
 }
 fn whole(parts: &[Part<Stored, Id>]) -> Stored {
     fold::whole(parts.iter().map(|part| &part.what))
@@ -1175,6 +1219,7 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
         account: &user,
         listed: None,
         device: device.as_ref(),
+        another: Cell::new(false),
     };
     // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
     // only where that is another.)
@@ -1303,6 +1348,9 @@ struct DirectFileOf<'a> {
     /// boxes, so the vault is asked ONCE for a file and not once for each
     /// of its parts. (A part with another box is opened by itself.)
     secret: RefCell<Option<(Boxed, [u8; 32])>>,
+    /// A part that was fetched was not what the list said of it (as
+    /// [`TeamFile`]'s).
+    another: Cell<bool>,
 }
 impl<'a> DirectFileOf<'a> {
     fn new(
@@ -1319,6 +1367,7 @@ impl<'a> DirectFileOf<'a> {
             listed,
             device,
             secret: RefCell::new(None),
+            another: Cell::new(false),
         }
     }
     fn path(&self, n: usize) -> String {
@@ -1431,10 +1480,21 @@ impl parts::Store for DirectFileOf<'_> {
                 .app_read_of(self.from.to_string(), self.path(n))
                 .await?
         };
-        let Some(bytes) = bytes else { return Ok(None) };
+        let Some(bytes) = bytes else {
+            // (Listed, and there no more.)
+            self.another.set(self.listed.is_some());
+            return Ok(None);
+        };
+        let id = files::id_of(&bytes);
+        if self
+            .listed
+            .is_some_and(|listed| listed.get(&n) != Some(&id))
+        {
+            self.another.set(true);
+        }
         let (what, full) = self.open(n, &bytes).await?;
         self.keep(n, &bytes).await;
-        Ok(Some((what, files::id_of(&bytes), full)))
+        Ok(Some((what, id, full)))
     }
     async fn put(&self, n: usize, what: &DirectPart) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(&StoredDirect {
@@ -1502,8 +1562,10 @@ async fn held_direct(
 /// FILE OF THE TEAM IS ([`read_file`]): where the folder has the id it had
 /// when what is held was read, nothing of it is listed or read; where it
 /// is another, the folder is listed and a part is fetched only where what
-/// is held of it is not what is listed ([`read_listed`]). The file's row
-/// on the device is its caller's to write, once the answer is applied.
+/// is held of it is not what is listed ([`read_listed`]); the id it is
+/// held under is the one that came with the list, and none where a part
+/// that was fetched is not the one the list names. The file's row on the
+/// device is its caller's to write, once the answer is applied.
 async fn read_direct_file(
     team: &Joined,
     (from, to): (&str, &str),
@@ -1517,11 +1579,15 @@ async fn read_direct_file(
     if folder == Some(now) {
         return Ok((held, folder, false));
     }
-    let listed = listing(from, format!("d/{}/{to}", team.id)).await?;
+    let (id, listed) = match listing(from, format!("d/{}/{to}", team.id)).await? {
+        Some((id, listed)) => (Some(id), listed),
+        // (The folder is there no more: it has no parts, and no id.)
+        None => (None, BTreeMap::new()),
+    };
     let store = DirectFileOf::new(team, from, to, Some(&listed), device);
     store.knows(held.first());
     let parts = read_listed(&store, held, &listed).await?;
-    Ok((parts, Some(now), true))
+    Ok((parts, id.filter(|_| !store.another.get()), true))
 }
 fn said(parts: &[Part<DirectPart, Id>]) -> Vec<Entry> {
     parts
@@ -2772,6 +2838,7 @@ impl ApiHandler for Teams {
                     account: &user,
                     listed: None,
                     device: device.as_ref(),
+                    another: Cell::new(false),
                 };
                 let (held, _) = held_file(&joined, &user);
                 let mut mine = parts::read(&store, &held).await?;

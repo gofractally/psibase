@@ -210,8 +210,8 @@ fn measure(label: &str, world: &World, log: usize, traffic: usize, vault: usize)
             traffic.iter().map(|t| t.2).sum::<usize>(),
             of("app_ids_of"),
             of("app_id_of"),
-            of("app_list"),
-            of("app_list_of"),
+            of("app_folder"),
+            of("app_folder_of"),
             format!("{}; {}", of("app_read"), of("app_read_of")),
             device,
             &world.vault[vault..],
@@ -2080,7 +2080,7 @@ fn a_look_that_was_under_way_when_the_person_wrote_to_one_teammate_does_not_put_
         let refresh = psio::to_pssz(&(team.clone(),));
         let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
         let (look, sent) = me.on(move |host| {
-            host.park = Some(("ipfs", "app_list_of"));
+            host.park = Some(("ipfs", "app_folder_of"));
             let look = host.begin("refresh", refresh);
             let sent = host.begin("send", send);
             let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
@@ -2124,7 +2124,7 @@ fn what_a_look_was_told_of_a_conversation_before_the_person_wrote_in_it_is_asked
         me.clock(minute(3));
         let refresh = psio::to_pssz(&(team.clone(),));
         let look = me.on(move |host| {
-            host.park = Some(("ipfs", "app_list_of"));
+            host.park = Some(("ipfs", "app_folder_of"));
             host.begin("refresh", refresh)
         });
         // MEANWHILE THE PERSON WRITES THEIR FIRST WORDS TO CAROL.
@@ -2202,7 +2202,7 @@ fn what_a_look_was_told_of_a_conversation_before_another_read_of_it_ended_is_ask
         me.clock(minute(3));
         let refresh = psio::to_pssz(&(team.clone(),));
         let look = me.on(move |host| {
-            host.park = Some(("ipfs", "app_list_of"));
+            host.park = Some(("ipfs", "app_folder_of"));
             host.begin("refresh", refresh)
         });
         // MEANWHILE carol writes to the person, and the page opens the conversation with her: it is read
@@ -2666,5 +2666,478 @@ fn whose_file_failed_and_whose_conversation_did_are_named_in_one_list_by_number(
         // ONE LIST, IN THE ORDER OF THE NUMBERS, each once: whose file failed is not put before whose
         // conversation did.
         assert_eq!(me.team(&team).unread_from, both);
+    });
+}
+
+// ------------- a folder is held under the id that came with its list
+
+/// What `account` stores under `under` of its folder of this app as it is
+/// now, each file with its bytes: for the test's pen to put back.
+fn stored_under(world: &World, account: &str, under: &str) -> Vec<(String, Vec<u8>)> {
+    world.shared(|world| {
+        world
+            .files
+            .iter()
+            .filter(|((who, path), _)| who == account && path.starts_with(under))
+            .map(|((_, path), bytes)| (path.clone(), bytes.clone()))
+            .collect()
+    })
+}
+
+/// THE TEST'S PEN makes what `account` stores under `under` WHAT IT WAS
+/// when `then` was taken, byte for byte (the network undid a storing, or
+/// one that it undid arrives after all): every id there is the one it was
+/// then, the folder's too.
+fn put_back(world: &World, account: &str, under: &str, then: &[(String, Vec<u8>)]) {
+    world.shared(|world| {
+        world
+            .files
+            .retain(|(who, path), _| !(who == account && path.starts_with(under)));
+        for (path, bytes) in then {
+            world.store_file(account, path, bytes.clone());
+        }
+    });
+}
+
+/// A look of the person's begins, and the first request of `method` that
+/// it makes of Files after `skip` of them is not answered yet (its answer
+/// says what is so NOW): the look's number.
+fn look_held_at(me: &Peer, team: &str, method: &'static str, skip: usize) -> u64 {
+    let refresh = psio::to_pssz(&(team.to_string(),));
+    me.on(move |host| {
+        host.park = Some(("ipfs", method));
+        host.park_skip = skip;
+        host.begin("refresh", refresh)
+    })
+}
+
+/// The look goes on: what was held back is answered as it would have been
+/// then. Whether the look found anything changed.
+fn look_goes_on(me: &Peer, look: u64) -> bool {
+    let answer = me.on(move |host| {
+        host.release();
+        host.answered(look)
+    });
+    let answer = answer.expect("the look ended").expect("the look read");
+    psio::from_pssz::<bool>(&answer).unwrap()
+}
+
+#[test]
+fn what_a_member_stored_between_a_looks_question_and_its_list_and_the_network_undid_is_shown_no_more(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        let under = format!("t/{team}/");
+        me.refresh(&team);
+        bobby.write(minute(1), &team, "general", says("One"));
+        let one = stored_under(&world, cast.bobby, &under);
+
+        // A LOOK ASKS FOR THE FOLDERS' IDS, and the question is not answered yet: its answer says the id
+        // bobby's folder has NOW. BOBBY WRITES A SECOND LINE MEANWHILE. Then the question is answered, and
+        // the look lists his folder as it is AFTER that storing.
+        me.clock(minute(2));
+        let look = look_held_at(&me, &team, "app_ids_of", 0);
+        bobby.write(minute(2), &team, "general", says("Two"));
+        assert!(look_goes_on(&me, look));
+        assert_eq!(
+            said(&me, &team),
+            ["One".to_string(), "Two".to_string()].into()
+        );
+
+        // THE NETWORK UNDID BOBBY'S SECOND STORING: his folder has the id again that the look's question
+        // was answered with.
+        put_back(&world, cast.bobby, &under, &one);
+        // LOOKED AT AGAIN, WHAT WAS UNDONE IS SHOWN NO MORE. What the look read by its list is held under
+        // the id that came WITH the list (the folder's after the second storing), so the folder's id is
+        // another now: it is listed, and the part is read. (Held under the id the question was answered
+        // with, the one question would say that nothing changed.)
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/0", cast.bobby)
+            ]
+        );
+        assert_eq!(said(&me, &team), ["One".to_string()].into());
+    });
+}
+
+#[test]
+fn what_a_teammate_stored_for_the_person_between_a_looks_question_and_its_list_and_the_network_undid_is_shown_no_more(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("d/{team}/{}/", cast.me);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        me.refresh(&team);
+        bobby.write(minute(2), &team, &alone(cast.me), says("One"));
+        let one = stored_under(&world, cast.bobby, &under);
+
+        // A LOOK ASKS FOR THE IDS OF THE CONVERSATIONS' FOLDERS (its second question: the first is for the
+        // members' folders of the team), and that question is not answered yet. BOBBY WRITES TO THE PERSON
+        // AGAIN MEANWHILE. Then it is answered, and the look lists his folder as it is AFTER that storing.
+        me.clock(minute(3));
+        let look = look_held_at(&me, &team, "app_ids_of", 1);
+        bobby.write(minute(3), &team, &alone(cast.me), says("Two"));
+        assert!(look_goes_on(&me, look));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "One", "Two"]);
+
+        // THE NETWORK UNDID THAT STORING: the folder has the id again that the question was answered with.
+        put_back(&world, cast.bobby, &under, &one);
+        // Looked at again, what was undone is shown no more: the folder is held under the id that came
+        // with its list, which is another than it has now, so it is listed and the part is read.
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        let of_theirs: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| !what.starts_with("ids "))
+            .collect();
+        assert_eq!(
+            of_theirs,
+            [format!("list {theirs}"), format!("read {theirs}/0")]
+        );
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "One"]);
+    });
+}
+
+#[test]
+fn a_members_part_that_is_not_the_one_the_list_named_leaves_the_folders_id_not_known() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        let under = format!("t/{team}/");
+        me.refresh(&team);
+        bobby.write(minute(1), &team, "general", says("One"));
+        let one = stored_under(&world, cast.bobby, &under);
+
+        // A LOOK LISTS BOBBY'S FOLDER, and the list is not answered yet: it says the folder as it is NOW,
+        // with its id. BOBBY WRITES A SECOND LINE MEANWHILE (the part is stored again). Then the list is
+        // answered, and the look reads the part: IT IS NOT THE ONE THE LIST NAMES.
+        me.clock(minute(2));
+        let look = look_held_at(&me, &team, "app_folder_of", 0);
+        bobby.write(minute(2), &team, "general", says("Two"));
+        assert!(look_goes_on(&me, look));
+        // What was read is shown: it is bobby's word, whenever he stored it.
+        assert_eq!(
+            said(&me, &team),
+            ["One".to_string(), "Two".to_string()].into()
+        );
+
+        // THE NETWORK UNDID THE SECOND STORING: the folder has the id again that came with the list.
+        put_back(&world, cast.bobby, &under, &one);
+        // LOOKED AT AGAIN, WHAT WAS UNDONE IS SHOWN NO MORE: the list's id names the folder as it was
+        // BEFORE that storing, and what was read is not that, so no id of the folder is held with it. The
+        // folder is listed, and the part, which is another than the one held, is read.
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/0", cast.bobby)
+            ]
+        );
+        assert_eq!(said(&me, &team), ["One".to_string()].into());
+    });
+}
+
+#[test]
+fn a_members_part_that_was_listed_and_is_there_no_more_leaves_the_folders_id_not_known() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        let under = format!("t/{team}/");
+        fill(&world, cast.bobby, &team, 0..1);
+        me.refresh(&team);
+        let short = stored_under(&world, cast.bobby, &under);
+        fill(&world, cast.bobby, &team, 1..2);
+        let long = stored_under(&world, cast.bobby, &under);
+        assert_eq!((short.len(), long.len()), (1, 2));
+
+        // A LOOK LISTS BOBBY'S FOLDER (two parts), and the list is not answered yet. THE NETWORK UNDOES
+        // THE STORING OF THE SECOND PART MEANWHILE. Then the list is answered, and the look asks for the
+        // part the list names: IT IS NOT THERE.
+        me.clock(minute(3));
+        let look = look_held_at(&me, &team, "app_folder_of", 0);
+        put_back(&world, cast.bobby, &under, &short);
+        look_goes_on(&me, look);
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..1));
+
+        // THAT STORING ARRIVES AFTER ALL: the folder has the id again that came with the list.
+        put_back(&world, cast.bobby, &under, &long);
+        // LOOKED AT AGAIN, THE SECOND PART IS READ: what is held is not what the list's id names (a part
+        // of it is not held), so no id of the folder is held with it, and the folder is listed. (Held
+        // under the list's id, the one question would say that nothing changed, and the part would be
+        // shown by no look.)
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/1", cast.bobby)
+            ]
+        );
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..2));
+    });
+}
+
+#[test]
+fn a_teammates_part_that_is_not_the_one_the_list_named_leaves_the_folders_id_not_known() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("d/{team}/{}/", cast.me);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        me.refresh(&team);
+        bobby.write(minute(2), &team, &alone(cast.me), says("One"));
+        let one = stored_under(&world, cast.bobby, &under);
+
+        // A LOOK LISTS THE FOLDER BOBBY KEEPS FOR THE PERSON (the first folder it lists: nothing of the
+        // team's changed), and the list is not answered yet. BOBBY WRITES AGAIN MEANWHILE. Then the list
+        // is answered, and the look reads the part: it is not the one the list names.
+        me.clock(minute(3));
+        let look = look_held_at(&me, &team, "app_folder_of", 0);
+        bobby.write(minute(3), &team, &alone(cast.me), says("Two"));
+        assert!(look_goes_on(&me, look));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "One", "Two"]);
+
+        // THE NETWORK UNDID THAT STORING: the folder has the id again that came with the list. Looked at
+        // again, what was undone is shown no more: no id of the folder was held with what was read.
+        put_back(&world, cast.bobby, &under, &one);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        let of_theirs: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| !what.starts_with("ids "))
+            .collect();
+        assert_eq!(
+            of_theirs,
+            [format!("list {theirs}"), format!("read {theirs}/0")]
+        );
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "One"]);
+    });
+}
+
+#[test]
+fn a_teammates_part_that_was_listed_and_is_there_no_more_leaves_the_folders_id_not_known() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("d/{team}/{}/", cast.me);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        let written = two_parts_for(&world, &bobby, &team, cast.me);
+        let long = stored_under(&world, cast.bobby, &under);
+        let short: Vec<(String, Vec<u8>)> = long
+            .iter()
+            .filter(|(path, _)| !path.ends_with("/1"))
+            .cloned()
+            .collect();
+        assert_eq!((short.len(), long.len()), (1, 2));
+        // (The person read the conversation while its second part was not stored yet.)
+        put_back(&world, cast.bobby, &under, &short);
+        let first = &written[..written.len() - 1];
+        assert_eq!(said_alone(&me, &team, cast.bobby), first);
+        me.refresh(&team);
+        put_back(&world, cast.bobby, &under, &long);
+
+        // A LOOK LISTS BOBBY'S FOLDER FOR THE PERSON (two parts), and the list is not answered yet. THE
+        // NETWORK UNDOES THE STORING OF THE SECOND PART MEANWHILE. Then the list is answered, and the
+        // look asks for the part the list names: it is not there.
+        me.clock(minute(20));
+        let look = look_held_at(&me, &team, "app_folder_of", 0);
+        put_back(&world, cast.bobby, &under, &short);
+        look_goes_on(&me, look);
+        assert_eq!(said_alone(&me, &team, cast.bobby), first);
+
+        // THAT STORING ARRIVES AFTER ALL: the folder has the id again that came with the list. Looked at
+        // again, the second part is read: no id of the folder was held with what the look read.
+        put_back(&world, cast.bobby, &under, &long);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        let of_theirs: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| !what.starts_with("ids "))
+            .collect();
+        assert_eq!(
+            of_theirs,
+            [format!("list {theirs}"), format!("read {theirs}/1")]
+        );
+        assert_eq!(said_alone(&me, &team, cast.bobby), written);
+    });
+}
+
+#[test]
+fn a_folder_that_changed_while_files_read_it_is_a_member_who_could_not_be_read() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        me.refresh(&team);
+        bobby.write(minute(2), &team, "general", says("Noon"));
+
+        // FILES REFUSES TO ANSWER BOBBY'S FOLDER: it changed while Files read it (Files reads a folder of
+        // more than 200 entries in pages, and answers nothing mixed: "ask again").
+        me.on(|host| host.folder_changed = Some("t/"));
+        let asked = world.asked();
+        me.refresh(&team);
+        // THE LOOK DOES NOT ASK AGAIN BY ITSELF: the folder was asked for once, and no part was read.
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [folders(&members), format!("list {} t/T", cast.bobby)]
+        );
+        // HE IS A MEMBER WHO COULD NOT BE READ: he is named, and what was read of him before is shown.
+        assert_eq!(me.team(&team).unread_from, [cast.bobby]);
+        assert_eq!(said(&me, &team), ["Morning".to_string()].into());
+
+        // THE NEXT LOOK READS HIM: his folder is listed, and the part that is another is read.
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "t/"),
+            [
+                folders(&members),
+                format!("list {} t/T", cast.bobby),
+                format!("read {} t/T/0", cast.bobby)
+            ]
+        );
+        assert_eq!(
+            said(&me, &team),
+            ["Morning".to_string(), "Noon".to_string()].into()
+        );
+        assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+#[test]
+fn a_members_folder_that_is_there_no_more_when_it_is_listed_holds_nothing_and_is_no_failure() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        let under = format!("t/{team}/");
+        bobby.write(minute(1), &team, "general", says("One"));
+        me.refresh(&team);
+        assert_eq!(said(&me, &team), ["One".to_string()].into());
+        bobby.write(minute(2), &team, "general", says("Two"));
+
+        // A LOOK ASKS FOR THE FOLDERS' IDS, and the question is not answered yet: its answer says that
+        // bobby's folder is another. MEANWHILE THE NETWORK UNDOES ALL THAT BOBBY STORED FOR THE TEAM: he has
+        // no such folder. Then the question is answered, and the look lists the folder: Files says none.
+        me.clock(minute(3));
+        let look = look_held_at(&me, &team, "app_ids_of", 0);
+        put_back(&world, cast.bobby, &under, &[]);
+        assert!(look_goes_on(&me, look));
+        // NOTHING OF HIS IS HELD ANY LONGER, AND HE IS NOT NAMED: a folder that is not there is what Files
+        // said, and no failure to read him.
+        assert!(said(&me, &team).is_empty());
+        assert!(me.team(&team).unread_from.is_empty());
+        // (Nor is anything left for the next look: the one question says that he has no folder.)
+        let asked = world.asked();
+        assert!(!me.refresh(&team));
+        assert_eq!(asked_of(&world, asked, &team, "t/"), [folders(&members)]);
+    });
+}
+
+#[test]
+fn a_teammates_folder_that_is_there_no_more_when_it_is_listed_holds_nothing_and_is_no_failure() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("d/{team}/{}/", cast.me);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        me.refresh(&team);
+        bobby.write(minute(2), &team, &alone(cast.me), says("More"));
+
+        // A LOOK ASKS FOR THE IDS OF THE CONVERSATIONS' FOLDERS (its second question), and that question
+        // is not answered yet: its answer says that bobby's folder for the person is another. MEANWHILE
+        // THE NETWORK UNDOES ALL THAT HE STORED FOR THE PERSON. Then the question is answered, and the look
+        // lists the folder: Files says none.
+        me.clock(minute(3));
+        let look = look_held_at(&me, &team, "app_ids_of", 1);
+        put_back(&world, cast.bobby, &under, &[]);
+        assert!(look_goes_on(&me, look));
+        // Nothing of what he wrote is held any longer, and the conversation is not one that failed.
+        assert!(said_alone(&me, &team, cast.bobby).is_empty());
+        assert!(me.team(&team).unread_from.is_empty());
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn what_a_member_stored_between_a_looks_question_and_its_list_and_the_network_undid_is_not_shown_from_the_device(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let under = format!("t/{team}/");
+        me.refresh(&team);
+        bobby.write(minute(1), &team, "general", says("One"));
+        let one = stored_under(&world, cast.bobby, &under);
+        // (As above: the look's question is answered with the id bobby's folder had BEFORE his second
+        // storing, and its list says the folder AFTER it.)
+        me.clock(minute(2));
+        let look = look_held_at(&me, &team, "app_ids_of", 0);
+        bobby.write(minute(2), &team, "general", says("Two"));
+        assert!(look_goes_on(&me, look));
+        // THE NETWORK UNDID THE SECOND STORING, and the plugin is started again. What was undone is not
+        // shown from the device: the device too was told the id that came WITH the list, which is another
+        // than the folder has now, so the folder is listed and the part is read.
+        put_back(&world, cast.bobby, &under, &one);
+        let me = again(&world, me);
+        assert_eq!(said(&me, &team), ["One".to_string()].into());
     });
 }
