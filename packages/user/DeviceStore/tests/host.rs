@@ -11,6 +11,7 @@
 //! whose name is hashed (the text of its number).
 
 use device_store::rows::{self, Sealed};
+use device_store::seal::{kept_under, seal_row, MAX_OWN, MAX_PLAIN};
 use device_store::secret::{self, DeviceStoreSecret, Opened};
 use device_store::Secret;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -98,6 +99,8 @@ fn plugin(incoming: Incoming) -> LocalFuture<Result<Vec<u8>>> {
                 all.sort();
                 Ok(psio::to_pssz(&all))
             }
+            // Every row with its own key, as they were read (a test sorts them).
+            "all" => Ok(psio::to_pssz(&rows::all::<Thing>(&store().await?).await?)),
             other => Err(Error::new(format!("no such method: {other}"))),
         }
     })
@@ -120,6 +123,8 @@ struct World {
     hold: Option<&'static str>,
     kept: Vec<Envelope>,
     next: u64,
+    /// How often the plugin asked the host each thing, by the method's name.
+    asks: BTreeMap<String, usize>,
     /// Who sent each request made of the plugin.
     senders: BTreeMap<u64, String>,
     replies: BTreeMap<u64, std::result::Result<Vec<u8>, String>>,
@@ -172,6 +177,7 @@ impl World {
             return;
         }
         assert_eq!(envelope.to, HOST, "the plugin asked {}", envelope.to);
+        *self.asks.entry(envelope.method.clone()).or_default() += 1;
         if self.hold == Some(envelope.method.as_str()) {
             self.kept.push(envelope);
             return;
@@ -304,6 +310,39 @@ impl World {
     fn scan(&mut self, user: &str) -> Vec<Vec<u8>> {
         psio::from_pssz(&self.ask(user, VIEW, "scan", Vec::new()).unwrap()).unwrap()
     }
+    fn try_put(&mut self, user: &str, own: &[u8], plain: &[u8]) -> std::result::Result<(), String> {
+        self.ask(
+            user,
+            VIEW,
+            "put",
+            psio::to_pssz(&(own.to_vec(), plain.to_vec())),
+        )
+        .map(|_| ())
+    }
+    /// Every row with its own key, sorted (they are read in no order that means anything).
+    fn all(&mut self, user: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut all: Vec<(Vec<u8>, Vec<u8>)> =
+            psio::from_pssz(&self.ask(user, VIEW, "all", Vec::new()).unwrap()).unwrap();
+        all.sort();
+        all
+    }
+    /// How often the plugin asked the host `method` since this was last asked.
+    fn asked(&mut self, method: &str) -> usize {
+        self.asks.remove(method).unwrap_or(0)
+    }
+    /// What the device holds under the place of the row with the key `own` is put in the row's
+    /// place: `sealed` is sealed for that place as it stands (whatever it is).
+    fn forge(&mut self, user: &str, secret: &[u8], own: &[u8], sealed: &[u8]) {
+        let secret: [u8; 32] = secret.try_into().unwrap();
+        let place = kept_under(&secret, Thing::NAME, own).to_vec();
+        let value = seal_row(&secret, Thing::NAME, &place, sealed, &[9u8; 12]).unwrap();
+        let table = self.device(user).tables.get_mut(Thing::NAME).unwrap();
+        let row = table
+            .values_mut()
+            .find(|row| psio::from_pssz::<Thing>(row).unwrap().parts().0 == place)
+            .expect("the row is on the device");
+        *row = psio::to_pssz(&Thing::make(place, value));
+    }
 
     /// How many rows the device holds of a table.
     fn rows(&self, user: &str, table: &str) -> usize {
@@ -410,7 +449,8 @@ fn the_device_holds_neither_a_rows_own_key_nor_what_it_holds() {
         let kept: Thing = psio::from_pssz(row).unwrap();
         let (under, value) = kept.parts();
         assert_eq!(under.len(), 16);
-        assert_eq!(value.len(), 12 + plain.len() + 16);
+        // (The nonce; the own key's length and the own key, sealed with what the row holds; the tag.)
+        assert_eq!(value.len(), 12 + 2 + own.len() + plain.len() + 16);
         for bytes in [&key[..], &row[..]] {
             assert!(!contains(bytes, own), "the row's own key is on the device");
             assert!(
@@ -689,4 +729,189 @@ fn more_rows_than_a_page_are_all_read_and_all_erased() {
     world.fresh(user);
     assert!(world.open(user).unwrap().0);
     assert_eq!(world.rows(user, Thing::NAME), 0);
+}
+
+/// A TABLE IS READ WHOLE, EACH ROW WITH ITS OWN KEY, A PAGE OF THE HOST'S AT A TIME: every row
+/// that was put and no other, each once, whatever the number of rows is beside a page's hundred;
+/// and one ask of the host for every hundred rows, where reading each row by its key is one ask a
+/// row.
+#[test]
+fn a_table_is_read_whole_with_each_rows_own_key_in_one_ask_for_a_hundred_rows() {
+    for user in [READABLE, HASHED] {
+        for (rows, pages) in [
+            (0usize, 1usize),
+            (1, 1),
+            (99, 1),
+            (100, 1),
+            (101, 2),
+            (200, 2),
+            (201, 3),
+            (250, 3),
+        ] {
+            let mut world = world(user);
+            // (The store is opened first: a first use asks the host for more than the rows.)
+            world.open(user).unwrap();
+            // (Keys and rows of every length from none on: the first row's own key is empty, and
+            // the second row holds nothing.)
+            let mut put: Vec<(Vec<u8>, Vec<u8>)> = (0..rows)
+                .map(|i| {
+                    let own = match i {
+                        0 => Vec::new(),
+                        _ => format!("key {i} of {rows}").into_bytes(),
+                    };
+                    let plain = match i {
+                        1 => Vec::new(),
+                        _ => format!("what row {i} holds").into_bytes(),
+                    };
+                    (own, plain)
+                })
+                .collect();
+            for (own, plain) in &put {
+                world.put(user, own, plain);
+            }
+            put.sort();
+            assert_eq!(world.rows(user, Thing::NAME), rows);
+            world.asks.clear();
+            assert_eq!(world.all(user), put, "{rows} rows");
+            assert_eq!(
+                (world.asked("table_range"), world.asked("table_get")),
+                (pages, 0),
+                "{rows} rows"
+            );
+            // (Without the keys: the same rows, read the same way.)
+            let mut held: Vec<Vec<u8>> = put.iter().map(|(_, plain)| plain.clone()).collect();
+            held.sort();
+            assert_eq!(
+                (world.scan(user), world.asked("table_range")),
+                (held, pages),
+                "{rows} rows"
+            );
+            // Each by its key: one ask of the host a row.
+            for (own, plain) in &put {
+                assert_eq!(world.get(user, own).unwrap().as_ref(), Some(plain));
+            }
+            assert_eq!(
+                (world.asked("table_get"), world.asked("table_range")),
+                (rows, 0),
+                "{rows} rows"
+            );
+        }
+    }
+}
+
+/// A ROW THAT DOES NOT OPEN ENDS NOTHING BUT ITSELF: with one row of a hundred and fifty changed on
+/// the device, the read of the whole table answers the hundred and forty-nine others, each with
+/// its key. (Asked for by its key, the changed row is a failure, as it was.)
+#[test]
+fn a_row_that_does_not_open_ends_nothing_but_itself_in_a_read_of_the_whole_table() {
+    let user = HASHED;
+    let mut world = world(user);
+    let (_, secret) = world.open(user).unwrap();
+    let secret: [u8; 32] = secret[..].try_into().unwrap();
+    let mut put: Vec<(Vec<u8>, Vec<u8>)> = (0..150u32)
+        .map(|i| {
+            (
+                format!("key {i}").into_bytes(),
+                format!("row {i}").into_bytes(),
+            )
+        })
+        .collect();
+    for (own, plain) in &put {
+        world.put(user, own, plain);
+    }
+    put.sort();
+    // (The row with the key "key 77", found by the place the secret makes of it.)
+    let place = kept_under(&secret, Thing::NAME, b"key 77").to_vec();
+    let table = world.device(user).tables.get_mut(Thing::NAME).unwrap();
+    let row = table
+        .values_mut()
+        .find(|row| psio::from_pssz::<Thing>(row).unwrap().parts().0 == place)
+        .expect("the row is on the device");
+    let last = row.len() - 1;
+    row[last] ^= 1;
+    put.retain(|(own, _)| own != b"key 77");
+    assert_eq!(put.len(), 149);
+    assert_eq!(world.all(user), put);
+    let mut held: Vec<Vec<u8>> = put.iter().map(|(_, plain)| plain.clone()).collect();
+    held.sort();
+    assert_eq!(world.scan(user), held);
+    assert_eq!(
+        world.get(user, b"key 77"),
+        Err("the store on this device: a row of Thing does not open".to_string())
+    );
+}
+
+/// A ROW IS TAKEN ONLY AS THE ROW OF THE PLACE IT WAS ANSWERED UNDER. Three things that are sealed
+/// rightly for a place, under the store's own secret, and are not that place's row: one that says
+/// ANOTHER ROW'S KEY, one that says no key at all before what it holds (bytes alone), and one
+/// that is cut short inside its key. None of them is read as a row, by a read of the whole table or by its
+/// key, and the row whose key was said is not there.
+#[test]
+fn a_row_that_says_another_rows_key_is_not_read_as_that_row() {
+    let user = READABLE;
+    let mut world = world(user);
+    let (_, secret) = world.open(user).unwrap();
+    for own in [&b"a"[..], b"c", b"d", b"e"] {
+        world.put(user, own, b"as it was put");
+    }
+    // In the place of the row "a": a row that says it is "b".
+    let mut another = 1u16.to_le_bytes().to_vec();
+    another.extend_from_slice(b"b");
+    another.extend_from_slice(b"what b would hold");
+    world.forge(user, &secret, b"a", &another);
+    // In the place of the row "c": bytes with no key before them.
+    world.forge(
+        user,
+        &secret,
+        b"c",
+        b"\x05\x00bytes with no key before them",
+    );
+    // In the place of the row "d": a key of nine bytes is said, and three are there.
+    world.forge(user, &secret, b"d", b"\x09\x00key");
+    assert_eq!(
+        world.all(user),
+        [(b"e".to_vec(), b"as it was put".to_vec())]
+    );
+    assert_eq!(world.scan(user), [b"as it was put".to_vec()]);
+    let fails = Err("the store on this device: a row of Thing does not open".to_string());
+    assert_eq!(
+        (
+            world.get(user, b"a"),
+            world.get(user, b"c"),
+            world.get(user, b"d"),
+            world.get(user, b"b"),
+            world.get(user, b"e")
+        ),
+        (
+            fails.clone(),
+            fails.clone(),
+            fails,
+            Ok(None),
+            Ok(Some(b"as it was put".to_vec()))
+        )
+    );
+    // (All four are still on the device: nothing was erased for it.)
+    assert_eq!(world.rows(user, Thing::NAME), 4);
+}
+
+/// THE LONGEST KEY AND THE LARGEST ROW ARE KEPT TOGETHER, and read back by the key and with the
+/// whole table; one byte more of either is refused, and nothing is written for it.
+#[test]
+fn the_longest_key_with_the_largest_row_is_kept_and_one_byte_more_of_either_is_not() {
+    let user = HASHED;
+    let mut world = world(user);
+    let own = vec![3u8; MAX_OWN];
+    let plain = vec![5u8; MAX_PLAIN];
+    world.put(user, &own, &plain);
+    assert_eq!(world.get(user, &own).unwrap().as_ref(), Some(&plain));
+    assert_eq!(world.all(user), [(own.clone(), plain.clone())]);
+    let refused = Err("the store on this device: a row of Thing cannot be written".to_string());
+    assert_eq!(
+        (
+            world.try_put(user, &vec![3u8; MAX_OWN + 1], b"small"),
+            world.try_put(user, b"small", &vec![5u8; MAX_PLAIN + 1]),
+            world.rows(user, Thing::NAME)
+        ),
+        (refused.clone(), refused, 1)
+    );
 }
