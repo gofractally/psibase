@@ -1,4 +1,9 @@
 //! Bounded public explorer queries. Cursors are exclusive for descending history.
+//!
+//! Every answer is read from the bridge's tables, as they are at the block asked. A credited
+//! deposit's receipt, a finished request and a settled batch are HISTORY: the service keeps each
+//! 548 days (`btcbridge::HISTORY_SECONDS`) and then removes it (its clean-up). A row that was
+//! cleaned up is simply not there: not in a list, and `null` or "Unknown" where it is asked for.
 use btcbridge::*;
 use psibase::*;
 use serde::Serialize;
@@ -74,54 +79,17 @@ fn page<T: Serialize>(mut rows: Vec<T>, limit: usize, next: impl FnOnce(&T) -> S
     let next = if more { rows.last().map(next) } else { None };
     json!({"rows":rows,"next":next})
 }
-/// History from the node's event log: rows of one of this service's events, newest first, as
-/// `r-events` returns them: `rowid`, the event's top-level arguments, and its record argument as
-/// a nested object. A node may prune its events; this returns what the node still has.
-fn events(
-    event: &str,
-    filter: Option<(&str, String)>,
-    before: Option<u64>,
-    limit: usize,
-) -> Result<Vec<Value>, String> {
-    let mut sql = format!("SELECT ROWID, * FROM \"history.btc.{event}\"");
-    let mut filters = vec![];
-    let mut params: Vec<psio::pssz::RawString> = vec![];
-    if let Some((column, value)) = filter {
-        filters.push(format!("{column} = ?"));
-        params.push(value.as_str().into());
-    }
-    if let Some(before) = before {
-        filters.push(format!("ROWID < {before}"));
-    }
-    if !filters.is_empty() {
-        sql += " WHERE ";
-        sql += &filters.join(" AND ");
-    }
-    sql += &format!(" ORDER BY ROWID DESC LIMIT {limit}");
-    let json = psibase::services::r_events::Wrapper::call().sqlQuery(sql, params);
-    serde_json::from_slice(&json).map_err(|_| "Event history unavailable".to_string())
-}
-/// A page of event rows, each shown as `show` makes it; the cursor is the last row's `rowid`.
-fn event_page(mut rows: Vec<Value>, limit: usize, show: impl Fn(&Value) -> Value) -> Value {
-    let more = rows.len() > limit;
-    rows.truncate(limit);
-    let next = if more {
-        rows.last().map(|row| {
-            let id = &row["rowid"];
-            id.as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| id.to_string())
-        })
-    } else {
-        None
-    };
-    json!({"rows":rows.iter().map(show).collect::<Vec<_>>(),"next":next})
-}
-/// A retired request as the page lists it: the request row as it was, with why and when.
-fn retired_request(row: &Value) -> Value {
-    let mut request = row["request"].clone();
-    request["reason"] = row["reason"].clone();
-    request["retired"] = row["retired"].clone();
+/// The most of an account's requests `/explorer/retired?owner=` looks at for one page.
+const RETIRED_WALK: usize = 100;
+/// A cancelled request as `/explorer/retired` lists it: its row, with `status` as THE STATE IT
+/// WAS CANCELLED FROM (the row's `cancelled_from`; the row's own `status` is 3, cancelled), why
+/// (`reason`, always "cancelled") and when (`retired`, the row's `finished`): the members and
+/// meanings this read has always answered. `finished` and `cancelled_from` are there too.
+fn retired_request(r: &Withdrawal) -> Value {
+    let mut request = json!(r);
+    request["status"] = json!(r.cancelled_from);
+    request["reason"] = json!("cancelled");
+    request["retired"] = json!(r.finished);
     request
 }
 fn revision_summary(r: &Revision) -> Value {
@@ -165,10 +133,12 @@ fn displayed_revision(batch: &Batch) -> u32 {
     }
 }
 fn batch_summary(b: &Batch) -> Value {
-    let r = RevisionTable::read()
+    // A settled batch is history, and the clean-up removes its revisions before its own row: a
+    // batch may be listed whose transaction is no longer there (`transaction`: null).
+    let transaction = RevisionTable::read()
         .get_index_pk()
         .get(&(b.id, displayed_revision(b)))
-        .unwrap();
+        .map(|r| revision_summary(&r));
     let revisions: Vec<_> = (0..=b.current_revision)
         .filter_map(|n| RevisionTable::read().get_index_pk().get(&(b.id, n)))
         .map(|r| {
@@ -176,7 +146,7 @@ fn batch_summary(b: &Batch) -> Value {
             json!({"revision":r.revision,"txid":plan.txid,"ready":!r.raw.is_empty()})
         })
         .collect();
-    json!({"batch":b,"transaction":revision_summary(&r),"revisions":revisions})
+    json!({"batch":b,"transaction":transaction,"revisions":revisions})
 }
 fn batch_detail(id: u32) -> Result<Value, String> {
     let b = BatchTable::read()
@@ -184,10 +154,11 @@ fn batch_detail(id: u32) -> Result<Value, String> {
         .get(&id)
         .ok_or("Unknown batch")?;
     let active_revision = displayed_revision(&b);
+    // (A settled batch whose rows the clean-up is removing: answered as one that is gone.)
     let revision = RevisionTable::read()
         .get_index_pk()
         .get(&(id, active_revision))
-        .unwrap();
+        .ok_or("Unknown batch")?;
     let plan: btcbridge_core::Plan = serde_json::from_str(&revision.plan).unwrap();
     let links: Vec<_> = SigningLinkTable::read()
         .get_index_pk()
@@ -313,19 +284,12 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                     .collect();
                 Ok(json!({"rows":rows,"next":next}))
             }
-            // A deposit's receipt is an event; `null` if this node no longer has it.
-            "/explorer/deposit" => Ok(events(
-                "depositCredited",
-                Some((
-                    "id",
-                    key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?,
-                )),
-                None,
-                1,
-            )?
-            .first()
-            .map(|row| row["deposit"].clone())
-            .unwrap_or(Value::Null)),
+            // A credited deposit's receipt: its row. `null`: never credited, or credited more than
+            // 548 days ago and cleaned up since. (Whether an output was ever credited is its
+            // `UtxoTable` row's to say, which is never removed: `/outpoint`, `/explorer/utxos`.)
+            "/explorer/deposit" => Ok(json!(DepositTable::read()
+                .get_index_pk()
+                .get(&key_cursor(q.get("outpoint").ok_or("Missing outpoint")?)?))),
             "/explorer/transaction" => {
                 let txid = q.get("txid").ok_or("Missing transaction ID")?;
                 if txid.len() != 64 || !txid.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -335,34 +299,90 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                     .get_index_pk()
                     .get(&txid.to_lowercase())))
             }
+            // Credited deposits' receipts, newest first by the height of the Bitcoin block the
+            // deposit is in (then by output id), all or one account's. The cursor is the last
+            // row's `<height>-<txid>-<output, 8 hex digits>`. A receipt that was cleaned up is
+            // not listed.
             "/explorer/deposits" => {
-                let before = after
-                    .map(|s| s.parse::<u64>())
-                    .transpose()
-                    .map_err(|_| "Invalid cursor")?;
-                let rows = events(
-                    "depositCredited",
-                    owner.map(|o| ("owner", o.to_string())),
-                    before,
-                    limit + 1,
-                )?;
-                Ok(event_page(rows, limit, |row| row["deposit"].clone()))
+                let end = after
+                    .map(|s| height_cursor(s))
+                    .transpose()?
+                    .unwrap_or((u32::MAX, "z".into()));
+                let rows = if let Some(owner) = owner {
+                    DepositTable::read()
+                        .get_index_by_owner()
+                        .range((owner, 0, String::new())..(owner, end.0, end.1))
+                        .rev()
+                        .take(limit + 1)
+                        .collect::<Vec<_>>()
+                } else {
+                    DepositTable::read()
+                        .get_index_by_height()
+                        .range(..end)
+                        .rev()
+                        .take(limit + 1)
+                        .collect::<Vec<_>>()
+                };
+                Ok(page(rows, limit, |r| cursor(r.height, &r.id)))
             }
-            // Requests that left objective state (cancelled), from the event log: newest first.
-            // A node may prune its events; this returns what the node still has.
-            // Requests that left objective state (cancelled), from the event log.
+            // Cancelled requests, newest first by request number, all or one account's; each
+            // as `retired_request` says. The cursor is a request number: the next page is the
+            // requests below it. A cancelled request that was cleaned up is not listed.
             "/explorer/retired" => {
-                let before = after
+                let end = after
                     .map(|s| s.parse::<u64>())
                     .transpose()
-                    .map_err(|_| "Invalid cursor")?;
-                let rows = events(
-                    "withdrawalRetired",
-                    owner.map(|o| ("owner", o.to_string())),
-                    before,
-                    limit + 1,
-                )?;
-                Ok(event_page(rows, limit, retired_request))
+                    .map_err(|_| "Invalid cursor")?
+                    .unwrap_or(u64::MAX);
+                let cancelled = btcbridge::ui::status::CANCELLED;
+                let (rows, next) = if let Some(owner) = owner {
+                    // No index lists one account's cancelled requests: the account's requests
+                    // are walked newest first, at most `RETIRED_WALK` of them for one page.
+                    // Where that bound ends the walk and the account has more requests, `next`
+                    // is the last request looked at: a page may then be short, or empty, and
+                    // still have a `next`.
+                    let mut rows: Vec<Withdrawal> = vec![];
+                    let mut looked = 0;
+                    let mut last = None;
+                    let mut next = None;
+                    for r in RequestTable::read()
+                        .get_index_by_owner()
+                        .range((owner, 0)..(owner, end))
+                        .rev()
+                    {
+                        if looked == RETIRED_WALK {
+                            next = last;
+                            break;
+                        }
+                        looked += 1;
+                        last = Some(r.id);
+                        if r.status == cancelled {
+                            if rows.len() == limit {
+                                // One more than the page holds: the next page begins below
+                                // this page's last.
+                                next = rows.last().map(|r| r.id);
+                                break;
+                            }
+                            rows.push(r);
+                        }
+                    }
+                    (rows, next)
+                } else {
+                    let mut rows = RequestTable::read()
+                        .get_index_by_status()
+                        .range((cancelled, 0)..(cancelled, end))
+                        .rev()
+                        .take(limit + 1)
+                        .collect::<Vec<_>>();
+                    let more = rows.len() > limit;
+                    rows.truncate(limit);
+                    let next = rows.last().map(|r| r.id).filter(|_| more);
+                    (rows, next)
+                };
+                Ok(json!({
+                    "rows": rows.iter().map(retired_request).collect::<Vec<_>>(),
+                    "next": next.map(|id| id.to_string()),
+                }))
             }
             "/explorer/withdrawals" => {
                 let end = after

@@ -18,12 +18,13 @@
 use btcbridge::{
     AddressTable, BatchTable, ConfigTable, RequestTable, RevisionTable, SignatureTable, UtxoTable,
 };
+// A withdrawal's status once it is finished: its payment is proven (the
+// service's `complete`), or it was cancelled (`cancel`).
+use btcbridge::ui::status::{CANCELLED, PAID};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
 /// The most deposit addresses, and withdrawals, of one account answered.
 const MAX_ROWS: usize = 50;
-/// A withdrawal's status once its payment is proven (the service's `complete`).
-const PAID: u8 = 2;
 /// The most outputs one `credited` asks about.
 const MAX_OUTPOINTS: usize = 32;
 
@@ -187,11 +188,12 @@ impl Query {
             .get_index_by_owner()
             .range((owner, 0)..=(owner, u64::MAX))
             .rev()
-            // A paid request stays a row until the service tidies it away
-            // (its next action): it is settled, and not answered here. The
-            // walk over the account's rows is bounded all the same.
+            // A finished request (paid or cancelled) stays a row, as history,
+            // for 548 days (the service's clean-up): it is settled, and not
+            // answered here. The walk over the account's rows is bounded all
+            // the same.
             .take(4 * MAX_ROWS)
-            .filter(|r| r.status != PAID)
+            .filter(|r| r.status != PAID && r.status != CANCELLED)
             .take(MAX_ROWS)
             .map(|r| {
                 let batch = (r.batch != 0)

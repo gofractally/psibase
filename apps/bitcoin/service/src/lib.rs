@@ -16,6 +16,32 @@
 //!   (`Config::escrow`). The bridge rejects the token for its own balance,
 //!   so nobody else can put anything there; what it mints leaves in the
 //!   same action.
+//!
+//! HISTORY AND ITS CLEAN-UP. What must be found again is a ROW IN STATE: the
+//! service emits no stored event (its UI events, `ui`, are not stored). Three
+//! kinds of row are history, each with the time of the block that made it
+//! so, and an index by that time:
+//!
+//! - a credited deposit's receipt (`DepositTable`, `credited_at`);
+//! - a FINISHED request, paid or cancelled (`RequestTable`, `finished`);
+//! - a SETTLED batch (`BatchTable`, `settled`) with its revisions,
+//!   signatures and signing links.
+//!
+//! A history row is kept [`HISTORY_SECONDS`] (548 days) and is cleaned up as
+//! the token service cleans its transfer log (`tokens`: `cleanLog`), with
+//! its figures: each NEW record of a kind removes up to
+//! [`PRUNE_PER_RECORD`] expired ones of that kind, oldest first, inside the
+//! action that makes it (for batches: of at most that many batches, at most
+//! [`PRUNE_BATCH_ROWS`] rows); and `clean`, for anyone, removes up to
+//! [`MAX_CLEAN`] more rows. Removing a row emits nothing.
+//!
+//! NEVER CLEANED UP, because the bridge decides by them: an open request, an
+//! outstanding batch, the outputs (`UtxoTable`: THE GUARD against a second
+//! credit, and what the bridge holds), the bridge's own transactions
+//! (`TxTable`: the guard that one is no deposit), addresses, scripts, keys,
+//! the config, the fees, the window. The clean-up opens none of those tables
+//! for writing, and reaches an open request or an outstanding batch by no
+//! index it reads.
 use btcbridge_core as btc;
 use psibase::services::tokens::{self, Address, Wrapper as Tokens};
 use psibase::*;
@@ -195,9 +221,8 @@ fn say_terms(c: &Config) {
     }
     .emit_public();
 }
-/// Says a withdrawal as it is now (`status`: the row's, or what it left
-/// as), to its owner.
-fn say_request(r: &Withdrawal, status: u8) {
+/// Says a withdrawal as it is now (its row), to its owner.
+fn say_request(r: &Withdrawal) {
     BridgeUi::Request {
         owner: r.owner,
         id: r.id,
@@ -205,7 +230,7 @@ fn say_request(r: &Withdrawal, status: u8) {
         amount: r.amount,
         max_fee: r.max_fee,
         service_fee: r.service_fee,
-        status,
+        status: r.status,
         batch: r.batch,
         txid: said(&r.txid),
     }
@@ -360,6 +385,8 @@ fn store_revision(c: &Config, batch: u32, rev: u32, plan: &btc::Plan, p: &btc::P
             raw: String::new(),
         })
         .unwrap();
+    // NEVER CLEANED UP: the guard that this transaction is no deposit, and how `complete` finds
+    // its batch. It outlives the batch's own rows.
     TxTable::read_write()
         .put(&TxRecord {
             txid: plan.txid.clone(),
@@ -367,6 +394,7 @@ fn store_revision(c: &Config, batch: u32, rev: u32, plan: &btc::Plan, p: &btc::P
             revision: rev,
         })
         .unwrap();
+    // (Nor is the change's script: what says the change is the bridge's.)
     let script = must(btc::custody_script(p, 1, batch));
     let key = btc::hex::encode(script.as_bytes());
     if ScriptTable::read().get_index_pk().get(&key).is_none() {
@@ -381,30 +409,6 @@ fn store_revision(c: &Config, batch: u32, rev: u32, plan: &btc::Plan, p: &btc::P
     }
     let _ = c;
 }
-/// A withdrawal request leaves objective state: everything a reader of its history needs goes
-/// into the event, and the row is erased. Nothing reads a cancelled request again, and it guards
-/// nothing: its funds were returned, and its id is never issued again (`Config.next_request`).
-fn retire(r: &Withdrawal, reason: &str) {
-    // An event, like an action, carries at most twelve arguments: what history is asked by
-    // (id, owner) is at the top, the request itself is one record. Its `status` is the state it
-    // was in when it was retired.
-    Wrapper::emit().history().withdrawalRetired(
-        r.id,
-        r.owner,
-        reason.to_string(),
-        now(),
-        r.clone(),
-    );
-    say_request(r, ui::status::CANCELLED);
-    RequestTable::read_write().remove(r);
-}
-/// A deposit's receipt is history: nothing objective reads it (the processed output in
-/// `UtxoTable` is the guard), so it is an event.
-fn emit_deposit(d: &Deposit) {
-    Wrapper::emit()
-        .history()
-        .depositCredited(d.id.clone(), d.owner, d.txid.clone(), d.clone());
-}
 /// The reporting window's closed frontier under the relay's canonical tip as this action sees
 /// it. Stored, and only ever raised, so closing is final.
 fn closed_frontier(p: &btc::Policy) -> u32 {
@@ -416,55 +420,123 @@ fn closed_frontier(p: &btc::Policy) -> u32 {
         .frontier;
     let frontier = btc::advance_frontier(stored, tip, p.report_blocks);
     if frontier != stored {
+        // (Never cleaned up: one row.)
         WindowTable::read_write().put(&Window { frontier }).unwrap();
     }
     frontier
 }
-/// At most this many rows are retired by one ordinary action.
-const TIDY_ROWS: usize = 4;
-/// Passive cleanup. Rows that reached a final state before their action erased them are retired
-/// here, a few at a time and oldest first, inside actions that run anyway: nobody has to call a
-/// maintenance action. Added cost per call is bounded: one index read per kind and, for at most
-/// `TIDY_ROWS` rows in total, one event and one erase. Later kinds join this list.
-fn tidy() {
-    let mut left = TIDY_ROWS;
-    // Requests cancelled before `cancel` erased them (state 3).
-    let cancelled: Vec<_> = RequestTable::read()
-        .get_index_by_status()
-        .range((3, 0)..=(3, u64::MAX))
-        .take(left)
-        .collect();
-    left -= cancelled.len();
-    for r in &cancelled {
-        retire(r, "cancelled");
-    }
-    // Deposit receipts written before a receipt was an event.
-    let receipts: Vec<_> = DepositTable::read()
-        .get_index_pk()
-        .iter()
-        .take(left)
-        .collect();
-    for d in &receipts {
-        emit_deposit(d);
-        DepositTable::read_write().remove(d);
+/// HOW LONG A HISTORY ROW IS KEPT: 548 days (18 months), in seconds, counted from the time on the
+/// row (the block that credited the deposit, finished the request or settled the batch) to the
+/// block of the action that cleans up. The token service's figure for its transfer log
+/// (`tokens`: `LOG_RETENTION_SECONDS`), as the two below are.
+pub const HISTORY_SECONDS: u64 = 548 * 86_400;
+/// How many expired records of its own kind each new record removes.
+pub const PRUNE_PER_RECORD: u32 = 2;
+/// The most rows `clean` removes in one call.
+pub const MAX_CLEAN: u32 = 64;
+/// The most ROWS of expired batches a newly settled batch removes (of at most
+/// [`PRUNE_PER_RECORD`] batches). A batch is several rows: its own, one for each revision (at most
+/// 9), one for each signer of each revision (at most 27) and one for each signer of each input of
+/// each revision (at most 1,728). 32 is two batches of two inputs, three signers and one revision
+/// each; of a larger one the rest goes with a later step.
+pub const PRUNE_BATCH_ROWS: u32 = 32;
+
+/// The first time that is NOT expired at `now` (both in seconds): a row is expired when its time
+/// + [`HISTORY_SECONDS`] <= `now`. 0 while nothing can be.
+pub fn first_kept(now: u64) -> u64 {
+    if now < HISTORY_SECONDS {
+        0
+    } else {
+        now - HISTORY_SECONDS + 1
     }
 }
-/// The columns history is asked for: a request's id and owner, a deposit's outpoint and owner.
-fn index_events() {
-    use psibase::services::events;
-    for (event, column) in [
-        ("withdrawalRetired", 0),
-        ("withdrawalRetired", 1),
-        ("depositCredited", 0),
-        ("depositCredited", 1),
-    ] {
-        events::Wrapper::call().addIndex(
-            events::EventDb::HistoryEvent,
-            Wrapper::SERVICE,
-            MethodNumber::from(event),
-            column,
-        );
+/// Removes up to `n` (at most [`MAX_CLEAN`]) deposit receipts that are expired at `now`, the one
+/// credited longest ago first, each with its index entries; says how many went. The loop runs at
+/// most `n` times; each time is one index entry read, one row read and one row removed. Emits
+/// nothing. The output's `UtxoTable` row, THE GUARD against a second credit, is not touched: this
+/// function opens `DepositTable` and nothing else.
+fn prune_deposits(now: u64, n: u32) -> u32 {
+    let before = first_kept(now);
+    let mut gone = 0;
+    for d in DepositTable::read()
+        .get_index_by_credited()
+        .range(..(before, String::new()))
+        .take(n.min(MAX_CLEAN) as usize)
+    {
+        DepositTable::read_write().remove(&d);
+        gone += 1;
     }
+    gone
+}
+/// Removes up to `n` (at most [`MAX_CLEAN`]) FINISHED requests (paid or cancelled) that are
+/// expired at `now`, the one finished longest ago first, each with its index entries; says how
+/// many went. The loop runs at most `n` times; each time is one index entry read, one row read
+/// and one row removed. Emits nothing. AN OPEN REQUEST IS NEVER REACHED: its `finished` is 0, and
+/// the range starts at 1.
+fn prune_requests(now: u64, n: u32) -> u32 {
+    let before = first_kept(now);
+    let mut gone = 0;
+    for r in RequestTable::read()
+        .get_index_by_finished()
+        .range((1, 0)..(before.max(1), 0))
+        .take(n.min(MAX_CLEAN) as usize)
+    {
+        RequestTable::read_write().remove(&r);
+        gone += 1;
+    }
+    gone
+}
+/// Removes up to `rows` ROWS (at most [`MAX_CLEAN`]) of SETTLED batches that are expired at
+/// `now`, of at most `batches` batches, the batch settled longest ago first; says how many rows
+/// went. Of a batch its signing links go first, then its signatures, then its revisions, and ITS
+/// OWN ROW LAST: a batch with more rows than one step may remove is found again by its own row,
+/// and finished by a later step. Every loop is bounded by what is left of `rows`; a row removed
+/// is one read, and a batch adds at most five more (its index entry, its row, and the end of
+/// each of its three kinds of row). Emits nothing. AN OUTSTANDING BATCH IS NEVER REACHED: its
+/// `settled` is 0, and the range starts at 1. A batch's transactions stay in `TxTable`, the guard
+/// that none of them is a deposit: this function does not open that table.
+fn prune_batches(now: u64, batches: u32, rows: u32) -> u32 {
+    let before = first_kept(now);
+    let rows = rows.min(MAX_CLEAN);
+    let mut gone = 0;
+    for b in BatchTable::read()
+        .get_index_by_settled()
+        .range((1, 0)..(before.max(1), 0))
+        .take(batches.min(rows) as usize)
+    {
+        for link in SigningLinkTable::read()
+            .get_index_pk()
+            .range((b.id, 0, 0, 0)..=(b.id, u32::MAX, u8::MAX, u32::MAX))
+            .take((rows - gone) as usize)
+        {
+            SigningLinkTable::read_write().remove(&link);
+            gone += 1;
+        }
+        for signature in SignatureTable::read()
+            .get_index_pk()
+            .range((b.id, 0, 0)..=(b.id, u32::MAX, u8::MAX))
+            .take((rows - gone) as usize)
+        {
+            SignatureTable::read_write().remove(&signature);
+            gone += 1;
+        }
+        for revision in RevisionTable::read()
+            .get_index_pk()
+            .range((b.id, 0)..=(b.id, u32::MAX))
+            .take((rows - gone) as usize)
+        {
+            RevisionTable::read_write().remove(&revision);
+            gone += 1;
+        }
+        // Where the step's rows are used up, rows of this batch may be left: its own row stays,
+        // and the next step begins with this batch again.
+        if gone == rows {
+            break;
+        }
+        BatchTable::read_write().remove(&b);
+        gone += 1;
+    }
+    gone
 }
 #[psibase::service(
     name = "btc",
@@ -504,6 +576,7 @@ pub mod service {
             .enumerate()
             .map(|(n, provider)| {
                 let key = signing::Wrapper::call().newKey(provider);
+                // (Never cleaned up: the three keys.)
                 CustodyKeyTable::read_write()
                     .put(&CustodyKey {
                         signer: n as u8,
@@ -568,7 +641,6 @@ pub mod service {
         );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
-        index_events();
         let config = Config {
             policy: serde_json::to_string(&p).unwrap(),
             token,
@@ -582,6 +654,7 @@ pub mod service {
             paused: false,
             reason: String::new(),
         };
+        // (Never cleaned up: the bridge's one row of state.)
         ConfigTable::read_write().put(&config).unwrap();
         say_terms(&config);
         token
@@ -605,6 +678,8 @@ pub mod service {
             address,
             script: script.clone(),
         };
+        // NEVER CLEANED UP, this row and its script's below: an address is its owner's for good,
+        // and a payment to it years later is still credited to them.
         AddressTable::read_write().put(&row).unwrap();
         BridgeUi::Address {
             owner,
@@ -679,6 +754,7 @@ pub mod service {
                 activates_at: 0,
             }
         };
+        // (Never cleaned up: one row.)
         DepositFeesTable::read_write().put(&row).unwrap();
         say_terms(&c);
     }
@@ -694,12 +770,10 @@ pub mod service {
     #[action]
     fn deposit(raw: String, block: String, siblings: Vec<String>, position: u32, vout: u32) {
         let mut c = live();
-        tidy();
         let p = policy(&c);
         let (tx, h) = proof(&raw, &block, &siblings, position);
         // A deposit is reported before the relay's tip reaches its block plus the policy's
-        // `report_blocks`. A guard record is retired by the same frontier, a margin later, so a
-        // late report never finds its record gone.
+        // `report_blocks`.
         assert!(
             btc::window_open(closed_frontier(&p), h.height),
             "The reporting window of this deposit's block has closed"
@@ -745,6 +819,10 @@ pub mod service {
             c.reserve <= btc::bitcoin::Amount::MAX_MONEY.to_sat(),
             "Bitcoin money supply limit"
         );
+        // THE GUARD, NEVER CLEANED UP: this row is what refuses the same output a second time
+        // (above), and the record of what the bridge holds. The receipt written below is history
+        // and goes after `HISTORY_SECONDS`; this row stays, so a proof brought again after that
+        // is refused as it is today.
         UtxoTable::read_write()
             .put(&Utxo {
                 id: id.clone(),
@@ -790,31 +868,37 @@ pub mod service {
             credited: net,
         }
         .emit(&[binding.owner]);
-        emit_deposit(&Deposit {
-            id,
-            txid,
-            vout,
-            owner: binding.owner,
-            address_index: binding.index,
-            value,
-            credited: net,
-            fee: value - net,
-            bounty,
-            publisher: Some(publisher),
-            fee_bps: fees.fee_bps,
-            publisher_bps: fees.publisher_bps,
-            height: h.height,
-            block: block.clone(),
-            credited_at: now(),
-            legacy: false,
-        });
+        // THE RECEIPT, A ROW: what was proven, for whom and how it was split, with the time of
+        // this block. History: nothing the bridge decides reads it.
+        let credited_at = now();
+        DepositTable::read_write()
+            .put(&Deposit {
+                id,
+                txid,
+                vout,
+                owner: binding.owner,
+                address_index: binding.index,
+                value,
+                credited: net,
+                fee: value - net,
+                bounty,
+                publisher: Some(publisher),
+                fee_bps: fees.fee_bps,
+                publisher_bps: fees.publisher_bps,
+                height: h.height,
+                block: block.clone(),
+                credited_at,
+                legacy: false,
+            })
+            .unwrap();
+        // A new receipt removes up to two expired ones.
+        prune_deposits(credited_at, PRUNE_PER_RECORD);
         btcrelay::Wrapper::call().protect(block);
         save(&c);
     }
     #[action]
     fn withdraw(address: String, amount: u64, max_fee: u64) -> u64 {
         let mut c = live();
-        tidy();
         let p = policy(&c);
         let owner = get_sender();
         assert!(
@@ -881,9 +965,13 @@ pub mod service {
             batch: 0,
             paid_fee: 0,
             txid: String::new(),
+            finished: 0,
+            cancelled_from: None,
         };
+        // AN OPEN REQUEST IS NEVER CLEANED UP, however old: it is what the bridge owes. It
+        // becomes history when it is paid (`complete`) or cancelled (`cancel`), and not before.
         RequestTable::read_write().put(&asked).unwrap();
-        say_request(&asked, asked.status);
+        say_request(&asked);
         save(&c);
         id
     }
@@ -892,12 +980,16 @@ pub mod service {
         // Cancellation before commitment remains available if relay data is stale or paused.
         let mut c = config();
         audit(&c);
-        tidy();
-        let r = RequestTable::read()
+        let mut r = RequestTable::read()
             .get_index_pk()
             .get(&request)
             .expect("Unknown request");
         assert_eq!(r.owner, get_sender(), "Withdrawal owner authority");
+        // (A cancelled request stays a row: it is not cancelled, and not given back, twice.)
+        assert!(
+            r.status != ui::status::CANCELLED,
+            "Withdrawal already cancelled"
+        );
         assert!(
             r.status == 0 || r.status == 4 || r.status == 5,
             "Committed withdrawals cannot be cancelled"
@@ -905,39 +997,47 @@ pub mod service {
         let locked = plus(plus(r.amount, r.max_fee), r.service_fee);
         c.escrow -= locked;
         credit(c.token, r.owner, locked, "Cancelled Bitcoin withdrawal");
-        // The row is erased as stored, so that its index entries go with it.
-        retire(&r, "cancelled");
+        // THE REQUEST STAYS A ROW, cancelled, with the state it was cancelled from and the time
+        // of this block. From here on it is history: it guards nothing (its funds were given
+        // back above, and its id is never issued again, `Config.next_request`).
+        let at = now();
+        r.cancelled_from = Some(r.status);
+        r.status = ui::status::CANCELLED;
+        r.finished = at;
+        RequestTable::read_write().put(&r).unwrap();
+        say_request(&r);
+        // A newly finished request removes up to two expired ones.
+        prune_requests(at, PRUNE_PER_RECORD);
         save(&c);
     }
-    /// Registers the indexes of this service's events. `init` does it for a new bridge; a bridge
-    /// initialized before it emitted events calls this once, under its own authority.
+    /// REMOVES EXPIRED HISTORY ROWS: up to `n`, at most 64, of the rows kept longer than 548 days
+    /// ([`HISTORY_SECONDS`], counted from the time on the row to this block): credited deposits'
+    /// receipts first, then finished requests (paid or cancelled), then settled batches' rows (a
+    /// batch's signing links, signatures and revisions, and its own row last), each kind oldest
+    /// first, each row with its index entries. Answers how many rows it removed. (Every new
+    /// record removes a few of its own kind by itself; this is for whoever wants the rest gone.)
+    ///
+    /// - `n`: the most rows to remove; above 64 it is taken as 64; 0, or nothing expired, answers
+    ///   0 and refuses nothing.
+    ///
+    /// Who: anyone, set up or not, paused or not. It moves no funds and changes no figure the
+    /// bridge's audit reads. NEVER REMOVED, by this or by anything: an open request, an
+    /// outstanding batch, an output's row (the guard against a second credit), a bridge
+    /// transaction's row, addresses, scripts, keys, the config, the fees, the window.
+    ///
+    /// Emits nothing. Never refused.
     #[action]
-    fn indexEvents() {
-        assert_eq!(
-            get_sender(),
-            Wrapper::SERVICE,
-            "Bridge administration authority"
-        );
-        index_events();
-    }
-    #[event(history)]
-    pub fn depositCredited(id: String, owner: AccountNumber, txid: String, deposit: Deposit) {}
-    /// A withdrawal request left objective state. `reason` is "cancelled"; `request` is the row
-    /// as it was (its `status`: 0 queued, 4 fee allowance too low, 5 waiting for the reserve, 3
-    /// for a row cancelled before this event existed); `retired` is the chain time.
-    #[event(history)]
-    pub fn withdrawalRetired(
-        id: u64,
-        owner: AccountNumber,
-        reason: String,
-        retired: u64,
-        request: Withdrawal,
-    ) {
+    fn clean(n: u32) -> u32 {
+        let at = now();
+        let most = n.min(MAX_CLEAN);
+        let mut gone = prune_deposits(at, most);
+        gone += prune_requests(at, most - gone);
+        gone += prune_batches(at, most - gone, most - gone);
+        gone
     }
     #[action]
     fn makeBatch() -> u32 {
         let mut c = live();
-        tidy();
         let p = policy(&c);
         assert!(
             BatchTable::read()
@@ -966,7 +1066,7 @@ pub mod service {
             if must(btc::fundable_alone(&p, id, &candidates, &r.payment())) {
                 r.status = 0;
                 RequestTable::read_write().put(&r).unwrap();
-                say_request(&r, r.status);
+                say_request(&r);
             }
         }
         let mut requests: Vec<_> = RequestTable::read()
@@ -994,7 +1094,7 @@ pub mod service {
                 continue;
             }
             RequestTable::read_write().put(r).unwrap();
-            say_request(r, r.status);
+            say_request(r);
         }
         let paid: Vec<u64> = choice
             .plan
@@ -1026,7 +1126,7 @@ pub mod service {
             r.status = 1;
             r.batch = id;
             RequestTable::read_write().put(&r).unwrap();
-            say_request(&r, r.status);
+            say_request(&r);
         }
         let batch = Batch {
             id,
@@ -1035,7 +1135,11 @@ pub mod service {
             current_revision: 0,
             requests: requests.iter().map(|r| r.id).collect(),
             txid: String::new(),
+            settled: 0,
         };
+        // AN OUTSTANDING BATCH IS NEVER CLEANED UP, however old, nor are its revisions,
+        // signatures and signing links: they are a payment the bridge has still to see proven.
+        // It becomes history when it is settled (`complete`), and not before.
         BatchTable::read_write().put(&batch).unwrap();
         store_revision(&c, id, 0, &plan, &p);
         // (The transaction is fixed, and nobody has signed it yet: whoever
@@ -1215,17 +1319,18 @@ pub mod service {
     #[action]
     fn complete(raw: String, block: String, siblings: Vec<String>, position: u32) {
         let mut c = live();
-        tidy();
         let (tx, h) = proof(&raw, &block, &siblings, position);
         let txid = tx.compute_txid().to_string();
         let reference = TxTable::read()
             .get_index_pk()
             .get(&txid)
             .expect("Not an authorized bridge transaction");
-        let mut b = BatchTable::read()
-            .get_index_pk()
-            .get(&reference.batch)
-            .unwrap();
+        // (A settled batch's row is history and may have been cleaned up; its transactions'
+        // `TxTable` rows never are. So a bridge transaction whose batch is gone is a settled
+        // batch's, and is refused in the same words.)
+        let Some(mut b) = BatchTable::read().get_index_pk().get(&reference.batch) else {
+            abort_message("Batch already completed")
+        };
         assert_eq!(b.status, 0, "Batch already completed");
         let r = revision(b.id, reference.revision);
         let plan: btc::Plan = serde_json::from_str(&r.plan).unwrap();
@@ -1235,10 +1340,12 @@ pub mod service {
         for input in &plan.inputs {
             let mut u = UtxoTable::read().get_index_pk().get(&input.id()).unwrap();
             assert_eq!((u.status, u.batch), (1, b.id), "Reserved UTXO mismatch");
+            // (Spent, and still a row: the guard is never cleaned up.)
             u.status = 2;
             UtxoTable::read_write().put(&u).unwrap();
         }
         let index = plan.payments.len() as u32;
+        // (The change: an output the bridge holds. Never cleaned up, like a deposit's.)
         UtxoTable::read_write()
             .put(&Utxo {
                 id: outpoint(&txid, index),
@@ -1253,6 +1360,9 @@ pub mod service {
                 batch: 0,
             })
             .unwrap();
+        // The time of this block: when each of the batch's requests finished, and the batch was
+        // settled.
+        let at = now();
         let mut burned = 0;
         for (payment, fee) in plan.payments.iter().zip(&plan.fees) {
             let mut w = RequestTable::read()
@@ -1285,17 +1395,28 @@ pub mod service {
                 w.service_fee,
                 "Bitcoin bridge service fee",
             );
+            // PAID: the request stays a row, with when. From here on it is history.
             w.status = 2;
             w.txid = txid.clone();
             w.paid_fee = *fee;
+            w.finished = at;
             RequestTable::read_write().put(&w).unwrap();
-            say_request(&w, w.status);
+            say_request(&w);
+            // A newly finished request removes up to two expired ones (a batch pays at most 32
+            // requests: at most 64 here).
+            prune_requests(at, PRUNE_PER_RECORD);
         }
         c.reserve -= burned;
         c.liability -= burned;
+        // SETTLED: the batch stays a row, with when. From here on it is history, with its
+        // revisions, signatures and signing links.
         b.status = 1;
         b.txid = txid;
+        b.settled = at;
         BatchTable::read_write().put(&b).unwrap();
+        // A newly settled batch removes rows of up to two expired ones, at most
+        // `PRUNE_BATCH_ROWS` rows.
+        prune_batches(at, PRUNE_PER_RECORD, PRUNE_BATCH_ROWS);
         btcrelay::Wrapper::call().protect(block);
         save(&c);
     }
