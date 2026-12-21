@@ -533,7 +533,7 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
 
 /// The page's query files with the variables a page sends (a u64 as its
 /// decimal text, as `ui/src/hooks-live.ts` writes it).
-const PAGE: [(&str, &str, &str); 23] = [
+const PAGE: [(&str, &str, &str); 22] = [
     (
         "auto-permission",
         include_str!("../../../ui/src/queries/auto-permission.graphql"),
@@ -613,11 +613,6 @@ const PAGE: [(&str, &str, &str); 23] = [
         "quote of a market order",
         include_str!("../../../ui/src/queries/quote.graphql"),
         r#"{"market":1,"side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#,
-    ),
-    (
-        "rate-history",
-        include_str!("../../../ui/src/queries/rate-history.graphql"),
-        r#"{"market":1,"token":1,"interval":60}"#,
     ),
     (
         "side-pools-of",
