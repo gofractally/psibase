@@ -407,7 +407,7 @@ given:
 `record_favor({"quote": Quote, "memo": "Helped me move"})` → `Done`:
 
 ```json
-{"text": "Recorded: a favor of 20 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
+{"text": "Recorded: a favor of 20.00 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
 ```
 
 A quote is good for about a minute. `memo` is at most 256 bytes; no note is
