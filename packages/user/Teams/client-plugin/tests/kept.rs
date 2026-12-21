@@ -657,6 +657,40 @@ fn a_writer_asks_for_the_id_of_the_part_it_adds_to_and_reads_it_only_where_that_
     });
 }
 
+#[test]
+fn a_writer_to_one_teammate_asks_for_the_id_of_the_part_it_adds_to_and_does_not_read_what_it_stored(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let with_bobby = format!("@{}", cast.bobby);
+        // What the person keeps for bobby alone: one part, in the person's own files.
+        let place = format!("{} d/T/{}/0", cast.me, cast.bobby);
+        let of_it = |from: usize| -> Vec<String> {
+            asked_of(&world, from, &team, "d/")
+                .into_iter()
+                .filter(|what| what.ends_with(&place))
+                .collect()
+        };
+        me.write(minute(1), &team, &with_bobby, says("First"));
+        // WRITTEN AGAIN: the id of the one part is asked for, which reads nothing. It is the id of what
+        // the plugin stored there, so the part is not read before it is written.
+        let asked = world.asked();
+        me.write(minute(2), &team, &with_bobby, says("Second"));
+        assert_eq!(
+            of_it(asked),
+            [format!("id {place}"), format!("write {place}")]
+        );
+        let lines: Vec<String> = me
+            .lines(&team, &with_bobby)
+            .into_iter()
+            .filter_map(|line| line.text.split(' ').next().map(str::to_string))
+            .collect();
+        assert_eq!(lines, ["First", "Second"]);
+    });
+}
+
 // ----------------------------------------------- a part the person began
 
 /// The person's own file of the team with its first part CLOSED (the

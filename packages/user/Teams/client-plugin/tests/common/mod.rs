@@ -32,7 +32,7 @@
 
 #![allow(dead_code)]
 
-use ipfs_client_api::apps::{AppEntry, Place, MAX_FILE, MAX_PLACES};
+use ipfs_client_api::apps::{id_of, AppEntry, Place, MAX_FILE, MAX_PLACES};
 use key_roots_client_api::{self as roots, key_kind, key_state, KeyOf};
 use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
@@ -167,11 +167,13 @@ pub struct Shared {
     pub refused: BTreeSet<String>,
 }
 
-/// A content id: version 1, the codec, sha2-256, 32, the digest.
-fn cid(codec: u8, bytes: &[u8]) -> [u8; 36] {
+/// A FOLDER's content id as this kit makes one: version 1, the codec of
+/// a folder (0x70), sha2-256, 32, the digest of what the kit writes of
+/// its entries. (A file's is Files' own definition, `apps::id_of`.)
+fn folder_id(entries: &[u8]) -> [u8; 36] {
     let mut id = [0u8; 36];
-    id[..4].copy_from_slice(&[1, codec, 0x12, 0x20]);
-    id[4..].copy_from_slice(&keys::sha256(bytes));
+    id[..4].copy_from_slice(&[1, 0x70, 0x12, 0x20]);
+    id[4..].copy_from_slice(&keys::sha256(entries));
     id
 }
 
@@ -239,7 +241,7 @@ impl Shared {
     /// with its name and its own id. None: nothing is there.
     pub fn id_at(&self, account: &str, path: &str) -> Option<[u8; 36]> {
         if let Some(bytes) = self.files.get(&(account.to_string(), path.to_string())) {
-            return Some(cid(0x55, bytes));
+            return Some(id_of(bytes));
         }
         let mut node = Vec::new();
         for entry in self.list_at(account, path)? {
@@ -247,7 +249,7 @@ impl Shared {
             node.extend_from_slice(entry.name.as_bytes());
             node.extend_from_slice(&entry.id);
         }
-        Some(cid(0x70, &node))
+        Some(folder_id(&node))
     }
 
     /// Why Files refuses to be asked about these places, if it does: the

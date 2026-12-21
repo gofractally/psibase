@@ -754,7 +754,7 @@ impl parts::Store for TeamFile<'_> {
             return Ok(None);
         };
         self.keep(n, &stored).await;
-        Ok(Some((what, kept::id_of(&stored), full)))
+        Ok(Some((what, files::id_of(&stored), full)))
     }
     async fn put(&self, n: usize, what: &Stored) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(what);
@@ -767,7 +767,7 @@ impl parts::Store for TeamFile<'_> {
         files().app_write(self.path(n), sealed.clone()).await?;
         self.keep(n, &sealed).await;
         Ok((
-            kept::id_of(&sealed),
+            files::id_of(&sealed),
             plain.len() >= parts::FULL || what.v == fold::CLOSED,
         ))
     }
@@ -1274,7 +1274,7 @@ impl parts::Store for DirectFileOf<'_> {
                 v: stored.v,
                 entries: stored.entries,
             },
-            kept::id_of(&bytes),
+            files::id_of(&bytes),
             size >= parts::FULL || stored.v == fold::CLOSED,
         )))
     }
@@ -1295,7 +1295,7 @@ impl parts::Store for DirectFileOf<'_> {
             for_me: what.for_me.clone(),
             body,
         });
-        let id = kept::id_of(&file);
+        let id = files::id_of(&file);
         files()
             .app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file)
             .await?;
@@ -2143,7 +2143,7 @@ impl ApiHandler for Teams {
         if let Some((store, number)) = &device {
             if let Some(stored) = kept::picture(store, &team, *number, &file).await {
                 match files().app_id_of(author.clone(), path.clone()).await? {
-                    Some(id) if id == kept::id_of(&stored) => {
+                    Some(id) if id == files::id_of(&stored) => {
                         return Ok(open_with(&secret, &context, &stored));
                     }
                     // Its owner took it out: it is kept no longer.

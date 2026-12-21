@@ -50,7 +50,7 @@
 //! because a row could not be written.
 
 use device_store::{rows, Secret};
-use ipfs_client_api::apps::ID_BYTES;
+use ipfs_client_api::apps::{id_of, ID_BYTES};
 use psibase_client_plugin::Result;
 use psio::{PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -63,19 +63,10 @@ device_store::sealed_table!(
 pub const STORE: &str = "teams.store";
 
 /// A content id as Files answers it (`ipfs_client_api::apps`): of a file,
-/// or of a folder as stored.
+/// or of a folder as stored. A FILE's is made from its stored bytes by
+/// Files' own definition (`apps::id_of`), so whoever holds a file's
+/// stored bytes knows its id without asking.
 pub type Id = [u8; ID_BYTES];
-
-/// The content id of a file of these bytes. An app's file is one chunk
-/// (`apps::MAX_FILE`): version 1, the codec 0x55, sha2-256 (0x12), 32,
-/// and the SHA-256 of the bytes. So whoever holds a file's stored bytes
-/// knows its id without asking.
-pub fn id_of(stored: &[u8]) -> Id {
-    let mut id = [0u8; ID_BYTES];
-    id[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
-    id[4..].copy_from_slice(&psibase_app_keys::sha256(stored));
-    id
-}
 
 const PART: u8 = 0;
 const FILE: u8 = 1;
