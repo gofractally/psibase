@@ -297,6 +297,10 @@ type Parked = (u64, Result<Vec<u8>, String>);
 /// One device's host.
 pub struct Host {
     pub user: String,
+    /// THE ACCOUNT THE INSTANCE WAS STARTED FOR. What the plugin keeps on the device is kept with THAT
+    /// account, whoever is signed in when a request arrives: both real hosts make an instance for one
+    /// account and hand it no other, so a write that comes late is still that account's.
+    started_for: String,
     device: String,
     world: Arc<Mutex<Shared>>,
     /// The events the plugin told its views: (name, packed arguments).
@@ -357,6 +361,7 @@ impl Host {
         broker::set_now(START_MS);
         Host {
             user: user.to_string(),
+            started_for: user.to_string(),
             device: device.to_string(),
             world,
             events: Vec::new(),
@@ -571,13 +576,13 @@ impl Host {
             (HOST, "table_get") => {
                 let a: args::table_get = psio::from_pssz(body).unwrap();
                 world.log.push(format!("get {}", a.table));
-                let store = world.tables_of(&self.device, &user);
+                let store = world.tables_of(&self.device, &self.started_for);
                 psio::to_pssz(&store.get(&a.table, &a.key))
             }
             (HOST, "table_range") => {
                 let a: args::table_range = psio::from_pssz(body).unwrap();
                 world.log.push(format!("range {}", a.table));
-                let store = world.tables_of(&self.device, &user);
+                let store = world.tables_of(&self.device, &self.started_for);
                 psio::to_pssz(&store.range(&a.table, &a.page).unwrap())
             }
             (HOST, "table_apply") => {
@@ -585,7 +590,7 @@ impl Host {
                 for write in &a.writes {
                     world.log.push(format!("apply {}", write.table));
                 }
-                let store = world.tables_of(&self.device, &user);
+                let store = world.tables_of(&self.device, &self.started_for);
                 if let Some(meanwhile) = self.meanwhile.take() {
                     meanwhile(store);
                 }

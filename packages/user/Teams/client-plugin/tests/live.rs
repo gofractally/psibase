@@ -1767,6 +1767,7 @@ fn a_query_opened_before_anybody_is_signed_in_says_so_and_is_answered_again_for_
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn another_account_that_signs_in_is_answered_its_own_and_nothing_of_the_one_before() {
     each(|cast| {
@@ -1811,6 +1812,7 @@ fn another_account_that_signs_in_is_answered_its_own_and_nothing_of_the_one_befo
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn an_account_that_signs_in_while_a_query_reads_is_answered_its_own_and_the_query_stays_open() {
     each(|cast| {
@@ -1857,6 +1859,7 @@ fn an_account_that_signs_in_while_a_query_reads_is_answered_its_own_and_the_quer
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn what_could_not_be_read_for_the_account_before_is_no_failure_of_the_one_that_signs_in() {
     each(|cast| {

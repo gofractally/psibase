@@ -1006,14 +1006,16 @@ fn a_store_that_was_being_opened_when_another_account_signed_in_is_not_that_acco
         let vault = world.shared(|world| world.vault.len());
         let me = world.device_with(cast.me, |host| host.park = Some((HOST, "app_open")));
         let refresh = psio::to_pssz(&(team.clone(),));
-        let carol = cast.carol;
         me.on(move |host| {
             host.begin("refresh", refresh);
-            // CAROL SIGNS IN while the vault has not yet answered the opening of the person's store. A
-            // store of HER OWN is made for her; then the vault answers the opening that was the person's.
-            host.sign_in(carol);
-            host.release();
         });
+        // CAROL'S APP IS STARTED ON THE DEVICE while the vault has not yet answered the opening of the
+        // person's store: an instance of her own, as a host makes one for each account. A store of HER OWN
+        // is made for her; then the vault answers the opening that was the person's. (The vault's log says
+        // each thing where it was asked for, not where it was answered.)
+        let hers = world.device_named(cast.carol, cast.me);
+        hers.refresh(&team);
+        me.on(|host| host.release());
         assert_eq!(
             vault_since(&world, vault),
             [
@@ -1026,12 +1028,66 @@ fn a_store_that_was_being_opened_when_another_account_signed_in_is_not_that_acco
         // WHAT SHE READS FROM HERE ON IS KEPT IN HER STORE, not in the one that was opened last: the
         // plugin started again for her on this device, her vault opens her store and all of it is found.
         bobby.write(minute(1), &team, "general", says("Morning"));
-        assert!(me.refresh(&team));
+        assert!(hers.refresh(&team));
+        drop(hers);
         drop(me);
         let asked = world.asked();
         let hers = world.device_named(cast.carol, cast.me);
         assert_eq!(
             (said(&hers, &team), asked_of(&world, asked, &team, "t/")),
+            (["Morning".to_string()].into(), vec![folders(&members)])
+        );
+    });
+}
+
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
+#[test]
+fn a_store_that_was_being_opened_when_another_account_signed_in_to_the_instance_is_not_held_for_it()
+{
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let members = [cast.me, cast.bobby, cast.carol];
+        // (The store is made on the person's device.)
+        me.refresh(&team);
+        drop(me);
+        let vault = world.shared(|world| world.vault.len());
+        let me = world.device_with(cast.me, |host| host.park = Some((HOST, "app_open")));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let carol = cast.carol;
+        me.on(move |host| {
+            host.begin("refresh", refresh);
+            // CAROL SIGNS IN TO THIS INSTANCE while the vault has not yet answered the opening of the
+            // person's store. HER vault is asked at once. (The host gives her the tables of the account it
+            // was started for; the secret there is not hers to open, so the store is started over.) Then
+            // the vault answers the opening that was the person's.
+            host.sign_in(carol);
+            host.release();
+        });
+        assert_eq!(
+            vault_since(&world, vault),
+            [
+                format!("decap {}", cast.me),
+                format!("open {}", cast.me),
+                format!("decap {}", cast.carol),
+                format!("open {}", cast.carol),
+                format!("seal {}", cast.carol)
+            ]
+        );
+        // WHAT WAS OPENED FOR THE PERSON IS NOT HELD FOR HER: what she reads from here on is kept under the
+        // secret that is on the device. She signs out and in again, her vault opens the store, and all of
+        // it is found: one question, nothing read.
+        bobby.write(minute(1), &team, "general", says("Morning"));
+        assert!(me.refresh(&team));
+        me.on(|host| host.sign_in(""));
+        let asked = world.asked();
+        me.on(move |host| host.sign_in(carol));
+        assert_eq!(
+            (said(&me, &team), asked_of(&world, asked, &team, "t/")),
             (["Morning".to_string()].into(), vec![folders(&members)])
         );
     });
@@ -1125,13 +1181,15 @@ fn another_account_on_the_device_has_a_store_of_its_own_and_the_first_finds_thei
         let members = [cast.me, cast.bobby, cast.carol];
         fill(&world, cast.bobby, &team, 0..3);
         me.refresh(&team);
+        drop(me);
         let (first, second) = (cast.me, cast.carol);
 
-        // CAROL SIGNS IN ON THE PERSON'S DEVICE. Her vault makes a store of her own there; nothing of the
-        // person's opens for her, and bobby's parts are read from his files for her.
+        // CAROL'S APP IS STARTED ON THE PERSON'S DEVICE: an instance of her own, as a host makes one for each
+        // account. Her vault makes a store of her own there; nothing of the person's opens for her, and
+        // bobby's parts are read from his files for her.
         let (asked, vault) = (world.asked(), world.shared(|world| world.vault.len()));
-        me.on(move |host| host.sign_in(second));
-        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        let hers = world.device_named(second, first);
+        assert_eq!(said(&hers, &team), filled(cast.bobby, 0..3));
         let reads = |asked: usize| {
             asked_of(&world, asked, &team, "t/")
                 .iter()
@@ -1143,10 +1201,11 @@ fn another_account_on_the_device_has_a_store_of_its_own_and_the_first_finds_thei
             (vec![format!("decap {second}"), format!("seal {second}")], 3)
         );
 
-        // THE PERSON SIGNS IN AGAIN: their vault opens their store again (its secret went with the
-        // account), and what it keeps is found: one question, nothing read.
+        // THE PERSON'S APP IS STARTED AGAIN THERE: their vault opens their store (hers is another), and what
+        // it keeps is found: one question, nothing read.
+        drop(hers);
         let (asked, vault) = (world.asked(), world.shared(|world| world.vault.len()));
-        me.on(move |host| host.sign_in(first));
+        let me = world.device(first);
         assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
         assert_eq!(
             (
@@ -1157,6 +1216,33 @@ fn another_account_on_the_device_has_a_store_of_its_own_and_the_first_finds_thei
                 vec![format!("decap {first}"), format!("open {first}")],
                 vec![folders(&members)]
             )
+        );
+    });
+}
+
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
+#[test]
+fn an_account_that_signs_in_to_a_live_instance_is_not_served_by_the_store_that_was_open() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        fill(&world, cast.bobby, &team, 0..3);
+        me.refresh(&team);
+        // CAROL SIGNS IN TO THIS INSTANCE. The store that is open was opened by the person's vault and went
+        // with the person: HER vault is asked. (The host gives her the tables of the account it was started
+        // for; the secret there is not hers to open, so the store is started over.)
+        let vault = world.shared(|world| world.vault.len());
+        let carol = cast.carol;
+        me.on(move |host| host.sign_in(carol));
+        assert_eq!(said(&me, &team), filled(cast.bobby, 0..3));
+        assert_eq!(
+            vault_since(&world, vault),
+            [
+                format!("decap {carol}"),
+                format!("open {carol}"),
+                format!("seal {carol}")
+            ]
         );
     });
 }
@@ -2562,6 +2648,7 @@ fn where_the_devices_store_does_not_open_how_far_the_person_read_is_a_failure_an
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn how_far_one_account_read_is_not_written_into_the_tables_of_another_that_signed_in_meanwhile() {
     each(|cast| {
@@ -2582,14 +2669,14 @@ fn how_far_one_account_read_is_not_written_into_the_tables_of_another_that_signe
             host.park = Some((HOST, "table_get"));
             host.begin("mark_read", seen)
         });
-        // …WHEN CAROL SIGNS IN ON THE DEVICE; then it arrives. The device's tables are that account's now.
+        // …WHEN CAROL SIGNS IN TO THE INSTANCE; then it arrives. (Whose tables it reaches, the host says.)
         let asked = world.asked();
         let marked = me.on(move |host| {
             host.sign_in(carol);
             host.release();
             host.answered(marked)
         });
-        // THE PERSON'S READING IS NOT WRITTEN INTO THEM: their call fails, and nothing is written.
+        // THE PERSON'S READING IS NOT WRITTEN: their call fails, and nothing is written.
         assert!(matches!(marked, Some(Err(_))), "{marked:?}");
         let since = world.asked_since(asked);
         assert!(!since.contains(&"apply Marks".to_string()), "{since:?}");

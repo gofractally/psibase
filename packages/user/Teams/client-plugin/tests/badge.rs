@@ -1037,7 +1037,11 @@ fn while_the_persons_vault_is_locked_nothing_is_known_and_nothing_is_said() {
 fn another_account_signed_in_on_the_device_has_its_own_badge_and_its_own_reading() {
     each(|cast| {
         let Scene {
-            me, bobby, team, ..
+            world,
+            me,
+            bobby,
+            team,
+            ..
         } = garden(cast);
         let (person, carol) = (cast.me, cast.carol);
         let both = bobby.write(
@@ -1058,25 +1062,31 @@ fn another_account_signed_in_on_the_device_has_its_own_badge_and_its_own_reading
         assert!(me.mark_read(&team, "general", &both.id));
         assert_eq!(raised(&me), [Badge::default()]);
 
-        // DANA, who is in no team, is signed in to the same instance: nothing of the person before her.
-        me.on(|host| host.sign_in(DANA));
-        assert_eq!(raised(&me), [Badge::default()]);
-        assert_eq!(me.teams(), []);
-        assert_eq!(badge(&me), Badge::default());
+        // DANA, who is in no team, starts the app ON THE SAME DEVICE: an instance of her own, as a host makes
+        // one for each account. Nothing of the person's is hers.
+        let dana = world.device_named(DANA, person);
+        assert_eq!(dana.teams(), []);
+        assert_eq!(badge(&dana), Badge::default());
+        assert_eq!(raised(&dana), [Badge::default()]);
 
-        // CAROL, who is in the team: the message names her too, and what the person before her read on
-        // this device is not read for her.
-        me.on(move |host| host.sign_in(carol));
-        assert_eq!(raised(&me), [of(1, &[&about])]);
-        assert_eq!(badge(&me), of(1, &[&about]));
+        // CAROL, who is in the team, on the same device: the message names her too, and what the person
+        // read on this device is not read for her.
+        let hers = world.device_named(carol, person);
+        assert_eq!(hers.teams().len(), 1);
+        assert_eq!(badge(&hers), of(1, &[&about]));
+        assert_eq!(raised(&hers), [of(1, &[&about])]);
 
-        // THE PERSON AGAIN: their own reading is still theirs.
-        me.on(move |host| host.sign_in(person));
-        assert_eq!(raised(&me), [Badge::default()]);
+        // THE PERSON'S OWN READING IS STILL THEIRS: in their instance, and when it is started again.
         assert_eq!(badge(&me), Badge::default());
+        drop(me);
+        let me = world.device(person);
+        assert_eq!(me.teams().len(), 1);
+        assert_eq!(badge(&me), Badge::default());
+        assert_eq!(raised(&me), [Badge::default()]);
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn what_was_begun_for_the_account_before_is_neither_kept_nor_carried_on_for_the_next() {
     each(|cast| {
@@ -1110,6 +1120,7 @@ fn what_was_begun_for_the_account_before_is_neither_kept_nor_carried_on_for_the_
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn a_read_that_ends_after_another_account_was_signed_in_changes_nothing_of_theirs() {
     each(|cast| {
@@ -1152,6 +1163,7 @@ fn a_read_that_ends_after_another_account_was_signed_in_changes_nothing_of_their
     });
 }
 
+// NO REAL HOST MAKES THIS STATE (another account signed in to a live instance); held all the same: `login` allows it.
 #[test]
 fn the_account_signed_in_is_told_nothing_before_its_own_first_read_is_whole() {
     each(|cast| {
