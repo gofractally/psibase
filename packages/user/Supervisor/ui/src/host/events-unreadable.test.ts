@@ -43,6 +43,7 @@ const setup = () => {
             },
             token: () => "token",
             setTimeout: (run, ms) => timers.push({ run, ms }),
+            now: () => 0,
             random: () => 0,
         },
         {
