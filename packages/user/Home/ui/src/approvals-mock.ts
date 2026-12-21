@@ -9,8 +9,14 @@
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
+//   #page-ask        another app's own page in the dock's sheet. NOT A PICTURE: the sheet and the frame are kept by
+//                    what keeps them in the dock's page (ask-hold-frame.ts, by the rule of ask-hold.ts), and the page
+//                    in the frame is PLAYED: it says nothing by itself, a walk says when it says hello, how tall it
+//                    is and when it grows, and reads every press and key it was given (`ASKED_PAGE`, `askPlay`)
 import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
-import { namedApp } from "./arrive";
+import { askingWords, namedApp } from "./arrive";
+import { ASK_HOLD_MS } from "./ask-hold";
+import { type HoldClock, holdAsk } from "./ask-hold-frame";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
 import "./roles.css";
 
@@ -22,13 +28,157 @@ const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer t
 /** The page of an account's own sign-in service, as a sample: its own words and its own press, in its own frame. */
 const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif"><p style="margin:0 0 12px">Two of three owners must approve what Larimer LLC sends.</p><button type="button" style="padding:8px 14px;border-radius:8px;border:0;background:#2563eb;color:#fff;font:inherit">Propose to the owners</button></body>`;
 
+/**
+ * ANOTHER APP'S OWN PAGE IN THE DOCK'S SHEET, PLAYED. Two buttons one over the other, 52 px from top to top, under two
+ * lines of its own and A FIELD TO TYPE IN (as the approval pages of Contacts and of Files have one); a line that
+ * comes late over the buttons (`grow`) moves them down, and with 52 px of it "Approve" stands exactly where "Decline"
+ * stood. IT SAYS NOTHING BY ITSELF: `played` in its window is how a walk has it say
+ * its hello and its height (its own, or what the walk gives), has it grow, and has it put its keys on a button; and
+ * `played.got` is every press and every key the page was given, with what it was given on.
+ *
+ * `#page-ask-live` IS THE SAME PAGE PLAYING ITSELF, for somebody who looks: it says its hello as it loads and its
+ * height a moment later, and a third button of its own makes it grow by 52 px each time it is pressed. AND IT GROWS
+ * BY ITSELF, ONCE, a moment after the first letter typed in its field (a line that comes late while a person types):
+ * the sheet is held again, and what is typed meanwhile is in the field.
+ */
+const ASKED_PAGE = `<!doctype html><meta name="color-scheme" content="dark light"><body style="margin:0;font:14px/1.45 system-ui,sans-serif"><main id="page" style="padding:16px"><p style="margin:0 0 12px;font-weight:600">Send 0.2500 PSI to @psitube?</p><p style="margin:0 0 12px">From your wallet, once.</p><input id="note" type="text" autocomplete="off" aria-label="Note" placeholder="Note" style="display:block;box-sizing:border-box;width:100%;height:36px;margin:0 0 12px;padding:0 10px;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit"><div id="late" style="height:0;overflow:hidden">Your balance after it: 11.7500 PSI</div><button id="approve" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0 0 8px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit">Approve</button><button id="decline" type="button" style="display:block;box-sizing:border-box;width:100%;height:44px;margin:0;border:1px solid #8a94a3;border-radius:8px;background:none;color:inherit;font:inherit">Decline</button></main><script>
+const got = [];
+for (const type of ["pointerdown", "pointerup", "touchstart", "touchend", "click", "keydown", "keyup"]) addEventListener(type, (event) => got.push({ type, on: (event.target && event.target.id) || "page", key: event.key || "" }), true);
+const say = (message) => parent.postMessage({ dock: 1, ...message }, "*");
+const own = () => Math.ceil(document.getElementById("page").getBoundingClientRect().height);
+window.played = {
+    got,
+    own,
+    hello: () => say({ type: "hello" }),
+    height: (said) => say({ type: "height", height: said === undefined ? own() : said }),
+    grow: (by) => {
+        const late = document.getElementById("late");
+        late.style.height = parseFloat(late.style.height) + by + "px";
+        say({ type: "height", height: own() });
+    },
+    keysTo: (id) => document.getElementById(id).focus({ preventScroll: true }),
+};
+</script></body>`;
+const LIVE = `<script>
+document.getElementById("page").insertAdjacentHTML("beforeend", '<button id="more" type="button" style="display:block;margin:12px 0 0;padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline">Show my balance</button>');
+document.getElementById("more").addEventListener("click", () => window.played.grow(52));
+document.getElementById("note").addEventListener("input", () => setTimeout(() => window.played.grow(52), 1200), { once: true });
+window.played.hello();
+setTimeout(() => window.played.height(), 400);
+</script>`;
+
+/**
+ * THE CLOCK OF THE PLAYED SHEET: the page's own time and timers until a walk stops it (`stop`); from then on it
+ * stands still but for what the walk lets pass (`pass`), so that "while it is held" and "the hold's whole time
+ * later" are what the walk says they are, and not how fast the machine is.
+ */
+const playedClock = (): HoldClock & { stop(): void; pass(ms: number): void } => {
+    type Due = { at: number; run: () => void; timer?: number };
+    let stopped: number | undefined;
+    const due: Due[] = [];
+    const now = () => stopped ?? performance.now();
+    const runs = (one: Due) => {
+        if (!due.includes(one)) return;
+        due.splice(due.indexOf(one), 1);
+        one.run();
+    };
+    return {
+        now,
+        later(run, ms) {
+            const one: Due = { at: now() + ms, run };
+            if (stopped === undefined) one.timer = window.setTimeout(() => runs(one), ms);
+            due.push(one);
+            return one;
+        },
+        never(one) {
+            if (!due.includes(one as Due)) return;
+            window.clearTimeout((one as Due).timer);
+            due.splice(due.indexOf(one as Due), 1);
+        },
+        stop() {
+            if (stopped !== undefined) return;
+            stopped = performance.now();
+            for (const one of due) window.clearTimeout(one.timer);
+        },
+        pass(ms) {
+            if (stopped === undefined) return;
+            const to = stopped + ms;
+            for (let next = due.filter((one) => one.at <= to).sort((a, b) => a.at - b.at)[0]; next; next = due.filter((one) => one.at <= to).sort((a, b) => a.at - b.at)[0]) {
+                stopped = Math.max(stopped, next.at);
+                runs(next);
+            }
+            stopped = to;
+        },
+    };
+};
+/** The played sheet that is up: how it is taken down. */
+let askedUp: (() => void) | undefined;
+
 /** The mock's state for the fragment `hash`, drawn under `stage` and in the page's body; a fragment that names none of them: whatever was drawn is taken away. */
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
+    askedUp?.();
+    askedUp = undefined;
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused|page-ask|page-ask-live)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
+    if (word === "page-ask" || word === "page-ask-live") {
+        // (The window as the dock's page has it, index.html: the title bar is the dock's, arrive.ts `askingWords`; the body is the frame's.)
+        const owner = { app: "tokens", name: long ? "The Wallet Of This Network, By Its Longest Name" : "Wallet" };
+        const words = askingWords({ ...owner, asker });
+        const frame = el("iframe", { title: words.title, sandbox: "allow-scripts", srcdoc: word === "page-ask-live" ? ASKED_PAGE.replace("</body>", `${LIVE}</body>`) : ASKED_PAGE });
+        const header = el(
+            "header",
+            { tabindex: "-1" },
+            el("span", { id: "ask-mark" }, mark(owner.app, owner.name)),
+            el("div", { class: "grow" }, el("b", { id: "ask-app" }, words.app), el("small", { id: "ask-why" }, words.why)),
+            el("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": words.close, title: words.close }, "×"),
+        );
+        const body = el("div", { id: "ask-body" }, frame);
+        const ask = el("section", { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why" }, header, body);
+        const clock = playedClock();
+        /** What was heard of the frame, in order: its load, and what its page said. */
+        const heard: { type: string; height?: unknown }[] = [];
+        // (AS main.ts `ask` DOES: the frame is handed to what keeps it from the moment it is made; its load, its page's hello and what the page says of its height are said to that.)
+        const hold = holdAsk({ sheet: ask, frame, holdMs: ASK_HOLD_MS, clock, pressable: () => true, bar: header, keys: () => document.activeElement, nowhere: document.body });
+        frame.addEventListener("load", () => {
+            hold.loaded();
+            heard.push({ type: "load" });
+        });
+        const hear = (event: MessageEvent) => {
+            const said = event.data as { dock?: unknown; type?: unknown; height?: unknown } | null;
+            if (event.source !== frame.contentWindow || !said || said.dock !== 1 || typeof said.type !== "string") return;
+            if (said.type === "hello") hold.greeted();
+            if (said.type === "height") hold.said(said.height);
+            heard.push({ type: said.type, ...(said.type === "height" ? { height: said.height } : {}) });
+        };
+        window.addEventListener("message", hear);
+        /** How many times the keys left this page's own document and that was said (a walk waits on it). */
+        const went = { times: 0 };
+        // (As main.ts `keysWent`: a frame has the keys; said a task later.)
+        const keysWent = () =>
+            window.setTimeout(() => {
+                hold.keysMoved();
+                went.times++;
+            }, 0);
+        window.addEventListener("blur", keysWent);
+        // (As main.ts `askPressed`: a press that began on the sheet's own body, and on nothing in it.)
+        body.addEventListener("mousedown", (event) => void (event.target === event.currentTarget && hold.pressed(event)));
+        const play = window as unknown as { askPlay?: { heard: typeof heard; went: typeof went; holdMs: number; clock: { stop(): void; pass(ms: number): void } } };
+        play.askPlay = { heard, went, holdMs: ASK_HOLD_MS, clock };
+        askedUp = () => {
+            hold.end();
+            window.removeEventListener("message", hear);
+            window.removeEventListener("blur", keysWent);
+            delete play.askPlay;
+        };
+        document.getElementById("stage")?.append(ask);
+        // (As main.ts `ask`: the sheet is up, and its page is held until it has come in.)
+        hold.up();
+        // (As main.ts `underAsking`: the keys are on the window's title bar as it comes up.)
+        return void header.focus({ preventScroll: true });
+    }
     if (word === "host-ask") {
         const claimants = long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
         const bar = el("div", { id: "bar" }, ...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, false));

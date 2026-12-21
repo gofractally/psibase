@@ -39,6 +39,11 @@ import { act, heldBy, heldFor, noRows, openRow, rowButton, rowFigureIs, rows } f
 // (The way through a sign-up, as the Supervisor's browser scripts take it: every new account enters by an invite,
 // gofractally/psibase#2532. That file starts no browser and needs nothing beside it.)
 import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address typed into a tab ends in
+// Home, with the wallet in Home's frame. A person's `page` here is their tab ANSWERING AS THE WALLET'S DOCUMENT
+// (in-home.mjs `asPage`), so a step reads and presses in the wallet wherever it is; `tab` is the tab itself, for what
+// is the tab's own (its frames, its loads, Home's account menu), and `wallet` says where the wallet is.
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 
 const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
     "playwright-core",
@@ -169,6 +174,13 @@ const listen = async (p, page) => {
     return cdp;
 };
 
+/** `tab` is this person's tab from here on. */
+const seat = (p, tab) => {
+    p.tab = tab;
+    p.wallet = appIn(tab, "tokens", root);
+    p.page = p.wallet.asPage();
+};
+
 const person = async (label) => {
     const context = await browser.newContext({
         viewport: VIEW,
@@ -187,10 +199,12 @@ const person = async (label) => {
         if (note.ws) p.opened.push({ ...from, url: note.ws });
         // What a page ASKED of its app's client plugin, as the supervisor's host frame was sent it:
         // a call of a method, or a live query opened (`asked`: the message's action).
-        // (`by`: the document the host frame is in, which is the page that asked, or the dock that carried it.)
+        // (`by`: the document the host frame is in, which is the page that asked, or the dock that carried it.
+        // `channel`: the channel it came on, which under the dock says whose it is: `<app>:<number>:<name>` for a
+        // page of that app the dock carries, `dock/<app>` for what the dock asks by itself. Home carry.ts.)
         else if (note.asked) {
             const by = new URL(frame.parentFrame()?.url() || page.url());
-            p.asked.push({ ...from, asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
+            p.asked.push({ ...from, asked: note.asked, method: note.method, by: by.pathname, byHost: by.host, channel: note.channel ?? "" });
         }
         else p.relayed.push({ ...from, ...note });
     });
@@ -211,20 +225,14 @@ const person = async (label) => {
             // what the page asks of its plugin (a call's method; a live query opened or let go of),
             window.addEventListener("message", (e) => {
                 const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
-                if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "" });
+                if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "", channel: typeof e.data.channel === "string" ? e.data.channel : "" });
             });
-            // and, for a step that says so (`hostInFrame`), the host in the frame itself, as in a
-            // browser with no SharedWorker (Supervisor host/frame.ts): what THAT host asks of the node
-            // is this page's own request, which the walk can answer in the node's place.
-            try {
-                if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
-            } catch {
-                // No storage here: the frame is left as it is.
-            }
+            // (Where the host lives is a step's to say, `hostInFrame`, by a document script of its own that is
+            // there only for that step. NOTHING HERE READS STORAGE: see there.)
         }
     });
     const page = await context.newPage();
-    p.page = page;
+    seat(p, page);
     const cdp = await listen(p, page);
     await cdp.send("WebAuthn.enable");
     const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -282,8 +290,8 @@ const step = async (id, label, p, fn, resolver = false) => {
         if (p) {
             const file = `${shots}/fail-${id}-${p.label}.png`;
             await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
-            console.log(`     at ${p.page.url()}  (${file})`);
-            const text = await p.page.locator("body").innerText().catch(() => "");
+            console.log(`     at ${p.tab.url()}${p.wallet.where() === "home" ? `, the wallet in Home at ${p.page.url()}` : ""}  (${file})`);
+            const text = await p.page.locator("body").innerText({ timeout: 3000 }).catch(() => "");
             console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 600));
             for (const l of [...new Set(p.log)].slice(-Number(process.env.LOG_LINES ?? 8))) console.log("     " + l);
         }
@@ -386,11 +394,19 @@ const chooseToken = async (page, trigger, tokenId, name = `${tn(tokenId)}`) => {
     await trigger.click();
     await page.getByRole("option", { name: new RegExp(`${name}\\b`) }).click();
 };
-/** How many times a page was loaded as a document (reloads included). */
+/**
+ * How many times the wallet's page was loaded as a document (reloads included), wherever it is: each document asked
+ * of the wallet's host by the tab itself or by Home's frame of the wallet. (Not the question's sheet,
+ * `/approve.html`, and not the node's own page on the way in, `/common/...`.)
+ */
 const countLoads = (p) => {
     p.loads = 0;
     // Not "framenavigated": that also fires for the router's own moves.
-    p.page.on("load", () => p.loads++);
+    p.tab.on("request", (r) => {
+        if (!r.isNavigationRequest()) return;
+        const to = new URL(r.url());
+        if (to.host === `tokens.${root}` && to.pathname !== "/approve.html" && !to.pathname.startsWith("/common/")) p.loads++;
+    });
 };
 
 /**
@@ -402,7 +418,7 @@ const throughPrompts = async (p) => {
     const page = p.page;
     const seen = [];
     const end = Date.now() + 60000;
-    const onApp = () => new URL(page.url()).host === `tokens.${root}`;
+    const onApp = () => !!p.wallet.where();
     while (!onApp() || !seen.length) {
         if (Date.now() > end) throw new Error("the permission prompt did not lead back to the wallet; saw: " + seen.join(", "));
         if (onApp()) {
@@ -465,13 +481,18 @@ const signUp = async (p, name) => {
     // as whoever is signed in (signup-steps.mjs).
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
-    await carryOn(visitor, name, { host: `tokens.${root}` });
-    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE: it went on to Home and then to the wallet, and the passkey
-    // is on that window's device.
-    p.page = visitor.page;
+    const visitor = { context: p.context, page: p.tab, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    // (As far as Home, where a sign-up lands. signup-steps.mjs waits for a tab AT the host it is told, and the
+    // wallet's own address is no longer where the tab ends on a network that shows the wallet in Home: the address
+    // is typed below, and the wallet is waited for where it is shown.)
+    await carryOn(visitor, name, { host: `home.${root}` });
+    await visitor.invitePage?.close().catch(() => {});
+    // THE PERSON'S TAB IS THE VAULT'S WINDOW FROM HERE: it went on to Home, and the passkey is on that window's
+    // device.
+    seat(p, visitor.page);
     p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
-    await listen(p, p.page);
+    await listen(p, p.tab);
+    await p.page.goto(`${APP}/`);
     await see(p.page, "Your tokens", 60000);
 };
 
@@ -618,7 +639,8 @@ if (results.some((r) => !r.ok)) {
 countLoads(a);
 countLoads(b);
 
-const pageOpened = (p) => p.opened.filter((o) => o.main && o.url.includes("x-events."));
+// (The tab's own document, and the wallet's own where that is a frame of Home's.)
+const pageOpened = (p) => p.opened.filter((o) => (o.main || o.host === `tokens.${root}`) && o.url.includes("x-events."));
 await step("4a", "the wallet's page is live through the host: the page itself opens no socket to x-events, makes no supervisor of the older kind, and reads no wallet over HTTP", a, async (page) => {
     await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
     // (The wallet's client plugin holds the one subscription, in the
@@ -632,9 +654,12 @@ await step("4a", "the wallet's page is live through the host: the page itself op
     if (a.walletOverHttp.length) throw new Error("the wallet was read over HTTP by the page: " + a.walletOverHttp[0]);
     // The page declares that it uses only the host, and has one frame of the supervisor's: the host's.
     if ((await page.locator('meta[name="psibase-plugins"]').getAttribute("content")) !== "host-only") throw new Error("the page does not declare host-only");
-    const frames = page.frames().filter((f) => f.parentFrame() === page.mainFrame() && new URL(f.url() || "about:blank").host === `supervisor.${root}`).map((f) => new URL(f.url()).pathname);
+    // (The wallet's own document: the tab's, or Home's frame of the wallet. In Home it holds none: Home carries
+    // what the page asks to the one host frame, which is Home's.)
+    const own = a.wallet.where() === "home" ? a.wallet.frame() : a.tab.mainFrame();
+    const frames = a.tab.frames().filter((f) => f.parentFrame() === own && new URL(f.url() || "about:blank").host === `supervisor.${root}`).map((f) => new URL(f.url()).pathname);
     if (frames.some((path) => path !== "/host.html")) throw new Error(`the page holds supervisor frames other than the host's: ${frames.join(", ")}`);
-    return `supervisor frames of the page: ${frames.join(", ") || "none yet"}`;
+    return `the wallet is ${a.wallet.where() === "home" ? "in Home's frame" : "the tab's own document"}; supervisor frames of the wallet's page: ${frames.join(", ") || "none"}`;
 });
 
 // WHAT THE WALLET SHOWS IS ASKED AS LIVE QUERIES (gofractally/psibase#2583): the page says what it shows,
@@ -653,7 +678,9 @@ const READ_BY_CALL = new Set([
  * as live queries too (`request(id)`, `tokens`, `balancesOf`) and calls none of `request`, `token`, `balances`.
  */
 const askedOf = (p) => {
-    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}`);
+    // (Asked by a document at the wallet's host; or, where Home carries what the wallet's pages ask, on a channel
+    // Home opened for a page of the wallet's. What Home asks by itself, `dock/<app>`, is Home's.)
+    const wallets = p.asked.filter((x) => x.byHost === `tokens.${root}` || (x.byHost === `home.${root}` && x.channel.startsWith("tokens:")));
     return {
         calls: wallets.filter((x) => x.asked === "call" && READ_BY_CALL.has(x.method)).map((x) => `${x.method} (by ${x.by})`),
         live: wallets.filter((x) => x.asked === "live").length,
@@ -752,11 +779,11 @@ await step("4d", "a token without an icon: the page asks for no image, of the Fi
     return "the page asks for no icon and draws the lettered disc";
 });
 
-// NEW (not yet run on a chain). The image is stored by the wallet's plugin in
-// A's own files (the Files app), which asks A once to let the wallet keep
-// files there: at the top of the wallet's own host that is one button on the
-// issuer's page, Files' own page, and back.
-await step("4d.1", "A gives the token an icon on Issue: the plugin stores the image in A's files (Files asks A once to allow it) and the page then shows the image, which is the Files app's file by its content id, asked through the wallet's own host; nothing is asked of /icon/", a, async (page) => {
+// The image is stored by the wallet's plugin in A's own files (the Files app), which asks A once to let the wallet
+// keep files there. FILES ASKS IT ITSELF, in its own sheet (`/approve.html` at Files' host), which Home shows over the
+// wallet while the wallet's call waits: answered there, the call goes on by itself. The wallet's page is sent nowhere
+// for it and has no button for it (gofractally/psibase#2892).
+await step("4d.1", "A gives the token an icon on Issue: the plugin stores the image in A's files (Files asks A once to allow it, in its own sheet over the wallet; the wallet's page goes nowhere and is not loaded again) and the page then shows the image, which is the Files app's file by its content id, asked through the wallet's own host; nothing is asked of /icon/", a, async (page) => {
     // A 1x1 PNG.
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
     const asked = [];
@@ -787,40 +814,37 @@ await step("4d.1", "A gives the token an icon on Issue: the plugin stores the im
         await card().locator(`#icon-${token}`).setInputFiles({ name: "icon.png", mimeType: "image/png", buffer: png });
         await card().getByRole("button", { name: "Upload", exact: true }).click();
     };
+    const loads = a.loads;
     await upload();
     const need = card().locator('[data-testid="icon-needs-you"]');
     const done = page.locator("[data-sonner-toast]").filter({ hasText: "Icon set" }).first();
-    await Promise.race([need.waitFor({ timeout: 60000 }), done.waitFor({ timeout: 60000 })]);
+    // Files' sheet: a frame of the tab at Files' own host, which is not the tab's document.
+    const sheet = () => a.tab.frames().find((f) => f !== a.tab.mainFrame() && !f.isDetached() && f.url().startsWith(`https://ipfs.${root}/approve.html`));
     let allowed = "Files had already let the wallet keep files";
-    if (await need.count()) {
-        // Files' question, on Files' own page; then back to the wallet.
-        // (Files has not been opened as A in this browser: the sign-in
-        // page asks first which account Files is to see, one press.)
-        const sentence = (await need.locator("p").first().innerText()).trim();
-        await card().locator('[data-testid="icon-decide"]').click();
-        const yes = page.getByTestId("approve-yes");
-        const asA = page.getByText(`Continue as ${A}`, { exact: true });
-        await Promise.race([yes.waitFor({ timeout: 60000 }), asA.waitFor({ timeout: 60000 })]);
-        const onTheWay = [];
-        if (!(await yes.isVisible()) && new URL(page.url()).host === `supervisor.${root}`) {
-            const says = (await page.locator("body").innerText()).replace(/\s+/g, " ");
-            // (The page names the host without its port.)
-            if (!says.includes(`ipfs.${root.split(":")[0]} will see the account you choose here`)) throw new Error("the sign-in page on the way to Files says: " + says.slice(0, 300));
-            await asA.click();
-            onTheWay.push(`"Continue as ${A}" for ipfs.${root}`);
+    let saidYes = false;
+    const end = Date.now() + 90000;
+    while (!(await done.isVisible().catch(() => false))) {
+        // (The call came back with Files' sentence and nothing stored: nobody was asked where they could answer.)
+        if (await need.isVisible().catch(() => false)) throw new Error(`the wallet's call came back unanswered${saidYes ? " after Files was answered yes" : ""}: "${(await need.innerText()).replace(/\s+/g, " ").trim().slice(0, 240)}"; the tab is at ${a.tab.url()}`);
+        const yes = sheet()?.getByTestId("approve-yes");
+        if (!saidYes && (await yes?.isVisible().catch(() => false))) {
+            const says = (await sheet().locator("body").innerText()).replace(/\s+/g, " ").trim();
+            if (new URL(a.tab.url()).host !== `home.${root}`) throw new Error(`Files' sheet is shown in a tab that is not Home's: ${a.tab.url()}`);
+            await snap(a, "files-asks");
+            await yes.click();
+            saidYes = true;
+            allowed = `Files asked in its own sheet over the wallet: "${says.slice(0, 200)}"`;
         }
-        await page.waitForURL((to) => to.host === `ipfs.${root}` && to.pathname === "/approve.html", { timeout: 60000 });
-        await yes.click();
-        // Files says what was allowed and offers the way back: a link to
-        // the wallet (its front page: the person goes to Issue again).
-        await page.getByText("may keep up to").first().waitFor({ timeout: 60000 });
-        await page.getByRole("link", { name: "Back to @tokens", exact: true }).click();
-        await page.waitForURL((to) => to.host === `tokens.${root}`, { timeout: 60000 });
-        await upload();
-        await done.waitFor({ timeout: 60000 });
-        allowed = `Files asked: "${sentence}"${onTheWay.length ? ` (on the way to Files: ${onTheWay.join(", ")})` : ""}`;
-        a.loads = 0;
+        if (Date.now() > end) throw new Error(`${saidYes ? "Files was answered yes and no icon was set" : "neither an icon nor Files' question"} in 90 s; the tab is at ${a.tab.url()}`);
+        await page.waitForTimeout(200);
     }
+    if (saidYes && sheet() && (await sheet().locator("body").isVisible().catch(() => false))) {
+        // (Answered: Home takes the sheet down by itself.)
+        const until = Date.now() + T;
+        while (sheet() && Date.now() < until) await page.waitForTimeout(200);
+        if (sheet()) throw new Error("Files' sheet is still over the wallet after it was answered and the icon set");
+    }
+    if (a.loads !== loads) throw new Error(`the wallet's page was loaded again ${a.loads - loads} time(s) while the icon was set`);
     // The image: the Files app's file by its content id (`b`, then base32),
     // asked through the wallet's own host (`/proxy/ipfs/`: a page of one app
     // is refused at another app's host, a picture included).
@@ -1673,8 +1697,14 @@ const cliAccount = (name) => cli.account(name);
     await step("3s.5", "an address that names a token by what it is called goes on to the token's number: /token?token=<issuer>.<name> (a path names a token by its number: the site answers a dotted name in a path as a file's)", b, async (page) => {
         // The label is in the QUERY: opened as a document (a link from
         // anywhere), the site serves the page and the page goes on.
-        const opened = await page.goto(`${APP}/token?token=${encodeURIComponent(tn(token))}`);
-        if (opened?.status() !== 200) throw new Error(`/token?token=${tn(token)} was answered ${opened?.status()}`);
+        // (The site's own answer to that address, asked as a document: read from the answer itself, since the
+        // wallet's page hands the tab to Home as soon as it runs. An answer that sends the tab on, a visit the node
+        // lets in first, is not it.)
+        const address = `${APP}/token?token=${encodeURIComponent(tn(token))}`;
+        const answered = b.tab.waitForResponse((r) => r.url() === address && r.request().isNavigationRequest() && (r.status() < 300 || r.status() >= 400), { timeout: 60000 });
+        await page.goto(address);
+        const opened = await answered;
+        if (opened.status() !== 200) throw new Error(`/token?token=${tn(token)} was answered ${opened.status()}`);
         await page.waitForURL(`${APP}/token/${token}`, { timeout: 60000 });
         await main(page).locator('[data-testid="token-title"]', { hasText: tn(token) }).waitFor({ timeout: T });
         b.loads = 0;
@@ -1725,30 +1755,76 @@ await step("3i.1", "an invoice: the wallet shows who is to be paid, how much and
     if (await main(page).getByRole("button", { name: /^Pay / }).count()) throw new Error("a request with nobody to pay can be paid");
     return file;
 });
-await step("3i.2", "B pays an invoice in the wallet and is sent back to the payee's site with what B did; the payment is in B's history", b, async (page) => {
+/**
+ * `p` presses a plain link of the wallet's page to another site of the network, and the address it names is asked for
+ * as a document: by the tab itself (a wallet that is the tab's own document), or by Home for it. The page itself
+ * moves nobody: in Home it is a frame, and the link is the person's own press, which the library hands to Home.
+ *
+ * HOME SHOWS ONE OF ITS APPS AT ONCE, and for a site that is not one of them (an account's own site, as the payee's
+ * is here) asks once more, in its own words: "You were sent a link to <host>." and "Open it" (Home main.ts
+ * `openFor`). That second press is made here and said in what is returned. A tab opened for it is closed.
+ */
+const followed = async (p, link, address) => {
+    const had = new Set(p.context.pages());
+    let got = false;
+    const asked = p.context.waitForEvent("request", { predicate: (r) => r.isNavigationRequest() && r.url() === address, timeout: 60000 }).then(
+        () => (got = true),
+        () => {
+            throw new Error(`the link was pressed and ${address} was not asked for in 60 s; the tab is at ${p.tab.url()}`);
+        },
+    );
+    // (Not unhandled while the loop below is still looking.)
+    asked.catch(() => {});
+    await link.click();
+    // (Home's one link to an account's own address: it opens that exact address in a tab of its own.)
+    const openIt = p.tab.getByRole("link", { name: "Open it", exact: true });
+    let again = "";
+    const end = Date.now() + 60000;
+    while (!got && Date.now() < end) {
+        if (!again && (await openIt.isVisible().catch(() => false))) {
+            const says = (await p.tab.locator("body").innerText()).replace(/\s+/g, " ").trim();
+            const host = new URL(address).hostname;
+            if (!says.includes(`You were sent a link to ${host}`)) throw new Error(`Home offers "Open it" and does not say it is for ${host}: "${says.slice(0, 200)}"`);
+            await snap(p, "home-asks-before-a-site");
+            await openIt.click();
+            again = `, after Home's own "You were sent a link to ${host}." and "Open it"`;
+        }
+        await p.tab.waitForTimeout(200);
+    }
+    await asked;
+    await p.tab.waitForTimeout(500);
+    const opened = p.context.pages().filter((x) => !had.has(x));
+    const where = opened.length ? "a tab of its own" : new URL(p.tab.url()).host === `home.${root}` ? "Home, in the same tab" : "the tab itself";
+    for (const tab of opened) await tab.close().catch(() => {});
+    return `${where}${again}`;
+};
+await step("3i.2", "B pays an invoice in the wallet: the page says Paid, stays, and has one link back to the payee's site that says what B did, which B presses; the payment is in B's history. Decline is that link too, and sends nothing", b, async (page) => {
     const back = `https://${A}.${root}/thanks?order=17`;
     await page.goto(`${APP}/invoice?to=${A}&token=${token}&amount=1.25&memo=order+17&return=${encodeURIComponent(back)}`);
-    await main(page).locator('[data-testid="invoice-return"]').getByText(`you go back to ${A}.${root}`).waitFor({ timeout: 60000 });
-    const left = page.waitForRequest((r) => r.url().startsWith(`${back}&status=paid`), { timeout: 60000 });
+    await main(page).locator('[data-testid="invoice-return"]').getByText(`you can go back to ${A}.${root}`).waitFor({ timeout: 60000 });
     await main(page).getByRole("button", { name: /^Pay 1\.2500/ }).click();
-    const went = (await left).url();
+    // THE PAGE MOVES NOBODY: it says Paid and stays, with the one link, a plain anchor that names no window.
+    const link = main(page).locator('[data-testid="invoice-back"]');
+    await link.waitFor({ timeout: 60000 });
     bal.b -= 12500;
-    // The tab is on its way out of the wallet: to the payee's site, which
-    // for an account without one leads on to the sign-in page, and that page
-    // moves on once more by itself as it loads. A visit to the wallet begun
-    // in the middle of that is sometimes interrupted by it, or is answered
-    // by it instead. So the wallet is opened until the tab is in the wallet.
+    const plain = async (anchor, address) => {
+        const is = await anchor.evaluate((el) => ({ tag: el.tagName, href: el.getAttribute("href"), target: el.getAttribute("target") }));
+        if (is.tag !== "A" || is.href !== address || is.target) throw new Error(`the way back is ${JSON.stringify(is)}, not a plain link to ${address}`);
+    };
+    await plain(link, `${back}&status=paid`);
+    await main(page).locator('[data-testid="invoice-paid"]').getByText("Paid.").waitFor({ timeout: T });
+    await page.waitForTimeout(1500);
+    if (!(await link.isVisible())) throw new Error(`the page left by itself after Paid; the tab is at ${b.tab.url()}`);
+    const file = await snap(b, "invoice-paid");
+    const paid = await followed(b, link, `${back}&status=paid`);
+    // The tab may be on its way out of the wallet (a wallet that is the tab's own document goes to the payee's
+    // site, which for an account without one leads on to the sign-in page, and that page moves on once more by
+    // itself as it loads). So the wallet is opened until the tab shows the wallet.
     const backToWallet = async (address) => {
         for (let tries = 1; ; tries++) {
-            const went = await page.goto(address).then(
-                () => new URL(page.url()).host === new URL(APP).host,
-                (e) => {
-                    if (!/interrupted by another navigation/.test(e.message)) throw e;
-                    return false;
-                },
-            );
-            if (went) return;
-            if (tries === 4) throw new Error(`the tab is at ${page.url()} after opening ${address} four times`);
+            await page.goto(address);
+            if (b.wallet.where()) return;
+            if (tries === 4) throw new Error(`the tab is at ${b.tab.url()} after opening ${address} four times`);
             await page.waitForTimeout(500);
         }
     };
@@ -1757,15 +1833,16 @@ await step("3i.2", "B pays an invoice in the wallet and is sent back to the paye
     await backToWallet(`${APP}/token/${token}`);
     await balanceIs(page, amount(bal.b), 60000);
     await card(page, "History").locator("li", { hasText: "order 17" }).first().waitFor({ timeout: T });
-    // Declining goes back too, saying so, and sends nothing.
+    // Declining is the same link, saying so, and sends nothing.
     await page.goto(`${APP}/invoice?to=${A}&token=${token}&amount=2&memo=no+thanks&return=${encodeURIComponent(back)}`);
-    const declined = page.waitForRequest((r) => r.url().startsWith(`${back}&status=declined`), { timeout: 60000 });
-    await main(page).getByRole("button", { name: "Decline" }).click();
-    await declined;
+    const no = main(page).locator('[data-testid="invoice-decline"]');
+    await no.waitFor({ timeout: 60000 });
+    await plain(no, `${back}&status=declined`);
+    const declined = await followed(b, no, `${back}&status=declined`);
     await backToWallet(`${APP}/token/${token}`);
     await balanceIs(page, amount(bal.b), 60000);
     b.loads = 0;
-    return `sent back to ${went}`;
+    return `Paid, then the link: ${back}&status=paid asked for in ${paid}; Decline: ${back}&status=declined in ${declined}; ${file}`;
 });
 
 // What the plugin gives other apps (its `helpers`), asked here from the
@@ -2107,15 +2184,76 @@ const acceptance = async (id, label, p, fn) => {
     }
 }
 
+// What the wallet draws only for somebody who is signed in: a token's row, an amount, a token's groups.
+const WALLET_OF_SOMEBODY = '[data-testid="token-row"], [data-testid="token-amount"], [data-testid="token-balance"], [data-testid="balance-groups"], [data-testid="your-tokens"]';
+/**
+ * What a person can read in a tab: the text of its document and of every frame in it (the wallet is the tab's own
+ * document on one network and a frame of Home's on another), and how many parts of a signed-in wallet are drawn
+ * anywhere in it.
+ */
+const readTab = async (tab) => {
+    let text = "";
+    let drawn = 0;
+    for (const frame of tab.frames()) {
+        if (frame.isDetached()) continue;
+        text += " " + (await frame.locator("body").innerText({ timeout: 2000 }).catch(() => ""));
+        drawn += await frame.locator(WALLET_OF_SOMEBODY).filter({ visible: true }).count().catch(() => 0);
+    }
+    return { text, drawn };
+};
+/**
+ * What the tab shows of `who`, as a person reads it: "" when it shows nobody signed in and nothing of theirs. Nobody
+ * signed in is one of three pages: the wallet with "Log in" on it; the supervisor's sign-in page (where a chain sends
+ * a visitor without a session, and where Home takes one; it lists the accounts this browser knows, so the name alone
+ * is no finding THERE); or Home of nobody, its "Welcome" with "Sign in" and no account (where Home's own "Sign out"
+ * leaves the tab). `secrets`: figures and memos of `who` that no signed-out page shows.
+ */
+const stillShown = async (tab, who, secrets) => {
+    const at = new URL(tab.url());
+    const { text, drawn } = await readTab(tab);
+    if (drawn) return `${drawn} part(s) of a signed-in wallet (${text.replace(/\s+/g, " ").slice(0, 120)})`;
+    // (As rendered: the wallet's headings are drawn in capitals, so the comparison ignores case.)
+    const heading = /your tokens|waiting for you/i.exec(text);
+    if (heading) return `the heading "${heading[0]}"`;
+    const secret = secrets.find((x) => text.includes(x));
+    if (secret) return `"${secret}"`;
+    if (at.host === `supervisor.${root}` && at.pathname === "/sign-in.html") return "";
+    if (at.host === `home.${root}`) {
+        // HOME OF NOBODY: no frame of the wallet, no account's name, and Home's own way in.
+        if (tab.frames().some((f) => !f.isDetached() && f.url().startsWith(`${APP}/`))) return "Home with a frame of the wallet in it";
+        if (text.includes(who)) return `the account's name, ${who}, in Home`;
+        if (!(await tab.locator("#welcome").getByRole("button", { name: "Sign in", exact: true }).isVisible().catch(() => false))) return 'Home without its "Welcome" and "Sign in" (Home of nobody has them)';
+        return "";
+    }
+    if (at.host !== `tokens.${root}`) return `a page of ${at.host}${at.pathname}, which is neither the wallet, nor Home, nor the sign-in page`;
+    if (text.includes(who)) return `the account's name, ${who}`;
+    if (!(await tab.getByRole("button", { name: "Log in", exact: true }).first().isVisible())) return 'no "Log in" (the wallet of nobody has one)';
+    return "";
+};
+/** Waits until the tab shows nobody signed in and nothing of `who`'s; says what it still shows if it does not get there. */
+const showsSignedOut = async (tab, who, secrets, wait = T) => {
+    const until = Date.now() + wait;
+    let shown;
+    do {
+        // (A page that is on its way somewhere cannot be read: looked at again.)
+        shown = await stillShown(tab, who, secrets).catch((e) => `a page that could not be read (${e.message.split("\n")[0].slice(0, 80)})`);
+        if (!shown) return;
+        await tab.waitForTimeout(250);
+    } while (Date.now() < until);
+    const at = new URL(tab.url());
+    throw new Error(`the page (${at.host}${at.pathname}) is not signed out: it shows ${shown}`);
+};
+
 await step("3g.1", "a visitor who is not signed in is given no private data", null, async () => {
     const context = await browser.newContext({ viewport: VIEW, colorScheme: "dark" });
     const page = await context.newPage();
-    await page.goto(`${APP}/history`);
+    await appIn(page, "tokens", root).asPage().goto(`${APP}/history`);
     // (Not "networkidle": the host's frame keeps a worker that Playwright
-    // never reports as finished. Signed out, the page says "Log in".)
-    await page.getByRole("button", { name: "Log in", exact: true }).first().waitFor({ timeout: T });
+    // never reports as finished. Nobody signed in is the wallet saying "Log in", or the sign-in page, where the
+    // node, the wallet's hand-over to Home, and Home each send a visitor: `stillShown`.)
+    await showsSignedOut(page, B, ["lunch on friday", amount(bal.b)]);
     await page.waitForTimeout(1500);
-    const text = await page.locator("body").innerText();
+    const { text } = await readTab(page);
     for (const secret of [B, A, "lunch on friday", amount(bal.b)])
         if (text.includes(secret)) throw new Error(`a signed-out page shows "${secret}"`);
     await page.screenshot({ path: `${shots}/${String(++shotNo).padStart(2, "0")}-V-signed-out.png`, fullPage: true });
@@ -2131,45 +2269,10 @@ await step("3g.1", "a visitor who is not signed in is given no private data", nu
     return `page is ${where.host}${where.pathname}; wallet query -> ${w.status} ${w.body.slice(0, 90)}; history query -> ${h.status}`;
 });
 
-// What the wallet draws only for somebody who is signed in: a token's row, an amount, a token's groups.
-const WALLET_OF_SOMEBODY = '[data-testid="token-row"], [data-testid="token-amount"], [data-testid="token-balance"], [data-testid="balance-groups"], [data-testid="your-tokens"]';
 /**
- * What `page` shows of `who`, as a person reads it: "" when it shows nobody signed in and nothing of theirs. Nobody
- * signed in is one of two pages: the wallet with "Log in" on it, or the supervisor's sign-in page (where a chain sends
- * a visitor without a session; it lists the accounts this browser knows, so the name alone is no finding THERE).
- * `secrets`: figures and memos of `who` that no signed-out page shows.
- */
-const stillShown = async (page, who, secrets) => {
-    const at = new URL(page.url());
-    const text = await page.locator("body").innerText();
-    const drawn = await page.locator(WALLET_OF_SOMEBODY).filter({ visible: true }).count();
-    if (drawn) return `${drawn} part(s) of a signed-in wallet (${text.replace(/\s+/g, " ").slice(0, 120)})`;
-    // (As rendered: the wallet's headings are drawn in capitals, so the comparison ignores case.)
-    const heading = /your tokens|waiting for you/i.exec(text);
-    if (heading) return `the heading "${heading[0]}"`;
-    const secret = secrets.find((x) => text.includes(x));
-    if (secret) return `"${secret}"`;
-    if (at.host === `supervisor.${root}` && at.pathname === "/sign-in.html") return "";
-    if (at.host !== `tokens.${root}`) return `a page of ${at.host}${at.pathname}, which is neither the wallet nor the sign-in page`;
-    if (text.includes(who)) return `the account's name, ${who}`;
-    if (!(await page.getByRole("button", { name: "Log in", exact: true }).first().isVisible())) return 'no "Log in" (the wallet of nobody has one)';
-    return "";
-};
-/** Waits until the page shows nobody signed in and nothing of `who`'s; says what it still shows if it does not get there. */
-const showsSignedOut = async (page, who, secrets, wait = T) => {
-    const until = Date.now() + wait;
-    let shown;
-    do {
-        // (A page that is on its way somewhere cannot be read: looked at again.)
-        shown = await stillShown(page, who, secrets).catch((e) => `a page that could not be read (${e.message.split("\n")[0].slice(0, 80)})`);
-        if (!shown) return;
-        await page.waitForTimeout(250);
-    } while (Date.now() < until);
-    const at = new URL(page.url());
-    throw new Error(`the page (${at.host}${at.pathname}) is not signed out: it shows ${shown}`);
-};
-/**
- * `p` presses "Log out" in the account menu of the wallet as it is, and is signed out:
+ * `p` signs out where a person does: in Home's account menu ("Sign out") where the wallet is shown in Home, which is
+ * where the account is shown and left (the wallet draws no header of its own there); in the wallet's own account
+ * menu ("Log out") where the wallet is the tab's own document. And is signed out:
  *   (0) the page that was pressed in does not say nobody is signed in ("Log in") while the browser's session is
  *       still answered: asked by that page itself, of its own host, at the moment it draws "Log in";
  *   (a) the page shows nobody signed in and nothing of theirs;
@@ -2197,28 +2300,34 @@ const logOut = async (p, who) => {
         const seen = new MutationObserver(look);
         seen.observe(document.body, { childList: true, subtree: true });
     }, mine);
-    await page.getByRole("button", { name: "Account menu" }).click();
-    await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
-    await showsSignedOut(page, who, secrets);
+    const inHome = p.wallet.where() === "home";
+    if (inHome) {
+        await p.tab.getByRole("button", { name: new RegExp(`^Your account: ${who}`) }).click();
+        await p.tab.getByRole("button", { name: /^(Sign out|Log out)$/ }).first().click();
+    } else {
+        await page.getByRole("button", { name: "Account menu" }).click();
+        await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
+    }
+    await showsSignedOut(p.tab, who, secrets);
     const early = p.saidNobody.find((answer) => /"amount"/.test(answer));
     if (early) throw new Error(`the page said nobody is signed in ("Log in") while the session was still good: its own wallet query was answered ${early}`);
-    const first = new URL(page.url());
+    const first = new URL(p.tab.url());
     const r = await askService(mine, await p.context.cookies(`${APP}/`));
     if (/"amount"/.test(r.body)) throw new Error(`the page shows nobody signed in, but the wallet query with the cookies the browser has left is still answered: ${r.body}`);
     if (!/sign-in required|permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     await page.goto(`${APP}/`);
-    await showsSignedOut(page, who, secrets);
+    await showsSignedOut(p.tab, who, secrets);
     // (Not for a moment only: a page that enters by itself does so within this.)
     await page.waitForTimeout(2500);
-    await showsSignedOut(page, who, secrets, 0);
-    const again = new URL(page.url());
-    return `page is ${first.host}${first.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; loaded again: ${again.host}${again.pathname}`;
+    await showsSignedOut(p.tab, who, secrets, 0);
+    const again = new URL(p.tab.url());
+    return `signed out in ${inHome ? "Home's account menu" : "the wallet's own account menu"}; page is ${first.host}${first.pathname}; wallet query with what cookies are left -> ${r.status} ${r.body.slice(0, 80)}; the wallet's address opened again: ${again.host}${again.pathname}`;
 };
 
 // A COLD TAB: the wallet's document is loaded afresh and nothing is sent from it before the press. (The supervisor's
 // frame under such a page has loaded none of what its sign-out needs; under a page that has just sent a transaction
 // it has, which is step 3g.4's case.)
-await step("3g.2", "B loads the wallet afresh and, having done nothing else there, logs out from the account menu: the page shows nobody signed in and nothing of B's, the wallet query with the cookies the browser has left is refused, and the wallet loaded again still shows nobody", b, async (page) => {
+await step("3g.2", "B loads the wallet afresh and, having done nothing else there, signs out from the account menu (Home's, where the wallet is shown in Home): the tab shows nobody signed in and nothing of B's, the wallet query with the cookies the browser has left is refused, and the wallet's address opened again still shows nobody", b, async (page) => {
     await page.goto(`${APP}/`);
     await page.locator('[role="status"]', { hasText: /^Live$/ }).waitFor({ timeout: T });
     await snap(b, "before-log-out");
@@ -2239,7 +2348,7 @@ await step("3g.3", "after B signed out, A's page still follows the chain with no
     const opened = b.opened.filter((o) => o.t > signedOutAt && o.url.includes("x-events."));
     if (opened.length) throw new Error(`${opened.length} socket(s) to x-events were opened in B's tab after B signed out`);
     // (As a person reads B's tab: nobody signed in, no part of a wallet, none of B's figures or memos.)
-    await showsSignedOut(b.page, B, [amount(bal.b), "after sign-out", "lunch on friday"], 0);
+    await showsSignedOut(b.tab, B, [amount(bal.b), "after sign-out", "lunch on friday"], 0);
     return "A's page followed the transfer with no reload; B's tab opened no socket and shows nothing of B's";
 });
 
@@ -2254,13 +2363,37 @@ await step("4L.2", "over the whole run, with everything each of the two was show
     return told.join("; ");
 });
 
-/** The supervisor's host frame of a page. */
-const hostFrameOf = (page) => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`https://supervisor.${root}/host.html`));
-/** Says where the host of `p`'s pages lives from the next load on: in the frame (`true`), or where it does by itself. */
+/** The supervisor's host frame of a tab: its own document's (the wallet's page at its own address, or Home, which carries what the wallet's page asks). */
+const hostFrameOf = (tab) => tab.frames().find((f) => f.parentFrame() === tab.mainFrame() && f.url().startsWith(`https://supervisor.${root}/host.html`));
+/**
+ * Says where the host of `p`'s pages lives from the next load on: in the frame itself (`true`), as in a browser with
+ * no SharedWorker (Supervisor host/frame.ts), or where it does by itself. What a host in the frame asks of the node
+ * is the page's own request, which the walk can answer in the node's place. THE FRAME IS GIVEN A BROWSER WITH NO
+ * SharedWorker, which is the case itself, by a document script of the tab that is there only while a step asks for
+ * it: added and taken away over the tab's own session with the browser.
+ *
+ * NO STORAGE IS READ FOR IT. Until gofractally/psibase#2933 this was a switch in the frame's localStorage, read in
+ * every host frame as its document was made. A document script that reads localStorage there, then, is given an
+ * EMPTY store in a new tab about one time in three (headless Chromium), and the document keeps that store: the frame
+ * says nobody is signed in and its requests go out with no token. (Nor the frame's own `?host=frame`, written into
+ * its address as it starts: under Home that crashes the tab in Chromium as Home is loaded again, before anything of
+ * the host has run.)
+ */
+const NO_SHARED_WORKER = `if (window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) Object.defineProperty(window, "SharedWorker", { value: undefined, configurable: true, writable: true });`;
 const hostInFrame = async (p, on) => {
-    const frame = hostFrameOf(p.page);
-    if (!frame) throw new Error("the page has no host frame of the supervisor's");
-    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+    if (on && !hostFrameOf(p.tab)) throw new Error("the page has no host frame of the supervisor's");
+    if (!p.hostSwitch) {
+        // (A session of its own with the tab. Its `Page` is switched on first: a document script added over a
+        // session that has not done so is kept and never run.)
+        p.hostSwitch = { cdp: await p.context.newCDPSession(p.tab), script: undefined };
+        await p.hostSwitch.cdp.send("Page.enable");
+    }
+    const { cdp } = p.hostSwitch;
+    if (on && !p.hostSwitch.script) p.hostSwitch.script = (await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: NO_SHARED_WORKER })).identifier;
+    if (!on && p.hostSwitch.script) {
+        await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: p.hostSwitch.script });
+        p.hostSwitch.script = undefined;
+    }
 };
 await step("4L.3", "the wallet's client plugin cannot be had (the node does not give its file): the page says that the wallet could not be loaded, why, and offers Try again; it is not blank and not an endless skeleton. Once the node gives the file, Try again shows the wallet, live, with no reload", a, async (page) => {
     let refuse = true;
@@ -2343,7 +2476,7 @@ await step("4.1", "loading the wallet again asks for no legacy plugin file and n
 });
 
 // A WARM TAB: the same press in a page that has just sent a transaction (3g.2 is the cold one).
-await step("3g.4", "A, who has just sent from this page, logs out from the account menu: the page shows nobody signed in and nothing of A's, the wallet query with the cookies the browser has left is refused, and the wallet loaded again still shows nobody", a, async (page) => {
+await step("3g.4", "A, who has just sent from this page, signs out from the account menu (Home's, where the wallet is shown in Home): the tab shows nobody signed in and nothing of A's, the wallet query with the cookies the browser has left is refused, and the wallet's address opened again still shows nobody", a, async (page) => {
     await send(a, B, "1", "before A leaves");
     await nav(page, "Wallet");
     return `${await logOut(a, A)}; ${await snap(a, "signed-out")}`;

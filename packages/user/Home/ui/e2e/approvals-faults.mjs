@@ -11,6 +11,27 @@ const DOCK = "src/dock.css";
 const ROLES = "src/roles.css";
 const SAID = "src/background.css";
 const MOCK = "src/approvals-mock.ts";
+/** Another app's page in the dock's sheet: the rule, and what does it to the sheet and the frame. */
+const RULE = "src/ask-hold.ts";
+const FRAME = "src/ask-hold-frame.ts";
+const DRAWN = "if (greetedAt === undefined || height === undefined || changedAt === undefined) return { shown: false, held: true, height, again: undefined };";
+const SINCE = "const free = Math.max(loadedAt, greetedAt, changedAt) + sheet.holdMs;";
+const CHANGED = "return { ...sheet, height: tall, changedAt: now, ...(over ? { freed: true as const } : {}) };";
+const HEIGHT = 'if (stands.height !== undefined) at.sheet.style.setProperty("--ask-h", `${stands.height}px`);';
+const COVER = 'if (stands.shown) delete at.frame.dataset.waiting;\n        else at.frame.dataset.waiting = "1";';
+const OUT = "if (!keyed) park();";
+const INERT = 'at.frame.toggleAttribute("inert", !keyed);';
+const TAKES = "keyed = sheetKeyed(sheet, now) && at.pressable();";
+const HAD = "const had = keyed;";
+const WAIT = "waits = stands.held && !sheet.gone;";
+const PRESSED = "if (!over && waits) press.preventDefault();";
+const MOVED = "if (!over && !keyed) park();";
+const FREED = "if (keyed && !had) {";
+const WHERE = "if (on === null || on === at.frame || on === at.bar || on === at.nowhere) {";
+const OVER = '#ask.hold #ask-body::after { content: ""; position: absolute; inset: 0; z-index: 1; background: var(--card); opacity: .5; }';
+const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px);";
+/** What the dock does when it hears that a page took the keys hides this from a walk: the unit tests hold it (src/ask-hold.faults.mjs). */
+const TAKEN_BACK = "keys given to a page that is first held are taken back as the dock hears that they left its document, before the walk looks; the unit tests hold this fault";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
 const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.forWhom} about what ${namedApp(at.asker.app, at.asker.name)} wants to send · ${at.path}`,";
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
@@ -50,6 +71,48 @@ const FAULTS = [
     { name: "the reason is not said to be anybody's", file: MADE, find: "by: `${name}'s sign-in service gave this reason:`", put: `by: ""` },
     { name: "the reason is not set apart as somebody else's", file: MADE, find: `el("blockquote", { class: "app-said", id: "ask-said-text" }, said.text)`, put: `el("blockquote", { id: "ask-said-text" }, said.text)` },
     { name: "the reason pushes Close out of the window", file: ROLES, find: "#ask-said { display: grid; gap: 6px; }", put: "#ask-said { display: grid; gap: 6px; padding-top: 100vh; }" },
+    // ---- another app's own page in the dock's sheet, played ----
+    { name: "the page of a sheet is drawn at its hello, whatever was said of its height", file: RULE, find: DRAWN, put: "if (greetedAt === undefined) return { shown: false, held: true, height, again: undefined };\n    if (height === undefined || changedAt === undefined) return { shown: true, held: true, height, again: undefined };" },
+    { name: "the page of a sheet is never uncovered", file: FRAME, find: COVER, put: 'at.frame.dataset.waiting = "1";' },
+    { name: "the height a page says is not given to the sheet", file: FRAME, find: `        ${HEIGHT}\n`, put: "" },
+    { name: "the sheet glides to a new height", file: DOCK, find: BODY, put: BODY.replace("{ position", "{ transition: flex-basis .12s ease-out; position") },
+    { name: "the hold is lifted while the sheet still comes in", file: RULE, find: "    if (!sheet.cameIn) return { shown: true, held: true, height, again: undefined };\n", put: "" },
+    { name: "what moves the boxes a sheet's frame is in is not waited for", file: FRAME, find: "moving++;\n                    one.finished.then(ended, ended);", put: "" },
+    { name: "a sheet that nothing moves any more never comes in", file: FRAME, find: "let moving = 1;", put: "let moving = 2;" },
+    { name: "a sheet does not hold its page at all", file: FRAME, find: "let sheet = sheetOpened(at.holdMs);", put: "let sheet = sheetOpened(0);" },
+    { name: "a sheet's hold is a millisecond shorter than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs - 1;") },
+    { name: "a sheet's hold is a millisecond longer than its time", file: RULE, find: SINCE, put: SINCE.replace("sheet.holdMs;", "sheet.holdMs + 1;") },
+    { name: "a changed height does not hold the page again", file: RULE, find: CHANGED, put: CHANGED.replace("changedAt: now", "changedAt: sheet.changedAt ?? now") },
+    { name: "a height that changes while the page is held does not start the hold again (counted from the first change)", file: RULE, find: CHANGED, put: CHANGED.replace("changedAt: now", "changedAt: sheet.changedAt !== undefined && now < sheet.changedAt + sheet.holdMs ? sheet.changedAt : now") },
+    { name: "a changed height holds the page and is not given to the sheet", file: RULE, find: CHANGED, put: CHANGED.replace("height: tall", "height: sheet.height ?? tall") },
+    // (THE KEYS: while a sheet is FIRST held the page may not have them; held AGAIN, nothing is done about them.)
+    { name: "a sheet that is first held lets the keys through: its page may have them as soon as it is drawn", file: FRAME, find: TAKES, put: "keyed = stands.shown && at.pressable();" },
+    { name: "keys a page took by itself while its sheet is first held are left in it", file: FRAME, find: MOVED, put: "if (over) return;" },
+    { name: "a sheet that is held again makes the frame of its page inert", file: FRAME, find: INERT, put: 'at.frame.toggleAttribute("inert", !keyed || stands.held);' },
+    { name: "a sheet that is held again takes the keys from its page to its title bar", file: FRAME, find: OUT, put: "if (!keyed || stands.held) park();" },
+    { name: "a sheet that is held again gives the keys to its page when that hold ends, although the person had them elsewhere", file: FRAME, find: HAD, put: "const had = keyed && !(waits && !stands.held);" },
+    { name: "a sheet that is held again gives the keys to its page as that hold begins, although the person had them elsewhere", file: FRAME, find: FREED, put: "if ((keyed && !had) || (keyed && stands.held)) {" },
+    { name: "keys a page took while its sheet is held again are taken back", file: FRAME, find: MOVED, put: "if (!over && (!keyed || waits)) park();" },
+    { name: "a sheet that is held again lets the pointer through: it says wait only while it holds the keys too", file: FRAME, find: WAIT, put: "waits = stands.held && !sheet.gone && !keyed;" },
+    { name: "a press on the held sheet takes the keys from what has them", file: FRAME, find: PRESSED, put: "if (over) return;" },
+    { name: "the keys are not given to the page when its first hold ends", file: FRAME, find: FREED, put: "if (keyed && !had && first) {" },
+    { name: "the keys are given to the page as soon as it is drawn, while it is first held", file: FRAME, find: FREED, put: "if ((first || (keyed && !had)) && at.pressable()) {", unseen: TAKEN_BACK },
+    { name: "the keys are not given back from the title bar, where a hold puts them", file: FRAME, find: WHERE, put: "if (on === null || on === at.frame || on === at.nowhere) {" },
+    { name: "the keys are taken from wherever the person put them", file: FRAME, find: WHERE, put: "if (on !== undefined) {" },
+    { name: "the frame of a page that is free stays inert", file: FRAME, find: INERT, put: 'at.frame.toggleAttribute("inert", true);' },
+    { name: "a press made while the sheet is held goes through the sheet to what is under it", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask.hold, #ask.hold iframe { pointer-events: none; }" },
+    { name: "nothing of the sheet lies over the page while it is held", file: DOCK, find: OVER, put: "" },
+    { name: "what lies over the held page takes a finger's touch and is not seen", file: DOCK, find: OVER, put: OVER.replace(" background: var(--card); opacity: .5;", "") },
+    { name: "what lies over the held page is fully through: the page is seen whole", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: 0;") },
+    { name: "what lies over the held page hides it", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: 1;") },
+    { name: "the sign of the hold is not of the sheet's own ground", file: DOCK, find: OVER, put: OVER.replace("background: var(--card);", "background: #808080;") },
+    { name: "the sign of the hold lies over the page's top edge only", file: DOCK, find: OVER, put: OVER.replace("inset: 0;", "inset: 0 0 auto 0; height: 3px;") },
+    { name: "the sign of the hold stays when the page takes a press", file: DOCK, find: OVER, put: OVER.replace("#ask.hold #ask-body::after", "#ask #ask-body::after") },
+    { name: "the sign of the hold takes room of its own above the page", file: DOCK, find: OVER, put: `${OVER}\n#ask.hold #ask-body::before { content: ""; display: block; height: 3px; }` },
+    { name: "the sign of the hold moves", file: DOCK, find: OVER, put: OVER.replace("opacity: .5;", "opacity: .5; animation: sheet-down 1s linear infinite;") },
+    { name: "a page that is free takes no press", file: DOCK, find: "#ask.hold iframe { pointer-events: none; }", put: "#ask iframe { pointer-events: none; }" },
+    { name: "the sheet is centred in the stage, and its title bar moves as it grows", file: DOCK, find: "align-items: center; justify-content: flex-start; padding: 0 16px 16px;", put: "align-items: center; justify-content: center; padding: 0 16px 16px;" },
+    { name: "the sheet's body does not give way to the stage", file: DOCK, find: BODY, put: BODY.replace("flex: 0 1 calc", "flex: 0 0 calc") },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
 ];

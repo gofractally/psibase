@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createBrowserRouter } from "react-router-dom";
+import { type RouteObject, createBrowserRouter } from "react-router-dom";
 
 import { dock } from "@psibase/common-lib";
 
@@ -41,7 +41,7 @@ const ToApproval = () => {
 
 // Every page but that one is inside the layout, which shows the sign-in
 // prompt, and nothing else, to a visitor who is not signed in.
-export const router = createBrowserRouter([
+const routes: RouteObject[] = [
     { path: "/approve", element: <ToApproval /> },
     {
         path: "/",
@@ -67,8 +67,16 @@ export const router = createBrowserRouter([
             { path: "*", element: <Home /> },
         ],
     },
-]);
+];
 
-// AS THE VIEW CHANGES the field the person was in is left: a list a browser drew over it (its saved accounts, over
-// Send's "To") goes with the focus, and the view that is left takes the field out of the page.
-router.subscribe(leavingOnViewChange());
+/**
+ * THE ROUTER IS MADE WHEN THE PAGE STARTS, NOT WHEN THIS FILE IS LOADED (main.tsx): making one reads the address,
+ * writes to the tab's history and listens to it, and a page that is handing its tab to Home does none of that.
+ */
+export const makeRouter = () => {
+    const router = createBrowserRouter(routes);
+    // AS THE VIEW CHANGES the field the person was in is left: a list a browser drew over it (its saved accounts,
+    // over Send's "To") goes with the focus, and the view that is left takes the field out of the page.
+    router.subscribe(leavingOnViewChange());
+    return router;
+};

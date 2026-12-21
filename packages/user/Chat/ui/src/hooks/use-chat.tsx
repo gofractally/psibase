@@ -33,10 +33,9 @@ export const useNarrow = (): boolean => {
  *   "allowed"  Contacts lets Chat look names up: a nickname is found as it is typed;
  *   "ask"      it does not (yet): the picker offers ONE button, and only that press makes Contacts ask the person;
  *   "declined" they answered "Not now" there: nothing is offered again in this session;
- *   "put-off"  Contacts' question was closed without an answer: `sentence` is Contacts', and one button asks again
- *              (on a page of its own, `hop`: the button goes to Contacts).
+ *   "put-off"  Contacts' question was closed without an answer: `sentence` is Contacts', and one button asks again.
  */
-export type Lookup = { kind: "unknown" | "allowed" | "ask" | "declined" } | { kind: "put-off"; sentence: string; hop: string };
+export type Lookup = { kind: "unknown" | "allowed" | "ask" | "declined" } | { kind: "put-off"; sentence: string };
 
 type Chat = {
     plugin: ChatPlugin;
@@ -53,8 +52,6 @@ type Chat = {
     dismissCall: (call: Hex) => void;
     lookup: Lookup;
     setLookup: (lookup: Lookup) => void;
-    /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
-    proceed: (hop: string) => void;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -80,14 +77,12 @@ export const ChatProvider = ({
     user,
     rtc,
     behind,
-    proceed,
     children,
 }: {
     plugin: ChatPlugin;
     user: string;
     rtc: Rtc;
     behind: string;
-    proceed: (hop: string) => void;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -144,8 +139,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup }),
+        [plugin, user, rtc, narrow, behind, people, calls, dismissCall, lookup],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };

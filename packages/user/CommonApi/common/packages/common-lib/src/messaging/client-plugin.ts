@@ -273,8 +273,6 @@ export type ClientPluginRequest = {
      * request was shown on; from any other page it does nothing.
      */
     | { action: "undecided"; app: string; request: string }
-    /** The person pressed: the page asks to go where its refusal pointed (`needsUser.hop`, as the frame gave it). */
-    | { action: "proceed"; hop: string }
     | { action: "close" }
     | { action: "live"; id: number; query: Uint8Array }
     | { action: "live-stop"; id: number }
@@ -347,8 +345,6 @@ export type ClientPluginPayload =
           source: "plugin" | "host";
           code?: ClientPluginErrorCode;
           message: string;
-          /** The call ended in another app's `needs-user`: that app (the supervisor's word) and a token to `proceed` with. */
-          needsUser?: { app: string; hop: string };
       }
     /**
      * One answer of the live query `id`, as of `block`; `pending`: it includes what the user did and the chain has not yet said;
@@ -357,8 +353,6 @@ export type ClientPluginPayload =
     | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The live query `id` is over. `message`: why, in words; none: its plugin ended it. */
     | { kind: "live-end"; id: number; message?: string }
-    /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
-    | { kind: "go"; to: string }
     /** `block`: where the host says it, the block the event is of: a read made because of it is of that block or after. */
     | { kind: "event"; session: number; name: string; json: string; block?: number }
     | {
@@ -446,7 +440,6 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
         ((data.action === "roles-wrap" || data.action === "roles-send" || data.action === "roles-render" || data.action === "roles-working") && typeof data.id === "number" && typeof data.as === "string" && typeof data.account === "string" && Array.isArray(data.actions) && (data.parent === undefined || typeof data.parent === "string") && (data.said === undefined || typeof data.said === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
-        (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||
         (data.action === "live" && typeof data.id === "number" && isBytes(data.query, LIVE_QUERY_MAX_BYTES)) ||
         (data.action === "live-stop" && typeof data.id === "number") ||
         (data.action === "call" &&
@@ -467,19 +460,3 @@ export const buildClientPluginMessage = (
     channel: string,
     payload: ClientPluginPayload,
 ): ClientPluginMessage => ({ type: CLIENT_PLUGIN_MESSAGE, channel, payload });
-
-/** How long after a call of the page's own was answered a `go` is still taken as that call's. */
-export const GO_AFTER_ANSWER_MS = 10_000;
-
-/**
- * WHETHER A `go` (THE SUPERVISOR'S WORD OF WHERE THIS PAGE GOES NEXT) IS ONE THIS PAGE ASKED FOR. A page that
- * navigates on a hint has let another app steer the user's wallet: a `go` is followed only when it answers
- * something THIS page asked. That is: the page asked the supervisor to proceed (`proceeding`); or a call of the
- * page's OWN is still open (`openCalls`: how many calls THIS document sent and has not been answered: the plugin
- * says where to go next INSIDE the call that decides, and the supervisor sends that on before the call's own
- * reply); or a call of the page's own was answered within the last `GO_AFTER_ANSWER_MS`. With none of the three
- * the `go` is dropped: the window is not made longer.
- */
-export const goExpected = (page: { proceeding: boolean; openCalls: number; answeredAt: number; now: number }): boolean =>
-    page.proceeding || page.openCalls > 0 || page.now - page.answeredAt < GO_AFTER_ANSWER_MS;
-

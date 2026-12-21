@@ -81,29 +81,36 @@ export const rowButton = (row, name) => row.getByRole("button", { name, exact: t
  * An action that asks nothing (a standing order, a freeze) is done by the
  * press: pass `asks: false`. A button behind "Details" is reached by
  * opening them first (`more: true`).
+ *
+ * THE FORM IS LOOKED FOR IN THE ROW'S OWN DOCUMENT, not in `page`'s: the wallet is the tab's document on one
+ * network and Home's frame on another (gofractally/psibase#2892), and a caller passes the tab it has. `page` is
+ * used to wait and for nothing else.
  */
 export const act = async (page, row, name, { amount, memo, submit, asks = true, more = false, says = [] } = {}) => {
     if (more) await openRow(row);
-    await rowButton(row, name).click();
+    const button = rowButton(row, name);
+    const pressed = await button.elementHandle({ timeout: T });
+    const own = await pressed.ownerFrame();
+    await button.click();
     if (!asks) return;
-    const dialog = page.getByRole("dialog");
+    const dialog = own.getByRole("dialog");
     await dialog.locator('[data-testid="row-form"]').waitFor({ timeout: T });
     for (const text of says) await dialog.getByText(text).first().waitFor({ timeout: T });
     if (amount !== undefined) await dialog.locator("#row-form-amount").fill(amount);
     if (memo !== undefined) await dialog.locator("#row-form-memo").fill(memo);
-    const button = dialog.locator('[data-testid="form-submit"]');
+    const send = dialog.locator('[data-testid="form-submit"]');
     if (submit !== undefined) await dialog.getByRole("button", { name: submit, exact: true }).waitFor({ timeout: T });
     // (The form is asked of the wallet again with what was typed: its
     // button is live once that answer says it can be done.)
     const end = Date.now() + T;
-    while (await button.isDisabled()) {
+    while (await send.isDisabled()) {
         if (Date.now() > end) {
             const why = (await dialog.locator('[data-testid="form-problem"], [data-testid="field-problem"]').allInnerTexts()).join(" | ");
             throw new Error(`the form of "${name}" cannot be sent: ${why || "its button stays disabled"}`);
         }
         await page.waitForTimeout(100);
     }
-    await button.click();
+    await send.click();
 };
 
 /** Waits until no row matches (any more). */

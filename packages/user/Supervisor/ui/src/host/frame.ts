@@ -589,9 +589,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 {
                     type: CLIENT_PLUGIN_MESSAGE,
                     channel: request.channel,
-                    // WHERE A PAGE GOES NEXT (host.ts `go`): the address is made HERE, from the app's name the host
-                    // gave and this network's own scheme and host; the page is handed a whole address of this network.
-                    payload: payload.kind === "go" ? { kind: "go", to: `${new URL(siblingUrl(null, payload.app, "/")).origin}${payload.path}` } : payload,
+                    payload,
                 },
                 event.origin,
                 // (A live query's answer is bytes: handed over to the page's window, not copied. A reply's byte values as well.)
@@ -701,10 +699,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return post(request.action === "views" ? { kind: "views", id: request.id, apps: [] } : { kind: "view-module", id: request.id, ok: false, message: "only the network's terminal page runs an app's terminal view" });
             if (request.action === "views") page.host.views(page.channel, request.id, request.apps);
             else page.host.viewModule(page.channel, request.id);
-            return;
-        }
-        if (request.action === "proceed") {
-            page.host?.proceed(page.channel, request.hop);
             return;
         }
         if (request.action === "undecided") {

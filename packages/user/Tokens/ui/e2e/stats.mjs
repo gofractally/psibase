@@ -8,22 +8,28 @@
 //
 // Run from a directory that holds node_modules/playwright-core, with the
 // dock walk's helpers beside it (Home/ui/e2e/lib.mjs).
+//
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address is typed into the tab, and
+// its page is then the tab's own document or Home's frame of the wallet. `page` is the tab answering as the wallet's
+// document (Home/ui/e2e/in-home.mjs `asPage`); `p.page` is the tab itself.
 import { T, carryOn, check, done, originOf, person, rand, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 
 const A = `st${rand()}`;
 const p = await person();
-const { page } = p;
+const wallet = appIn(p.page, "tokens", root);
+const page = wallet.asPage();
 
 await step(p, `${A} signs up and opens the wallet's page of the network's token`, async () => {
     await signUpAtWww(p, A);
     // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
     const open = () => page.goto(`${originOf("tokens")}/token/1`).catch(() => {});
     await open();
-    const atWallet = async () => new URL(page.url()).host === `tokens.${root}`;
+    const atWallet = async () => !!wallet.where();
     const up = async () => (await atWallet()) && (await page.locator('[data-testid="token-title"]').isVisible().catch(() => false));
     const end = Date.now() + T * 3;
     while (!(await up())) {
-        if (Date.now() > end) throw new Error(`the token's page did not come up; at ${page.url()}`);
+        if (Date.now() > end) throw new Error(`the token's page did not come up; the tab is at ${p.page.url()}`);
         const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
         if (!(await atWallet())) {
             // The supervisor asks who enters the wallet: the account just made.

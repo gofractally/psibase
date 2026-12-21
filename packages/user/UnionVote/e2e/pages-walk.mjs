@@ -1,5 +1,8 @@
 // THE PAGES' WALK, ON DUMMY HOOKS. Union Vote's site (../site) in a headless browser, with the network played by
-// this script: nothing is listened on and nothing leaves the machine (every request of the page is answered here,
+// this script, AND ENTERED BY HOME: an app is used in Home, never at its own address (gofractally/psibase#2892), so
+// the walk's own Home (`HOME_PAGE`: a frame of the app for the place its address names, as Home's page makes one)
+// is where every page is opened, and what is pressed and read is in that frame (../../Home/ui/e2e/in-home.mjs).
+// The network is played by this script: nothing is listened on and nothing leaves the machine (every request of the page is answered here,
 // by `route`). What the query service and the plugin would answer comes from a small model below that keeps the
 // service's own rule (yes votes x 2 > all votes). It checks what the pages DRAW and SEND; the service, the query
 // service and the plugin are checked by their own tests, and a live node by a later walk.
@@ -28,6 +31,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
+
+import { appIn } from "../../Home/ui/e2e/in-home.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(process.argv[2] ?? path.join(here, "../site"));
@@ -152,7 +157,17 @@ const client = ({ method, args, user }) => {
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const HOME_PAGE = `<!doctype html><meta charset="utf-8"><title>Home (the walk's)</title><body style="margin:0;background:#222">
-<iframe id="ask" style="width:100%;height:100vh;border:0"></iframe><script>
+<div id="stage"></div><iframe id="ask" style="width:100%;height:100vh;border:0"></iframe><script>
+// THE APP'S PLACE THIS ADDRESS NAMES (/@union-vote<path>, as Home's own page reads it): the app's page there, in a
+// frame of the stage. Any other address of Home's: no app, and the ask window's frame, which \`show\` fills.
+const place = /^\\/@union-vote(\\/.*)?$/.exec(location.pathname);
+if (place) {
+  const app = document.createElement("iframe");
+  app.dataset.app = "union-vote"; app.style = "width:100%;height:100vh;border:0";
+  app.src = "${APP}" + (place[1] ?? "/") + location.search + location.hash;
+  document.getElementById("stage").append(app);
+  document.getElementById("ask").remove();
+}
 const frame = document.getElementById("ask"); window.heard = [];
 addEventListener("message", (e) => {
   if (e.origin !== "${APP}" || e.data?.dock !== 1) return;
@@ -209,10 +224,13 @@ const visitor = async ({ width, scheme }) => {
         if (!file.startsWith(SITE) || !fs.existsSync(file)) return problems.push(`not in the site: ${url.pathname}`), route.fulfill({ status: 404, body: "" });
         return route.fulfill({ contentType: TYPES[path.extname(file)] ?? "application/octet-stream", body: fs.readFileSync(file), headers: { "Content-Security-Policy": fs.readFileSync(path.join(SITE, "_csp"), "utf8").trim().replaceAll("{{root}}", ROOT) } });
     });
-    const page = await context.newPage();
-    page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
-    page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
-    return { page, problems, close: () => context.close() };
+    const tab = await context.newPage();
+    tab.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+    tab.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
+    // `page`: the tab, answering as the app's document while Home shows it (in-home.mjs `asPage`). `tab`: the tab
+    // itself, for what is Home's own (the ask window's frame, what Home heard).
+    const app = appIn(tab, "union-vote", ROOT);
+    return { page: app.asPage(), tab, app, problems, close: () => context.close() };
 };
 
 let failed = 0;
@@ -228,7 +246,8 @@ const step = async (name, run) => {
 const is = (got, want, what) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
 };
-const go = async (v, as, query) => ((model.user = as), await v.page.goto(`${APP}/${query}`), await v.page.waitForSelector(".uv-body"));
+/** A place of the app, opened in Home (`/@union-vote/<query>`), signed in as `as`: returns when the app's page has drawn there. */
+const go = async (v, as, query) => ((model.user = as), await v.tab.goto(`${HOME}/@union-vote/${query}`), await v.app.shown(), await v.page.waitForSelector(".uv-body"));
 const shot = (v, name, look) => v.page.screenshot({ path: path.join(SHOTS, `social-unionvote-${name}-${look}.png`), fullPage: true });
 const text = (v) => v.page.locator("#page").innerText();
 /** Words that are the plumbing's: shown only inside Details. */
@@ -243,6 +262,20 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     const old = open("erin", "Rent the hall for May", [["dave", true], ["erin", true]], 86400 * 5);
     (old.state = "executed"), (old.ended = NOW() - 86400 * 4);
     const pay = open("dave", "Strike leaflets for Saturday", [], 3600);
+
+    await step(`${look}: the app's own address typed into the tab is not where it is used: the tab is Home's, at the same place, with the union's page in Home's frame; and the ask page's own address leads to Home with the app's front page`, async () => {
+        model.user = "dave";
+        await v.tab.goto(`${APP}/?union=tradeunion`).catch(() => null);
+        await v.tab.waitForURL(`${HOME}/@union-vote/?union=tradeunion`);
+        await v.app.shown();
+        is(v.app.where(), "home", "where the app's page is");
+        is(`${v.app.at().pathname}${v.app.at().search}`, "/?union=tradeunion", "the app's own address in Home's frame");
+        await v.page.waitForSelector(".uv-body");
+        await v.tab.goto(`${APP}/ask.html?account=tradeunion`).catch(() => null);
+        await v.tab.waitForURL(`${HOME}/@union-vote/`);
+        await v.app.shown();
+        is(`${v.app.at().pathname}${v.app.at().search}`, "/", "the app's own address in Home's frame, from the ask page's");
+    });
 
     await step(`${look}: the union page shows members, votes held, the rule and its motions`, async () => {
         await go(v, "dave", "?union=tradeunion");
@@ -422,9 +455,9 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     });
 
     await step(`${look}: the ask page shows the whole transaction in its owner's words, the period and the member's votes, and hands back what was typed`, async () => {
-        await v.page.goto(`${HOME}/`);
-        await v.page.evaluate(() => window.show("larimerllc"));
-        const ask = v.page.frameLocator("#ask");
+        await v.tab.goto(`${HOME}/`);
+        await v.tab.evaluate(() => window.show("larimerllc"));
+        const ask = v.tab.frameLocator("#ask");
         await ask.locator("form.uv-body").waitFor();
         is(await ask.locator(".uv-askhead b").innerText(), "New motion for tradeunion", "the head");
         is(await ask.locator(".uv-says > div").first().evaluate((d) => d.firstChild.textContent), "Pay 500 psi to printer", "the whole transaction");
@@ -435,8 +468,8 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await ask.locator("#title").fill("Strike leaflets for Saturday");
         await shot(v, "ask", look);
         await ask.locator("button[data-act=continue]").click();
-        await v.page.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said"));
-        const heard = await v.page.evaluate(() => window.heard);
+        await v.tab.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said"));
+        const heard = await v.tab.evaluate(() => window.heard);
         is(heard.map((m) => m.type), ["wrap-ready", "render-action", "wrap-said"], "what the page told Home, in order");
         const back = JSON.parse(Buffer.from(heard.at(-1).said, "hex").toString());
         is(back, { title: "Strike leaflets for Saturday", voteYes: true }, "what it handed back");
@@ -549,9 +582,9 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
 
         await step(`${under}: the ask page tells a member whose name is hashed the votes its yes goes with, as it tells one whose name reads back; and somebody who is not a member that it is not one`, async () => {
             const asked = async (parent) => {
-                await v.page.goto(`${HOME}/`);
-                await v.page.evaluate((p) => window.show(p), parent);
-                const ask = v.page.frameLocator("#ask");
+                await v.tab.goto(`${HOME}/`);
+                await v.tab.evaluate((p) => window.show(p), parent);
+                const ask = v.tab.frameLocator("#ask");
                 await ask.locator("form.uv-body").waitFor();
                 return [await ask.locator(".uv-check").innerText(), await ask.locator(".uv-fee").innerText()];
             };

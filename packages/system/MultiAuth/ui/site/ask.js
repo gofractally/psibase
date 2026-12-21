@@ -108,5 +108,5 @@ window.addEventListener("message", (event) => {
     }
 });
 
+// (Loaded only in a frame: ask-entry.js.)
 if (framed) tell({ type: "wrap-ready" });
-else page.replaceChildren(el("p", { class: "dim", text: "This page is shown by Home when a shared account is asked to send something. There is nothing to do here on its own." }));

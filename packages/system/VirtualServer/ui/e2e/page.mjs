@@ -35,7 +35,14 @@
 //   node page.mjs <port> [account]
 //
 // Run from a directory that holds this file, signin-lib.mjs (of
-// packages/user/Supervisor/ui/e2e) and node_modules/playwright-core.
+// packages/user/Supervisor/ui/e2e), in-home.mjs (of
+// packages/user/Home/ui/e2e), add-from-link.mjs (of
+// packages/user/AppStore/ui/e2e) and node_modules/playwright-core.
+//
+// THE PAGE IS USED IN HOME (gofractally/psibase#2892): its own address typed
+// into a tab ends at home.<network>/@vserver/ with the page in Home's frame,
+// and that is where every step drives it (in-home.mjs: the same steps pass
+// where the page still draws at its own address).
 // BUILD and CHAIN are for tools/apps-demo/fuel.sh: the account is given
 // fuel from the chain's treasury so that it can reserve more than the
 // buffer a sign-up gives. Every step prints "ok" or "FAIL"; the first
@@ -46,6 +53,8 @@ import { fileURLToPath } from "node:url";
 
 process.env.APP = "vserver";
 const { S, carryOn, check, done, person, port, rand, root, shots, snap, step } = await import("./signin-lib.mjs");
+const { appIn } = await import("./in-home.mjs");
+const { addFromLink } = await import("./add-from-link.mjs");
 
 const PAGE = `${S}://vserver.${root}`;
 const CLI = `${S}://cli.${root}`;
@@ -61,44 +70,38 @@ const TREE = process.env.TREE ?? path.resolve(path.dirname(fileURLToPath(import.
 const p = await person("resources", true);
 // (THE VISITOR'S PAGE: a sign-up goes on in the window the vault opens, which is the visitor's page from then on
 // (signup-steps.mjs `carryOn` puts it in `p.page` and closes the first): `page` is taken again after it.)
-let { page } = p;
+// (`page`: the tab answering as the Resources page's document while it shows it, in Home's frame or as the tab
+// itself, and as the tab's own document otherwise (the sign-in pages): in-home.mjs `asPage`. `page.tab`: the tab.)
+const resources = (tab) => appIn(tab, "vserver", root);
+let page = resources(p.page).asPage();
 // (VIEW=<width>x<height>: the page's window, e.g. 1280x800 or 390x844; otherwise the window `person` makes.)
 const sized = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
 
-// WHAT THE PAGE ASKS OF ITS CLIENT PLUGIN, as the supervisor's host frame is sent it: a call of a method, or a live
-// query opened (packages/user/Tokens/ui/e2e/wallet.mjs records the same). The page shows only answers of live
+// WHAT THE PAGE ASKS OF ITS CLIENT PLUGIN, as whoever carries it is sent it: Home (the page in Home's frame posts
+// to Home, which holds the one supervisor frame) or the supervisor's host frame of the page (the page at its own
+// address): a call of a method, or a live query opened (packages/user/AppStore/ui/e2e/live.mjs records the same).
+// Each request says the origin it came from: the page's are the page's origin. The page shows only answers of live
 // queries (gofractally/psibase#2583): over the whole run it makes NO READ BY A CALL.
 p.asked = [];
-await p.context.exposeBinding("__e2eNote", ({ page: from, frame }, note) => {
-    if (!note?.asked) return;
-    const by = new URL(frame.parentFrame()?.url() || from.url());
-    p.asked.push({ asked: note.asked, method: note.method, by: by.pathname, byHost: by.host });
-});
+await p.context.exposeBinding("__e2eNote", (_source, note) => void (note?.asked && p.asked.push(note)));
 await p.context.addInitScript(() => {
-    if (window.top === window || window.location.pathname !== "/host.html" || !window.location.hostname.startsWith("supervisor.")) return;
     window.addEventListener("message", (e) => {
         const asked = e.data?.type === "CLIENT_PLUGIN_REQUEST" ? e.data.action : undefined;
-        if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "" });
+        if (typeof asked === "string") window.__e2eNote?.({ asked, method: typeof e.data.method === "string" ? e.data.method : "", from: e.origin });
     });
-    // For the step that says so (`hostInFrame`): the host in the frame itself, as in a browser with no SharedWorker,
-    // so that what the host asks of the node is this page's own request, which the walk can answer in its place.
-    try {
-        if (window.localStorage.getItem("__e2e-host-frame") === "in-frame") window.history.replaceState(null, "", "/host.html?host=frame");
-    } catch {
-        // No storage here: the frame is left as it is.
-    }
 });
 /** The page's intents: the only calls it makes. Everything else it has of the plugin is a live query's answer. */
 const INTENTS = new Set(["read_again", "reserve", "give_back", "keep_history", "fill", "set_auto_fill"]);
 const askedOfPage = () => {
-    const mine = p.asked.filter((x) => x.byHost === `vserver.${root}`);
+    const mine = p.asked.filter((x) => x.from === PAGE);
     return { live: mine.filter((x) => x.asked === "live").length, reads: mine.filter((x) => x.asked === "call" && !INTENTS.has(x.method)).map((x) => x.method), calls: mine.filter((x) => x.asked === "call").length };
 };
 /** How many times the Resources page was loaded (a step that says "with nothing pressed" holds this at what it was). */
 let loads = 0;
 const countLoads = (of) =>
     of.on("framenavigated", (frame) => {
-        if (frame === of.mainFrame() && frame.url().startsWith(`${S}://vserver.${root}`)) loads++;
+        // (The page's document, wherever it is: Home's frame of it, or the tab itself.)
+        if ((frame === of.mainFrame() || frame.parentFrame() === of.mainFrame()) && frame.url().startsWith(`${PAGE}/`)) loads++;
     });
 
 const at = (id) => page.locator(`[data-testid="${id}"]`);
@@ -124,21 +127,41 @@ const waitFor = async (what, test, ms = T) => {
 // (The fuel is said in the page's "Get resources" section, "13.7500psi"; it was in the header.)
 const fuel = async () => num(await said("fuel-balance"));
 
+/** The sign-in page's "Continue as <account>", pressed where it is shown: each time it is asked, once. */
+let continuedAt = "";
+const continueAs = async (tab) => {
+    const go = tab.locator("button.si-btn", { hasText: `Continue as ${NAME}` });
+    if (new URL(tab.url()).host === `supervisor.${root}` && tab.url() !== continuedAt && (await go.isVisible().catch(() => false))) {
+        continuedAt = tab.url();
+        await go.click().catch(() => {});
+    }
+};
+
 let tokenLabel = "";
 
 await step(p, `a visitor is sent to sign in (this network's pages are for its accounts) and comes back to the page as ${NAME}`, async () => {
     await page.goto(`${PAGE}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
-    await carryOn(p, NAME, { host: `vserver.${root}` });
-    page = p.page;
-    countLoads(page);
+    // (A sign-up ends in Home. The account then types the page's own address: the tab ends at Home with the page
+    // open, after "Add app" where Home shows the store's page of an app that is not on the account's dock. Where
+    // the page still draws at its own address the network asks "Continue as <account>" on the way.)
+    await carryOn(p, NAME, { host: `home.${root}` });
+    page = resources(p.page).asPage();
+    countLoads(p.page);
     if (sized) await page.setViewportSize({ width: Number(sized[1]), height: Number(sized[2]) });
-    await waitFor("the account in the header", async () => (await said("whoami")).startsWith(NAME));
+    await resources(p.page).open("/", { between: addFromLink("vserver", root, { also: continueAs }) });
+    if (resources(p.page).where() === "home") check(p.page.url() === `${S}://home.${root}/@vserver/`, `the tab is at ${p.page.url()}, not at Home with the page open`);
+    // WHOSE PAGE IT IS: in Home the page draws no header of its own and Home's bar names the account (Home is entered
+    // as it, and that is the page's account); at its own address the page's header named it.
+    const inHome = resources(p.page).where() === "home";
+    const whose = async () => (inHome ? ((await p.page.evaluate(() => window.__home?.account)) ?? "") : await said("whoami"));
+    await waitFor(inHome ? "the account in Home's bar" : "the account in the header", async () => (await whose()).startsWith(NAME));
+    if (inHome) check((await at("whoami").count()) === 0 && (await at("header-sign-in").count()) === 0, "in Home's frame the page draws an account or a Sign in of its own");
     // The page holds no credential: nothing of one is in what a page can read.
     const kept = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie]));
     check(!/PRIVATE KEY|"token"|Bearer /i.test(kept), `the page holds a credential: ${kept.slice(0, 200)}`);
-    return await said("whoami");
+    return `${await whose()}${inHome ? ", in Home" : ""}`;
 });
 
 await step(p, "the tiles show the network's own figures, the charts the days the node has, and the parts not built say so", async () => {
@@ -276,7 +299,8 @@ const open = async (app, shows) => {
 await step(p, "the terminal's Disk screen shows the same account's figures as the page", async () => {
     const onPage = { reserved: (await said("position-reserved")).match(/[\d,.]+ MB/)[0], value: await said("position-value"), spot: (await said("tile-spot")).match(/[\d,.]+/)[0] };
     // (In a tab of its own: the Resources page stays open, and is looked at again below without being loaded.)
-    term = await p.context.newPage();
+    // (The terminal's page wherever it is: it is at its own address until its own hand-over to Home lands.)
+    term = appIn(await p.context.newPage(), "cli", root).asPage();
     await term.goto(`${CLI}/`);
     await term.waitForFunction(() => window.__cli?.ready === true, null, { timeout: T });
     // The terminal is another app: entered from its own "Sign in" row, where the network asks one thing,
@@ -404,14 +428,44 @@ await step(p, "the network's figures say the block they are as of, and \"read ag
     return `block ${first} → ${later}`;
 });
 
-/** The supervisor's host frame of the page. */
+/** The supervisor's host frame that carries the page's requests: Home's one (the page in Home), or the page's own. */
 const hostFrame = () => page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${S}://supervisor.${root}/host.html`));
-const hostInFrame = async (on) => {
-    const frame = hostFrame();
-    if (!frame) throw new Error("the page has no host frame of the supervisor's");
-    await frame.evaluate((on) => (on ? window.localStorage.setItem("__e2e-host-frame", "in-frame") : window.localStorage.removeItem("__e2e-host-frame")), on);
+/**
+ * THE HOST IN THE FRAME ITSELF, as in a browser with no SharedWorker (`host.html?host=frame`), FOR ONE STEP: what the
+ * host asks of the node is then the page's own request, which the walk can answer in its place. The document script
+ * is added for that step and taken away after it (`dispose`), and is told the mode as its ARGUMENT.
+ *
+ * IT READS NOTHING OF THE BROWSER'S STORES (gofractally/psibase#2933). The mode used to be an item of the supervisor
+ * origin's localStorage, read by a script of every document as a host-only frame's document was made. In a NEW tab
+ * headless Chromium answered that first read, about one time in three or four, with an EMPTY localStorage, and the
+ * document kept it: the frame said nobody was signed in, and its requests went out with no token.
+ */
+const hostInTheFrame = (mode) => {
+    if (mode === "in-frame" && window.top !== window && window.location.pathname === "/host.html" && window.location.hostname.startsWith("supervisor.")) window.history.replaceState(null, "", "/host.html?host=frame");
 };
-await step(p, "the client plugin cannot be had (the node does not give its file): the page says why and offers Try again, not \"Reading\" for ever; once the node gives the file, one press shows the page", async () => {
+const withHostInFrame = async (context, during) => {
+    const added = await context.addInitScript(hostInTheFrame, "in-frame");
+    // (A Playwright that hands back nothing to take the script away by would leave the host in the frame for the
+    // rest of the walk: said here.)
+    if (typeof added?.dispose !== "function") throw new Error("this Playwright cannot take a document script away again (addInitScript handed back nothing to dispose of)");
+    try {
+        return await during();
+    } finally {
+        await added.dispose();
+    }
+};
+const refusedFile = "the client plugin cannot be had (the node does not give its file): the page says why and offers Try again, not \"Reading\" for ever; once the node gives the file, one press shows the page";
+// NOT WALKED IN HOME, AND SAID SO. In Home the page's plugin is loaded by Home's one supervisor host, in a shared
+// worker, whose requests a walk cannot answer; and with the host run in the frame instead, HOME'S TAB CRASHES in this
+// Chromium (159.0.8154.6, headless) on that very load. Seen again on 2026-12-21 with the document script scoped to
+// the one reload and disposed after it (so it is not a script left in force for later steps): the tab is loaded
+// again, Home's frame of `supervisor.<network>/host.html` is made some 30 ms later, and about 300 ms after the
+// reload was asked the tab is gone ("page.reload: Page crashed"), with no console line and no page error before it;
+// the same with no file refused. That is the supervisor's and Home's to look at (gofractally/psibase#2933 has the
+// lines). What the page does with a plugin that cannot be had is held by the page's own unit test
+// (src/live-page.test.tsx); this step is walked where the page is the tab's own document.
+if (resources(p.page).where() === "home") console.log(`NOT WALKED ${refusedFile} — in Home the host that loads the plugin is Home's, in a shared worker; run in the frame instead, Home's tab crashes on that load`);
+else await step(p, refusedFile, async () => {
     let refuse = true;
     const asked = [];
     const answer = async (route) => {
@@ -420,9 +474,14 @@ await step(p, "the client plugin cannot be had (the node does not give its file)
     };
     const file = `${S}://vserver.${root}/client/client-plugin.wasm`;
     await p.context.route(file, answer);
-    await hostInFrame(true);
+    check(hostFrame(), "the page has no host frame of the supervisor's");
     try {
-        await page.reload();
+        // (The host in the frame for the load that is refused, and no longer: the script is gone when this is.)
+        await withHostInFrame(p.context, () => page.reload());
+        // (The frame's address, once the browser lists the frame: right after a load it may not yet.)
+        const inFrame = () => new URL(hostFrame()?.url() || "https://none/").search === "?host=frame";
+        for (let i = 0; i < 100 && !inFrame(); ++i) await p.page.waitForTimeout(100);
+        check(inFrame(), `the supervisor's host frame is at ${hostFrame()?.url()}`);
         const failed = at("page-failed");
         await failed.waitFor({ timeout: T });
         check(asked.length > 0, "the plugin's file was not asked for where the walk could answer");
@@ -440,7 +499,7 @@ await step(p, "the client plugin cannot be had (the node does not give its file)
         return `"${words.slice(0, 140)}"; then the page, after one press (the file was asked for ${asked.length} time(s))`;
     } finally {
         await p.context.unroute(file, answer).catch(() => undefined);
-        await hostInFrame(false).catch(() => undefined);
+        // (Loaded again with no document script of the walk's: the host is where the browser puts it.)
         await page.reload();
         await at("tiles").waitFor({ timeout: T }).catch(() => undefined);
     }
@@ -460,6 +519,9 @@ await step(p, "the page shows its figures soon after it is opened (the target is
     for (let i = 0; i < 3; i++) {
         const from = Date.now();
         await page.goto(`${PAGE}/`);
+        // (An account with no session at the page's own host is asked "Continue as <account>" there before the
+        // page is served and hands the tab to Home: answered, once. The first load's time holds that round.)
+        await resources(p.page).shown({ between: continueAs });
         await at("tiles").waitFor({ timeout: T });
         const tiles = Date.now() - from;
         await at("position-reserved").waitFor({ timeout: T });

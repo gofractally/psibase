@@ -14,11 +14,12 @@ const lib = vi.hoisted(() => {
     const stateHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const sessionHandlers = new Set<(state: { status: string; user: string; reason: string }) => void>();
     const calls: [string, unknown][] = [];
-    return { opened, stateHandlers, sessionHandlers, calls, state: { status: "live", user: "alice", reason: "" } };
+    return { opened, stateHandlers, sessionHandlers, calls, state: { status: "live", user: "alice", reason: "" }, made: 0, madeAtLoad: -1 };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { home: () => "https://x/" } },
     clientPlugin: () => ({
+        made: ++lib.made,
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
             lib.stateHandlers.add(handler);
@@ -41,6 +42,9 @@ vi.mock("@psibase/common-lib", () => ({
 
 import { hooks } from "./hooks-live";
 import { watchDecisions, watchMine, watchRequest } from "./plugin-live";
+
+// (Read before any test asks anything: how many times the plugin was made by loading the files.)
+lib.madeAtLoad = lib.made;
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const REQUEST_ID = new TextDecoder().decode(fixture("request.id"));
@@ -67,6 +71,16 @@ beforeEach(() => {
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "alice", reason: "" };
+});
+
+describe("the live hooks and the live queries, loaded", () => {
+    // THE FAULT THIS HOLDS OFF: a page's entry loads these files BEFORE it asks whether the tab stays (main.ts,
+    // welcome.ts); a plugin made as a file loads is a supervisor's frame made at the app's own address.
+    it("make no plugin by being loaded: the plugin is made when a hook first asks it", () => {
+        expect(lib.madeAtLoad).toBe(0);
+        hooks.session();
+        expect(lib.made).toBeGreaterThan(0);
+    });
 });
 
 describe("the page's prepared queries", () => {

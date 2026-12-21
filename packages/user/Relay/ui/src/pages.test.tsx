@@ -539,8 +539,9 @@ describe("the other network's window", () => {
     it("no window: blocked", async () => {
         await expect(browserExchange(() => null, () => () => {})("closed.example", { type: "which" })).rejects.toMatchObject({ kind: "blocked" });
     });
-    it("who may ask the window: another network's relay page, or its home page (the dock); a message is exactly one of the shapes", () => {
-        expect(askerOf("https://relay.open.example:8841")).toEqual({ network: "open.example:8841", through: "relay" });
+    it("who may ask the window: another network's home page (the dock) and no other, that network's relay host included; a message is exactly one of the shapes", () => {
+        // (An app is used in Home, never at its own address: a window at the other network's relay host is not the relay app.)
+        expect(askerOf("https://relay.open.example:8841")).toBeNull();
         expect(askerOf("https://home.open.example:8841")).toEqual({ network: "open.example:8841", through: "home" });
         expect(askerOf("https://bridge.open.example:8841")).toBeNull();
         expect(askerOf("http://relay.open.example")).toBeNull();

@@ -109,7 +109,7 @@ const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; s
     const { rtc, pressed, set, routed } = fakeRtc(plugin);
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} />));
     await settle();
     if (more.setup !== false && find("gate-setup")) await press(button("Set up Chat"));
     return { vault, pressed, setMedia: set, routed };
@@ -1351,9 +1351,9 @@ describe("the account's chat key", () => {
         expect(find("list")).toBeTruthy();
     });
 
-    it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
-        // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
-        // refusal and no hop: there is no page to go to.)
+    it("where Files' question was put off, says what Files asks and asks again on the one press", async () => {
+        // (Home shows Files' question over this page and the call waits; "Not now" ends it with the refusal: there
+        // is no page to go to.)
         const plugin = new FakePlugin("alice");
         const call = plugin.call.bind(plugin);
         let allowed = false;
