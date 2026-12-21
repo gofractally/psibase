@@ -2015,9 +2015,9 @@ pub mod service {
     }
 
     /// Arranges a look for every device that is to be looked at, the
-    /// first of them first. NOT IN A TIMER'S CALL, and only for a caller
-    /// that is somebody (`serveSys`): a look is a timer of the node's, on
-    /// its one thread. WHILE NOTIFICATIONS ARE OFF NOTHING IS LOOKED AT
+    /// first of them first. NOT IN A TIMER'S CALL, and of the requests
+    /// only after one of somebody that is not a reading (`serveSys`): a
+    /// look is a timer of the node's, on its one thread. WHILE NOTIFICATIONS ARE OFF NOTHING IS LOOKED AT
     /// (`tick`), SO NO LOOK IS ARRANGED: a device that is due stays due
     /// until they are on again.
     fn arrange_looks(now: u64) {
@@ -3428,15 +3428,18 @@ pub mod service {
         if get_sender() != X_HTTP {
             abort_message("Wrong sender");
         }
+        let reading = request.method == "GET";
         let mut somebody = false;
         let reply = serve(request, socket, &mut somebody);
         // (A request is not a timer's call: what is to be looked at, and
-        // has no look arranged, has one now.) ONLY AFTER A REQUEST OF
-        // SOMEBODY: one that proved the operator, a person or a device.
-        // The key, a page's question whether it may ask and every
-        // refusal arrange nothing: nobody buys a timer of the node's by
-        // asking.
-        if somebody {
+        // has no look arranged, has one now.) ONLY AFTER A REQUEST THAT
+        // PASSED A DOOR'S CHECK AND IS NOT A READING: one that proved
+        // the operator, a person or a device, and is not a GET. The key,
+        // a page's question whether it may ask and every refusal arrange
+        // nothing: nobody buys a timer of the node's by asking. And a
+        // reading arranges nothing, whoever reads: what the operator, a
+        // person or a test looks at is as it was after the look.
+        if somebody && !reading {
             arrange_looks(now_ms());
         }
         reply

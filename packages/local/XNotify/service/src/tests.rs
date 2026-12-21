@@ -3857,3 +3857,122 @@ fn a_new_device_whose_wake_up_ends_the_look_keeps_no_other_waiting(
     }
     Ok(())
 }
+
+/// ONLY A REQUEST OF SOMEBODY THAT IS NOT A READING ARRANGES A LOOK, WITH
+/// NOTIFICATIONS ON. A device is due and no look is arranged for now (the
+/// one the hand-over arranged is more than a second old): whoever
+/// arranges, arranges one. A request that proves nobody (the key, a
+/// page's question, a door with no proof or a wrong one, a page a door is
+/// not for) arranges none: nobody buys a timer of the node's by asking.
+/// A reading (a GET) arranges none either, whoever reads: the operator's
+/// own and this test's reads change nothing. A request that passed a
+/// door's check and is not a GET arranges it.
+#[psibase::test_case(packages("Tokens"))]
+fn only_a_request_of_somebody_that_is_no_reading_arranges_a_look(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"one")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    let looks = |chain: &Chain| test(chain)["looks"].as_array().unwrap().len();
+    let arranged = looks(&chain);
+    assert!(arranged > 0);
+    let state = test(&chain);
+    assert!(
+        state["devices"][0]["look"].as_u64().unwrap() <= state["now"].as_u64().unwrap(),
+        "{state}"
+    );
+
+    // READINGS OF SOMEBODY, more than a second after the hand-over: the
+    // operator's (this test's own among them) and a person's.
+    wait_ms(1_100);
+    for door in [
+        "/figures",
+        "/usage?account=alice",
+        "/apps?app=ghost",
+        "/config",
+    ] {
+        operator(&chain, "GET", door, None);
+    }
+    ok(ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice)],
+    ));
+    let read = looks(&chain);
+    // REQUESTS OF NOBODY, a second on.
+    wait_ms(1_100);
+    let home = ("Origin", "https://home.psibase.io".to_string());
+    let app_page = ("Origin", "https://tokens.psibase.io".to_string());
+    let wrong = as_device(&device, &[2u8; 32]);
+    let its_door = format!("/devices/{device}");
+    let nobody: Vec<(&str, &str, Vec<(&str, String)>, u16)> = vec![
+        ("GET", "/key", vec![], 200),
+        ("OPTIONS", "/pending", vec![home.clone()], 200),
+        ("POST", "/pending", vec![], 401),
+        ("POST", "/pending", vec![wrong.clone()], 401),
+        ("POST", "/have", vec![wrong.clone()], 401),
+        ("POST", "/opened", vec![], 401),
+        ("POST", "/devices", vec![bearer("not-a-token")], 401),
+        ("GET", "/devices", vec![], 401),
+        ("DELETE", &its_door, vec![wrong.clone()], 401),
+        (
+            "POST",
+            "/pending",
+            vec![app_page.clone(), as_device(&device, &secret)],
+            403,
+        ),
+        ("POST", "/config", vec![app_page.clone()], 403),
+        ("GET", "/pending", vec![as_device(&device, &secret)], 405),
+    ];
+    for (method, door, headers, status) in &nobody {
+        let body = (*method == "POST").then(|| json!({}));
+        let reply = ask(&chain, method, door, body, headers);
+        assert_eq!(reply.status, *status, "{method} {door}");
+    }
+    let asked = looks(&chain);
+    assert_eq!(
+        (read - arranged, asked - read),
+        (0, 0),
+        "looks arranged with a device due and none for now: by six readings of somebody, \
+         and by {} requests of nobody",
+        nobody.len()
+    );
+    // A REQUEST OF SOMEBODY THAT IS NOT A READING: the device says what
+    // it has, which is nothing. The device is still due: a look for now.
+    ok(ask(
+        &chain,
+        "POST",
+        "/have",
+        Some(json!({ "ids": [] })),
+        &[as_device(&device, &secret)],
+    ));
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    let all = state["looks"].as_array().unwrap();
+    assert!(all.len() > asked, "{all:?}");
+    assert!(
+        all.iter()
+            .any(|look| look.as_u64().unwrap() + 1_000 > at && look.as_u64().unwrap() <= at),
+        "{all:?} at {at}"
+    );
+    Ok(())
+}
