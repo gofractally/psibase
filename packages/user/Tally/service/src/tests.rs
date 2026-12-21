@@ -2184,6 +2184,112 @@ mod tests {
         Ok(())
     }
 
+    /// Compare every directed exposure with a separate signed ledger. The route
+    /// helper constructs the transaction, but never supplies an expected result.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_ledger(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x7461_6c6c;
+        let mut state = SEED;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+        let users = [
+            account!("alice"),
+            account!("bob"),
+            account!("carol"),
+            account!("dan"),
+        ];
+        Wrapper::push(&chain).init().get()?;
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        // Both arrays are indexed [debtor][creditor]. Lowering a limit does
+        // not change an existing debt, and repayments can cross through zero.
+        let mut debt = [[0_i64; 4]; 4];
+        let mut limits = [[500_i64; 4]; 4];
+        for user in users {
+            chain.new_account(user)?;
+            Wrapper::push_from(&chain, user)
+                .set_forward(None, usd, 0.into(), 100_000, None, true)
+                .get()?;
+        }
+        for (a, &debtor) in users.iter().enumerate() {
+            for (b, &creditor) in users.iter().enumerate() {
+                if a != b {
+                    Wrapper::push_from(&chain, creditor)
+                        .st_crd_lne(debtor, usd, (limits[a][b] as u64).into(), false)
+                        .get()?;
+                }
+            }
+        }
+
+        let (mut paid, mut denied, mut late_denials, mut crossed) = (0, 0, 0, 0);
+        for step in 0..160 {
+            let a = pick(4);
+            let b = (a + 1 + pick(3)) % 4;
+            if step % 5 == 0 {
+                limits[a][b] = (pick(9) * 100) as i64;
+                Wrapper::push_from(&chain, users[b])
+                    .st_crd_lne(users[a], usd, (limits[a][b] as u64).into(), false)
+                    .get()?;
+            } else {
+                // Multiples of ten isolate the 10% forwarding fee from rounding.
+                let send = ((1 + pick(60)) * 10) as i64;
+                let mut legs = vec![(a, b, send)];
+                if pick(2) == 1 {
+                    let others: Vec<_> = (0..4).filter(|&i| i != a && i != b).collect();
+                    legs.push((b, others[pick(2)], send * 9 / 10));
+                }
+                let blocked = legs
+                    .iter()
+                    .position(|&(i, j, draw)| debt[i][j] + draw > limits[i][j]);
+                let hops = legs.iter().map(|&(_, j, _)| hop(users[j], usd)).collect();
+                let amount = Quantity::new(send as u64);
+                let route = seal(&chain, users[a], hops, amount);
+                let receive = Quantity::new(legs.last().unwrap().2 as u64);
+                let result = Wrapper::push_from(&chain, users[a])
+                    .path_pay(route, amount, receive, None)
+                    .get();
+                assert_eq!(
+                    result.is_ok(),
+                    blocked.is_none(),
+                    "seed {SEED:#x}, step {step}, legs {legs:?}, blocked {blocked:?}: {result:?}"
+                );
+                if let Some(index) = blocked {
+                    denied += 1;
+                    if index == 1 {
+                        late_denials += 1;
+                    }
+                } else {
+                    paid += 1;
+                    for (i, j, draw) in legs {
+                        if debt[i][j] < 0 && debt[i][j] + draw > 0 {
+                            crossed += 1;
+                        }
+                        debt[i][j] += draw;
+                        debt[j][i] -= draw;
+                    }
+                }
+            }
+            for (i, &debtor) in users.iter().enumerate() {
+                for (j, &creditor) in users.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let (line, owed, _) = Pair::snapshot(creditor, debtor, usd);
+                    assert_eq!(
+                        (line.unwrap().limit.value, owed.value),
+                        (limits[i][j] as u64, debt[i][j].max(0) as u64),
+                        "seed {SEED:#x}, step {step}, {debtor} owes {creditor}"
+                    );
+                }
+            }
+        }
+        assert!(paid > 0 && denied > 0 && late_denials > 0 && crossed > 0);
+        Ok(())
+    }
+
     #[psibase::test_case(packages("Tally"))]
     fn test_path_pay_same_asset_hops(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init().get()?;
