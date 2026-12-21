@@ -191,6 +191,8 @@ fn a_market_that_is_new_has_the_wallet_asked_about_its_tokens_in_one_query_opene
             base_amount: 10_000_000,
             quote_amount: 5_000_000,
             fee_ppm: 0,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();

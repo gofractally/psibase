@@ -49,6 +49,8 @@ fn host() -> Host {
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();

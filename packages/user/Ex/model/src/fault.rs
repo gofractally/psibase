@@ -5,13 +5,16 @@
 macro_rules! faults {
     ($($name:ident = $family:literal, $what:literal;)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
-        #[repr(u8)]
+        #[repr(u16)]
         pub enum Fault { $($name),* }
         impl Fault {
             pub const ALL: &'static [Fault] = &[$(Fault::$name),*];
             pub fn name(self) -> &'static str { match self { $(Fault::$name => stringify!($name)),* } }
-            /// The vector family that must catch it ("" = caught by a test of the crate only).
+            /// The vector family that must catch it ("" = caught by a test of the crate only;
+            /// "later:x" = waits for the family x of a sub-stage not built, held by nothing yet).
             pub fn family(self) -> &'static str { match self { $(Fault::$name => $family),* } }
+            /// Whether a vector family of this build must catch it.
+            pub fn has_family(self) -> bool { !self.family().is_empty() && !self.family().starts_with("later:") }
             pub fn what(self) -> &'static str { match self { $(Fault::$name => $what),* } }
         }
     };
@@ -84,6 +87,8 @@ faults! {
     SetMaxLevelsAnySender = "take-limit", "setMaxLevels by anybody";
     // The least take (point 6, (b)).
     LeastTakeNotChecked = "take-least", "a take that hands over less than the least is taken";
+    FirstSampleFromNothing = "clock", "a market made between two whole samples starts its running sum at nothing: its first sample is far too low and its deviation huge for hours";
+    DeviationNotStepped = "clock", "the clock step moves the average and leaves the deviation's three figures as they were";
     LeastTakeOffByOne = "take-least", "a take that hands over exactly the least is refused";
     LeastTakeWrongSide = "take-least", "the least take measured on what the taker receives, not on what he hands over";
     LeastTakeNoTokenBound = "take-least", "the least take not held to one whole token of the token paid with";
@@ -111,6 +116,8 @@ faults! {
     ProportionZeroAnswered = "proportion", "inProportion answers a zero amount";
     ProportionNarrowed = "proportion", "inProportion cuts an answer beyond a u64 instead of refusing it";
     ProportionSaysPool = "proportion", "inProportion, a read, sends poolChanged";
+    ProportionStepsClock = "proportion", "inProportion, a read, steps the market's clock first (stage 2)";
+    ClockTwice = "proportion", "an action's clock step is made again in the instant of an earlier one, as if an hour had passed: an entry that follows a poke in the same block runs the queue's slice a second time, and the answer of the read between them is no longer exact";
     // Rule 4c, `enterInProportion`.
     EnterProportionTakesAtMost = "proportion-enter", "enterInProportion enters with atMost of the other token instead of the proportion (the leg rule 4 then makes is refused)";
     EnterProportionSells = "proportion-enter", "enterInProportion enters with atMost and sells the excess as enterPool would";
@@ -120,28 +127,108 @@ faults! {
     EnterProportionAtMostIgnored = "proportion-enter", "atMost of enterInProportion not tested";
     EnterProportionReturnedKept = "proportion-enter", "enterInProportion answers rule 4's `returned` instead of nothing";
     EnterProportionLegNotRefused = "", "enterInProportion does not refuse a leg (with EnterProportionTakesAtMost: a silent sale)";
+    // Rule 4c under stage 2 (run 5, the coordinator's six points).
+    EnterFigureStale = "proportion-enter", "enterInProportion reads its figure before the action's clock step (stage 2): the entry is made with a figure of rows that have moved";
+    EnterNotNetted = "proportion-enter", "an entry in proportion does not net against the exit queue first (4n, stage 2)";
+    EnterClockBeforeChecks = "", "enterInProportion makes its clock step before `no market`, `not this market's token` and `zero amount` (stage 2; held by tests/hand2.rs)";
+    CheckEnterFromBefore = "", "IN THE STEP CHECK: an entry in proportion is compared with the figure of the rows as the action found them, before its clock step (stage 2; held by tests/hand2.rs)";
+    CheckEntryRefusedQuiet = "", "IN THE STEP CHECK: an entry accepted where its own clock step is refused by the plain rules passes the check quietly (a branch no play reaches, only a state made by hand; held by tests/hand2.rs)";
     // Held by the stress driver (packages/user/Ex/stress), not by a vector family.
     JoinRoundsUp = "", "a joining order's shares rounded up (the others' remainders fall)";
     TradedQuoteWithFee = "", "traded.quote includes the fee";
     SweepToFirstMarket = "", "E5's sweep added to the fee pot of market 1 whatever the market";
+    // Stage 2 (vectors-2.md): the fault each family names, for the sub-stages built (2b, 2f).
+    AverageAfterTrade = "clock", "the average fed the price AFTER the block's first trade";
+    BandOnLevelLegs = "band", "the band applied to level legs";
+    LimitLegByBase = "band", "a buy leg the limit cuts pays for its base atoms alone: the quote reserve ends under the limit";
+    SurchargeToFeePot = "surcharge", "the surcharge of a pool leg booked to the fee pot: the surcharge pot stays empty";
+    BandRateOfBandBefore = "surcharge", "every band of the surcharge pays the rate of the band before it";
+    CapOnSurchargeAlone = "surcharge", "the cap bounds the surcharge alone, not the market's fee and the surcharge together";
+    BandsFromPool = "surcharge", "the surcharge's bands measured from the pool's own price instead of the average";
+    SurchargePotLeftOut = "surcharge", "a leaver is paid nothing of the surcharge pot";
+    SurchargeEventNotSent = "surcharge", "event 9 is not sent when the surcharge pot moved";
+    HandOverByPrice = "surcharge", "a take's pool leg is left for an order by the price alone, whatever its band charges";
+    EnterHandOverByPrice = "surcharge", "an entry's conversion is left for an order by the price alone, whatever its band charges";
+    GridFromPool = "grid", "the grid's distance measured from the pool's own price instead of the average";
+    GridOneBitMore = "grid", "an order's price may have one significant bit more than its distance from the average allows";
+    GridNearToo = "grid", "near the average too an order's price may not use its last bit";
+    LevelLegStopsAfterCut = "band", "after the limit cut a take's pool leg, an order resting further out is not taken";
+    LevelLimitNotSaid = "stopped", "a take the level limit ended says `stopped` 0";
+    NameNineAccepted = "names", "a market's short name of nine characters is accepted";
+    NameLowercaseAccepted = "names", "a lowercase letter is accepted in a market's short name";
+    NameSymbolAccepted = "names", "a character that is neither a capital letter nor a digit is accepted in a market's short name";
+    NameCheckedAfterExists = "names", "a market's short names are asked only after `market exists`";
+    NamesSwapped = "names", "the market's row keeps the two short names the wrong way round";
+    NamesNotInEvent = "names", "event 0 says no short names";
+    ExitNoCarry = "exit-queue", "paying by whole shares with no carried fraction";
+    EntrantMintedTwice = "exit-net", "the entrant's shares minted twice";
+    BurnAtSlice = "exit-claim", "burning at the slice instead of at the claim";
+    // Stage 2, more: one per rule at least.
+    OpenAnySender = "open-bits", "setOpen by anybody";
+    KeptBitCleared = "open-bits", "BAND or QUEUE cleared once set";
+    ParamsAnySender = "params", "setParams by anybody";
+    ParamsBeforeClock = "params", "the clock step of setParams run with the new values";
+    ClockIgnoresGap = "clock", "the average moved as if one second had passed, whatever the gap";
+    RefFromPool = "band", "the band measured from the pool's own price instead of the average";
+    StoppedNotSaid = "band", "stopped = 3 not said when the band left pool trade undone";
+    SliceIgnoresGapCap = "exit-queue", "a slice paid for the whole gap";
+    SliceIgnoresFloor = "exit-queue", "a slice may take a reserve under its floor";
+    UnitsNotProRata = "exit-queue", "a later leaver's stake not scaled by the queue's units per share";
+    ClaimPaysAgain = "exit-claim", "taken not raised by a claim";
+    CancelKeepsStake = "exit-claim", "cancelExit returns the shares and keeps them in the queue's figures";
+    ExitDustKept = "exit-claim", "the last row of a closed queue generation does not sweep its rounding";
+    SlicePaysLeavers = "bounds", "a slice sends every leaver their part";
+    QueueEventDifference = "events-2", "event 12 carrying the shares that left instead of the shares that wait";
+    ClockEventOnlyOnMove = "events-2", "event 8 not sent when the clock step left the average where it was";
+    CarryKeptAcrossParams = "exit-queue", "the queue's carried fraction kept when exit_day changes (worth many shares under a shorter day)";
+    ExitAccNarrow = "exit-queue", "the queue's accumulator kept in 64 fraction bits: a slice of a generation with many units pays nothing";
+    ExitRemainderDropped = "exit-queue", "what a slice cannot state in the queue's accumulator dropped, not carried";
+    ExitCapIgnored = "exit-queue", "a generation takes a request that carries its stake units past the bound";
+    ExitBusyIgnored = "exit-queue", "a new queue generation opened beyond exit_generations_max";
+    SliceOldestOnly = "exit-queue", "a slice paid to the oldest generation first, not pro rata over those with shares waiting";
+    SliceLeftoverNewest = "exit-queue", "the share a slice cannot split given to the newest generation";
+    ExitMoveDoubles = "exit-queue", "a row that moves to the joining generation keeps its waiting shares in the old one too";
+    SliceLeftoverToOne = "exit-queue", "the shares a slice cannot split all given to the oldest generation, not one each";
+    ExitDustToReserve = "exit-claim", "the rounding a generation leaves added to the reserves, not to the fee pots";
+    BandTwice = "", "9b reads the limit twice as far as speed_ppm says";
+    // Stage 2, run 4: the family `timeless-2`.
+    ClockSweep = "timeless-2", "an action steps the clock of every market, not only the one it names (a queue slice applied by a sweep)";
+    TakeFeeRoundsDown = "take-pool", "a take's fee rounded down";
+    TakeSkipsLevels = "take-level", "a take passes over the book's levels and fills from the pool alone";
 }
 
-/// A set of planted faults.
+/// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
+/// set: yes"): the enum counts in a `u16` and the set holds `Faults::ROOM` (512) of them;
+/// it held 256 and stood at 254. Nothing else changed: a set is still a `Copy` value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub struct Faults(pub u128);
+pub struct Faults(pub [u128; 4]);
 
 impl Faults {
-    pub const NONE: Faults = Faults(0);
+    pub const NONE: Faults = Faults([0; 4]);
+    /// How many faults a set can hold.
+    pub const ROOM: usize = 4 * 128;
+    fn place(f: Fault) -> (usize, u128) {
+        let i = f as u16 as usize;
+        (i / 128, 1u128 << (i % 128))
+    }
     pub fn has(self, f: Fault) -> bool {
-        self.0 & (1u128 << f as u8) != 0
+        let (word, bit) = Faults::place(f);
+        self.0[word] & bit != 0
     }
-    pub fn with(self, f: Fault) -> Faults {
-        Faults(self.0 | (1u128 << f as u8))
+    pub fn with(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] |= bit;
+        self
     }
-    pub fn without(self, f: Fault) -> Faults {
-        Faults(self.0 & !(1u128 << f as u8))
+    pub fn without(mut self, f: Fault) -> Faults {
+        let (word, bit) = Faults::place(f);
+        self.0[word] &= !bit;
+        self
     }
     pub fn one(f: Fault) -> Faults {
         Faults::NONE.with(f)
     }
 }
+
+// The set has room for every fault (a build fails here before a fault could fall outside it).
+const _: () = assert!(Fault::ALL.len() <= Faults::ROOM);

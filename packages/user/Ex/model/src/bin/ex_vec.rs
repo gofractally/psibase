@@ -2,9 +2,9 @@
 //!
 //!   ex-vec check <dir|file>...   run every vector through the model and compare (the runner)
 //!   ex-vec write <file>...       rewrite `expect` and `final` of the files from the model (the writer)
-//!   ex-vec gen <dir>             write every vector of the scripts (src/scenarios.rs) into <dir>
+//!   ex-vec gen <dir>             write every vector of the scripts (src/scenarios.rs, scenarios2.rs) into <dir> and <dir>/stage2
 //!   ex-vec faults <dir>          apply each planted fault; report the families that still pass
-//!   ex-vec coverage <dir>        rules and refusal texts no vector covers
+//!   ex-vec coverage <dir>        rules and refusal texts no vector covers; for stage 2, each with the vector that reaches it
 
 use ex_model::fault::{Fault, Faults};
 use ex_model::{scenarios, vector};
@@ -17,13 +17,18 @@ fn files(paths: &[String]) -> Vec<PathBuf> {
     for p in paths {
         let p = Path::new(p);
         if p.is_dir() {
-            let mut inside: Vec<PathBuf> = std::fs::read_dir(p)
-                .expect("read the folder")
-                .map(|e| e.unwrap().path())
-                .filter(|f| f.to_string_lossy().ends_with(".vec.json"))
-                .collect();
-            inside.sort();
-            out.extend(inside);
+            // The folder's own files (stage 1's), then those of its `stage2`.
+            for dir in [p.to_path_buf(), p.join("stage2")] {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                let mut inside: Vec<PathBuf> = entries
+                    .map(|e| e.unwrap().path())
+                    .filter(|f| f.to_string_lossy().ends_with(".vec.json"))
+                    .collect();
+                inside.sort();
+                out.extend(inside);
+            }
         } else {
             out.push(p.to_path_buf());
         }
@@ -69,7 +74,15 @@ fn main() -> ExitCode {
         }
         "gen" => {
             let dir = Path::new(&rest[0]);
+            std::fs::create_dir_all(dir.join("stage2")).expect("the folder stage2");
             for (name, input) in scenarios::all() {
+                // A stage 2 vector (it states `config.open`) goes to `stage2/`:
+                // a stage 1 driver plays every file of the folder itself.
+                let dir = if ex_model::vector2::is_stage2(&input) {
+                    dir.join("stage2")
+                } else {
+                    dir.to_path_buf()
+                };
                 match vector::write(&input, Faults::NONE) {
                     Ok(v) => {
                         std::fs::write(dir.join(format!("{name}.vec.json")), vector::to_text(&v))
@@ -100,12 +113,12 @@ fn main() -> ExitCode {
                     .collect();
                 let in_family = caught
                     .iter()
-                    .filter(|n| {
-                        !f.family().is_empty() && n.starts_with(&format!("{}-", f.family()))
-                    })
+                    .filter(|n| f.has_family() && n.starts_with(&format!("{}-", f.family())))
                     .count();
                 let verdict = if f.family().is_empty() {
                     "no family (held by the crate's tests)"
+                } else if !f.has_family() {
+                    "WAITS for its family (held by nothing yet)"
                 } else if in_family > 0 {
                     "caught"
                 } else {
@@ -130,6 +143,11 @@ fn main() -> ExitCode {
                 vector::TEXTS.len(),
                 missing.len()
             );
+            // Stage 2: every rule and refusal of the sub-stages built, with the
+            // first vector that reaches it.
+            for (what, by) in ex_model::vector2::coverage(&all) {
+                println!("stage 2 {what}: {}", by.as_deref().unwrap_or("NOT COVERED"));
+            }
             bad = missing.len();
         }
         _ => {

@@ -1,0 +1,107 @@
+{
+  "v": 1,
+  "name": "open-bits-each",
+  "rules": ["20"],
+  "note": "Rule 20 on a build that has BAND (2) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (1, 4, 8, 16, 64, 128, 256, 512; 1024, which is no part; and a bit it lacks beside ones it has); each bit it has opens (event 17 says `open` and `built`); BAND and QUEUE are never cleared once set (`missing part`); the same bits again are accepted.",
+  "config": { "max_levels": 32, "min_take": "10000", "open": 0 },
+  "tokens": [],
+  "accounts": ["bob"],
+  "funds": [],
+  "steps": [
+    { "time": 1000, "sender": "bob", "action": "setOpen", "args": { "bits": 2 }, "expect": { "refused": "not owner" } },
+    { "time": 1001, "sender": "ex", "action": "setOpen", "args": { "bits": 1 }, "expect": { "refused": "not built" } },
+    { "time": 1002, "sender": "ex", "action": "setOpen", "args": { "bits": 4 }, "expect": { "refused": "not built" } },
+    { "time": 1003, "sender": "ex", "action": "setOpen", "args": { "bits": 8 }, "expect": { "refused": "not built" } },
+    { "time": 1004, "sender": "ex", "action": "setOpen", "args": { "bits": 16 }, "expect": { "refused": "not built" } },
+    { "time": 1005, "sender": "ex", "action": "setOpen", "args": { "bits": 64 }, "expect": { "refused": "not built" } },
+    { "time": 1006, "sender": "ex", "action": "setOpen", "args": { "bits": 128 }, "expect": { "refused": "not built" } },
+    { "time": 1007, "sender": "ex", "action": "setOpen", "args": { "bits": 256 }, "expect": { "refused": "not built" } },
+    { "time": 1008, "sender": "ex", "action": "setOpen", "args": { "bits": 512 }, "expect": { "refused": "not built" } },
+    { "time": 1009, "sender": "ex", "action": "setOpen", "args": { "bits": 1024 }, "expect": { "refused": "not built" } },
+    { "time": 1010, "sender": "ex", "action": "setOpen", "args": { "bits": 3 }, "expect": { "refused": "not built" } },
+    { "time": 1011, "sender": "ex", "action": "setOpen", "args": { "bits": 38 }, "expect": { "refused": "not built" } },
+    {
+      "time": 1012,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 0 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [0, 34]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1013,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 2 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [2, 34]
+          }
+        ]
+      }
+    },
+    { "time": 1014, "sender": "ex", "action": "setOpen", "args": { "bits": 0 }, "expect": { "refused": "missing part" } },
+    { "time": 1015, "sender": "ex", "action": "setOpen", "args": { "bits": 32 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1016,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 34 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [34, 34]
+          }
+        ]
+      }
+    },
+    { "time": 1017, "sender": "ex", "action": "setOpen", "args": { "bits": 2 }, "expect": { "refused": "missing part" } },
+    { "time": 1018, "sender": "ex", "action": "setOpen", "args": { "bits": 32 }, "expect": { "refused": "missing part" } },
+    {
+      "time": 1019,
+      "sender": "ex",
+      "action": "setOpen",
+      "args": { "bits": 34 },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [],
+        "events": [
+          {
+            "name": "openChanged",
+            "fields": [34, 34]
+          }
+        ]
+      }
+    }
+  ],
+  "final": {
+    "rows": [],
+    "queries": [
+      {
+        "query": "public { config { open built } }",
+        "answer": {
+          "public": { "config": { "open": 34, "built": 34 } }
+        }
+      }
+    ]
+  }
+}

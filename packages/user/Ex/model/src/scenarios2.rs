@@ -1,0 +1,1120 @@
+//! Stage 2's scripts (vectors-2.md): the conformance families of the
+//! sub-stages built, 2b and 2f, and of rules 19, 20 and 21. INPUTS ONLY, as
+//! scenarios.rs: every `expect` and `final` is written by the model; the
+//! pinned and hand-computed figures are held by tests/hand2.rs.
+//!
+//! Every vector here states `config.open`: that makes it a stage 2 vector
+//! (vector2.rs). The usual market is stage 1's: 1,000,000,000 base and
+//! 100,000,000,000 quote (price 100), fee 1,000 ppm, created by alice at
+//! time 1000. The queue's market has 100,000,000 shares, the size of
+//! actions-2.md's pin of rule 18s.
+//!
+//! 20 Dec: the scripts of the old stage 2 margin left with it (readable at
+//! 46ddd102b8).
+
+use crate::params::MarginParams;
+use crate::scenarios::*;
+use crate::vector2::params_json;
+use serde_json::{json, Value};
+
+const BAND: u32 = 2;
+const QUEUE: u32 = 32;
+
+fn s2(name: &str, rules: &[&str], note: &str, open: u32) -> V {
+    let mut v = vec(name, rules, note);
+    v.v["config"]["open"] = json!(open);
+    v
+}
+
+impl V {
+    /// The next step is `secs` after the last one.
+    fn wait(mut self, secs: u32) -> V {
+        self.clock = self.clock - 1 + secs;
+        self
+    }
+    /// The next step is in the block of the last one.
+    fn same(mut self) -> V {
+        self.clock -= 1;
+        self
+    }
+    /// `config.params`: the defaults new markets start with.
+    fn defaults(mut self, fields: &[(&str, u64)]) -> V {
+        // Added to what an earlier call set (`wide` after a script's own fields).
+        let mut o = match self.v["config"].get("params") {
+            Some(Value::Object(o)) => o.clone(),
+            _ => serde_json::Map::new(),
+        };
+        for (name, v) in fields {
+            o.insert((*name).into(), json!(v));
+        }
+        self.v["config"]["params"] = Value::Object(o);
+        self
+    }
+    /// The queue's market: 100,000,000 shares, all alice's.
+    fn queue_market(self) -> V {
+        self.people()
+            .step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1000))
+    }
+    /// The model after the steps so far (no fault, no invariant checked):
+    /// for a script that needs a figure the model alone knows (what a read
+    /// answers).
+    fn model(&self) -> crate::Model {
+        let mut m =
+            crate::vector::setup(&self.v).unwrap_or_else(|t| panic!("{}: {t}", self.v["name"]));
+        let (mut block, mut block_time) = (0u32, None);
+        for step in self.v["steps"].as_array().expect("steps") {
+            let time = step["time"].as_u64().expect("time") as u32;
+            if block_time != Some(time) {
+                block += 1;
+                block_time = Some(time);
+            }
+            m.at_block(block);
+            let act =
+                crate::vector::action(step["action"].as_str().expect("action"), &step["args"])
+                    .expect("an action");
+            if let Ok((next, _)) = m.step(time, step["sender"].as_str().expect("sender"), &act) {
+                m = next;
+            }
+        }
+        m
+    }
+    /// The script goes on with steps that need what was found, ALL IN THE
+    /// BLOCK the question was asked for (a second later the average has
+    /// moved and the line with it).
+    fn then(self, f: impl FnOnce(&V) -> Vec<(&'static str, Step)>) -> V {
+        let steps = f(&self);
+        let mut v = steps
+            .into_iter()
+            .fold(self, |v, (who, s)| v.step(who, s).same());
+        v.clock += 1;
+        v
+    }
+}
+
+fn claim_exit(market: u32) -> Step {
+    ("claimExit", json!({ "market": market }))
+}
+fn cancel_exit(market: u32) -> Step {
+    ("cancelExit", json!({ "market": market }))
+}
+fn poke(market: u32) -> Step {
+    ("poke", json!({ "market": market }))
+}
+fn set_open(bits: u32) -> Step {
+    ("setOpen", json!({ "bits": bits }))
+}
+/// `setParams` with the defaults of actions-2.md P and these fields changed.
+fn set_params(market: u32, fields: &[(&str, u64)]) -> Step {
+    let mut p = MarginParams::default();
+    for (name, v) in fields {
+        assert!(p.set(name, *v), "no field {name}");
+    }
+    (
+        "setParams",
+        json!({ "market": market, "params": params_json(&p) }),
+    )
+}
+
+pub fn all() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.extend(bits_and_params());
+    out.extend(clock_and_band());
+    out.extend(queue());
+    out.extend(across());
+    out.extend(proportion_entries());
+    out.extend(surcharge());
+    out.extend(grid());
+    out.extend(found_by_the_service());
+    out
+}
+
+// ----- rules 20 and 21 ----------------------------------------------------------
+
+fn bits_and_params() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    let mut v = s2("open-bits-each", &["20"], "Rule 20 on a build that has BAND (2) and QUEUE (32): only `ex`; each bit the build lacks is `not built` (1, 4, 8, 16, 64, 128, 256, 512; 1024, which is no part; and a bit it lacks beside ones it has); each bit it has opens (event 17 says `open` and `built`); BAND and QUEUE are never cleared once set (`missing part`); the same bits again are accepted.", 0)
+        .step("bob", set_open(2));
+    for part in [1, 4, 8, 16, 64, 128, 256, 512, 1024, 2 | 1, 34 | 4] {
+        v = v.step("ex", set_open(part));
+    }
+    for bits in [0, 2, 0, 32, 34, 2, 32, 34] {
+        v = v.step("ex", set_open(bits));
+    }
+    out.push(v.done());
+
+    out.push(
+        s2("open-bits-closed-texts", &["20", "5", "9", "12"], "Every closed part's refusal text this build can give. With nothing open: `claimExit` and `cancelExit` answer `not open`; `exitPool` is stage 1's rule 5 (paid at once); a take is not bounded by any band (it moves the pool 10% in one leg, `stopped` 0). `poke` needs no part. Everything of margin answers stage 1's `margin not open` (rule 12, and the `mode` of rules 6 and 9), before and after the parts this build has are opened.", 0)
+            .usual()
+            .step("bob", margin("toMargin"))
+            .step("bob", margin("toSpot"))
+            .step("bob", margin("withdrawMargin"))
+            .step("bob", take_as(1, 1, BUY, 1000, ANY_BUY, 0))
+            .step("bob", order(1, 1, BUY, 1000, p(790), 0))
+            .step("alice", claim_exit(1))
+            .step("alice", cancel_exit(1))
+            .step("alice", exit(1, 1_000_000, (0, 0)))
+            .step("bob", take(1, BUY, 46_000_000, ANY_BUY, 0))
+            .step("carol", poke(1))
+            .step("ex", set_open(BAND | QUEUE))
+            .step("bob", margin("toMargin"))
+            .step("bob", take_as(1, 1, BUY, 1000, ANY_BUY, 0))
+            .step("bob", order(1, 1, BUY, 1000, p(790), 0))
+            .done(),
+    );
+
+    out.push(
+        s2("params-set", &["21", "P", "C1", "3"], "Rule 21: only `ex`; `no market`; a market's params change and event 16 says all of them; market 0 sets the defaults, which the next `createMarket` copies (its events 16 and 8 come after its event 0). C1 runs FIRST with the old values: bob moves the pool, ten minutes pass, and the `setParams` that shortens `slow_window` to 60 s moves the average over those ten minutes by the old window of 600 s (event 8), not the new one.", BAND)
+            .usual()
+            .step("bob", set_params(1, &[]))
+            .step("ex", set_params(9, &[]))
+            .step("ex", set_params(1, &[("speedPpm", 20_000), ("exitRatePpm", 100_000)]))
+            .step("ex", set_params(0, &[("slowWindow", 300), ("exitGapCap", 300)]))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 2000))
+            .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
+            .wait(600)
+            .step("ex", set_params(1, &[("slowWindow", 60)]))
+            .wait(600)
+            .step("carol", poke(1))
+            .done(),
+    );
+
+    // Rule 21's conditions, one step inside and one outside each.
+    let ok: &[&[(&str, u64)]] = &[
+        &[("slowWindow", 1), ("exitDay", 1), ("exitGenerationsMax", 1)],
+        &[("exitGenerationsMax", 32)],
+        &[("exitRatePpm", 1_000_000)],
+        &[("surchargeCapPpm", 500_000), ("deviationFloorPpm", 0)],
+        &[("speedPpm", 0), ("exitRatePpm", 0), ("exitGapCap", 0)],
+    ];
+    let bad: &[(&str, u64)] = &[
+        ("slowWindow", 0),
+        ("exitDay", 0),
+        ("exitRatePpm", 1_000_001),
+        ("exitGenerationsMax", 0),
+        ("exitGenerationsMax", 33),
+        ("surchargeCapPpm", 500_001),
+    ];
+    let mut v = s2(
+        "params-bad-each",
+        &["21", "P"],
+        "Rule 21's `bad params`, each condition this build asks one step outside (refused) and at its edge (accepted), on the defaults (market 0): `slow_window` and `exit_day` at least 1; `exit_rate_ppm` at most 1,000,000; `exit_generations_max` from 1 to 32; `surcharge_cap_ppm` at most 500,000. `speed_ppm` 0 (the band off), a rate of 0, a gap cap of 0 and a deviation floor of 0 are taken.",
+        0,
+    );
+    for fields in bad {
+        v = v.step("ex", set_params(0, &[*fields]));
+    }
+    for fields in ok {
+        v = v.step("ex", set_params(0, fields));
+    }
+    out.push(v.done());
+    out
+}
+
+// ----- 2b: the clock and the band ---------------------------------------------------
+
+fn clock_and_band() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        s2("clock-average", &["C1", "C2", "19", "3"], "C1 and C2. `createMarket` starts the average at the pool's price (event 8: `slow` = lq << 16). Bob's take a second later runs the clock step first: the average is fed the price the LAST action of an earlier block left, which is still the starting price, so `slow` stays and only `time` moves; the take then moves the pool. Carol's take ten seconds later feeds the average the price bob left, before her own trade. A second action in the same block runs no clock step (no event 8). Then `poke` after 1 s, after 600 s (the window) and after a year: the average ends exactly at the pool's price. The two reserves at which the pool stops (`sellLimit`, `buyLimit`) are in the final answers.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
+            .wait(10)
+            .step("carol", take(1, BUY, 3_000_000, ANY_BUY, 0))
+            .same()
+            .step("dave", poke(1))
+            .step("dave", poke(1))
+            .wait(600)
+            .step("dave", poke(1))
+            .wait(31_536_000)
+            .step("dave", poke(1))
+            .step("dave", poke(9))
+            .done(),
+    );
+
+    out.push(
+        s2("clock-first-sample", &["C2", "3"], "THE FIRST SAMPLE OF A MARKET MADE BETWEEN TWO WHOLE SAMPLES, and the deviation's three figures in event 8 (`variance`, `sample`, `sum`). The coordinator's ruling of 20 Dec (not the tested model's, whose clock starts at 0, and not the owner's words; told to the owner): the running sum starts as if the pool had stood at its first price since the sample began. Chain time is cut in samples of 300 s. Alice makes the market at 1,190, ten seconds before the sample's end at 1,200: `sum` is 290 times the price's logarithm 28,535,145,055, that is 8,275,192,065,950; no variance; the last sample is the price. Bob's take at 1,195 runs the clock step first (`sum` 8,417,867,791,225, 295 seconds of the first price) and moves the price. Dave's poke at 1,200 ends the sample: `sample` 28,536,180,366 is the price weighted by the seconds it stood (295 at the first, 5 at the second), the variance 89,322,405,560 is a twelfth of the square of that small change, and one deviation is at its floor, 15,490,000 (0.25% of the price). His poke at 1,500 ends the next sample at the price bob left: `sample` 28,597,263,761, variance 311,013,640,932,265, one deviation 61,091,437 (the final answers; nearly 1% of the price). A build that starts the sum at nothing reads a first sample of 952,206,813, thirty times too low, and one deviation of 27,582,938,241, the price 86 times over, which the variance then loses only a twelfth of each sample.", BAND)
+            .at(1_190)
+            .usual()
+            .wait(5)
+            .step("bob", take(1, BUY, 5_000_000, ANY_BUY, 0))
+            .wait(5)
+            .step("dave", poke(1))
+            .wait(300)
+            .step("dave", poke(1))
+            .done(),
+    );
+
+    // The logarithm, the power and the average through what a driver can see.
+    let mut v = s2("clock-gaps", &["C2", "9b"], "`log2_q32`, `pow_q64`, `ema` and `exp2_int` as a service shows them: three markets of very different prices and sizes (100 at precision 4; 140 with a base of precision 0; 0.0000225 with a base of precision 8), each pushed to its limit, then the clock stepped over gaps of 1, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3,600, 86,400, 1,000,000 seconds and a year, with a push back to the limit in between. Every event 8 pins the average; the final answers pin the two reserves at which the pool stops (`sellLimit`, `buyLimit`). (The functions on the paper model's own inputs: vectors/clock-functions.txt, held by the model's tests/clock.rs.)", BAND)
+        // (Takes under the default least take are part of this script: it plays at 1.)
+            .min_take(1)
+            .people()
+        .token(3, 0)
+        .token(4, 8)
+        .fund("alice", 3, 1_000_000_000)
+        .fund("alice", 4, 1_000_000_000_000)
+        .fund("bob", 3, 1_000_000_000)
+        .fund("bob", 4, 1_000_000_000_000)
+        .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+        .same()
+        .step("alice", create(3, 2, 50_000, 7_000_000, 3000))
+        .same()
+        .step("alice", create(4, 1, 4_000_000_000, 90_000, 0));
+    for (i, gap) in [
+        1u32, 2, 3, 7, 59, 60, 61, 599, 600, 601, 3_600, 86_400, 1_000_000, 31_536_000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let side = if i % 3 == 2 { SELL } else { BUY };
+        let any = if side == BUY { ANY_BUY } else { ANY_SELL };
+        v = v
+            .wait(gap)
+            .step("bob", take(1, side, 400_000_000, any, 0))
+            .same()
+            .step("bob", take(2, side, 20_000, any, 0))
+            .same()
+            .step("bob", take(3, side, 2_000_000_000, any, 0));
+    }
+    out.push(v.done());
+
+    out.push(
+        s2("band-edge", &["9b", "I14", "9"], "9b in the tested form, one atom either side. The limit is a RESERVE: a buy stops where the quote reserve reaches the square root of the kept product times the slow average times e^(speedPpm / 10^6), a sell where the base reserve reaches the same with the average turned over; at the default 50,000 the pool's price stops 5.127% over the average and 4.877% under it. For the usual pool at its starting price that is 102,531,376,354 quote and 1,025,313,763 base (`buyLimit`, `sellLimit` in the final answers). Markets 1 and 2 are the same pool (fees 1,000 and 1,001 ppm). The largest buy whose cost leaves the quote reserve at or under the limit is 24,688,797 base (2,531,376,337 quote; one base atom more would cost 2,531,376,442). In market 1 a take of exactly that fills whole and pays its cost (`stopped` 0; the reserve ends 17 atoms under the limit). In market 2 a take of one atom more is cut by the limit: it gets the same 24,688,797 base, pays what takes the quote reserve to the limit exactly, 2,531,376,354, and the atom is returned (`stopped` 3: the limit left pool trade undone). A second buy in the same block finds the pool at its limit: `nothing done`, in market 1 too (one base atom costs more than the 17 quote atoms of room). Markets 3 and 4 the same for a sell: 25,313,763 base takes the base reserve to the limit exactly. A sell from the upper limit, toward the average, trades.", BAND)
+            // (Takes under the default least take are part of this script: it plays at 1.)
+            .min_take(1)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1002))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1003))
+            .step("bob", take(1, BUY, BAND_BUY, ANY_BUY, 0))
+            .same()
+            .step("bob", take(2, BUY, BAND_BUY + 1, ANY_BUY, 0))
+            .same()
+            .step("bob", take(2, BUY, 1, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, BUY, 1, ANY_BUY, 0))
+            .same()
+            .step("bob", take(3, SELL, BAND_SELL, ANY_SELL, 0))
+            .same()
+            .step("bob", take(4, SELL, BAND_SELL + 1, ANY_SELL, 0))
+            .same()
+            .step("bob", take(4, SELL, 1, ANY_SELL, 0))
+            .same()
+            .step("bob", take(2, SELL, 1000, ANY_SELL, 0))
+            .done(),
+    );
+
+    out.push(
+        s2("band-level-beyond", &["9b", "I14", "9", "6"], "9b bounds the pool leg ONLY. Carol's ask at 106 and dave's bid at 94 lie beyond the limit (105.127 and 95.123 at the default 50,000). Bob's buy takes the pool to its limit (the quote reserve at 102,531,376,354 exactly) and then fills carol's ask at 106 whole; what is left cannot trade with the pool and is returned (`stopped` 3). In market 2 the same on the sell side through dave's bid. ", BAND)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
+            .step("carol", post(1, SELL, 5_000_000, p(848)))
+            .step("dave", post(2, BUY, 5_000_000, p(752)))
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .step("bob", take(2, SELL, 40_000_000, ANY_SELL, 0))
+            .done(),
+    );
+
+    out.push(
+        s2("band-beyond-toward", &["9b", "I14", "21", "C2"], "A pool beyond its limit trades only toward the average. Bob takes the pool to the limit, 5.127% above the average; `ex` then narrows the limit to 1.005% (`speed_ppm` 10,000), which leaves the pool beyond it. A buy does nothing (`nothing done`). A sell trades, toward the average, and is itself stopped where the base reserve reaches the lower limit (1,005,012,254, 0.995% under the average): `stopped` 3. Ten minutes later the average has moved toward the pool and the same sell trades again.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .same()
+            .step("ex", set_params(1, &[("speedPpm", 10_000)]))
+            .same()
+            .step("bob", take(1, BUY, 1000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 200_000_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, SELL, 1000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, SELL, 200_000_000, ANY_SELL, 0))
+            .done(),
+    );
+
+    out.push(
+        s2("band-follows-average", &["9b", "C2", "I14"], "The limit is measured from the AVERAGE, not from the pool. Bob buys to the limit; a second buy in the block is `nothing done`. A minute later the average has moved a tenth of the way toward the pool and a buy trades that much further (2,319,283 base); after a day the average is at the pool's price and a buy trades a whole limit further (24,022,000 base).", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .wait(60)
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .wait(86_400)
+            .step("bob", take(1, BUY, 100_000_000, ANY_BUY, 0))
+            .done(),
+    );
+
+    out.push(
+        s2("band-enter-and-order", &["9b", "4", "6", "I14"], "9b on every pool leg, not only a take's. Bob enters the pool with base alone: the conversion sells base to the pool only as far as the limit (25,313,763 base: the base reserve at 1,025,313,763 exactly), the entry takes what proportion that leaves, and the rest of his base is returned. Carol's limit order far above the market buys from the pool to the limit (she pays what takes the quote reserve there, 2,531,376,354) and its remainder, which would cross the pool's price, is returned (stage 1's rule for a remainder; the limit does not make it rest).", BAND)
+            .usual()
+            .step("bob", enter(1, 400_000_000, 0, 0))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
+            .step("carol", limit(2, BUY, 100_000_000, p(896)))
+            .done(),
+    );
+
+    out.push(
+        s2("band-speed-zero", &["9b", "P"], "`speed_ppm` 0 is the limit switched off for that market: with the protections open a take moves the pool's price 10% in one leg (`stopped` 0), and `sellLimit` and `buyLimit` answer 0. (`config.params` sets the defaults a new market copies.)", BAND)
+            .defaults(&[("speedPpm", 0)])
+            .usual()
+            .step("bob", take(1, BUY, 46_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out
+}
+
+// ----- part 1 (c): the surcharge by bands, its pot, event 9 -------------------------------
+
+/// Two takes the service's builder found no file for (20 Dec): an order resting past the
+/// pool's stop, and a take the level limit ends.
+fn found_by_the_service() -> Vec<(String, Value)> {
+    let two_asks = |v: V| {
+        v.usual()
+            .step("carol", post(1, SELL, 1_000_000, p(808)))
+            .step("carol", post(1, SELL, 1_000_000, p(816)))
+            .step("bob", take(1, BUY, 13_000_000, ANY_BUY, 0))
+            .done()
+    };
+    vec![
+        s2("band-level-past-stop", &["9b", "I14", "9"], "Found by the service's builder (a fault planted there that every file passed): AN ORDER RESTING PAST THE POOL'S STOP. Carol's ask at 110 and dave's bid at 90 rest further out than the pool goes in a take: its limit is at 105.127 and 95.123 (the default 50,000), and near the limit the pool charges up to 3% on top, so an order within about 8% of the average is handed over BEFORE the pool stops (`band-level-beyond`, orders at 106 and 94) and one further out only after. Bob's buy of 40,000,000 takes the pool to its limit, to the atom the take `band-beyond-toward` begins with (24,688,797 base for 2,531,376,354, fee 61,303,008 of which 58,710,334 surcharge; the quote reserve at 102,531,376,354), and THEN carol's ask whole with the pool standing there: 5,000,000 for 550,000,000 and the market's fee on it, 550,551. The take says 29,688,797 base for 3,081,376,354, fee 61,853,559, levels 1, `stopped` 3; the other 10,311,203 cannot be bought. In market 2 (fee 1,001) the same on the sell side: the pool takes 25,313,763 base (its base reserve at 1,025,313,763) for 2,468,879,665, then dave's bid whole, 5,000,000 for 450,000,000: 30,313,763 base for 2,918,879,665, levels 1, `stopped` 3.", BAND)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .same()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1001))
+            .step("carol", post(1, SELL, 5_000_000, p(880)))
+            .step("dave", post(2, BUY, 5_000_000, p(720)))
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .step("bob", take(2, SELL, 40_000_000, ANY_SELL, 0))
+            .done(),
+        two_asks(s2("stopped-level-limit", &["9"], "Found by the service's builder (a fault planted there that every file passed): A TAKE THE LEVEL LIMIT ENDS WITH BASE LEFT says `stopped` 1. The protections are closed, the configuration allows two levels a take (`max_levels` 2), carol's asks of 1,000,000 rest at 101 and at 102. Bob's buy of 13,000,000 takes the pool up to 101 (its base reserve at 995,037,191), the first ask, the pool up to 102 (990,147,543), the second ask, and ends there: 11,852,457 of the 13,000,000 for 1,198,049,382 (995,049,382 to the pool, 203,000,000 to carol), fee 1,199,252, levels 2, `stopped` 1. The other 1,147,543 are not bought.", 0).max_levels(2)),
+        two_asks(s2("stopped-level-limit-enough", &["9"], "The take of `stopped-level-limit` with the 32 levels a configuration begins with: after the second ask the pool goes on (its base reserve to 989,000,000) and the take is whole: 13,000,000 for 1,315,234,581, fee 1,316,555, levels 2, `stopped` 0. The level limit is this model's own rule (stage 1's): the tested model has none, and it is this take, at 32 levels and on the tested model's own pool, that the judge runs beside it (`tested/tested-two-orders-on-the-way`).", 0)),
+    ]
+}
+
+/// Part 1 (d): the grid far from the slow average.
+fn grid() -> Vec<(String, Value)> {
+    vec![
+        s2("grid-far", &["9b"], "Part 1 (d), THE GRID FAR FROM THE AVERAGE (the tested model's). An order's price has a ten-bit mantissa. Within 1% of the slow average it may use all ten bits; one fewer for each doubling of the distance (over 1%: nine, over 2%: eight, over 4%: seven, over 8%: six, over 16%: five), never under four. A price that may have b bits has a mantissa whose last 10 - b bits are zero. The average is 100. (1) Carol's ask at 100.125 (mantissa 801, odd) rests: 0.125% away. (2) Her ask at 105.5 (844) is refused: 5.5% away a price may have seven bits, and 844 is not a multiple of 8. (3) At 106 (848) it rests. (4) Dave's bid at 94.5 (756), 5.5% under, is refused; (5) so is his limit order at that price, which could trade first: the price is asked before anything else is done with the order; (6) at 94 (752) his bid rests.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 1_000_000, p(801)))
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .step("carol", post(1, SELL, 1_000_000, p(848)))
+            .step("dave", post(1, BUY, 1_000_000, p(756)))
+            .step("dave", limit(1, BUY, 1_000_000, p(756)))
+            .step("dave", post(1, BUY, 1_000_000, p(752)))
+            .done(),
+        s2("grid-from-the-average", &["9b", "C2"], "Part 1 (d), the grid's distance is measured from the SLOW AVERAGE, not from the pool. (1) Bob's buy takes the pool's price to 104.12 in one block; the average is still 100. (2) Carol's ask at 105.5 is 1.3% from the pool but 5.5% from the average: refused.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 20_000_000, ANY_BUY, 0))
+            .same()
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .done(),
+        s2("grid-closed", &["9b"], "Part 1 (d), the grid belongs to bit 2: in a market whose protections are closed an ask at 105.5 rests as in stage 1.", 0)
+            .usual()
+            .step("carol", post(1, SELL, 1_000_000, p(844)))
+            .done(),
+    ]
+}
+
+fn surcharge() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        s2("surcharge-buy", &["9b", "9", "C2"], "Part 1 (c), THE SURCHARGE BY BANDS, a buy. Far from the slow average a pool leg pays more than the market's fee. Within one deviation of the average (here the deviation is at its floor, 0.25% of the price) it pays the fee alone; beyond, the reserve of the token handed in is cut in bands, four to a deviation, each with its rate: the fee and a surcharge that doubles with every deviation further out, together at most `surchargeCapPpm` (30,000). A leg ends where its band ends and the next goes on at the next band's rate; each pays `ceil(part * rate / (1,000,000 - rate))` on top, of which `floor(that * feePpm / rate)` is the market's and goes to the fee pot, the rest to the surcharge pot. (1) Bob buys 4,000,000 base: the quote reserve goes from 100,000,000,000 to 100,401,606,426, through the fee's own stretch and nine bands with a surcharge (the first begins at 100,125,071,528); he pays 401,606,426 and 841,448 on top: 402,446 to the fee pot and 439,002 to the surcharge pot. The answer's `fee` is all of it, `surcharge` its part; event 9 says the pot, right after event 1. (2) In the same block 100,000 base more, from further out: 52,391 on top of 10,081,495, of it 42,258 surcharge. (3) A sell, toward the average: the fee alone (1,002 base on 1,000,000). (4) Ten minutes later the average has followed the pool and the deviation has grown: a buy of 1,000,000 pays the fee alone (100,825).", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 4_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, BUY, 100_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 1_000_000, ANY_SELL, 0))
+            .wait(600)
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-sell", &["9b", "9"], "Part 1 (c), the surcharge by bands, a sell: the same bands over the BASE reserve (the first with a surcharge begins at 1,001,250,715). (1) Bob sells 4,000,000 base: 8,341 base on top, 4,008 to the fee pot and 4,333 to the surcharge pot. (2) 100,000 more in the block: 506 on top, 406 of it surcharge. (3) A buy back, toward the average: the fee alone (99,384 quote).", BAND)
+            .usual()
+            .step("bob", take(1, SELL, 4_000_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, SELL, 100_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-cap", &["9b", "9", "6", "I14"], "Part 1 (c), the surcharge to its cap, an order on the way, and a limit order's pool leg. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 40,000,000: the pool sells 24,688,797 base through every band (30,000 ppm, the cap, from the quote reserve 100,721,300,879 on) as far as the limit; carol's ask is filled on the way at the market's fee alone (an order's fill never pays a surcharge); 26,688,797 base in all for 2,733,376,354 quote and 61,505,211 on top, 58,710,335 of it surcharge; the rest of his amount is returned (`stopped` 3). (3) Dave's limit order sells 60,000,000 at 90 or better: its pool leg goes toward the average at the fee alone, then beyond it through the bands of the other side down to the lower limit: 49,959,842 base and 637,686 base on top, 587,094 of it surcharge (a limit order's answer has `fee` alone; event 9 says the pot); the remainder, which would cross, is returned.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", take(1, BUY, 40_000_000, ANY_BUY, 0))
+            .step("dave", limit(1, SELL, 60_000_000, p(720)))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-pot-shares", &["4", "4b", "4c"], "Part 1 (c), THE SURCHARGE POT IN A SHARE'S WORTH: every rule that reads or moves a fee pot for a share does the same to the surcharge pot, each pot rounded by itself. (1) Bob's buy of 10,000,000 base leaves 13,228,906 quote in the surcharge pot and 1,024,349 in the fee pot. (2) The read for 1,000,000 base answers 102,044,803 quote: 1,000,000 base buy 1,010,101 of the 1,000,000,000 shares, and those owe their part of the quote reserve (102,030,405), of the fee pot (1,035) and of the surcharge pot (13,363), each rounded up by itself. (3) Carol enters with 1,000,000 base in proportion: 1,010,101 shares; of her 102,044,803 quote 13,363 pay for her part of the surcharge pot (13,228,906 to 13,242,269; event 9). (4) Alice leaves with 500,000,000 of the 1,001,010,101 shares (the exit queue is not open in this market, she leaves at once): she is paid her part of the reserve, of the fee pot and of the surcharge pot, each rounded down by itself; the pot falls to 6,627,816.", BAND)
+            .usual()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
+            .same()
+            .step("erin", proportion(1, 1, 1_000_000))
+            .same()
+            .step("carol", enter_in(1, 1, 1_000_000, u64::MAX))
+            .same()
+            .step("alice", exit(1, 500_000_000, (0, 0)))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-pot-queue", &["18", "18s", "I12"], "Part 1 (c), the surcharge pot and the exit queue. (1) Bob's buy leaves 13,228,906 quote in the surcharge pot. (2) Alice asks to leave with half the pool's shares. (3) Ten minutes later a `poke`'s clock step retires 347,222 shares: the slice puts aside for her their part of the reserve, of the fee pot AND of the surcharge pot (13,228,906 to 13,224,313: 18s and I12 hold for it as for the fee pot). (4) Ten minutes later the next slice. (5) She claims what the two slices put aside.", BAND | QUEUE)
+            .usual()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
+            .step("alice", exit(1, 500_000_000, (0, 0)))
+            .wait(600)
+            .step("bob", poke(1))
+            .wait(600)
+            .step("bob", poke(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-enter-conversion", &["4", "9b"], "Part 1 (c), the conversion of a one-sided entry is a pool leg like a take's: it pays the rate of each band it crosses. (1) Bob enters with 3,000,000,000 quote alone: the conversion buys 14,531,782 base for 1,474,606,866 quote, away from the average and through the bands: `fee` 28,619,416, the surcharge in it (the answer has no part for it; event 9 says the pot, which also holds what his new shares paid for their part of it). (2) Carol enters with 30,000,000 base alone: her conversion sells toward the average and pays the market's fee alone (14,899 base).", BAND)
+            .usual()
+            .step("bob", enter(1, 0, 3_000_000_000, 0))
+            .step("carol", enter(1, 30_000_000, 0, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-hand-over", &["9", "9b"], "Part 1 (c), THE HAND-OVER THAT KNOWS THE FEE (the tested model's). An order's fill pays the market's fee alone; where the pool's band charges more, the pool is left for the order earlier: once the pool's price with its band's rate is no better than the order's price with the market's fee. For an ask at `p` that is the base reserve `isqrt(floor(floor(K / p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`, never under the hand-over by the price alone. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob buys 4,500,000: the pool sells 3,465,386 base, as far as the base reserve 996,534,614, where its band charges 4,000 ppm: isqrt(floor(990,099,009,900,990,099 * 999,000 / 996,000)) + 1. The other 1,034,614 come from carol's ask at 101 and the market's fee. By the price alone the pool would sell down to the reserve 995,037,191: all 4,500,000 through the pool, at up to 8,000 ppm, and carol not reached.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", take(1, BUY, 4_500_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-hand-over-bid", &["9", "9b"], "Part 1 (c), the hand-over that knows the fee, a sell before a bid: the quote reserve `isqrt(floor(floor(K * p) * (1,000,000 - feePpm) / (1,000,000 - rate))) + 1`. (1) Carol's bid for 2,000,000 at 99 rests. (2) Bob sells 4,500,000: the limit is the quote reserve 99,648,478,549 (the band charges 4,000 ppm), so the pool buys 3,527,615 base, up to the base reserve ceil(K / limit) = 1,003,527,615; the other 972,385 go to carol's bid at 99.", BAND)
+            .usual()
+            .step("carol", post(1, BUY, 2_000_000, p(792)))
+            .step("bob", take(1, SELL, 4_500_000, ANY_SELL, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-enter-hand-over", &["4", "9b"], "Part 1 (c), the conversion of a one-sided entry is handed over to an order by the same rule as a take. (1) Carol's ask of 2,000,000 at 101 rests. (2) Bob enters with 1,000,000,000 quote alone: the conversion buys 3,465,386 base from the pool, as far as the base reserve 996,534,614 (`surcharge-hand-over`'s figure), and the other 1,499,988 from carol's ask; 4,965,374 base go in with the quote left.", BAND)
+            .usual()
+            .step("carol", post(1, SELL, 2_000_000, p(808)))
+            .step("bob", enter(1, 0, 1_000_000_000, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-fee-over-cap", &["9b", "P"], "THE PLAY, NOT A RULING (a question with the owner, 20 Dec): a market whose fee, 50,000 ppm, is OVER `surchargeCapPpm` (the default 30,000). The tested arithmetic is `min(fee + surcharge, cap)`, and it is kept exactly. (1) A buy from the average, AWAY from it, pays the cap: 3,095,880 on top of 100,100,101 quote (30,000 ppm of what bob hands over), all of it to the fee pot, none to the surcharge pot. (2) A sell back, TOWARD the average, pays the market's fee: 26,316 on top of 500,000 base (50,000 ppm). So in such a market trading away from the average is cheaper than trading toward it. If the answer is that a trade never pays less than the market's fee, (1) pays 5,268,427 and this vector changes with it.", BAND)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 50_000))
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 500_000, ANY_SELL, 0))
+            .done(),
+    );
+    out
+}
+
+/// 9b's limit on the usual pool at its starting price (tests/hand2.rs works both out again
+/// with its own arithmetic): the quote reserve stops at 102,531,376,354 and the base reserve
+/// at 1,025,313,763.
+const BAND_BUY: u64 = 24_688_797;
+const BAND_SELL: u64 = 25_313_763;
+
+// ----- 2f: the exit queue -------------------------------------------------------------
+
+fn queue() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(
+        s2("exit-queue-pin", &["18", "18s", "C5", "I5'", "I12", "I1'"], "Rule 18 and the pin of 18s. Alice asks to leave with 50,000,000 of the pool's 100,000,000 shares: they go SPOT -> QUEUE, generation 1 opens, nothing is paid. Ten minutes later a `poke` runs the slice: 50,000 ppm a day of 100,000,000 shares over 600 s is 34,722 shares (num = 3 * 10^15) and 19,200,000,000 is carried. One second later the carry shows: 58 shares, where whole shares a second with nothing carried would be 57. The slice sends no transfer; both reserves and both pots fall by the same part, so the price stays.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .step("bob", poke(1))
+            .wait(600)
+            .step("bob", poke(1))
+            .step("bob", poke(1))
+            .same()
+            .step("bob", poke(1))
+            .done(),
+    );
+
+    let mut v = s2("exit-queue-small-pool", &["18", "18s", "C5"], "The carried fraction ([model rep:L37]: with whole shares only, a small pool never paid). A pool of 1,000,000 shares pays 0.5787 of a share a second. Poked every second for twelve seconds it retires 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0 shares: six, with 0.944 of a share carried (6.944 by the rate, which falls with the shares), where a slice that drops its fraction would retire none.", QUEUE).people().step("alice", create(1, 2, 1_000_000, 100_000_000, 1000)).step("alice", exit(1, 1000, (0, 0)));
+    for _ in 0..12 {
+        v = v.step("bob", poke(1));
+    }
+    out.push(v.done());
+
+    let mut v = s2(
+        "exit-queue-steps-equal",
+        &["18s", "C5", "I12"],
+        "600 steps of 1 s against one of 600 s. Markets 1 and 2 are the same pool of 100,000,000 shares with 50,000,000 waiting. Market 1 is poked every second for 600 seconds, market 2 once at the end. Market 2 retires 34,722. Market 1 retires 34,716: no fraction is lost to the steps (each second's remainder is carried), and the 6 shares of difference are the rule itself, which takes each slice from the shares the pool has THEN (`T` falls with every slice).",
+        QUEUE,
+    )
+    .people()
+    .step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1000))
+    .same()
+    .step("alice", create(1, 2, 100_000_000, 10_000_000_000, 1001))
+    .same()
+    .step("alice", exit(1, 50_000_000, (0, 0)))
+    .same()
+    .step("alice", exit(2, 50_000_000, (0, 0)));
+    for _ in 0..600 {
+        v = v.step("bob", poke(1));
+    }
+    out.push(v.same().step("bob", poke(2)).done());
+
+    out.push(
+        s2("exit-queue-gap-cap", &["18s", "C5", "I12", "P"], "`exit_gap_cap`: after a quiet day one action pays 600 seconds' worth (34,722 shares), not the day's 5,000,000; the rest of the gap is lost to the queue. The next second pays one second's.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .wait(86_400)
+            .step("bob", poke(1))
+            .step("bob", poke(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-queue-two-leavers", &["18", "18s", "18b", "I12"], "Two leavers, pro rata. Alice asks to leave with 30,000,000 shares; after one slice of 600 s bob, who entered the pool before, asks to leave with 10,000,000 and gets stake units at the queue's rate then (floor(shares * QS / QR), so his units stand for the same shares each as alice's). Two more slices are shared by stake. Both claim: each is paid floor(stake * (qacc - acc0) / 2^160) and burns the retired shares that are theirs; alice's second claim in the block is `nothing to claim`.", QUEUE)
+            .queue_market()
+            .step("bob", enter(1, 20_000_000, 2_000_000_000, 0))
+            .step("alice", exit(1, 30_000_000, (0, 0)))
+            .wait(600)
+            .step("bob", exit(1, 10_000_000, (0, 0)))
+            .wait(600)
+            .step("carol", poke(1))
+            .wait(600)
+            .step("alice", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-queue-second-generation", &["18", "18s", "18b", "I5'", "I12"], "A second generation. Bob's 20,000 shares are retired whole by one slice (34,722 a slice of ten minutes are allowed): generation 1 closes with nothing waiting. Carol's request then opens generation 2 with `paid_at` at that moment and nothing carried. Bob asks to leave again without having claimed: what generation 1 paid him is moved to `owed` in his row, the row joins generation 2, and generation 1, now without rows, is swept (its event 12 says it is gone). His claim pays `owed` and what generation 2 has paid since, and burns the retired shares that are his: the 20,000 of generation 1 and his part of generation 2's.", QUEUE)
+            .queue_market()
+            .step("bob", enter(1, 1_000_000, 100_000_000, 0))
+            .step("carol", enter(1, 1_000_000, 100_000_000, 0))
+            .step("bob", exit(1, 20_000, (0, 0)))
+            .wait(600)
+            .step("dave", poke(1))
+            .wait(100)
+            .step("carol", exit(1, 500_000, (0, 0)))
+            .wait(300)
+            .step("bob", exit(1, 300_000, (0, 0)))
+            .wait(600)
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-queue-floors", &["18s", "C5", "I6", "P"], "The floor. A pool of 10,100 shares (10,100 base, 2,070 quote) whose only holder asks to leave with all of them, at a rate that would let every waiting share go in one second (`exit_rate_ppm` 1,000,000, `exit_day` 1). The slice is cut to the most that leaves both reserves at stage 1's least, one atom of each: 10,099 of the 10,100 shares. What is cut waits, it is not lost: the queue keeps one share, and the next slice retires nothing while the pool stands at its floor. Carol's entry then lifts the pool (at the price it stands at, one base atom a quote atom: 410 of each for 410 shares, 1,590 base returned), and her new money nets the last waiting share at once. (Planted: a slice takes a reserve to nothing.)", QUEUE)
+            .defaults(&[("exitRatePpm", 1_000_000), ("exitDay", 1)])
+            .people()
+            .step("alice", create(1, 2, 10_100, 2_070, 1000))
+            .step("alice", exit(1, 10_100, (0, 0)))
+            .step("bob", poke(1))
+            .step("bob", poke(1))
+            .step("carol", enter(1, 2_000, 410, 0))
+            .step("bob", poke(1))
+            .done(),
+    );
+
+    let mut v = s2(
+        "exit-queue-late-joiner",
+        &["18", "18s", "18b", "18c", "4n", "I12"],
+        "Netting to one share, then a joiner (the set-up package A2 reported against the first text of rule 18, where `qacc` had 64 fraction bits: it left bob NO base and 99.8% of the quote for 70,809 retired shares). Alice asks to leave with 10,000,000 shares and in the same block enters with the value of 9,999,999: 4n retires all but ONE of her waiting shares, and the generation keeps `QS` = 10,000,000 * 2^32 units for `QR` = 1. Bob then asks to leave with 2,000,000 shares and gets 2,000,000 * 10,000,000 * 2^32 units, far under the bound of 2^112: he joins generation 1. Twenty slices of a minute retire 70,809 of the waiting shares. Each puts aside about 3,541 base and 354,100 quote and states them in `qacc` to 2^-160 of an atom per unit (the remainder is carried), so bob's claim pays his part by stake of ALL of it, 2,000,000 of every 2,000,001, short by under an atom a token: the set-up cost him nothing and gained alice nothing. He cancels: the shares still waiting come back. When alice's row, the last, goes, what is swept to the fee pot is the atoms the two floors left, no more.",
+        QUEUE,
+    )
+    .queue_market()
+    .step("bob", enter(1, 2_000_000, 200_000_000, 0))
+    .step("alice", exit(1, 10_000_000, (0, 0)))
+    .same()
+    .step("alice", enter(1, 9_999_999, 999_999_900, 0))
+    .same()
+    .step("alice", claim_exit(1))
+    .same()
+    .step("bob", exit(1, 2_000_000, (0, 0)));
+    for _ in 0..20 {
+        v = v.wait(60).step("carol", poke(1));
+    }
+    out.push(
+        v.same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("bob", cancel_exit(1))
+            .same()
+            .step("alice", cancel_exit(1))
+            .done(),
+    );
+
+    let mut v = s2(
+        "exit-queue-last-joiner",
+        &["18", "18s", "18b", "21", "I12"],
+        "A joiner in the last hundredth of a percent of a generation, with a slice every second (honest use; under the first text of rule 18 such a joiner lost about a fifth of each slice to the fee pot). Alice asks to leave with 10,201,000 shares. With a fast rate (all shares in 100 s) one slice of ten seconds retires 10,200,000 of them, a tenth of the pool's 102,000,000: 1,000 wait, each standing for 10,201 times the units of a fresh share. The operator sets the rate back to 5% a day. Bob asks to leave with 2,000,000 shares and joins the generation at 2,000 times alice's remaining stake. Twenty slices of one second retire about 53 shares each, 53 base and 5,300 quote put aside a slice. Bob's claim pays his part by stake of each, 2,000 of every 2,001 units, short by under one atom a token for the whole of it.",
+        QUEUE,
+    )
+    .defaults(&[("exitRatePpm", 1_000_000), ("exitDay", 100)])
+    .queue_market()
+    .step("bob", enter(1, 2_000_000, 200_000_000, 0))
+    .step("alice", exit(1, 10_201_000, (0, 0)))
+    .wait(10)
+    .step("ex", set_params(1, &[]))
+    .same()
+    .step("bob", exit(1, 2_000_000, (0, 0)));
+    for _ in 0..20 {
+        v = v.step("carol", poke(1));
+    }
+    out.push(
+        v.same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+
+    // Rule 18's bound, 2^112 stake units, needs a generation drained far: a
+    // pool of 4 * 10^12 shares (one share an atom of each token) in which a
+    // request of 2^40 shares is netted to one share by its own entry.
+    const POOL: u64 = 4_000_000_000_000;
+    const BIG: u64 = 40_000_000_000_000;
+    const TWO40: u64 = 1 << 40;
+    let big = |name: &str, rules: &[&str], note: &str| {
+        let mut v = s2(name, rules, note, QUEUE).token(1, 4).token(2, 4);
+        for who in ["alice", "bob", "carol"] {
+            v = v.fund(who, 1, BIG).fund(who, 2, BIG);
+        }
+        v
+    };
+    // Alice's request of 2^40 shares, netted to one: `QS` = 2^72 for `QR` = 1.
+    let drained = |v: V, market: u32| {
+        v.step("alice", exit(market, TWO40, (0, 0)))
+            .same()
+            .step("alice", enter(market, TWO40 - 1, TWO40 - 1, 0))
+    };
+
+    let mut v = big(
+        "exit-queue-bound",
+        &["18", "18s", "18b", "4n", "I12"],
+        "Rule 18's bound, one share either side. A generation takes a request only while its stake units stay under 2^112 (then what a slice cannot state in `qacc`, which counts 2^-160 of an atom per unit, is under 2^-48 of an atom). Markets 1 and 2 are the same pool. In each alice asks to leave with 2^40 shares and nets all but one by her own entry: 2^72 units for one waiting share. Bob's request of 2^40 - 2 shares in market 1 gets (2^40 - 2) * 2^72 units: with alice's that is 2^112 - 2^72, under the bound, and he joins generation 1. His request of 2^40 - 1 shares in market 2 would make it 2^112 exactly: generation 1 is closed to joiners and his request opens generation 2, at 2^32 units a share. A minute later one slice is split over what waits: in market 2, alice's one share of generation 1 (the share a slice cannot split goes to the oldest generation) and the rest from generation 2. At the bound itself, in market 1, bob's claim still pays his part to the atom.",
+    )
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("alice", create(1, 2, POOL, POOL, 1001))
+    .same()
+    .step("bob", enter(1, TWO40, TWO40, 0))
+    .same()
+    .step("bob", enter(2, TWO40, TWO40, 0));
+    v = drained(v.same(), 1);
+    v = drained(v.same(), 2);
+    out.push(
+        v.same()
+            .step("bob", exit(1, TWO40 - 2, (0, 0)))
+            .same()
+            .step("bob", exit(2, TWO40 - 1, (0, 0)))
+            .wait(60)
+            .step("carol", poke(1))
+            .same()
+            .step("carol", poke(2))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(2))
+            .same()
+            .step("alice", claim_exit(2))
+            .done(),
+    );
+
+    let v = big(
+        "exit-queue-busy",
+        &["18", "18s", "21", "P", "I13"],
+        "`exit queue busy`: the work of a slice is bounded by `exit_generations_max`, here 1. Alice's request is netted to one share, which leaves generation 1 closed to a joiner of 2^40 - 1 shares (rule 18's bound). Carol's small request still fits and joins it. Bob's does not fit and would open a second generation while shares wait in the first: refused in words, and nothing changes. A second later the slice retires what waits in generation 1 (the rate allows 2,912 shares; two wait), and the same request opens generation 2.",
+    )
+    .defaults(&[("exitGenerationsMax", 1)])
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("bob", enter(1, TWO40, TWO40, 0))
+    .same()
+    .step("carol", enter(1, 1000, 1000, 0));
+    out.push(
+        drained(v.same(), 1)
+            .same()
+            .step("carol", exit(1, 1, (0, 0)))
+            .same()
+            .step("bob", exit(1, TWO40 - 1, (0, 0)))
+            .step("bob", exit(1, TWO40 - 1, (0, 0)))
+            .done(),
+    );
+
+    const TWO30: u64 = 1 << 30;
+    const TWO20: u64 = 1 << 20;
+    let v = big(
+        "exit-queue-generations",
+        &["18", "18s", "18b", "18c", "4n", "I5'", "I12", "I13"],
+        "Two generations with shares waiting, and a row that moves. Alice's request of 2^40 shares is netted to one; dave's request of 3 shares joins her generation (3 * 2^72 units); she asks again with 2^30 and nets all but 2^20: generation 1 now holds 2^20 + 4 waiting shares at about 2^82 units a share. Carol's request of 2^30 shares would carry it past 2^112 units: it opens generation 2. Every slice is then split over the two pro rata to the shares waiting in each (about 1 to 1,024), every share retired is paid for at the same figures of the pool, and each generation's part goes to its own rows by stake; the share a slice cannot split goes to the older. Bob's request joins generation 2, the newest. Alice asks to leave with 1,000 shares more: her row is in generation 1, which takes no joiners, so the shares of it that still wait leave generation 1 with her (no transfer: they stay in the queue's row) and she joins generation 2 with both; what she had earned goes along as `owed`. Generation 1 keeps dave's row, his 3 waiting shares less what slices retired and what was put aside for him: nothing of his changes by her move. All four claim after another slice; bob then cancels.",
+    )
+    .fund("dave", 1, BIG)
+    .fund("dave", 2, BIG)
+    .step("alice", create(1, 2, POOL, POOL, 1000))
+    .same()
+    .step("bob", enter(1, TWO30, TWO30, 0))
+    .same()
+    .step("carol", enter(1, 2 * TWO30, 2 * TWO30, 0))
+    .same()
+    .step("dave", enter(1, 1000, 1000, 0));
+    out.push(
+        drained(v.same(), 1)
+            .same()
+            .step("dave", exit(1, 3, (0, 0)))
+            .same()
+            .step("alice", exit(1, TWO30, (0, 0)))
+            .same()
+            .step("alice", enter(1, TWO30 - TWO20, TWO30 - TWO20, 0))
+            .same()
+            .step("carol", exit(1, TWO30, (0, 0)))
+            .wait(60)
+            .step("bob", poke(1))
+            .same()
+            .step("bob", exit(1, TWO20, (0, 0)))
+            .wait(7)
+            .step("alice", exit(1, 1000, (0, 0)))
+            .wait(60)
+            .step("alice", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("dave", claim_exit(1))
+            .same()
+            .step("bob", cancel_exit(1))
+            .done(),
+    );
+
+    // Three generations with shares waiting: 128, 128 and 2^44.
+    const TWO44: u64 = 1 << 44;
+    let mut v = s2(
+        "exit-queue-three-generations",
+        &["18", "18s", "18b", "4n", "I12", "I13"],
+        "Three generations with shares waiting, and a slice that leaves two shares over. A pool of 5 * 2^44 shares, one atom of each token a share; `exit_rate_ppm` 160,000. Alice's request of 2^44 shares is netted to 256 (2^68 units a share); bob's 2^43 still join (2^111 + 2^76 units); carol's 2^43 would pass 2^112 and open generation 2. Carol's entry nets 2^44 of the 2^44 + 256 that wait, pro rata: 128 shares are left in each. Dave's request of 2^44 shares would be 2^112 units in generation 2 by itself: generation 3. Ten minutes later the rate allows 97,734,366,913 shares. Pro rata to 128, 128 and 2^44 waiting that is 0.71, 0.71 and 97,734,366,911.58: two shares cannot be split, and they go one each to the oldest generations: 1, 1 and 97,734,366,911. Each generation's part is paid at the same figures of the pool and goes to its rows by stake.",
+        QUEUE,
+    )
+    .token(1, 4)
+    .token(2, 4)
+    .defaults(&[("exitRatePpm", 160_000)]);
+    for who in ["alice", "bob", "carol", "dave"] {
+        v = v.fund(who, 1, 1 << 48).fund(who, 2, 1 << 48);
+    }
+    out.push(
+        v.step("alice", create(1, 2, 2 * TWO44, 2 * TWO44, 1000))
+            .same()
+            .step("bob", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("carol", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("dave", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("alice", exit(1, TWO44, (0, 0)))
+            .same()
+            .step("alice", enter(1, TWO44 - 256, TWO44 - 256, 0))
+            .same()
+            .step("bob", exit(1, TWO44 / 2, (0, 0)))
+            .same()
+            .step("carol", exit(1, TWO44 / 2, (0, 0)))
+            .same()
+            .step("carol", enter(1, TWO44, TWO44, 0))
+            .same()
+            .step("dave", exit(1, TWO44, (0, 0)))
+            .wait(600)
+            .step("alice", poke(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .same()
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("dave", claim_exit(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-queue-carry-after-params", &["18s", "21", "I12", "C5"], "Found by the stream of model/tests/fuzz2.rs (seed 11, flavour 3, step 646) and reduced. The carried fraction is a numerator over `exit_day * PPM`. After one second the queue has retired 57 shares and carries 0.87 of one, counted in a day of 86,400 s: 75,200,000,000. The operator then sets `exit_day` to 1. Kept, that carry would be worth 75,200 shares under the new day, and the next second's slice would retire them on top of the 4,999,997 the rate allows (I12). So `setParams` drops the carry when `exit_day` changes: the slice is 4,999,997.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .step("bob", poke(1))
+            .same()
+            .step("ex", set_params(1, &[("exitDay", 1)]))
+            .step("bob", poke(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-queue-refusals", &["18"], "Rule 18's refusals: `no market`; `insufficient shares` for nothing and for more than the spot row holds. `atLeast` is not read: a request whose `atLeast` stage 1 would refuse (`too little`) is accepted, because nothing is paid at the request.", QUEUE)
+            .queue_market()
+            .step("alice", exit(9, 1000, (0, 0)))
+            .step("alice", exit(1, 0, (0, 0)))
+            .step("bob", exit(1, 1, (0, 0)))
+            .step("alice", exit(1, 100_000_001, (0, 0)))
+            .step("alice", exit(1, 1000, (u64::MAX, u64::MAX)))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-net-entry", &["4n", "18s", "I5'", "I12", "4"], "4n: new money nets first. Alice waits with 50,000,000 shares. Bob enters in proportion and is minted 1,000,000 shares; at once, with no rate and no waiting, a slice of 1,000,000 of the waiting shares is retired at the pool's value per share then: the pool ends with the shares, reserves and price it had before he came (to the rounding of his entry), alice's money is put aside for her claim, and bob's shares are his. Carol then enters with more than is waiting: every waiting share is retired and the generation closes. No transfer is sent to alice; she claims.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .step("bob", enter(1, 1_000_000, 100_000_000, 0))
+            .same()
+            .step("carol", enter(1, 60_000_000, 6_000_000_000, 0))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-net-entry-rounded", &["4n", "18s", "I5'", "I6", "4c"], "4n where a share is not a whole number of atoms: the product is set again. Bob's take leaves the pool 98,765,433 base against 100,000,000 shares. Alice then waits with 50,000,000 shares. Carol enters in proportion with 1,000,000 base: she is minted 1,012,499 shares (one more would cost 1,000,001) and pays in what they cost rounded UP; at once as many waiting shares are retired and what they are worth is put aside for alice rounded DOWN. The share count is what it was; an atom of base and an atom of quote stay in the pool, and the pool's kept product is set again from the reserves as they then stand (an entry and an exit both set it; no trade moved it). (Planted: the slice leaves the product as the entry set it.)", QUEUE)
+            .queue_market()
+            .step("bob", take(1, BUY, 1_234_567, ANY_BUY, 0))
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .step("carol", enter_in(1, 1, 1_000_000, u64::MAX))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-claim-payments", &["18b", "18s", "I5'", "I12", "I1'", "I13"], "Rule 18b. Before any slice a claim has nothing to pay and nothing to burn: `nothing to claim`. After the slice of the pin alice's claim pays her part of both tokens POOL -> SPOT (`data.w` = `exit`) and burns the 34,722 retired shares (QUEUE -> ISSUER, then the burn): supply = T + RETIRED before and after (I5'). A second claim in the block is `nothing to claim`. Carol has no exit: `no exit`. The row stays while shares of it wait; event 14 says its `taken` and `burnt`.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .step("alice", claim_exit(1))
+            .wait(600)
+            .step("bob", poke(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .same()
+            .step("alice", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("alice", claim_exit(9))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-claim-cancel", &["18c", "18b", "I5'", "I12", "I13"], "Rule 18c. After one slice alice cancels: she is paid for the 34,722 shares already retired (18b's payment), those are burnt, and the 49,965,278 shares still waiting go back QUEUE -> SPOT: four transfers, the most the rule sends. Her row is gone (event 14: stake 0, nothing owed), the generation is closed and swept, and the atom rounding left of what the slice put aside goes to the fee pot. `cancelExit` again: `no exit`. Bob's cancel before any slice returns all his shares and pays nothing. Then alice and bob both ask to leave, in one generation; after a slice bob cancels: he is paid his part of what the slice put aside, the shares of his that still wait go back (his part of what waits, rounded down), and his stake leaves the generation's units. Alice's row, her waiting shares and what was put aside for her stay as they were.", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .wait(600)
+            .step("alice", cancel_exit(1))
+            .same()
+            .step("alice", cancel_exit(1))
+            .same()
+            .step("alice", cancel_exit(9))
+            .step("bob", enter(1, 1_000_000, 100_000_000, 0))
+            .step("bob", exit(1, 400_000, (0, 0)))
+            .same()
+            .step("bob", cancel_exit(1))
+            .same()
+            .step("alice", exit(1, 1_000_000, (0, 0)))
+            .same()
+            .step("bob", exit(1, 400_000, (0, 0)))
+            .wait(600)
+            .step("bob", cancel_exit(1))
+            .done(),
+    );
+
+    out.push(
+        s2("exit-claim-dust", &["18b", "18c", "18s", "I12", "I1'"], "The dust of a closed generation. Three leavers with 7, 11 and 13 shares are retired whole by one slice; each stake's part is rounded down, so the generation was put aside more than its rows can claim. Each claim removes its row (a closed generation has nothing waiting); the last one sweeps what rounding left into the fee pot (as E5) and the generation is gone. Part of a request cancelled while it waits returns: dave cancels in the open generation after a slice took some of his shares.", QUEUE)
+            .queue_market()
+            .step("bob", enter(1, 1_000_000, 100_000_000, 0))
+            .step("carol", enter(1, 1_000_000, 100_000_000, 0))
+            .step("dave", enter(1, 1_000_000, 100_000_000, 0))
+            .step("alice", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .step("bob", exit(1, 7, (0, 0)))
+            .same()
+            .step("carol", exit(1, 11, (0, 0)))
+            .same()
+            .step("dave", exit(1, 13, (0, 0)))
+            .wait(5)
+            .step("bob", claim_exit(1))
+            .same()
+            .step("carol", claim_exit(1))
+            .same()
+            .step("dave", claim_exit(1))
+            .step("dave", exit(1, 100_000, (0, 0)))
+            .wait(60)
+            .step("dave", cancel_exit(1))
+            .done(),
+    );
+    out
+}
+
+// ----- all sub-stages --------------------------------------------------------------------
+
+/// The same steps with `gap` seconds between blocks, on a market where
+/// nobody is leaving: C1 has only the average to move.
+fn timeless2(name: &str, gap: u32) -> (String, Value) {
+    let steps: Vec<(&str, Step)> = vec![
+        ("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000)),
+        ("carol", take(1, BUY, 624_414, p(801), 0)),
+        ("bob", post(1, SELL, 1001, p(801))),
+        ("bob", post(1, BUY, 1000, p(799))),
+        ("dave", limit(1, BUY, 2_000_000, p(802))),
+        ("carol", take(1, SELL, 3_000_000, p(799), 0)),
+        ("dave", enter(1, 1_000_000, 0, 0)),
+        ("bob", claim(1)),
+        ("bob", claim(2)),
+        ("dave", cancel_all(1)),
+        ("bob", post(1, BUY, 1000, p(798))),
+        ("dave", poke(1)),
+        ("erin", poke(1)),
+        ("carol", take(1, SELL, 3_000_000, p(798), 0)),
+        ("bob", claim(4)),
+        ("bob", cancel(4)),
+    ];
+    let mut v = s2(name, &["T0", "C1", "C2", "9", "4", "6", "7", "8", "19"], "timeless-2: the same sixteen steps as the other `timeless-2-…-apart` vector with a different gap between blocks (a second, five years), on a market with the band and the queue open, where nobody is leaving. Results, refusals, transfers and every event but C1's own (8) are the same in both; only the times and the average differ (tests/hand2.rs compares the two files as the model answers them). The trades are small enough to stay inside the limit whether the average has followed the pool (five years) or not (a second). The surcharge is priced from the clock's average and deviation, so with it the two would differ by C1's own doing: `surchargeCapPpm` is set to the market's fee here, which leaves no surcharge.", BAND | QUEUE).defaults(&[("surchargeCapPpm", 1_000)]).people();
+    for (i, (who, s)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            v = v.wait(gap);
+        }
+        v = v.step(who, s);
+    }
+    v.done()
+}
+
+fn across() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    out.push(timeless2("timeless-2-a-second-apart", 1));
+    out.push(timeless2("timeless-2-five-years-apart", 157_680_000));
+    out.push(
+        s2("timeless-2-untouched", &["T0", "C1", "C5", "18s", "19"], "timeless-2: nothing of a market changes without an action that names it. Markets 1 and 2 are two pools of the same pair. In market 2 alice has asked to leave with a fifth of the pool (the queue). Two days pass in which every action names market 1: carol's trades and dave's `poke`. None of them sends an event of market 2 or moves a figure of it: its clock and its queue stand as they were (no slice paid). Then one `poke` of market 2: its clock step runs for the whole gap at once, bounded as C1 says: the average takes the two days and the queue is paid `exit_gap_cap` (ten minutes) of slices. (Planted: an action steps the clock of every market, a sweep: market 2's events come with carol's first trade in market 1.)", BAND | QUEUE)
+            .people()
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 1000))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 2000))
+            .step("alice", exit(2, 200_000_000, (0, 0)))
+            .wait(86_400)
+            .step("carol", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .step("dave", poke(1))
+            .wait(86_400)
+            .step("carol", take(1, SELL, 1_000_000, ANY_SELL, 0))
+            .step("dave", poke(2))
+            .step("alice", claim_exit(2))
+            .done(),
+    );
+    out.push(
+        s2("events-2-every-event", &["3", "18", "18s", "18b", "18c", "4n", "19", "20", "21", "C1"], "live-2.md over the events this build sends (8, 12, 14, 16, 17), in the fixed order among stage 1's: a picture built from one read and then only events equals a fresh read after every step (tests/live2.rs plays every stage 2 vector so; this one holds each event at least twice). 17 at `setOpen`; 0, 16, 8 at `createMarket`; 8 at the first action of a block, also when the average did not move; 12 and 14 at a request to leave; 12 alone at each slice (no personal event: derivation 7); 12 and 14 at a claim and at a cancel; 16 at `setParams`.", 0)
+            .queue_market()
+            .step("ex", set_open(BAND))
+            .step("ex", set_open(BAND | QUEUE))
+            .step("alice", exit(1, 20_000_000, (0, 0)))
+            .step("carol", poke(1))
+            .wait(600)
+            .step("bob", enter(1, 500_000, 50_300_000, 0))
+            .step("alice", claim_exit(1))
+            .step("ex", set_params(1, &[("exitRatePpm", 100_000)]))
+            .wait(600)
+            .step("alice", cancel_exit(1))
+            .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 2000))
+            .done(),
+    );
+    out.push(
+        s2("bounds-worst-cases", &["I13", "18", "18b", "18c", "19", "C1"], "I13, the worst case of each row of actions-2.md section 6 that 2b and 2f have. The clock step sends nothing, also when it runs a slice (`poke`: 0 transfers); `exitPool` 1; `claimExit` 3 (two payments and the shares to burn); `cancelExit` 4.", BAND | QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 20_000_000, (0, 0)))
+            .wait(600)
+            .step("dave", poke(1))
+            .step("alice", claim_exit(1))
+            .wait(600)
+            .step("alice", cancel_exit(1))
+            .done(),
+    );
+    out
+}
+
+// ----- rule 4c under stage 2 -----------------------------------------------------------
+
+fn proportion_entries() -> Vec<(String, Value)> {
+    let mut out = vec![];
+    // The clock step alone moves the proportion between a read and the entry.
+    let v = s2("proportion-enter-clock", &["4c", "4b", "4", "C1", "C5", "19"], "Rule 4c under stage 2, THE CLOCK STEP BETWEEN A READ AND THE ENTRY: `enterInProportion` makes the action's clock step FIRST and reads its figure from the rows that leaves. The clock step's slice of the exit queue takes the same part of both reserves and of both pots, each rounded down by itself, so the proportion moves by what the four floors leave: a few atoms on an amount ten times the pool. Bob's sale leaves a fee in the base pot; alice waits with half the shares. (1) Erin reads `inProportion(1, quote, 100,000,000,000)`: 1,060,930,942 base. Ten minutes pass. (2) Carol enters FROM QUOTE with that amount and `atMost` = the read's answer: her entry's clock step retires 34,722 waiting shares and the figure of base ROSE by 7 atoms: `too much`, and nothing stands. (3) Erin reads again in that block: the answer of (1) still (a refused action changed nothing, and a read steps no clock). (4) Dave's `poke` makes the clock step. (5) Erin reads: 1,060,930,949. (6) Carol enters from quote with that answer, same block: no second clock step (C1 is once a block time): accepted, nothing sold or bought, and her new money nets against the queue (4n). (Planted: the figure read before the clock step: (2) is accepted with the figure of rows the action itself then moves.)", QUEUE)
+        .queue_market()
+        .step("bob", take(1, SELL, 3_000_000, ANY_SELL, 0))
+        .step("alice", exit(1, 50_000_000, (0, 0)))
+        .same();
+    let base = v
+        .model()
+        .in_proportion(1, 2, 100_000_000_000)
+        .expect("the read");
+    out.push(
+        v.step("erin", proportion(1, 2, 100_000_000_000))
+            .wait(600)
+            .step("carol", enter_in(1, 2, 100_000_000_000, base))
+            .same()
+            .step("erin", proportion(1, 2, 100_000_000_000))
+            .same()
+            .step("dave", poke(1))
+            .same()
+            .then(|v| {
+                let base = v
+                    .model()
+                    .in_proportion(1, 2, 100_000_000_000)
+                    .expect("the read");
+                vec![
+                    ("erin", proportion(1, 2, 100_000_000_000)),
+                    ("carol", enter_in(1, 2, 100_000_000_000, base)),
+                ]
+            })
+            .done(),
+    );
+    // 4n: an entry in proportion nets against the exit queue first, as `enterPool`.
+    out.push(
+        s2("proportion-enter-netted", &["4c", "4n", "18s", "I5'", "I12"], "Rule 4c under stage 2 and 4n: new money nets first, as for `enterPool` (the state of `exit-net-entry`). Alice waits with 50,000,000 shares. (1) Bob enters in proportion from BASE with 1,000,000: he is minted the shares the two amounts pay for and his result says them and `paidIn`, as with nobody waiting; at once a slice of as many of the waiting shares is retired at the pool's value per share then, and the pool ends with the shares, reserves and price it had before he came (to the rounding of his entry); alice's money is put aside for her claim. (2) Carol enters in proportion from QUOTE with 6,000,000,000 and no bound: more than is waiting: every waiting share is retired and the generation closes. (3) Alice claims. No trade anywhere. (Planted: an entry in proportion that does not net.)", QUEUE)
+            .queue_market()
+            .step("alice", exit(1, 50_000_000, (0, 0)))
+            .same()
+            .then(|v| {
+                let n = v.model().in_proportion(1, 1, 1_000_000).expect("the read");
+                vec![("bob", enter_in(1, 1, 1_000_000, n))]
+            })
+            .same()
+            .step("carol", enter_in(1, 2, 6_000_000_000, u64::MAX))
+            .same()
+            .step("alice", claim_exit(1))
+            .done(),
+    );
+    // (6): the bound of the band, for trade through the pool between a read and the entry.
+    out.push(
+        s2("proportion-enter-band-edge", &["4c", "4b", "9b", "C2"], "Rule 4c under stage 2, AT THE BOUND OF THE LIMIT (the coordinator's point 6; the one case with a bound from the market's parameters): between a read and the entry in ONE BLOCK, other people's trade THROUGH THE POOL moves the pool's price by no more than `(1,000,000 + speedPpm) / (1,000,000 - speedPpm)` (the limit's two ends lie e^(speedPpm / 10^6) over and under the average, a ratio of e^(2 * speedPpm / 10^6) between them, which is under that fraction for every speed: at 50,000, 1.10517 under 1,050,000 / 950,000 = 1.10526), and what that trade pays on top, into the fee pot and the surcharge pot, adds no more than `surchargeCapPpm / (1,000,000 - surchargeCapPpm)` of what was paid into the pool over the pool's row (the most a pool leg pays is `surchargeCapPpm` of what the taker hands over, while the market's fee is not over it). ONE BLOCK: (1) alice sells base until the limit stops her (the pool at its lower limit); (2), (3) erin reads for 1,000,000 base and for 100,000,000 quote; (4) bob buys base until the limit stops him (the pool at its upper limit); (5) alice enters from BASE with `atMost` = the read's answer: `too much`; (6) with `atMost` = the read's answer times 1,050,000 / 950,000 times 1,000,000 / 970,000, rounded down, and one atom: accepted; what she pays is the pool's proportion as bob's one crossing left it (the two limits' ratio, 1.10516, and what he paid on top, in the two pots); (7) from QUOTE with `atMost` = the read's answer: the figure of base FELL: accepted. (The fees of trade through levels are bounded by the book alone.)", BAND)
+            .usual()
+            .step("alice", take(1, SELL, 500_000_000, ANY_SELL, 0))
+            .same()
+            .then(|v| {
+                let m = v.model();
+                let quote = m.in_proportion(1, 1, 1_000_000).expect("the read");
+                let base = m.in_proportion(1, 2, 100_000_000).expect("the read");
+                // The bound: (PPM + speed) / (PPM - speed) * PPM / (PPM - cap), and the atom.
+                let most = (quote as u128 * 1_050_000 * 1_000_000 / (950_000u128 * 970_000)) as u64 + 1;
+                vec![
+                    ("erin", proportion(1, 1, 1_000_000)),
+                    ("erin", proportion(1, 2, 100_000_000)),
+                    ("bob", take(1, BUY, 500_000_000, ANY_BUY, 0)),
+                    ("alice", enter_in(1, 1, 1_000_000, quote)),
+                    ("alice", enter_in(1, 1, 1_000_000, most)),
+                    ("alice", enter_in(1, 2, 100_000_000, base)),
+                ]
+            })
+            .done(),
+    );
+    out
+}

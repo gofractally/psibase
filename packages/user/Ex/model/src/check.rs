@@ -3,7 +3,7 @@
 //! no spot row debited outside its owner's action. A driver calls
 //! `check_invariants` after every step.
 
-use crate::fault::Faults;
+use crate::fault::{Fault, Faults};
 use crate::ledger::{kind, Address, EX};
 use crate::math::*;
 use crate::model::{Action, Answer, Event, Model, Outcome};
@@ -18,9 +18,13 @@ fn fail<T>(text: String) -> Result<T, String> {
 pub fn check_state(m: &Model) -> Result<(), String> {
     let l = &m.ledger;
     for (id, mk) in &m.markets {
-        // I1.
-        if l.balance(&Address::pool(*id), mk.base) as u128 != mk.x as u128 + mk.fx as u128
-            || l.balance(&Address::pool(*id), mk.quote) as u128 != mk.y as u128 + mk.fy as u128
+        // I1, and what stage 2 makes of it (I1': plus what slices put aside
+        // for leavers).
+        let more = crate::check2::pool_more(m, *id);
+        if l.balance(&Address::pool(*id), mk.base) as i128
+            != mk.x as i128 + mk.fx as i128 + mk.sx as i128 + more[0]
+            || l.balance(&Address::pool(*id), mk.quote) as i128
+                != mk.y as i128 + mk.fy as i128 + mk.sy as i128 + more[1]
         {
             return fail(format!(
                 "I1: market {id}: pool rows differ from reserves plus pot"
@@ -46,8 +50,9 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                 ));
             }
         }
-        // I5.
-        if l.tokens[&mk.share_token].supply != mk.t as u128 {
+        // I5 (I5': shares a slice retired are burnt at their owner's claim).
+        if l.tokens[&mk.share_token].supply != mk.t as u128 + crate::check2::retired(m, *id) as u128
+        {
             return fail(format!(
                 "I5: market {id}: supply of the share token is not T"
             ));
@@ -127,7 +132,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
                     (a.tag >> 24) as u8,
                     a.tag as u32 & 0xff_ffff,
                 )),
-                _ => false,
+                _ => crate::check2::known_row(m, a, *token),
             };
             if !known {
                 return fail(format!("a row the model does not know: {a} token {token}"));
@@ -144,7 +149,7 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
+    crate::check2::check_state(m)
 }
 
 /// What must hold of one accepted step.
@@ -236,7 +241,7 @@ pub fn check_step(
             before.orders.get(order).map(|o| o.market)
         }
         Action::CreateMarket { .. } => Some(before.next_market),
-        _ => None,
+        other => crate::check2::named(other),
     };
     if touched.iter().any(|mk| Some(*mk) != named) {
         return fail(format!(
@@ -257,7 +262,15 @@ pub fn check_step(
         if w(a.fx).mul(t0) < w(b.fx).mul(t1) || w(a.fy).mul(t0) < w(b.fy).mul(t1) {
             return fail(format!("share value: market {id}: the pot per share fell"));
         }
-        if a.t == b.t && a.k != b.k {
+        if w(a.sx).mul(t0) < w(b.sx).mul(t1) || w(a.sy).mul(t0) < w(b.sy).mul(t1) {
+            return fail(format!(
+                "share value: market {id}: the surcharge pot per share fell"
+            ));
+        }
+        // Stage 2 (4n): an entry that buys leavers out mints as many shares as its
+        // slice retires. It is an entry and an exit: both set the product again.
+        let bought_out = out.more.slices.iter().any(|s| s.market == *id && s.net);
+        if a.t == b.t && a.k != b.k && !bought_out {
             return fail(format!(
                 "I6: market {id}: the kept product moved in a trade"
             ));
@@ -266,7 +279,52 @@ pub fn check_step(
             return fail(format!("I6: market {id}: X*Y is under the kept product"));
         }
     }
-    Ok(())
+    crate::check2::check_step(before, sender, action, after, out, named)
+}
+
+/// THE FIRST HALF OF AN ENTRY IN PROPORTION under stage 2 (rule 4c): the
+/// action's clock step, made by `rules` from the state before the action, at
+/// the action's time. An ACCEPTED entry whose first half those rules refuse
+/// fails the check LOUDLY, by its own words. No play reaches that branch: the
+/// engine's own first half IS these rules, so an entry the engine accepted
+/// had a first half they accept. A build that bends its clock step reaches it
+/// on a state made by hand where the rules refuse it (tests/hand2.rs: the
+/// queue's count of retired shares at the end of a u64, `overflow`), so it
+/// is not a quiet way to "accepted".
+/// PLANTED IN THIS CHECK (CheckEntryRefusedQuiet): it is: `None`, and the
+/// caller passes the step.
+fn first_half(
+    rule: &str,
+    before: &Model,
+    rules: &Model,
+    time: u32,
+    sender: &str,
+    action: &Action,
+    market: u32,
+) -> Result<Option<(Model, Outcome)>, String> {
+    match rules.step_by(time, sender, |run| run.replay_entry(action, market, None)) {
+        Ok(done) => Ok(Some(done)),
+        Err(_) if before.faults.has(Fault::CheckEntryRefusedQuiet) => Ok(None),
+        Err(text) => fail(format!(
+            "{rule}: accepted where its clock step is refused `{text}` (no play reaches this; a state made by hand does)"
+        )),
+    }
+}
+
+/// The time of an accepted entry: the clock's after it (stage 2), which is
+/// the time of the entry's own `poolChanged`.
+fn entry_time(market: u32, after: &Model, out: &Outcome) -> u32 {
+    let said = out.events.iter().find_map(|e| match e {
+        Event::PoolChanged { time, .. } => Some(*time),
+        _ => None,
+    });
+    after
+        .s2
+        .markets
+        .get(&market)
+        .map(|m2| m2.time)
+        .or(said)
+        .unwrap_or(0)
 }
 
 /// Rule 7b (run 5, the coordinator's decision of 19 Dec): `cancelAll` EXAMINES the first
@@ -327,13 +385,24 @@ fn cancelled_all(
 }
 
 /// Rule 4c, of one ACCEPTED `enterInProportion(market, token, amount,
-/// at_most)`. The other token's amount is worked out here, from the token
-/// service's rows of the pool and by this function's own arithmetic (a u64
-/// times a u64 is exact in a u128): `ceil(amount * O / G)`. Then:
-/// it is not over `at_most`; nothing of the action is a trade; and the
-/// state, the transfers and the events are those of rule 4's `enterPool`
-/// with the two amounts, each on its own side, as the rules with NO fault
-/// planted make it.
+/// at_most)`.
+///
+/// STAGE 2 (run 5, the coordinator's point 3): the entry is held to rule 4
+/// FROM THE STATE ITS OWN CLOCK STEP LEAVES, not from the state before the
+/// action: the clock step's slice of the exit queue moves the pool. That
+/// state is made here by the rules with no fault planted
+/// (`Run::replay_entry`: the clock step), and the action's transfers must
+/// begin with that half's (it sends none). With no part of stage 2 open, or
+/// in the instant of an earlier clock step, it is the state before the
+/// action.
+///
+/// The other token's amount is worked out here, from the pool's two rows
+/// with the fee pot as that state has them and by this function's own
+/// arithmetic (a u64 times a u64 is exact in a u128): `ceil(amount * O /
+/// G)`. Then: it is not over `at_most`; nothing of the entry is a trade; and
+/// the state, the transfers and the events are those of rule 4's `enterPool`
+/// with the two amounts, each on its own side, made from that state, and 4n
+/// after it.
 fn entered_in_proportion(
     before: &Model,
     sender: &str,
@@ -341,23 +410,48 @@ fn entered_in_proportion(
     after: &Model,
     out: &Outcome,
 ) -> Result<(), String> {
+    let action = Action::EnterInProportion {
+        market,
+        token,
+        amount,
+        at_most,
+    };
     let Some(mk) = before.markets.get(&market) else {
         return fail(format!("4c: accepted for market {market}, which is none"));
     };
-    let other_token = if token == mk.base {
-        mk.quote
+    let from_base = if token == mk.base {
+        true
     } else if token == mk.quote {
-        mk.base
+        false
     } else {
         return fail(format!(
             "4c: accepted for token {token}, which is not market {market}'s"
         ));
     };
-    let pool = Address::pool(market);
-    let (g, o) = (
-        before.ledger.balance(&pool, token) as u128,
-        before.ledger.balance(&pool, other_token) as u128,
-    );
+    // The action's time: the clock's after it (stage 2), which is the time of
+    // the entry's own `poolChanged`.
+    let said = out.events.iter().find_map(|e| match e {
+        Event::PoolChanged { time, .. } => Some(*time),
+        _ => None,
+    });
+    let time = entry_time(market, after, out);
+    let mut plain = before.clone();
+    plain.faults = Faults::NONE;
+    // THE FIRST HALF: the clock step. (Refused by the plain rules: the check
+    // fails by its own words; `first_half`.)
+    let Some((first, firsts)) = first_half("4c", before, &plain, time, sender, &action, market)?
+    else {
+        return Ok(());
+    };
+    // The figure: of the rows the first half leaves. PLANTED IN THIS CHECK
+    // (CheckEnterFromBefore): of the rows as the action found them.
+    let read = if before.faults.has(Fault::CheckEnterFromBefore) {
+        before
+    } else {
+        &first
+    };
+    let (rx, ry) = read.markets[&market].totals();
+    let (g, o) = if from_base { (rx, ry) } else { (ry, rx) };
     if amount == 0 || g == 0 {
         return fail(format!(
             "4c: accepted for {amount} of token {token}, of which the pool holds {g}"
@@ -374,44 +468,46 @@ fn entered_in_proportion(
     let Answer::Enter(r) = &out.result else {
         return fail(format!("4c: answered {:?}", out.result));
     };
-    // No trade: no leg in the result, nothing on the tape, no transfer that
-    // names one, the block's count of trades and the last price as they were.
+    // The action's transfers begin with the first half's.
+    let sent = firsts.transfers.len();
+    if out.transfers.len() < sent || out.transfers[..sent] != firsts.transfers[..] {
+        return fail("4c: the action's transfers do not begin with those of its clock step".into());
+    }
+    // No trade OF THE ENTRY: no leg in the result, nothing on the action's
+    // own tape, none of the entry's transfers names one, the block's count
+    // of trades and the last price as the first half left them.
     if r.sold != Pair::default()
         || r.bought != Pair::default()
         || r.fee != 0
         || r.levels != 0
         || out.events.iter().any(|e| matches!(e, Event::Traded { .. }))
-        || out.transfers.iter().any(|t| t.data.t.is_some())
-        || after.trades_in_block != before.trades_in_block
-        || after.markets.get(&market).map(|m| m.last) != Some(mk.last)
+        || out.transfers[sent..].iter().any(|t| t.data.t.is_some())
+        || after.trades_in_block != first.trades_in_block
+        || after.markets.get(&market).map(|m| m.last) != Some(first.markets[&market].last)
     {
         return fail(format!(
             "4c: a trade: sold {:?}, bought {:?}, fee {}, levels {}",
             r.sold, r.bought, r.fee, r.levels
         ));
     }
-    // Rule 4's entry of exactly the two. (The time is only in the events:
-    // the entry's own `poolChanged` has it.)
-    let Some(time) = out.events.iter().find_map(|e| match e {
-        Event::PoolChanged { time, .. } => Some(*time),
-        _ => None,
-    }) else {
+    // An entry changes the pool's row and says so. Under stage 2 an entry
+    // whose shares all net against the exit queue (4n) leaves the row as it
+    // was and says no `poolChanged`; every other event is held by the
+    // comparison with the plain rules' below.
+    let row = |m: &Model| m.markets.get(&market).map(|p| (p.x, p.y, p.t, p.fx, p.fy));
+    if said.is_none() && row(before) != row(after) {
         return fail("4c: an entry that did not say the pool's figures".into());
-    };
-    let (base, quote) = if token == mk.base {
+    }
+    // Rule 4's entry of exactly the two, from the state the first half
+    // leaves: both halves again, as one action.
+    let (base, quote) = if from_base {
         (amount, other)
     } else {
         (other, amount)
     };
-    let mut plain = before.clone();
-    plain.faults = Faults::NONE;
-    let entry = Action::EnterPool {
-        market,
-        base,
-        quote,
-        at_least: 0,
-    };
-    let (mut want, by_rule_4) = match plain.step(time, sender, &entry) {
+    let (mut want, by_rule_4) = match plain.step_by(time, sender, |run| {
+        run.replay_entry(&action, market, Some((base, quote)))
+    }) {
         Ok(done) => done,
         Err(text) => {
             return fail(format!(
@@ -428,6 +524,11 @@ fn entered_in_proportion(
     if by_rule_4.transfers != out.transfers || by_rule_4.events != out.events {
         return fail(format!(
             "4c: the transfers or the events are not those of enterPool({base}, {quote})"
+        ));
+    }
+    if by_rule_4.more != out.more {
+        return fail(format!(
+            "4c: what stage 2 says of the action (its slices, its events 8 and up) is not what its clock step and enterPool({base}, {quote}) make"
         ));
     }
     let Answer::Enter(e) = &by_rule_4.result else {

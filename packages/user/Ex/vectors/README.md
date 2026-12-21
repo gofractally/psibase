@@ -6,6 +6,26 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-20: TWO TAKES NO FILE HELD, found by the service's builder (two faults planted in the
+  service that every file passed). Three new files in `stage2/`, no other file moved.
+  `band-level-past-stop`: an order resting further out than the pool can go in the take (more
+  than about 8% from the average) is taken AFTER the pool has stopped at its limit, with the
+  pool standing there: levels 1, `stopped` 3. `stopped-level-limit` (family `stopped`, new): a
+  take the level limit ends with base left says `stopped` 1; `stopped-level-limit-enough`: the
+  same take with 32 levels is whole, `stopped` 0. Two more of the tested model's own answers in
+  `tested/`: `tested-order-past-the-stop` and `tested-two-orders-on-the-way` (the tested model
+  has no level limit: it is the 32-level take that stands beside it).
+- 2026-12-20: THE MARKET'S SHORT NAMES (family `names`, 6 files). `createMarket` has two more
+  fields at its end, `baseName` and `quoteName`, each optional: 0 to 8 characters, each a capital
+  letter A to Z or a digit. A key not written (an older caller) and the empty text are the same:
+  none given. Anything else is refused `bad name` (after `bad fee`, before `market exists`).
+  `marketCreated` has two fields more at its end, the two names, ALWAYS, empty when none: every
+  file with a market moved in that and in nothing else (150 files, 179 events). A market that
+  was given a name has one more query in its file's `final`,
+  `public { market(id: N) { baseName quoteName } }`; the files of markets without names keep
+  their queries as they were. Planted faults of the family `names`: `NameNineAccepted`,
+  `NameLowercaseAccepted`, `NameSymbolAccepted`, `NameCheckedAfterExists`, `NamesSwapped`,
+  `NamesNotInEvent`.
 - 2026-12-20: SHOWN = PAID. `levelChanged` has two fields more at its end, `due` and `n`: what the
   generation is still due and how many orders it has, as the action left them (never frozen; a
   swept generation says 0 and 0). The event is sent when either moved too, so a claim in an open
@@ -142,13 +162,13 @@ checked after every action; the generator also reports the attacker's best resul
 ## Files
 
 `pool-leg-pinned.vec.json` in this folder is the format's example. Its numbers are Trade's pinned
-pool leg (`/Users/dlarimer/agents/c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
+pool leg (`c++/notes/trade-spec-stage1.md` section 3 and A1) restated as a
 `take`; the starting share count and the events are filled in by package A.
 
 ## In this folder (package A, 2026-12-18, contract list (8))
 
 This file is the contract's `vectors/README.md` as of change list (14) of `actions.md`, copied (one line differs: the `poolChanged` example in "Format" has its seventh field, the block's time, which the contract's file still lacks; and the families `proportion`, rule 4b, and `proportion-enter`, rule 4c, are this tree's additions of 2026-12-19; and since point 6, 2026-12-20, the example's fee is the
-fee inside what is handed over and its pool query asks `product`). The 100 `.vec.json` files beside
+fee inside what is handed over and its pool query asks `product`). The 106 `.vec.json` files beside
 it are WRITTEN BY THE MODEL (`packages/user/Ex/model`, `ex-vec gen`) from the scripts in
 `model/src/scenarios.rs`; nobody typed an `expect`. The figures worked out by hand are held apart,
 in `model/tests/hand.rs` and `model/tests/live.rs`. To check a build against them: read each file,
@@ -224,7 +244,8 @@ fresh read after every step") is a property of a driver, not of a file: the mode
 - Thirteen files that show small amounts on purpose say `"min_take": "1"`; the four of
   `take-least` play at the default and set the figure in their own steps (`setMinTake`, rule
   tag `11b`).
-- `marketCreated` has an eighth field, the quote token's precision, and `configChanged` two:
+- `marketCreated` has an eighth field, the quote token's precision (and since the short names a
+  ninth and a tenth, `baseName` and `quoteName`), and `configChanged` two:
   `[maxLevels, "<minTake>"]`.
 
 ### `found/`: traces the stress driver finds (package G)
@@ -274,3 +295,90 @@ The same driver exports any run as vectors for a chain driver to replay
    of `R` (`data.w = "dust"`; a transfer of 0 is not made). NOTHING goes PAID -> POOL (point 6,
    3, 2026-12-20): the last order of a generation, alone in it, is paid all of its `due`.
    Vectors: `claim-open-generation-swept`, `events-closed-generation`.
+
+## Stage 2 (package A2, run 1, 2026-12-18): what `vectors-2.md` adds, as these files hold it
+
+**20 Dec: the old stage 2 margin left the model, and its files left with it.** What `stage2/`
+holds now: the families of 2b (the clock and the band), 2f (the exit queue) and of rules 19 to
+21: `open-bits`, `params`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `timeless-2`,
+`events-2`, `bounds`, `proportion-enter`, `surcharge`, `grid`, `stopped`: 57 files. Gone with their rules, and readable at commit
+46ddd102b8: `m-*`, `wall`, `borrow`, `creation`, `repay`, `interest`, `rate`, `line`, `payback`,
+`cover-*`, `hold`, `loss`, `least`, `ahead`, `turn`, `lend-*`, `role`, `threshold`, `notice`,
+`due`, `tie-*`, `shares-2`, `rounding-2`, `open-bits-missing-part` and the `proportion` files
+that needed a position. So in the lines below, whatever speaks of those families, of events 7,
+9, 10, 11, 13, 15, 18 and 19, of `borrowed`, `repaid` and `covers` in a take's result, of
+`me.position`, `me.margin`, of margin rows, of `config.built` and of `config.byHand` describes
+files that are no longer here. As the files stand: `MarginParams` has eight fields (`speedPpm`,
+`slowWindow`, `exitRatePpm`, `exitDay`, `exitGapCap`, `exitGenerationsMax`, `surchargeCapPpm`,
+`deviationFloorPpm`); `clockChanged` is `[market, slow, time, variance, sample, sum]` (the last
+three are the deviation's stored figures; the clock's query also answers `deviation`, which is
+computed); `surchargeChanged` (event 9, right after `poolChanged` in an action's order) is
+`[market, base, quote]`, the surcharge pot, which also has its query `surchargePot`; `openChanged`
+is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of `fee` booked to
+the surcharge pot). Since part 1 (c) a pool leg far from the slow average pays by bands (the
+`surcharge` files): `fee` is all the taker pays on top, `surcharge` the part of it that is not the
+market's; `enterPool`'s and `placeLimit`'s `fee` include what their pool legs paid in the same way
+and have no field for the part, event 9 says the pot. The surcharge pot's atoms are in the pool's
+token row with the reserve and the fee pot, and a share's worth counts all three: `quoteEnter`,
+an entry, an exit and a slice of the exit queue read or move a part of each, each rounded by
+itself. The hand-over between the pool and an order knows the fee (the `surcharge-hand-over`
+files): an order's fill pays the market's fee alone, so where the pool's band charges more the
+order is taken earlier, before the pool's price reaches the order's. Far from the slow average
+an order's price must be on a coarser grid (the `grid` files): `placeLimit` refuses
+`not on the grid at this distance from the average`. Everything of margin answers stage 1's `margin not open`. Borrowing, forced closing, interest
+and lending come back in the tested shape (exchange-rules-r4.md), part by part, with their own
+files. The owner's rule for leaving a pool stays as it is: gradual, 5% of the shares a day, pro
+rata, cancellable, new money nets first.
+
+The contract is `mocks/trade/build2/vectors-2.md` with its dated lines `A2 2026-12-18`. This run
+wrote the families of sub-stages 2a (the margin account, no debt), 2b (the clock and the band),
+2f (the exit queue) and of rules 20 and 21: `open-bits`, `params`, `m-open`, `m-move`, `m-credit`,
+`m-take`, `wall`, `clock`, `band`, `exit-queue`, `exit-net`, `exit-claim`, `events-2`, `bounds`:
+39 files. `ex-vec coverage` prints, for every rule and every refusal (action and text) of these
+sub-stages, the vector that reaches it, then the texts no action can reach until a later
+sub-stage is built, then what is not built.
+
+- **Where.** The stage 2 files are in `stage2/` beside this file, not in the folder itself: the
+  stage 1 service's tests and its chain driver play EVERY `.vec.json` of the folder itself and
+  stop at an action they do not know. `ex-vec` and the model's tests read both folders; a stage 2
+  build plays both (the stage 1 files with every part closed).
+- **Stage 1 or stage 2.** A file WITHOUT `config.open` is a stage 1 vector: play it with every
+  part closed and leave what stage 2 adds out of the comparison (events 7 to 17; `borrowed`,
+  `repaid`, `covers`, `stopped` of a take's result). A file WITH `config.open` (0 counts) is a
+  stage 2 vector: before step 0 the driver sends `setParams(0, config.params over the defaults)`
+  if `config.params` is there, then `setOpen(config.open)`.
+- **`config.params`**: the DEFAULTS new markets start with, as the fields that differ from
+  actions-2.md's table, in the schema's names (`exitRatePpm`, ...). A `setParams` step carries
+  all 36 fields.
+- **`config.built`** (with `modelOnly`): the parts a later build has, so that rule 20's
+  `missing part` can be reached over parts this build lacks.
+- **Time.** Steps with one `time` are one block: the clock step of a market runs in the first
+  of them that names it. `block` in the files advances when `time` does.
+- **Events**, as stage 1's `{name, fields}`, in the fixed order of actions-2.md section 5:
+  `clockChanged [market, slow, time]`; `positionChanged [account, market, heldBase, heldQuote,
+  sharesBase, sharesQuote, lendOrders]`; `queueChanged [market, generation, QR, QS, accBase,
+  accQuote, retired, paidAt, open]`; `exitChanged [account, market, generation, stake, acc0Base,
+  acc0Quote, takenBase, takenQuote, owedBase, owedQuote, sharesIn, burnt]`; `paramsChanged
+  [market, {36 fields}]`; `openChanged [open, built]`. 64-bit and wider numbers are strings.
+- **A refusal with Tokens' own text** (`withdrawMargin` to a balance that rejects): compare
+  only that the step was refused.
+- **Rows**: a margin row is `ex.<account>.17.<market>` on terms 37 (0x25), the queue's
+  `ex.ex.21.<market>` on 33 (0x21). A deposit `ex` did not make is a `tokens.transfer` step.
+- **Final queries** gain `config { open built }`, `market.clock { time slow variance sample sum deviation sellLimit buyLimit }`,
+  `market.queue`, `me.position`, `me.margin`, `me.exit` with derivation 7's `waiting` and
+  `claimable`, and `params` when they are not the defaults. Not in the files:
+  `clock.reference`, `bandLow`, `bandHigh`, `queue.perDay`, `audit2`.
+- **`clock-functions.txt`**: the paper model's own outputs of `log2_q32`, `exp2_q32`,
+  `exp2_int`, `decay`, `pow_q64`, `ema` (its test's inputs, and edges). A build that has its own
+  copy of these functions recomputes every line; `model/tests/clock.rs` does it for the model.
+- **Run 2 (A2 2026-12-18): rule 18 repaired.** `exit-queue-late-joiner` keeps its steps and now
+  shows the joiner paid his part; `exit-queue-overflow` is gone. New in `exit-queue`:
+  `-last-joiner`, `-bound`, `-busy`, `-generations`, `-three-generations`. `MarginParams` has 37
+  fields (`exitGenerationsMax` after `exitGapCap`), so a `setParams` step and `paramsChanged`
+  carry 37. `accBase`, `accQuote` (event 12, `market.queue`) and `acc0Base`, `acc0Quote` (event
+  14, `me.exit`) are 256-bit numbers as decimal strings: 2^-160 of an atom per stake unit.
+  `market.queue` answers `{ generation waiting retired paidAt live [{ generation waiting units
+  accBase accQuote }] }`: the newest generation's number, the shares waiting over all
+  generations, and the generations that hold waiting shares, oldest first. Event 12's `open` is
+  `QR > 0`; several generations may be open at once, and an action sends one event 12 for each
+  it touched, oldest first.
