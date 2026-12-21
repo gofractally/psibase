@@ -9,7 +9,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, Position, Quote, Receipt, Refusal } from "./hooks";
+import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal } from "./hooks";
 import { about, amount, units } from "./lib/num";
 import { quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
@@ -87,17 +87,24 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
         take: sent("take"), place_limit: sent("place_limit"), to_margin: sent("to_margin"), to_spot: sent("to_spot"), withdraw_margin: sent("withdraw_margin"), deposit: sent("deposit"),
         ...hooks,
     } as unknown as ExHooks; // prettier-ignore
+    const words: string[] = [];
     const page = {
         user: "alice", markets, hooks: all, features, settings: { scheme: "auto", default_expiry: null, tolerance: 5000 },
-        act: async (intent: Promise<Receipt>) => ((await intent).refused ?? null),
+        toast: (word: string) => void words.push(word),
+        act: async (intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)) => {
+            const r = await intent;
+            if (r.refused) return r.refused;
+            words.push(typeof done === "string" ? done : done(r));
+            return null;
+        },
     } as unknown as Page; // prettier-ignore
     document.body.innerHTML = '<div id="root"></div>';
     root = createRoot(document.getElementById("root")!);
     const drawn = (node: (m: typeof margin, f: typeof spot) => React.ReactNode) => act(async () => root!.render(<PageContext.Provider value={page}>{node(margin, spot)}</PageContext.Provider>));
     await drawn(draw);
     await settle();
-    /** `again`: the same screen drawn anew with other properties (the same component, as on a change of market). */
-    return Object.defineProperty(calls, "again", { value: drawn }) as unknown[][] & { again: typeof drawn };
+    /** `again`: the same screen drawn anew with other properties (the same component, as on a change of market). `words`: what the page said at its foot, in order. */
+    return Object.defineProperties(calls, { again: { value: drawn }, words: { value: words } }) as unknown[][] & { again: typeof drawn; words: string[] };
 }
 const quoting = (name: string) => ({ quote: () => (h: (v: Quote) => void) => (h(said<Quote>(name, "quote")), () => undefined) }) as unknown as Partial<ExHooks>;
 /** The hooks answer this quote, whatever is asked. */
@@ -340,6 +347,193 @@ describe("the Close sheet, on a network", () => {
         // (no quote yet: the line is there with a dash, as the sheet's other lines are)
         await mount("", LIVE, answering(null), sheet);
         expect([feeLines("c-"), text("#c-for")]).toEqual([[feeAt(market), "—", null], "—"]);
+    });
+});
+
+/**
+ * WHAT A CLOSE LEAVES. The judge here is THE SERVICE'S OWN RULE, as the tested model has it (none of the sheet's
+ * figures is worked out here; the order the sheet SENDS is put before the rule):
+ *  - a sale hands over its fee with it, out of the same account: the market's part of what is handed over, rounded
+ *    up (`more`: the atoms a fee charged at several prices rounds up over that);
+ *  - a loan is paid whole only by at least what is owed WHEN THE ORDER LANDS, and interest runs on until then.
+ */
+describe("the Close sheet: all of a position, and what stands after", () => {
+    const sheet = (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "close", market: 1 }} close={() => undefined} balances={[]} />;
+    const NOW = 1_800_100_000, F = BigInt(market.fee_ppm), REST = 1_000_000n - F; // prettier-ignore
+    const filled = said<Quote>("quote-margin-takes", "quote"), clears = said<Quote>("quote-margin-clears", "quote"), no = said<Quote>("quote-owes-other", "quote"); // prettier-ignore
+    const sentOf = (calls: unknown[][]) => calls.filter((c) => c[0] === "take").map((c) => c[3] as bigint);
+    const base = (atoms: bigint) => `${amount(atoms, 4)} issuer.#1`;
+
+    // ---- a long: 210 of the base token held, the quote token owed
+    const HELD = 2_100_000n;
+    const long: Position = { ...position, held: { base: HELD, quote: 0n }, owes: { ...owes, token: market.quote.id, collateral_token: market.base.id, collateral: HELD, amount: 720_400n, as_of: NOW } };
+    /** What a sale of `a` takes out of the account: the amount and its fee. */
+    const takes = (a: bigint, more = 0n) => a + (a * F + REST - 1n) / REST + more;
+    /** The plugin's answer of a sale, by that rule: an order that takes more than the account holds is refused (it would borrow the other token), with its figures. */
+    const selling = (more = 0n) => ({
+        positions: () => (h: (v: Position[]) => void) => (h([long]), () => undefined),
+        quote: (o: OrderInput) => (h: (v: Quote) => void) => {
+            const out = takes(o.amount, more), fee = out - o.amount, got = o.amount * 2n; // prettier-ignore
+            const figures = { base: o.amount, quote: got, fee, at_most: out, rests: 0n, rests_at: null, returned: 0n, surcharge: 0n };
+            h(out > HELD ? { ...no, ...figures } : { ...filled, ...figures, margin: { ...filled.margin!, borrows: 0n, repays: long.owes!.amount, owes_token: null, owes_after: 0n, held_after: { base: HELD - out, quote: got - long.owes!.amount } } });
+            return () => undefined;
+        },
+    }) as unknown as Partial<ExHooks>;
+
+    it("All, of a long, sells all the account holds of the base token less the sale's own fee: the order sent takes what the account holds and one atom more would not pass; the sheet's figures are that order's; a part is that part of what is held", async () => {
+        let calls = await mount("", LIVE, selling(), sheet);
+        expect(text("#dlg h3")).toContain("long");
+        await press("#dlg #ok");
+        await settle();
+        const [all] = sentOf(calls);
+        expect([calls.length, takes(all) <= HELD, takes(all + 1n) > HELD]).toEqual([1, true, true]);
+        // (and the sheet said that order before the press: drawn anew, its figures)
+        calls = await mount("", LIVE, selling(), sheet);
+        expect([text("#c-amount"), text("#c-fee"), (document.querySelector("#dlg #ok") as HTMLButtonElement).disabled]).toEqual([base(all), base(takes(all) - all), false]);
+        // A PART: that part of what is held leaves the account, the fee in it
+        for (const of of [25n, 50n, 75n]) {
+            calls = await mount("", LIVE, selling(), sheet);
+            await press(`#dlg #c-part [data-v="${of}"]`);
+            await settle();
+            await press("#dlg #ok");
+            await settle();
+            const [part] = sentOf(calls), leaves = (HELD * of) / 100n; // prettier-ignore
+            expect([of, calls.length, takes(part) <= leaves, takes(part + 1n) > leaves]).toEqual([of, 1, true, true]);
+        }
+    });
+
+    it("All, of a long, where the fee is rounded up at several prices: the plugin's quote is the judge, and the order sent is the one it accepts, with no more left than that rounding; what is left of the base token is said with what comes back", async () => {
+        const calls = await mount("", LIVE, selling(3n), sheet);
+        expect((document.querySelector("#dlg #ok") as HTMLButtonElement).disabled).toBe(false);
+        const said = text("#c-back");
+        await press("#dlg #ok");
+        await settle();
+        const [all] = sentOf(calls), left = HELD - takes(all, 3n); // prettier-ignore
+        expect([calls.length, left >= 0n, left <= 3n]).toEqual([1, true, true]);
+        expect(said).toBe(`≈ ${amount(all * 2n - long.owes!.amount, 2, 2)} issuer.#2${left > 0n ? " · " + base(left) : ""}`);
+    });
+
+    // ---- a short: the base token owed, as the play has it (a day's interest: the plugin's figure)
+    const day = owes.interest_day;
+    /** The account as of a reading `age` seconds old. */
+    const short = (age: number): Position => ({ ...position, held: { base: 0n, quote: position.held.quote }, owes: { ...owes, as_of: NOW - age } });
+    /** What is owed `seconds` after the reading: the interest of that time, by the day's figure, rounded up. */
+    const owedAfter = (seconds: number) => owes.amount + (day * BigInt(seconds) + 86_399n) / 86_400n;
+    /** The plugin's answer of a purchase, as of the reading: what of it pays the loan, and what is left over. */
+    const buying = (account: Position) => (o: OrderInput) => (h: (v: Quote) => void) => {
+        const cost = o.amount * 2n, fee = (cost * F + REST - 1n) / REST, pays = o.amount < owes.amount ? o.amount : owes.amount; // prettier-ignore
+        h({ ...clears, base: o.amount, quote: cost, fee, at_most: cost + fee, returned: 0n, surcharge: 0n, margin: { ...clears.margin!, repays: pays, owes_token: pays < owes.amount ? owes.token : null, owes_after: owes.amount - pays, held_after: { base: o.amount - pays, quote: account.held.quote - cost - fee } } });
+        return () => undefined;
+    };
+    const closing = (age: number) => ({ positions: () => (h: (v: Position[]) => void) => (h([short(age)]), () => undefined), quote: buying(short(age)) }) as unknown as Partial<ExHooks>;
+
+    it("All, of a short, buys what is owed WHEN IT LANDS: a reading that is fresh, one atom stale, many atoms stale; ten minutes after the press nothing is owed, and no more is bought than that needs; a part buys that part of the reading", async () => {
+        // (the play's loan grows an atom in about this many seconds)
+        const atom = Math.floor(86_400 / Number(day));
+        expect([owes.token, day > 0n, owedAfter(atom) - owes.amount, owedAfter(3 * 86_400) - owes.amount > 100n]).toEqual([market.base.id, true, 1n, true]);
+        for (const age of [0, atom, 3 * 86_400]) {
+            const calls = await mount("", LIVE, closing(age), sheet);
+            expect(text("#dlg h3")).toContain("short");
+            const lines = [text("#c-amount"), text("#c-repays"), text("#c-back")];
+            await press("#dlg #ok");
+            await settle();
+            const [all] = sentOf(calls);
+            // NOTHING IS OWED AFTER: at the press, and where the wallet asked first and the order landed ten minutes on
+            expect([age, calls.length, all >= owedAfter(age), all >= owedAfter(age + 600)]).toEqual([age, 1, true, true]);
+            // (and no more than twenty minutes of interest and an atom over what is owed at the press)
+            expect(all - owedAfter(age) <= (day * 1200n) / 86_400n + 2n).toBe(true);
+            // THE SHEET'S FIGURES ARE THAT ORDER'S: what it buys, what of it pays the loan, what is left over (both tokens)
+            const left = all - owes.amount, cost = all * 2n, fee = (cost * F + REST - 1n) / REST; // prettier-ignore
+            expect(lines).toEqual([base(all), `≈ ${about(units(owes.amount, 4), 4)} issuer.#1`, `≈ ${amount(position.held.quote - cost - fee, 2, 2)} issuer.#2 · ${base(left)}`]);
+        }
+        // A PART buys that part of what the reading says is owed, and nothing over it
+        for (const of of [25n, 50n, 75n]) {
+            const calls = await mount("", LIVE, closing(atom), sheet);
+            await press(`#dlg #c-part [data-v="${of}"]`);
+            await settle();
+            await press("#dlg #ok");
+            await settle();
+            expect([of, sentOf(calls)]).toEqual([of, [(owes.amount * of + 99n) / 100n]]);
+        }
+    });
+
+    it("a loan so small that a day's interest is under an atom: All still buys an atom over what the reading says", async () => {
+        const tiny: Position = { ...position, held: { base: 0n, quote: position.held.quote }, owes: { ...owes, amount: 900n, interest_day: 0n, as_of: NOW } };
+        const calls = await mount("", LIVE, { positions: () => (h: (v: Position[]) => void) => (h([tiny]), () => undefined), quote: buying(tiny) } as unknown as Partial<ExHooks>, sheet);
+        await press("#dlg #ok");
+        await settle();
+        expect(sentOf(calls)).toEqual([901n]);
+    });
+
+    /** The account's readings, as the page hears them: `say` is a new one. `take` is answered when the test says. */
+    const heard = (first: Position) => {
+        const hears = new Set<(v: Position[]) => void>();
+        let now = [first], answer: (r: Receipt) => void = () => undefined; // prettier-ignore
+        const hooks = {
+            positions: () => (h: (v: Position[]) => void) => (hears.add(h), h(now), () => void hears.delete(h)),
+            quote: buying(first),
+            take: () => new Promise<Receipt>((done) => (answer = done)),
+        } as unknown as Partial<ExHooks>;
+        return { hooks, say: (next: Position | null) => act(async () => ((now = next ? [next] : []), [...hears].forEach((h) => h(now)))), applied: () => act(async () => answer(APPLIED)), listening: () => hears.size };
+    };
+    const paid: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: null };
+    const stands: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: { ...owes, amount: 10n } };
+
+    it("\"Position closed\" is said of a reading that came after the press and says nothing is owed there, and of nothing else: with the receipt where the reading came first; after it where it came later; never where the reading says a loan stands", async () => {
+        const did = /^Bought [\d,.]+ issuer\.#1$/;
+        /** The sheet with the account's readings in hand, its button pressed. `shut`: the sheet is taken away, as the page does after a press that was applied. */
+        const pressed = async () => {
+            const at = heard(short(0)), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        // THE READING FIRST, then the receipt
+        let at = await pressed();
+        await at.say(paid);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
+        // THE RECEIPT FIRST: what the order did, and the sheet goes; then the reading: closed
+        at = await pressed();
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 1]);
+        await at.say(paid);
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        // A LOAN STANDS in the reading after the press (an atom short, as the service pays a loan): never "closed"
+        for (const before of [true, false]) {
+            at = await pressed();
+            if (before) await at.say(stands);
+            await at.applied();
+            await at.shut();
+            if (!before) await at.say(stands);
+            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
+            // (what a still later reading says is the Positions pane's to show: the sheet says no more)
+            await at.say(paid);
+            expect(at.words.length).toBe(1);
+        }
+        // (a reading that has no row of the account says nothing of what is owed: not "closed" either)
+        at = await pressed();
+        await at.applied();
+        await at.shut();
+        await at.say(null);
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+    });
+
+    it("a sheet that stood open while its reading aged: the press sizes the order anew and sends nothing; the sheet says the new order, and the next press sends that one", async () => {
+        let now = NOW;
+        const calls = await mount("", LIVE, { ...closing(0), now: () => now } as unknown as Partial<ExHooks>, sheet);
+        const before = text("#c-amount");
+        // (an hour on, with no reading since)
+        now = NOW + 3600;
+        await press("#dlg #ok");
+        await settle();
+        expect([sentOf(calls), text("#c-amount") !== before]).toEqual([[], true]);
+        const says = text("#c-amount");
+        await press("#dlg #ok");
+        await settle();
+        const [all] = sentOf(calls);
+        expect([calls.length, says, all >= owedAfter(3600 + 600)]).toEqual([1, base(all), true]);
     });
 });
 
