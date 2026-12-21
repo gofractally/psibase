@@ -1019,7 +1019,8 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
 /// (its cost is whoever calls it; its bound is the service's); answering
 /// another number than it removed; removing a row that is not expired, or
 /// one of a kind that is never history; refusing a caller who is nobody in
-/// particular, or a call when nothing is expired; needing a live relay.
+/// particular, or a call when nothing is expired; needing a live relay;
+/// saying something (an event) for a row it removes.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     chain: Chain,
@@ -1077,6 +1078,10 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     // receipts, 4 finished requests, 6 rows of the settled batch. (Bitcoin
     // has not gone on and the relay is stale: `clean` asks neither.)
     at(&chain, NOW as u64 + HISTORY_SECONDS + 10_000);
+    // (What the bridge has said so far is taken: see the end of the clean-up.)
+    chain.finish_block();
+    chain.start_block();
+    chain.take_events();
     assert_eq!(clean(&chain, nobody, 0), 0, "none asked for");
     assert_eq!(deposits(&chain).len(), 70);
     assert_eq!(clean(&chain, nobody, 1), 1, "one asked for");
@@ -1105,6 +1110,16 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     assert!(request(&chain, paid_request).is_none());
     assert_eq!(clean(&chain, nobody, 64), 0, "and then nothing");
     audit_holds(&chain);
+    // REMOVING A ROW SAYS NOTHING: the bridge emitted no event of any kind
+    // in the blocks of those calls, which removed 80 rows.
+    chain.finish_block();
+    chain.start_block();
+    let said = chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == APP)
+        .count();
+    assert_eq!(said, 0, "the clean-up emitted {said} event(s)");
 
     // WHAT IS NOT HISTORY IS AS IT WAS: the open requests, the outstanding
     // batch with its rows, every output, every bridge transaction, what is
