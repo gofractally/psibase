@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -25,6 +25,8 @@
 //   - "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE (the lines and the orders that rest above them), a
 //     pool's two amounts break only between the two, a short name is never cut, a name that is cut says the whole of
 //     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
+//   - "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN (All), and no part that is not chosen
+//     has a ring, as it opens and after another part is pressed;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -311,6 +313,30 @@ for (const engine of ENGINES) {
                 await page.close();
             }
         }
+        // ---- "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN. The browser gives the focus to a
+        // sheet's first control, which here is "25%", and one engine (WebKit) draws its ring around what was given the
+        // focus so: a ring around 25% with All chosen. The focus is on All; nothing that is not chosen is ringed; and
+        // after another part is pressed nothing but that part is.
+        if (part("sheet") && !keptOnly) {
+            const page = await fresh("margin=long&atab=positions", { tab: "account" });
+            await page.waitForSelector("#positions [data-close]");
+            const look = () =>
+                page.evaluate(() => {
+                    const on = document.activeElement, says = (e) => e?.getAttribute("data-v") ?? e?.id ?? e?.tagName ?? null; // prettier-ignore
+                    const ringed = [...document.querySelectorAll("#dlg :focus-visible")];
+                    return { focus: says(on), chosen: says(document.querySelector('#c-part [aria-pressed="true"]')), ringed: ringed.map(says), wrong: ringed.filter((e) => e.getAttribute("aria-pressed") === "false").map(says) };
+                });
+            await tap(page, "#positions [data-close]");
+            await page.waitForSelector("#dlg #c-part");
+            const opened = await look();
+            ok(opened.chosen === "100" && opened.focus === "100" && opened.wrong.length === 0, "the Close sheet opens with the focus, or a ring, on a part that is not the chosen one", opened);
+            await tap(page, '#dlg #c-part [data-v="50"]');
+            await page.waitForFunction(() => document.querySelector('#c-part [aria-pressed="true"]')?.getAttribute("data-v") === "50");
+            const pressed = await look();
+            ok(pressed.wrong.length === 0 && pressed.focus !== "100" && pressed.focus !== "25", "after another part of the Close sheet is pressed, a part that is not chosen has the focus or a ring", pressed);
+            await page.close();
+        }
+
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
             await context.close();

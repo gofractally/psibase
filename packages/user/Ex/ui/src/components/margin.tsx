@@ -695,6 +695,11 @@ function Frame(props: { title: ReactNode; ok: string; /** What is said of a pres
     useEffect(() => {
         const d = ref.current;
         if (d && !d.open) d.showModal?.();
+        // THE SHEET OPENS WITH THE FOCUS ON WHAT IS CHOSEN. The browser gives the focus to the sheet's first control;
+        // where that is one of a row of choices and not the chosen one (Close: 25%, with All chosen), the focus goes to
+        // the chosen one. An engine that draws a ring around what has the focus then draws it around what is chosen.
+        const at = document.activeElement;
+        if (d && at instanceof HTMLElement && d.contains(at) && at.getAttribute("aria-pressed") === "false") at.parentElement?.querySelector<HTMLElement>(':scope > [aria-pressed="true"]')?.focus();
     }, []);
     const why = props.why ?? null;
     /** What a press was answered with, where it is what the line says (a reading that could not be had stands before it). */
