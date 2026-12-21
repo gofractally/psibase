@@ -3668,7 +3668,8 @@ fn space_freed_while_a_message_of_the_persons_is_being_stored_in_the_same_file_l
         // THE FILE HOLDS THE NEW LINE, and the old one no more: the freeing looked at the file only when its
         // turn came, and found the part as the message's storing left it. (Begun at once, it would have
         // been written over by the part the message's storing had read before it: the old line back, and
-        // its picture gone. Having read the part before its turn, it would have stored it without either.)
+        // its picture gone. What a freeing loses that reads the part before its turn is not a line, which
+        // it would put back: `space_freed_while_a_change_of_the_limit_is_being_stored_leaves_the_change`.)
         assert_eq!(stored_words(&world, cast.me, &team), all(&["New"]));
     });
 }
@@ -4841,6 +4842,88 @@ fn a_start_holds_that_the_persons_folder_for_a_teammate_had_no_first_part_and_li
         assert_eq!(
             asked_of(&world, asked, &team, "d/"),
             [conversations(cast.me, &[cast.bobby, cast.carol])]
+        );
+    });
+}
+
+#[test]
+fn a_message_sent_while_a_change_of_the_limit_is_being_stored_leaves_the_change() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        me.write(minute(1), &team, &conversation, says("First"));
+
+        // THE PERSON SAYS THAT MESSAGES ARE KEPT A DAY, and the storing is under way: Files does not have
+        // it yet. THEY WRITE before that write is answered. Then it is answered.
+        me.clock(minute(2));
+        let keep = psio::to_pssz(&(team.clone(), conversation.clone(), 1u32));
+        let send = psio::to_pssz(&(team.clone(), conversation.clone(), says("Second")));
+        let (kept, sent) = me.on(move |host| {
+            host.hold_store = true;
+            let kept = host.begin("set_history", keep);
+            let sent = host.begin("send", send);
+            host.store_held();
+            (went_well(host, kept), went_well(host, sent))
+        });
+        // BOTH ARE STORED: the message's storing looked at the part only when its turn came, and found the
+        // change in it. (A LINE that a storing wrote over is put back by the next; A CHANGE OF THE LIMIT IS
+        // NOT, so the turn alone keeps it: read before its turn, the part would have been stored with the
+        // message and without the change.)
+        let days = me
+            .call::<_, History>("history", (team.clone(), conversation.clone()))
+            .days;
+        assert_eq!(
+            (
+                kept,
+                sent,
+                days,
+                at.stored(&world, cast.me, cast.bobby, &team, 0)
+            ),
+            (true, true, 1, texts(&["First", "Second"]))
+        );
+    });
+}
+
+#[test]
+fn space_freed_while_a_change_of_the_limit_is_being_stored_leaves_the_change() {
+    in_both(|cast, at| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let conversation = at.conversation(cast.bobby);
+        // (A line with a picture: a storing does not leave it out by itself, only a freeing takes it.)
+        me.write(minute(1), &team, &conversation, old_picture());
+
+        // Two days on THE PERSON SAYS THAT MESSAGES ARE KEPT A DAY, and the storing is under way: Files
+        // does not have it yet. THEY FREE THE SPACE before that write is answered. Then it is answered.
+        me.clock(minute(1) + 2 * DAY_MS);
+        let keep = psio::to_pssz(&(team.clone(), conversation.clone(), 1u32));
+        let free = psio::to_pssz(&(team.clone(), conversation.clone()));
+        let (kept, freed) = me.on(move |host| {
+            host.hold_store = true;
+            let kept = host.begin("set_history", keep);
+            let freed = host.begin("free_space", free);
+            host.store_held();
+            (went_well(host, kept), went_well(host, freed))
+        });
+        // THE FREEING LOOKED AT THE LIMIT AND AT THE FILE ONLY WHEN ITS TURN CAME: messages are kept a
+        // day by then, the line is past that and is taken out, and the part is stored WITH THE CHANGE.
+        // (Having looked up the limit before its turn, it would have taken nothing out. Having read the
+        // part before its turn, it would have stored it without the change, which no storing puts back:
+        // a day said, and every message kept.)
+        let days = me
+            .call::<_, History>("history", (team.clone(), conversation.clone()))
+            .days;
+        assert_eq!(
+            (
+                kept,
+                freed,
+                days,
+                at.stored(&world, cast.me, cast.bobby, &team, 0)
+            ),
+            (true, true, 1, texts(&[]))
         );
     });
 }
