@@ -1,13 +1,18 @@
 //! WHAT IS KEPT ON THE DEVICE of what was read in members' files, so that
 //! a start reads from the files only what it does not hold or what
 //! changed: the stored bytes of each part of a member's file of a team
-//! (`t/<team>/<n>`), and of each picture (`f/<team>/<id>`), AS THEIR OWNER
-//! STORES THEM (sealed with the team's secret), in the shared store on
-//! the device (`device_store`).
+//! (`t/<team>/<n>`), of each part of what one of two teammates wrote to
+//! the other alone (`d/<team>/<to>/<n>`, where the person is one of the
+//! two), and of each picture (`f/<team>/<id>`), AS THEIR OWNER STORES
+//! THEM (sealed with the team's secret, or with the secret of the two),
+//! in the shared store on the device (`device_store`).
 //!
-//! NO SECRET IS KEPT: not a team's, and nothing a team's secret opened.
-//! What is kept opens only with the team's secret, which the plugin has
-//! from the person's own record at each start, as before.
+//! NO SECRET IS KEPT: not a team's, not that of two teammates, and
+//! nothing either opened. What is kept of a team's files opens only with
+//! the team's secret, which the plugin has from the person's own record
+//! at each start, as before; what one wrote to the other opens only with
+//! the secret in the part's own box, which the person's vault opens at
+//! each start.
 //!
 //! PER ACCOUNT, and saying nothing in the clear. The store's secret is
 //! sealed by the person's vault for this app and this account
@@ -21,8 +26,8 @@
 //! the clear would say whose files this account reads: who is in which
 //! team).
 //!
-//! TWO TABLES. THE MEMBERS' FILES ([`Kept`]), two kinds of row, by the
-//! row's own key:
+//! TWO TABLES. THE MEMBERS' FILES ([`Kept`]), by the row's own key. Of a
+//! member's file of a team ([`Of::Member`]):
 //!
 //!   a part       `0 | the owner's account number | the part's number |
 //!                the team`: the part's stored bytes
@@ -30,6 +35,14 @@
 //!                each part of the file that is kept (0, 1, 2… without a
 //!                gap) and the id the folder had when they were read
 //!                ([`File`])
+//!
+//! and of what one of two wrote to the other ([`Of::Direct`]), the same
+//! two kinds:
+//!
+//!   a part       `2 | the writer's account number | the other's | the
+//!                part's number | the team`
+//!   a file       `3 | the writer's account number | the other's | the
+//!                team`
 //!
 //! and THE PICTURES ([`Pictures`]):
 //!
@@ -92,20 +105,46 @@ pub type Id = [u8; ID_BYTES];
 
 const PART: u8 = 0;
 const FILE: u8 = 1;
+const DIRECT_PART: u8 = 2;
+const DIRECT_FILE: u8 = 3;
 
-fn part_key(team: &str, account: u64, n: usize) -> Vec<u8> {
-    let mut key = vec![PART];
-    key.extend_from_slice(&account.to_le_bytes());
-    key.extend_from_slice(&(n as u64).to_le_bytes());
-    key.extend_from_slice(team.as_bytes());
-    key
+/// A FILE OF PARTS THAT IS KEPT, by whose it is. Accounts are their numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Of<'a> {
+    /// `account`'s file of the team.
+    Member { team: &'a str, account: u64 },
+    /// What `from` wrote to `to` alone, in the team.
+    Direct { team: &'a str, from: u64, to: u64 },
 }
 
-fn file_key(team: &str, account: u64) -> Vec<u8> {
-    let mut key = vec![FILE];
-    key.extend_from_slice(&account.to_le_bytes());
-    key.extend_from_slice(team.as_bytes());
-    key
+impl Of<'_> {
+    /// The row's kind, whose file it is, and the team.
+    fn key(&self, member: u8, direct: u8) -> (Vec<u8>, &str) {
+        match *self {
+            Of::Member { team, account } => {
+                let mut key = vec![member];
+                key.extend_from_slice(&account.to_le_bytes());
+                (key, team)
+            }
+            Of::Direct { team, from, to } => {
+                let mut key = vec![direct];
+                key.extend_from_slice(&from.to_le_bytes());
+                key.extend_from_slice(&to.to_le_bytes());
+                (key, team)
+            }
+        }
+    }
+    fn part_key(&self, n: usize) -> Vec<u8> {
+        let (mut key, team) = self.key(PART, DIRECT_PART);
+        key.extend_from_slice(&(n as u64).to_le_bytes());
+        key.extend_from_slice(team.as_bytes());
+        key
+    }
+    fn file_key(&self) -> Vec<u8> {
+        let (mut key, team) = self.key(FILE, DIRECT_FILE);
+        key.extend_from_slice(team.as_bytes());
+        key
+    }
 }
 
 /// (`picture`: 32 bytes, `is_id`.)
@@ -153,13 +192,13 @@ pub async fn read(store: &Secret) -> Rows {
         .unwrap_or_default()
 }
 
-/// What the device kept of `account`'s file of the team, FROM WHAT WAS
-/// READ OF IT ([`read`]): the device is not asked. A part that the device
-/// did not give ends it there; and where a part is not the one the file's
-/// row names, or is not there, the folder's id is not known.
-pub fn file(rows: &Rows, team: &str, account: u64) -> File {
+/// What the device kept of a file of parts, FROM WHAT WAS READ OF IT
+/// ([`read`]): the device is not asked. A part that the device did not
+/// give ends it there; and where a part is not the one the file's row
+/// names, or is not there, the folder's id is not known.
+pub fn file(rows: &Rows, of: Of) -> File {
     let Some(row) = rows
-        .get(&file_key(team, account))
+        .get(&of.file_key())
         .and_then(|row| psio::from_pssz::<FileRow>(row).ok())
     else {
         return File::default();
@@ -167,7 +206,7 @@ pub fn file(rows: &Rows, team: &str, account: u64) -> File {
     let mut folder = Id::try_from(&row.folder[..]).ok();
     let mut parts = Vec::new();
     for (n, named) in row.parts.chunks(ID_BYTES).enumerate() {
-        match rows.get(&part_key(team, account, n)) {
+        match rows.get(&of.part_key(n)) {
             Some(part) => {
                 let id = id_of(part);
                 // (Not the part the row speaks of: the folder's id says nothing of it.)
@@ -187,30 +226,29 @@ pub fn file(rows: &Rows, team: &str, account: u64) -> File {
     File { folder, parts }
 }
 
-/// `account`'s file of the team is held in memory now, as it was read: its
-/// rows are dropped from what was read of the device (which says nothing
-/// the plugin does not hold, and would say what the device kept BEFORE
-/// whatever is stored there from here on).
-pub fn held(rows: &mut Rows, team: &str, account: u64) {
-    rows.remove(&file_key(team, account));
+/// The file is held in memory now, as it was read: its rows are dropped
+/// from what was read of the device (which says nothing the plugin does
+/// not hold, and would say what the device kept BEFORE whatever is stored
+/// there from here on).
+pub fn held(rows: &mut Rows, of: Of) {
+    rows.remove(&of.file_key());
     let mut n = 0;
-    while rows.remove(&part_key(team, account, n)).is_some() {
+    while rows.remove(&of.part_key(n)).is_some() {
         n += 1;
     }
 }
 
-/// Keeps the stored bytes of part `n` of `account`'s file.
-pub async fn put_part(store: &Secret, team: &str, account: u64, n: usize, stored: &[u8]) {
-    let _ = rows::put::<Kept>(store, &part_key(team, account, n), stored).await;
+/// Keeps the stored bytes of part `n` of the file.
+pub async fn put_part(store: &Secret, of: Of<'_>, n: usize, stored: &[u8]) {
+    let _ = rows::put::<Kept>(store, &of.part_key(n), stored).await;
 }
 
-/// Says of `account`'s file that its parts 0, 1, 2… with the ids `parts`
-/// are kept, as they were when its folder had the id `folder` (none: not
+/// Says of the file that its parts 0, 1, 2… with the ids `parts` are
+/// kept, as they were when its folder had the id `folder` (none: not
 /// known). WRITTEN AFTER THE PARTS it speaks of.
 pub async fn put_file(
     store: &Secret,
-    team: &str,
-    account: u64,
+    of: Of<'_>,
     folder: Option<&Id>,
     parts: impl Iterator<Item = Id>,
 ) {
@@ -218,7 +256,7 @@ pub async fn put_file(
         folder: folder.map(|id| id.to_vec()).unwrap_or_default(),
         parts: parts.flatten().collect(),
     };
-    let _ = rows::put::<Kept>(store, &file_key(team, account), &psio::to_pssz(&row)).await;
+    let _ = rows::put::<Kept>(store, &of.file_key(), &psio::to_pssz(&row)).await;
 }
 
 /// The stored bytes of a picture of `account`'s, where they are kept.

@@ -285,12 +285,22 @@ pub struct Host {
     pub locked: bool,
     /// ONCE: the next request the plugin makes of this (whom, method) is not answered until `release`.
     pub park: Option<(&'static str, &'static str)>,
-    /// ONCE: the next read of a file (anybody's) whose path begins so is not answered until `release`.
+    /// HOW MANY requests that `park` names are answered before the one that is held back.
+    pub park_skip: usize,
+    /// ONCE: the next thing Files is asked of a place (anybody's) whose path begins so is not answered
+    /// until `release`: a read of a file there, or a question for ids that names such a place.
     pub park_read: Option<&'static str>,
     parked: Vec<Parked>,
     /// WHILE IT IS SET: every request the plugin makes of this (whom, method) fails, and the world's log
     /// says "fail <whom> <method>" for each.
     pub failing: Option<(&'static str, &'static str)>,
+    /// WHILE IT IS SET: whatever Files is asked of a place (anybody's) whose path begins so FAILS (a
+    /// read, a listing, a question for ids that names such a place: the whole question), and the world's
+    /// log says "fail ipfs <method>" for each. The network, say: no word of Files' about anything.
+    pub fail_under: Option<&'static str>,
+    /// WHILE IT IS SET: every question of Files' for ids fails (the one for many places, and the one for
+    /// a place by itself), and nothing else of Files' does.
+    pub fail_ids: bool,
     /// ONCE: done to what the device keeps just before the plugin's next write to it is applied (another page
     /// of the person's on this device wrote meanwhile).
     #[allow(clippy::type_complexity)]
@@ -320,9 +330,12 @@ impl Host {
             next: 10,
             locked: false,
             park: None,
+            park_skip: 0,
             park_read: None,
             parked: Vec::new(),
             failing: None,
+            fail_under: None,
+            fail_ids: false,
             meanwhile: None,
             streams: BTreeSet::new(),
             items: BTreeMap::new(),
@@ -560,7 +573,40 @@ impl Host {
                     continue;
                 }
                 let id = envelope.request;
-                if self.failing == Some((envelope.to.as_str(), envelope.method.as_str())) {
+                let method = (envelope.to.as_str(), envelope.method.as_str());
+                // (The paths of the places Files is asked about: of a read or a question for ids, and of
+                // a listing.)
+                let paths: Vec<String> = match method {
+                    ("ipfs", "app_read") => psio::from_pssz::<(String,)>(&envelope.body)
+                        .map(|a| vec![a.0])
+                        .unwrap_or_default(),
+                    ("ipfs", "app_read_of" | "app_id_of") => {
+                        psio::from_pssz::<(String, String)>(&envelope.body)
+                            .map(|a| vec![a.1])
+                            .unwrap_or_default()
+                    }
+                    ("ipfs", "app_ids_of") => psio::from_pssz::<(Vec<Place>,)>(&envelope.body)
+                        .map(|a| a.0.into_iter().map(|place| place.path).collect())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let listed: Option<String> = match method {
+                    ("ipfs", "app_list") => psio::from_pssz::<(String,)>(&envelope.body)
+                        .ok()
+                        .map(|a| a.0),
+                    ("ipfs", "app_list_of") => psio::from_pssz::<(String, String)>(&envelope.body)
+                        .ok()
+                        .map(|a| a.1),
+                    _ => None,
+                };
+                let under = |start: &str| {
+                    paths
+                        .iter()
+                        .chain(&listed)
+                        .any(|path| path.starts_with(start))
+                };
+                let ids = self.fail_ids && matches!(method, ("ipfs", "app_ids_of" | "app_id_of"));
+                if self.failing == Some(method) || self.fail_under.is_some_and(under) || ids {
                     let asked = format!("fail {} {}", envelope.to, envelope.method);
                     self.world.lock().unwrap().log.push(asked);
                     self.reply(id, Err("it could not be read just now".to_string()));
@@ -575,21 +621,15 @@ impl Host {
                     ));
                 }
                 if self.park == Some((envelope.to.as_str(), envelope.method.as_str())) {
-                    self.park = None;
-                    self.parked.push((id, answer));
-                    continue;
+                    if self.park_skip == 0 {
+                        self.park = None;
+                        self.parked.push((id, answer));
+                        continue;
+                    }
+                    self.park_skip -= 1;
                 }
-                let path = match (envelope.to.as_str(), envelope.method.as_str()) {
-                    ("ipfs", "app_read") => psio::from_pssz::<(String,)>(&envelope.body)
-                        .ok()
-                        .map(|a| a.0),
-                    ("ipfs", "app_read_of") => psio::from_pssz::<(String, String)>(&envelope.body)
-                        .ok()
-                        .map(|a| a.1),
-                    _ => None,
-                };
-                if let (Some(start), Some(path)) = (self.park_read, path) {
-                    if path.starts_with(start) {
+                if let Some(start) = self.park_read {
+                    if paths.iter().any(|path| path.starts_with(start)) {
                         self.park_read = None;
                         self.parked.push((id, answer));
                         continue;
@@ -1098,9 +1138,22 @@ impl World {
         team: &str,
         change: impl FnOnce(&mut Vec<Entry>),
     ) {
+        self.rewrite_direct_part(from, to, team, 0, |stored| change(&mut stored.entries))
+    }
+
+    /// THE SAME PEN, for part `n` of that file (which `from`'s plugin began), and for all the part
+    /// stores: its entries, and whether it is closed.
+    pub fn rewrite_direct_part(
+        &self,
+        from: &str,
+        to: &str,
+        team: &str,
+        n: usize,
+        change: impl FnOnce(&mut StoredDirect),
+    ) {
         const KEY: &[u8] = b"teams/1/direct-key";
-        let place = (from.to_string(), format!("d/{team}/{to}/0"));
-        let context = format!("teams/1/direct/{team}/{from}/{to}/0");
+        let place = (from.to_string(), format!("d/{team}/{to}/{n}"));
+        let context = format!("teams/1/direct/{team}/{from}/{to}/{n}");
         let bytes = self.shared(|world| world.files[&place].clone());
         let mut file: DirectFile = psio::from_pssz(&bytes).unwrap();
         let (eph, rest) = keys::split_sealed(&file.for_me.sealed).unwrap();
@@ -1116,7 +1169,7 @@ impl World {
             .unwrap();
         let plain = teams_client_plugin::open_with(&secret, &context, &file.body).unwrap();
         let mut stored: StoredDirect = psio::from_pssz(&plain).unwrap();
-        change(&mut stored.entries);
+        change(&mut stored);
         file.body =
             teams_client_plugin::seal_with(&secret, &[9u8; 32], &context, &psio::to_pssz(&stored))
                 .unwrap();

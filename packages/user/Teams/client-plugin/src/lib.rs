@@ -160,8 +160,24 @@ struct Held {
     folders: BTreeMap<String, Id>,
     /// (whose file, to whom) -> its parts, and what they say.
     direct_parts: BTreeMap<(String, String), Vec<Part<DirectPart, Id>>>,
+    /// (whose file, to whom) -> the id its folder (`d/<team>/<to>` in the
+    /// writer's files) had when its parts were read: as `folders` of a
+    /// member's file of the team.
+    direct_folders: BTreeMap<(String, String), Id>,
     direct: BTreeMap<(String, String), Vec<Entry>>,
     unread_from: Vec<String>,
+    /// THE TEAMMATES WHOSE CONVERSATION WITH THE PERSON COULD NOT BE ASKED
+    /// ABOUT when it was last looked at, each by their account's number:
+    /// what is held of it is shown, and may be behind. They are named with
+    /// `unread_from` in what a view is told, until a look finds the
+    /// conversation's folders answered for.
+    behind: BTreeMap<u64, String>,
+    /// HOW OFTEN WHAT IS HELD OF THE CONVERSATION WITH EACH TEAMMATE WAS
+    /// CHANGED: by a read of it that ended, and by a storing of the
+    /// person's own (counted before it). A read's answer is applied only
+    /// where this is what it was when the read's question was asked
+    /// ([`read_conversation_direct_now`]).
+    direct_changes: BTreeMap<String, u64>,
     read: bool,
     /// How far each conversation was read, as the device holds it ([`Read`]).
     /// A conversation that is not here was not asked for yet.
@@ -719,10 +735,17 @@ impl TeamFile<'_> {
     fn path(&self, n: usize) -> String {
         format!("t/{}/{n}", self.team.id)
     }
+    /// The file as the device keeps it (`account`: its owner's number).
+    fn kept(&self, account: u64) -> kept::Of<'_> {
+        kept::Of::Member {
+            team: &self.team.id,
+            account,
+        }
+    }
     /// Keeps the stored bytes of part `n` on the device.
     async fn keep(&self, n: usize, stored: &[u8]) {
         if let (Some(device), Some(number)) = (self.device, fold::number(self.account)) {
-            kept::put_part(device, &self.team.id, number, n, stored).await;
+            kept::put_part(device, self.kept(number), n, stored).await;
         }
     }
     /// Says on the device which parts are kept and what the folder's id
@@ -731,7 +754,7 @@ impl TeamFile<'_> {
     async fn keep_file(&self, folder: Option<&Id>, parts: &[Part<Stored, Id>]) {
         if let (Some(device), Some(number)) = (self.device, fold::number(self.account)) {
             let ids = parts.iter().map(|part| part.id);
-            kept::put_file(device, &self.team.id, number, folder, ids).await;
+            kept::put_file(device, self.kept(number), folder, ids).await;
         }
     }
 }
@@ -804,7 +827,11 @@ fn held_file(team: &Joined, account: &str) -> (Vec<Part<Stored, Id>>, Option<Id>
     let Some(number) = fold::number(account) else {
         return (Vec::new(), None);
     };
-    let kept = STATE.with(|s| kept::file(&s.borrow().kept, &team.id, number));
+    let of = kept::Of::Member {
+        team: &team.id,
+        account: number,
+    };
+    let kept = STATE.with(|s| kept::file(&s.borrow().kept, of));
     let mut parts = Vec::new();
     for (n, (id, stored)) in kept.parts.into_iter().enumerate() {
         match open_part(team, account, n, &stored) {
@@ -838,25 +865,86 @@ fn part_number(name: &str) -> Option<usize> {
 /// that one account's failure is that account's alone.
 async fn folders_now(team: &Joined, accounts: &[String]) -> Vec<Result<Option<Id>>> {
     let path = format!("t/{}", team.id);
-    let mut now = Vec::with_capacity(accounts.len());
-    for some in accounts.chunks(files::MAX_PLACES) {
-        let places = some
-            .iter()
-            .map(|account| files::Place {
-                account: account.clone(),
-                path: path.clone(),
-            })
-            .collect();
-        match files().app_ids_of(places).await {
+    let places = accounts
+        .iter()
+        .map(|account| files::Place {
+            account: account.clone(),
+            path: path.clone(),
+        })
+        .collect();
+    ids_now(places).await
+}
+
+/// THE ID EACH OF THESE PLACES HAS NOW (none: there is no such file or
+/// folder), in ONE request for all of them, which reads nothing
+/// (`app_ids_of`; a request for every `MAX_PLACES` of them). Where a
+/// request fails, each of its places is asked for by itself, so that one
+/// place's failure is that place's alone.
+async fn ids_now(places: Vec<files::Place>) -> Vec<Result<Option<Id>>> {
+    let mut now = Vec::with_capacity(places.len());
+    for some in places.chunks(files::MAX_PLACES) {
+        match files().app_ids_of(some.to_vec()).await {
             Ok(ids) if ids.len() == some.len() => now.extend(ids.into_iter().map(Ok)),
             _ => {
-                for account in some {
-                    now.push(files().app_id_of(account.clone(), path.clone()).await);
+                for place in some {
+                    let id = files()
+                        .app_id_of(place.account.clone(), place.path.clone())
+                        .await;
+                    now.push(id);
                 }
             }
         }
     }
     now
+}
+
+/// The parts the folder `path` of `account`'s files has now, each with
+/// its id: its files that are named as a part is. (The folder is listed:
+/// one request, which reads no part.)
+async fn listing(account: &str, path: String) -> Result<BTreeMap<usize, Id>> {
+    let entries = if account == host::user() {
+        files().app_list(path).await?
+    } else {
+        files().app_list_of(account.to_string(), path).await?
+    };
+    Ok(entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.kind == "file")
+        .filter_map(|entry| Some((part_number(&entry.name)?, entry.id)))
+        .collect())
+}
+
+/// What is held of a file of parts, made what its folder lists now
+/// (`store` knows the list):
+///
+///   - a held FULL part is kept while its id is the listed one, and
+///     fetched again where it is another (its owner stored it again with
+///     less in it, `free_space`); one that is not listed any more ends
+///     the file there;
+///   - the rest is `parts::read`'s: the part that was not full, where its
+///     id is another, and what follows it.
+async fn read_listed<S: parts::Store<Id = Id>>(
+    store: &S,
+    mut held: Vec<Part<S::What, Id>>,
+    listed: &BTreeMap<usize, Id>,
+) -> Result<Vec<Part<S::What, Id>>> {
+    for n in 0..held.len() {
+        if !held[n].full {
+            break;
+        }
+        if listed.get(&n) == Some(&held[n].id) {
+            continue;
+        }
+        match parts::Store::get(store, n).await? {
+            Some((what, id, full)) => held[n] = Part { what, id, full },
+            None => {
+                held.truncate(n);
+                break;
+            }
+        }
+    }
+    parts::read(store, &held).await
 }
 
 /// `account`'s file of the team as it is now, with its folder's id:
@@ -867,21 +955,14 @@ async fn folders_now(team: &Joined, accounts: &[String]) -> Vec<Result<Option<Id
 /// the folder had when what is held was read, nothing of the folder is
 /// listed or read. Where it is another, the folder is listed, which gives
 /// each part's id, and a part is fetched only where what is held of it is
-/// not what is listed:
-///
-///   - a held FULL part is kept while its id is the listed one, and
-///     fetched again where it is another (its owner stored it again with
-///     less in it, `free_space`); one that is not listed any more ends
-///     the file there;
-///   - the rest is `parts::read`'s: the part that was not full, where its
-///     id is another, and what follows it.
+/// not what is listed ([`read_listed`]).
 ///
 /// What a part that was fetched again does not name any more of its
 /// owner's pictures is kept on this device no longer.
 async fn read_file(
     team: &Joined,
     account: &str,
-    (mut held, folder): (Vec<Part<Stored, Id>>, Option<Id>),
+    (held, folder): (Vec<Part<Stored, Id>>, Option<Id>),
     now: Option<Id>,
     device: Option<&Secret>,
 ) -> Result<(Vec<Part<Stored, Id>>, Option<Id>)> {
@@ -891,18 +972,7 @@ async fn read_file(
     if folder == Some(now) {
         return Ok((held, folder));
     }
-    let path = format!("t/{}", team.id);
-    let entries = if account == host::user() {
-        files().app_list(path).await?
-    } else {
-        files().app_list_of(account.to_string(), path).await?
-    };
-    let listed: BTreeMap<usize, Id> = entries
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|entry| entry.kind == "file")
-        .filter_map(|entry| Some((part_number(&entry.name)?, entry.id)))
-        .collect();
+    let listed = listing(account, format!("t/{}", team.id)).await?;
     let store = TeamFile {
         team,
         account,
@@ -910,22 +980,7 @@ async fn read_file(
         device,
     };
     let before = pictures_in(&held);
-    for n in 0..held.len() {
-        if !held[n].full {
-            break;
-        }
-        if listed.get(&n) == Some(&held[n].id) {
-            continue;
-        }
-        match parts::Store::get(&store, n).await? {
-            Some((what, id, full)) => held[n] = Part { what, id, full },
-            None => {
-                held.truncate(n);
-                break;
-            }
-        }
-    }
-    let parts = parts::read(&store, &held).await?;
+    let parts = read_listed(&store, held, &listed).await?;
     if let (Some(device), Some(number)) = (device, fold::number(account)) {
         let after = pictures_in(&parts);
         for picture in before.difference(&after) {
@@ -1057,7 +1112,11 @@ async fn read_team_now(team: &Joined) -> Result<bool> {
         STATE.with(|s| {
             let mut state = s.borrow_mut();
             for account in read {
-                kept::held(&mut state.kept, &team.id, *account);
+                let of = kept::Of::Member {
+                    team: &team.id,
+                    account: *account,
+                };
+                kept::held(&mut state.kept, of);
             }
         });
     }
@@ -1240,60 +1299,121 @@ async fn box_for_me(context: &[u8], plain: &[u8]) -> Result<Boxed> {
     })
 }
 
-/// The parts of the file `from` keeps for `to`, where they are kept. The signed-in person is one of the two.
+/// The parts of the file `from` keeps for `to`, where they are kept: the
+/// files `d/<team>/<to>/<n>` in `from`'s own files. The signed-in person
+/// is one of the two. What is fetched from there or stored there is kept
+/// on this device too, as it is stored.
 struct DirectFileOf<'a> {
     team: &'a Joined,
     from: &'a str,
     to: &'a str,
+    /// The parts the folder has NOW, each with its id, where the folder
+    /// was listed (as [`TeamFile`]'s). None: not listed (a writer looks
+    /// at the one part it adds to, whose id is asked for by itself).
+    listed: Option<&'a BTreeMap<usize, Id>>,
+    /// The store on this device, where it is open.
+    device: Option<&'a Secret>,
+    /// THE FILE'S SECRET, once the vault opened a part's box, with that
+    /// box: every part of a file carries the one secret in the same two
+    /// boxes, so the vault is asked ONCE for a file and not once for each
+    /// of its parts. (A part with another box is opened by itself.)
+    secret: RefCell<Option<(Boxed, [u8; 32])>>,
 }
-impl parts::Store for DirectFileOf<'_> {
-    type What = DirectPart;
-    type Id = Id;
-    async fn id(&self, n: usize) -> Result<Option<Id>> {
-        files()
-            .app_id_of(
-                self.from.to_string(),
-                format!("d/{}/{}/{n}", self.team.id, self.to),
-            )
-            .await
+impl<'a> DirectFileOf<'a> {
+    fn new(
+        team: &'a Joined,
+        from: &'a str,
+        to: &'a str,
+        listed: Option<&'a BTreeMap<usize, Id>>,
+        device: Option<&'a Secret>,
+    ) -> Self {
+        DirectFileOf {
+            team,
+            from,
+            to,
+            listed,
+            device,
+            secret: RefCell::new(None),
+        }
     }
-    async fn get(&self, n: usize) -> Result<Option<(DirectPart, Id, bool)>> {
+    fn path(&self, n: usize) -> String {
+        format!("d/{}/{}/{n}", self.team.id, self.to)
+    }
+    /// The box of a part that the signed-in person's vault opens.
+    fn mine<'b>(&self, for_peer: &'b Boxed, for_me: &'b Boxed) -> &'b Boxed {
+        match self.from == host::user() {
+            true => for_me,
+            false => for_peer,
+        }
+    }
+    /// A part of the file is held, opened: its secret is the file's.
+    fn knows(&self, part: Option<&Part<DirectPart, Id>>) {
+        if let Some(part) = part {
+            let boxed = self.mine(&part.what.for_peer, &part.what.for_me).clone();
+            *self.secret.borrow_mut() = Some((boxed, part.what.secret));
+        }
+    }
+    /// The file as the device keeps it. None: one of the two has no account's name.
+    fn kept(&self) -> Option<kept::Of<'_>> {
+        Some(kept::Of::Direct {
+            team: &self.team.id,
+            from: fold::number(self.from)?,
+            to: fold::number(self.to)?,
+        })
+    }
+    /// Keeps the stored bytes of part `n` on the device.
+    async fn keep(&self, n: usize, stored: &[u8]) {
+        if let (Some(device), Some(of)) = (self.device, self.kept()) {
+            kept::put_part(device, of, n, stored).await;
+        }
+    }
+    /// Says on the device which parts are kept and what the folder's id
+    /// was when they were read (none: NOT KNOWN). After the parts it
+    /// speaks of.
+    async fn keep_file(&self, folder: Option<&Id>, parts: &[Part<DirectPart, Id>]) {
+        if let (Some(device), Some(of)) = (self.device, self.kept()) {
+            let ids = parts.iter().map(|part| part.id);
+            kept::put_file(device, of, folder, ids).await;
+        }
+    }
+    /// What part `n` says, from its stored bytes, and whether it is full.
+    ///
+    /// A part that is there and does not open is said, never passed over:
+    /// the person would otherwise see a conversation with lines missing
+    /// and no word of it.
+    async fn open(&self, n: usize, bytes: &[u8]) -> Result<(DirectPart, bool)> {
         let (team, from, to) = (self.team, self.from, self.to);
-        let user = host::user();
-        let path = format!("d/{}/{to}/{n}", team.id);
-        let bytes = if from == user {
-            files().app_read(path).await?
-        } else {
-            files().app_read_of(from.to_string(), path).await?
-        };
-        let Some(bytes) = bytes else { return Ok(None) };
-        // A part that is there and does not open is said, never passed over: the person would otherwise
-        // see a conversation with lines missing and no word of it.
-        let whose = if from == user {
+        let whose = if from == host::user() {
             format!("your messages to {to}")
         } else {
             format!("{from}'s messages to you")
         };
         let unreadable = |why: &str| Error::new(format!("{whose} could not be opened ({why})"));
-        let file = psio::from_pssz::<DirectFile>(&bytes)
+        let file = psio::from_pssz::<DirectFile>(bytes)
             .map_err(|_| unreadable("the file is not in a form this version reads"))?;
-        let secret = unbox(
-            if from == user {
-                &file.for_me
-            } else {
-                &file.for_peer
-            },
-            DIRECT_CONTEXT,
-        )
-        .await?;
-        let secret = secret
-            .and_then(|s| <[u8; 32]>::try_from(&s[..]).ok())
-            .ok_or_else(|| unreadable("your key does not open it"))?;
+        let boxed = self.mine(&file.for_peer, &file.for_me);
+        let known = self
+            .secret
+            .borrow()
+            .as_ref()
+            .filter(|(of, _)| of == boxed)
+            .map(|(_, secret)| *secret);
+        let secret = match known {
+            Some(secret) => secret,
+            None => {
+                let secret = unbox(boxed, DIRECT_CONTEXT)
+                    .await?
+                    .and_then(|s| <[u8; 32]>::try_from(&s[..]).ok())
+                    .ok_or_else(|| unreadable("your key does not open it"))?;
+                *self.secret.borrow_mut() = Some((boxed.clone(), secret));
+                secret
+            }
+        };
         let plain = open_with(&secret, &direct_context(&team.id, from, to, n), &file.body);
         let (stored, size) = plain
             .and_then(|p| Some((psio::from_pssz::<StoredDirect>(&p).ok()?, p.len())))
             .ok_or_else(|| unreadable("it was changed after it was locked"))?;
-        Ok(Some((
+        Ok((
             DirectPart {
                 for_peer: file.for_peer,
                 for_me: file.for_me,
@@ -1301,9 +1421,35 @@ impl parts::Store for DirectFileOf<'_> {
                 v: stored.v,
                 entries: stored.entries,
             },
-            files::id_of(&bytes),
             size >= parts::FULL || stored.v == fold::CLOSED,
-        )))
+        ))
+    }
+}
+impl parts::Store for DirectFileOf<'_> {
+    type What = DirectPart;
+    type Id = Id;
+    async fn id(&self, n: usize) -> Result<Option<Id>> {
+        match self.listed {
+            Some(listed) => Ok(listed.get(&n).copied()),
+            None => files().app_id_of(self.from.to_string(), self.path(n)).await,
+        }
+    }
+    async fn get(&self, n: usize) -> Result<Option<(DirectPart, Id, bool)>> {
+        // (A part the folder's list does not have is not there: nothing is asked.)
+        if self.listed.is_some_and(|listed| !listed.contains_key(&n)) {
+            return Ok(None);
+        }
+        let bytes = if self.from == host::user() {
+            files().app_read(self.path(n)).await?
+        } else {
+            files()
+                .app_read_of(self.from.to_string(), self.path(n))
+                .await?
+        };
+        let Some(bytes) = bytes else { return Ok(None) };
+        let (what, full) = self.open(n, &bytes).await?;
+        self.keep(n, &bytes).await;
+        Ok(Some((what, files::id_of(&bytes), full)))
     }
     async fn put(&self, n: usize, what: &DirectPart) -> Result<(Id, bool)> {
         let plain = psio::to_pssz(&StoredDirect {
@@ -1323,23 +1469,74 @@ impl parts::Store for DirectFileOf<'_> {
             body,
         });
         let id = files::id_of(&file);
-        files()
-            .app_write(format!("d/{}/{}/{n}", self.team.id, self.to), file)
-            .await?;
+        files().app_write(self.path(n), file.clone()).await?;
+        self.keep(n, &file).await;
         Ok((id, plain.len() >= parts::FULL || what.v == fold::CLOSED))
     }
 }
 
-/// The file `from` keeps for `to` as it is now: the full parts already held are kept; of the part that was not
-/// full the id is asked for, and it is read (and what follows it) only where that is another.
-async fn read_direct(team: &Joined, from: &str, to: &str) -> Result<Vec<Part<DirectPart, Id>>> {
+/// What is held of the file `from` keeps for `to`, with the id its folder
+/// had when that was read (none: not known): what the plugin holds in
+/// memory, or else, at a start, what the device kept of it when its store
+/// was opened (the device is not asked here: [`store`]), opened now: the
+/// vault is asked once for the file. A kept part that does not open ends
+/// it there.
+async fn held_direct(
+    team: &Joined,
+    from: &str,
+    to: &str,
+) -> (Vec<Part<DirectPart, Id>>, Option<Id>) {
+    let pair = (from.to_string(), to.to_string());
     let held = with_held(&team.id, |held| {
         held.direct_parts
-            .get(&(from.to_string(), to.to_string()))
-            .cloned()
-            .unwrap_or_default()
+            .get(&pair)
+            .map(|parts| (parts.clone(), held.direct_folders.get(&pair).copied()))
     });
-    parts::read(&DirectFileOf { team, from, to }, &held).await
+    if let Some(held) = held {
+        return held;
+    }
+    let file = DirectFileOf::new(team, from, to, None, None);
+    let Some(of) = file.kept() else {
+        return (Vec::new(), None);
+    };
+    let kept = STATE.with(|s| kept::file(&s.borrow().kept, of));
+    let mut parts = Vec::new();
+    for (n, (id, stored)) in kept.parts.into_iter().enumerate() {
+        match file.open(n, &stored).await {
+            Ok((what, full)) => parts.push(Part { what, id, full }),
+            Err(_) => return (parts, None),
+        }
+    }
+    (parts, kept.folder)
+}
+
+/// The file `from` keeps for `to` as it is now, with its folder's id, and
+/// whether its folder was listed for it: `held` is what is held of it
+/// ([`held_direct`]), and `now` the id its folder has (just asked for;
+/// none: there is no such folder, nothing was written). READ AS A MEMBER'S
+/// FILE OF THE TEAM IS ([`read_file`]): where the folder has the id it had
+/// when what is held was read, nothing of it is listed or read; where it
+/// is another, the folder is listed and a part is fetched only where what
+/// is held of it is not what is listed ([`read_listed`]). The file's row
+/// on the device is its caller's to write, once the answer is applied.
+async fn read_direct_file(
+    team: &Joined,
+    (from, to): (&str, &str),
+    (held, folder): (Vec<Part<DirectPart, Id>>, Option<Id>),
+    now: Option<Id>,
+    device: Option<&Secret>,
+) -> Result<(Vec<Part<DirectPart, Id>>, Option<Id>, bool)> {
+    let Some(now) = now else {
+        return Ok((Vec::new(), None, false));
+    };
+    if folder == Some(now) {
+        return Ok((held, folder, false));
+    }
+    let listed = listing(from, format!("d/{}/{to}", team.id)).await?;
+    let store = DirectFileOf::new(team, from, to, Some(&listed), device);
+    store.knows(held.first());
+    let parts = read_listed(&store, held, &listed).await?;
+    Ok((parts, Some(now), true))
 }
 fn said(parts: &[Part<DirectPart, Id>]) -> Vec<Entry> {
     parts
@@ -1348,48 +1545,270 @@ fn said(parts: &[Part<DirectPart, Id>]) -> Vec<Entry> {
         .collect()
 }
 
+/// How often what is held of the person's conversation with `peer` was changed ([`Held`]).
+fn direct_changes(team: &str, peer: &str) -> u64 {
+    with_held(team, |held| {
+        held.direct_changes.get(peer).copied().unwrap_or(0)
+    })
+}
+
+/// THE PERSON IS ABOUT TO STORE A PART OF WHAT THEY WROTE TO `peer`. From
+/// here on the id of that file's folder is not known (a storing answers
+/// none), as of the person's own file of the team; and what is held of
+/// the conversation counts as changed, so that a read of it that is under
+/// way does not put back what was held before the storing.
+fn storing_direct(user: &str, team: &str, peer: &str) {
+    let pair = (user.to_string(), peer.to_string());
+    held_mut(user, team, |held| {
+        held.direct_folders.remove(&pair);
+        *held.direct_changes.entry(peer.to_string()).or_default() += 1;
+    });
+}
+
 /// Reads both files of the conversation with `peer`. The answer: whether what is held of it changed.
 /// (At most one read of a conversation is under way, as of a team: [`once`].)
 async fn read_conversation_direct(team: &Joined, peer: &str) -> Result<bool> {
+    read_conversation_with(team, peer, None).await
+}
+
+/// The same, where the ids its two folders have now were just asked for
+/// with other conversations' ([`read_conversations`]): the person's
+/// folder for the teammate, then the teammate's for the person; and how
+/// often what is held of the conversation had been changed when they
+/// were asked for.
+async fn read_conversation_with(
+    team: &Joined,
+    peer: &str,
+    now: Option<([Result<Option<Id>>; 2], u64)>,
+) -> Result<bool> {
     once(Reading::Direct(team.id.clone(), peer.to_string()), || {
-        read_conversation_direct_now(team, peer)
+        read_conversation_direct_now(team, peer, now)
     })
     .await
 }
 
-async fn read_conversation_direct_now(team: &Joined, peer: &str) -> Result<bool> {
+/// The two folders of the person's conversation with `peer`: where the
+/// person's file for the teammate is, then the teammate's for the person.
+fn direct_places(team: &Joined, user: &str, peer: &str) -> [files::Place; 2] {
+    [
+        files::Place {
+            account: user.to_string(),
+            path: format!("d/{}/{peer}", team.id),
+        },
+        files::Place {
+            account: peer.to_string(),
+            path: format!("d/{}/{user}", team.id),
+        },
+    ]
+}
+
+/// How often a conversation is read in one go: once, and again each time
+/// what is held of it was changed while it was read.
+const READS: usize = 4;
+
+/// Reads the conversation ([`read_conversation_once`]), AND AGAIN WHERE
+/// WHAT IS HELD OF IT WAS CHANGED WHILE IT WAS READ (the person wrote to
+/// the teammate): what the read was told is older than what is held then,
+/// and to leave it at that would show the person's line without what the
+/// teammate wrote before it until something made the plugin look. It is
+/// read again because something changed, never because time passed, and
+/// from its question on. After [`READS`] times it fails, as a conversation
+/// that could not be read: the next look reads it.
+async fn read_conversation_direct_now(
+    team: &Joined,
+    peer: &str,
+    now: Option<([Result<Option<Id>>; 2], u64)>,
+) -> Result<bool> {
     let user = host::user();
-    let mine = read_direct(team, &user, peer).await?;
-    let theirs = read_direct(team, peer, &user).await?;
+    let mut now = now;
+    for again in 0..READS {
+        // (Another account signed in meanwhile: nothing is read on for this one.)
+        if again > 0 && held_of() != user {
+            return Ok(false);
+        }
+        if let Some(changed) = read_conversation_once(team, &user, peer, now.take()).await? {
+            return Ok(changed);
+        }
+    }
+    Err(Error::new("it changed while it was read: look again"))
+}
+
+/// ONE QUESTION SAYS OF BOTH FILES WHETHER ANYTHING CHANGED: the ids of
+/// the two folders (asked for here unless `now` has them). Each file is
+/// then read as its folder's id says ([`read_direct_file`]). The answer:
+/// whether what is held of the conversation changed; NONE: what is held
+/// was changed while this read, and nothing of the read was applied.
+async fn read_conversation_once(
+    team: &Joined,
+    user: &str,
+    peer: &str,
+    now: Option<([Result<Option<Id>>; 2], u64)>,
+) -> Result<Option<bool>> {
+    let user = user.to_string();
+    let device = store().await;
+    // WHAT IS HELD OF THE CONVERSATION MAY BE CHANGED WHILE IT IS READ: the person writes to the teammate, or
+    // another read of it ends first. So an answer is applied only where what is held is what it was WHEN THE
+    // QUESTION WAS ASKED (`began`: `direct_changes` then). Ids that were asked for with other conversations'
+    // BEFORE what is held of this one was changed are not used: the question is asked again, for this one.
+    let now = now.filter(|(_, began)| *began == direct_changes(&team.id, peer));
+    let ([mine_now, theirs_now], began) = match now {
+        Some(now) => now,
+        None => {
+            let began = direct_changes(&team.id, peer);
+            let mut now = ids_now(direct_places(team, &user, peer).to_vec())
+                .await
+                .into_iter();
+            (
+                [
+                    now.next().unwrap_or(Ok(None)),
+                    now.next().unwrap_or(Ok(None)),
+                ],
+                began,
+            )
+        }
+    };
+    let (my_file, their_file) = (
+        (user.clone(), peer.to_string()),
+        (peer.to_string(), user.clone()),
+    );
+    let mine_held = held_direct(team, &user, peer).await;
+    let theirs_held = held_direct(team, peer, &user).await;
+    // A CONVERSATION THAT CANNOT BE ASKED ABOUT (the question failed for one of its two folders) KEEPS WHAT IS
+    // HELD OF IT, or at a start what the device kept of it, and its teammate is named in the team's notice
+    // (`behind`) until it can be: what is shown of it may be behind, and it is shown as that, never as what
+    // Files said. Where nothing is held or kept of it, the failure is the read's.
+    let known = !mine_held.0.is_empty()
+        || !theirs_held.0.is_empty()
+        || with_held(&team.id, |held| held.direct_parts.contains_key(&their_file));
+    let mut behind = false;
+    // (The person's folder for the teammate is there no more: Files said so.)
+    let mine_gone = matches!(mine_now, Ok(None));
+    let (mine, my_folder, my_listed) = match mine_now {
+        Ok(now) => read_direct_file(team, (&user, peer), mine_held, now, device.as_ref()).await?,
+        Err(why) if !known => return Err(why),
+        Err(_) => {
+            behind = true;
+            (mine_held.0, mine_held.1, false)
+        }
+    };
+    let (theirs, their_folder, their_listed) = match theirs_now {
+        Ok(now) => read_direct_file(team, (peer, &user), theirs_held, now, device.as_ref()).await?,
+        Err(why) if !known => return Err(why),
+        Err(_) => {
+            behind = true;
+            (theirs_held.0, theirs_held.1, false)
+        }
+    };
+    // WHAT IS HELD WAS CHANGED WHILE THIS READ: its answer is not applied, and nothing is said of it on the
+    // device (the id a folder had BEFORE a storing would be said of the parts listed AFTER it).
+    if direct_changes(&team.id, peer) != began {
+        return Ok(None);
+    }
+    // THE FILES' ROWS ON THE DEVICE, of each file whose folder was listed: after the parts they speak of, each
+    // part by its id (as of a member's file of the team).
+    for (listed, (from, to), parts, folder) in [
+        (my_listed, (user.as_str(), peer), &mine, &my_folder),
+        (their_listed, (peer, user.as_str()), &theirs, &their_folder),
+    ] {
+        if listed {
+            let file = DirectFileOf::new(team, from, to, None, device.as_ref());
+            file.keep_file(folder.as_ref(), parts).await;
+        }
+    }
+    let mut again = false;
     let changed = held_mut(&user, &team.id, |held| {
+        // (Changed while the rows were written: as above.)
+        if held.direct_changes.get(peer).copied().unwrap_or(0) != began {
+            again = true;
+            return None;
+        }
         let mut changed = false;
         if !mine.is_empty() {
             let entries = said(&mine);
-            changed |= held
-                .direct
-                .insert((user.clone(), peer.to_string()), entries.clone())
-                != Some(entries);
-            held.direct_parts
-                .insert((user.clone(), peer.to_string()), mine);
+            changed |= held.direct.insert(my_file.clone(), entries.clone()) != Some(entries);
+            held.direct_parts.insert(my_file.clone(), mine);
+        } else if mine_gone {
+            // (Nothing of the person's file is held any longer: what was is shown no more.)
+            let before = held.direct.remove(&my_file);
+            held.direct_parts.remove(&my_file);
+            changed |= before.is_some_and(|before| !before.is_empty());
         }
         // (Held even when they have written nothing yet: it is how the conversation is known to be open.)
         let entries = said(&theirs);
-        let before = held
-            .direct
-            .insert((peer.to_string(), user.clone()), entries.clone());
+        let before = held.direct.insert(their_file.clone(), entries.clone());
         changed |= before.as_ref().is_some_and(|before| *before != entries);
-        held.direct_parts
-            .insert((peer.to_string(), user.clone()), theirs);
+        held.direct_parts.insert(their_file.clone(), theirs);
+        // (The id each folder had when its file was read: none where it is not known.)
+        for (file, folder) in [(&my_file, my_folder), (&their_file, their_folder)] {
+            match folder {
+                Some(folder) => held.direct_folders.insert(file.clone(), folder),
+                None => held.direct_folders.remove(file),
+            };
+        }
+        // (Whether the teammate is named in the team's notice is another now.)
+        let noticed = match (fold::number(peer), behind) {
+            (Some(number), true) => held.behind.insert(number, peer.to_string()).is_none(),
+            (Some(number), false) => held.behind.remove(&number).is_some(),
+            (None, _) => false,
+        };
+        *held.direct_changes.entry(peer.to_string()).or_default() += 1;
         // (Whether it changed, and whether it is another for an open query: the first time it is held too.)
-        (changed, changed || before.is_none())
-    });
+        Some((changed, changed || before.is_none() || noticed))
+    })
+    .flatten();
+    if again {
+        return Ok(None);
+    }
+    // (What is held as it was read is found in memory from here on: what the device kept of the two files
+    // when the store was opened is held no longer.)
+    if let (Some(_), Some(me), Some(them)) = (&changed, fold::number(&user), fold::number(peer)) {
+        STATE.with(|s| {
+            let mut state = s.borrow_mut();
+            for (from, to) in [(me, them), (them, me)] {
+                let of = kept::Of::Direct {
+                    team: &team.id,
+                    from,
+                    to,
+                };
+                kept::held(&mut state.kept, of);
+            }
+        });
+    }
     let (changed, another) = changed.unwrap_or((false, false));
     if another {
         live::say();
     }
     // (What the teammate wrote may wait for the person.)
     badge::look();
-    Ok(changed)
+    Ok(Some(changed))
+}
+
+/// Reads the person's conversation with each of these teammates. ONE
+/// QUESTION asks for the ids of all their folders, two a conversation
+/// ([`ids_now`]), and each conversation is then read as its two say
+/// ([`read_conversation_with`]). The answers, one a teammate: whether
+/// what is held of the conversation changed.
+async fn read_conversations(team: &Joined, peers: &[String]) -> Vec<Result<bool>> {
+    let user = host::user();
+    // (What is held of each, as it is when the question is asked.)
+    let began: Vec<u64> = peers
+        .iter()
+        .map(|peer| direct_changes(&team.id, peer))
+        .collect();
+    let places = peers
+        .iter()
+        .flat_map(|peer| direct_places(team, &user, peer))
+        .collect();
+    let mut now = ids_now(places).await.into_iter();
+    let mut read = Vec::with_capacity(peers.len());
+    for (peer, began) in peers.iter().zip(began) {
+        let two = [
+            now.next().unwrap_or(Ok(None)),
+            now.next().unwrap_or(Ok(None)),
+        ];
+        read.push(read_conversation_with(team, peer, Some((two, began))).await);
+    }
+    read
 }
 
 /// The teammates whose direct conversation with the person can be read:
@@ -1409,15 +1828,18 @@ fn teammates(team: &Joined) -> Vec<String> {
 async fn read_directs(team: &Joined) {
     let of = held_of();
     let opened = opened_direct(team);
-    for peer in teammates(team) {
-        if !opened.contains(&peer) {
-            if let Err(why) = read_conversation_direct(team, &peer).await {
-                failed(
-                    &of,
-                    query::Lack::Direct(team.id.clone(), peer.clone()),
-                    &why,
-                );
-            }
+    let peers: Vec<String> = teammates(team)
+        .into_iter()
+        .filter(|peer| !opened.contains(peer))
+        .collect();
+    // (One question for all of them: `read_conversations`.)
+    for (peer, read) in peers.iter().zip(read_conversations(team, &peers).await) {
+        if let Err(why) = read {
+            failed(
+                &of,
+                query::Lack::Direct(team.id.clone(), peer.clone()),
+                &why,
+            );
         }
     }
 }
@@ -1449,11 +1871,34 @@ async fn read_again_now(team: &Joined) -> Result<bool> {
     // (An open query that says what is unread asks the device again.)
     live::say();
     let mut changed = read_team(team).await?;
-    for peer in opened_direct(team) {
-        changed |= read_conversation_direct(team, &peer).await?;
+    // The conversations that are held, then each teammate's that is not: ONE question for the folders of
+    // all of them (`read_conversations`). One that is held and cannot be read fails the look, as before;
+    // one that was not held stays unread, and why is kept (`read_directs`).
+    let of = held_of();
+    let opened = opened_direct(team);
+    let mut peers: Vec<String> = opened.iter().cloned().collect();
+    peers.extend(
+        teammates(team)
+            .into_iter()
+            .filter(|peer| !opened.contains(peer)),
+    );
+    let mut failure = None;
+    for (peer, read) in peers.iter().zip(read_conversations(team, &peers).await) {
+        match (read, opened.contains(peer)) {
+            (Ok(another), true) => changed |= another,
+            (Ok(_), false) => {}
+            (Err(why), true) => failure = failure.or(Some(why)),
+            (Err(why), false) => failed(
+                &of,
+                query::Lack::Direct(team.id.clone(), peer.clone()),
+                &why,
+            ),
+        }
     }
-    read_directs(team).await;
-    Ok(changed)
+    match failure {
+        Some(why) => Err(why),
+        None => Ok(changed),
+    }
 }
 
 /// The teammates whose direct conversation this page has opened.
@@ -1480,7 +1925,14 @@ async fn change_direct(
 ) -> Result<()> {
     let user = host::user();
     room().await?;
-    let mine = read_direct(team, &user, peer).await?;
+    let device = store().await;
+    let file = DirectFileOf::new(team, &user, peer, None, device.as_ref());
+    // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
+    // only where that is another.)
+    let (held, _) = held_direct(team, &user, peer).await;
+    file.knows(held.first());
+    let mine = parts::read(&file, &held).await?;
+    let before = mine.len();
     // A new part carries the file's one secret in the same two boxes; the first part makes them.
     let fresh = match mine.last() {
         Some(last) => DirectPart {
@@ -1500,21 +1952,20 @@ async fn change_direct(
         }
     };
     let line = with_held(&team.id, |held| line_of(held, &user, &format!("@{peer}")));
-    let mine = parts::write(
-        &DirectFileOf {
-            team,
-            from: &user,
-            to: peer,
-        },
-        mine,
-        fresh,
-        |part| {
-            part.entries
-                .retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
-            f(&mut part.entries)
-        },
-    )
+    // THE FOLDER'S ID IS NOT KNOWN FROM HERE ON, as of the person's own file of the team (`change`): what is
+    // held of it is dropped BEFORE the storing, and what is held of the conversation counts as changed.
+    storing_direct(&user, &team.id, peer);
+    let mine = parts::write(&file, mine, fresh, |part| {
+        part.entries
+            .retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
+        f(&mut part.entries)
+    })
     .await?;
+    // ANOTHER PART BEGAN: the device is told that it is one of the kept ones, and that the folder's id is not
+    // known.
+    if mine.len() != before {
+        file.keep_file(None, &mine).await;
+    }
     held_mut(&user, &team.id, |held| {
         held.direct
             .insert((user.clone(), peer.to_string()), said(&mine));
@@ -1863,7 +2314,21 @@ fn team_held(user: &str, joined: &Joined) -> Team {
     let named = held_names(&members);
     let (channels, unread_from): (Vec<Channel>, Vec<String>) = with_held(&joined.id, |held| {
         let files: Vec<(&str, &Stored)> = held.files.iter().map(|(a, f)| (a.as_str(), f)).collect();
-        (fold::channels(&files), held.unread_from.clone())
+        // (Whoever's file of the team could not be read, then whoever's conversation with the person could
+        // not be asked about, in the order of their numbers: each account once, by its number.)
+        let named: BTreeSet<u64> = held
+            .unread_from
+            .iter()
+            .filter_map(|account| fold::number(account))
+            .collect();
+        let mut unread_from = held.unread_from.clone();
+        unread_from.extend(
+            held.behind
+                .iter()
+                .filter(|(number, _)| !named.contains(number))
+                .map(|(_, peer)| peer.clone()),
+        );
+        (fold::channels(&files), unread_from)
     });
     // Whoever the person has a direct file for, and whoever could have one for them: every other member. (Who
     // the person is among them is their account's NUMBER, under whatever text a file names it.)
@@ -2270,12 +2735,12 @@ impl ApiHandler for Teams {
         match conversation.strip_prefix('@') {
             Some(peer) => {
                 let line = with_held(&team, |held| line_of(held, &user, &conversation));
-                let store = DirectFileOf {
-                    team: &joined,
-                    from: &user,
-                    to: peer,
-                };
-                let mut mine = read_direct(&joined, &user, peer).await?;
+                let store = DirectFileOf::new(&joined, &user, peer, None, device.as_ref());
+                let (held, _) = held_direct(&joined, &user, peer).await;
+                store.knows(held.first());
+                let mut mine = parts::read(&store, &held).await?;
+                // (The folder's id is not known from here on: as in `change_direct`.)
+                storing_direct(&user, &team, peer);
                 for n in 0..mine.len() {
                     let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
                     if gone.is_empty() {

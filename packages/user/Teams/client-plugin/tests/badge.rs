@@ -572,22 +572,23 @@ fn the_badge_is_said_when_a_look_at_the_teammates_files_finds_it_another_and_onl
         assert_eq!(raised(&me), [of(1, &[&about_first])]);
 
         // Heard again, looked again: the value that was said is not said again. One look asks ONCE whether
-        // what bobby wrote to the person is still what is held (its id), and reads none of it again.
+        // what bobby wrote to the person is still what is held (the id of its folder, in the one question
+        // for every conversation's), and reads none of it again.
         assert!(me.heard(cast.bobby));
         let asked = world.asked();
         me.refresh(&team);
         assert_eq!(raised(&me), []);
-        let from_bobby = format!("{} d/{team}/{}/0", cast.bobby, cast.me);
+        let from_bobby = format!("{}:d/{team}/{}", cast.bobby, cast.me);
         let since = world.asked_since(asked);
-        let count = |what: String| since.iter().filter(|asked| **asked == what).count();
-        assert_eq!(
-            (
-                count(format!("id {from_bobby}")),
-                count(format!("read {from_bobby}"))
-            ),
-            (1, 0),
-            "{since:?}"
-        );
+        let questions = since
+            .iter()
+            .filter(|asked| asked.starts_with("ids ") && asked.contains(&from_bobby))
+            .count();
+        let reads = since
+            .iter()
+            .filter(|asked| !asked.starts_with("ids ") && asked.contains(" d/"))
+            .count();
+        assert_eq!((questions, reads), (1, 0), "{since:?}");
 
         // ANOTHER MESSAGE IN THE SAME CONVERSATION: still one conversation, and another notice.
         let second = bobby.write(minute(2), &team, &to(cast.me), says("Hello?"));
@@ -1121,8 +1122,8 @@ fn a_read_that_ends_after_another_account_was_signed_in_changes_nothing_of_their
         } = garden(cast);
         let carol = cast.carol;
         drop(me);
-        // The person's plugin is started; its read of bobby's file of the team is not answered yet.
-        let device = world.device_with(cast.me, |host| host.park = Some(("ipfs", "app_read_of")));
+        // The person's plugin is started; its question about the members' folders is not answered yet.
+        let device = world.device_with(cast.me, |host| host.park = Some(("ipfs", "app_ids_of")));
         assert_eq!(raised(&device), []);
         // After that bobby names carol.
         let named = bobby.write(
@@ -1143,7 +1144,7 @@ fn a_read_that_ends_after_another_account_was_signed_in_changes_nothing_of_their
         );
         assert_eq!(raised(&device), [of(1, &[&about])]);
 
-        // THE ANSWER THE ACCOUNT BEFORE WAITED FOR ARRIVES: bobby's file as it was BEFORE he wrote. What
+        // THE ANSWER THE ACCOUNT BEFORE WAITED FOR ARRIVES: the folders as they were BEFORE he wrote. What
         // carol holds is not that.
         device.on(|host| host.release());
         assert_eq!(raised(&device), []);

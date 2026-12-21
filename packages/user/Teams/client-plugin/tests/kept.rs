@@ -18,7 +18,7 @@ use common::*;
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
-use teams_client_plugin::api::{NewMessage, NewPicture};
+use teams_client_plugin::api::{NewMessage, NewPicture, MAX_TEXT};
 use teams_client_plugin::fold::{CLOSED, DAY_MS};
 
 /// Who plays: the person whose page it is, and two teammates.
@@ -1460,5 +1460,870 @@ fn a_member_is_one_account_under_either_of_its_texts_and_members_are_in_the_orde
             ),
             (members, others)
         );
+    });
+}
+
+// ------------------------------- what one teammate wrote to another alone
+
+/// The conversation with a teammate alone, as a view names it.
+fn alone(account: &str) -> String {
+    format!("@{account}")
+}
+
+/// As many words as a message has at most, the first of them `word`.
+fn long(word: &str) -> NewMessage {
+    says(&format!("{word} {}", "x".repeat(MAX_TEXT - word.len() - 1)))
+}
+
+/// `from` WRITES TO `to` ALONE UNTIL THE FILE THEY KEEP FOR THEM HAS A
+/// SECOND PART: its first part is full, and what was written last began
+/// the next. The first word of each line written, in order.
+fn two_parts_for(world: &World, from: &Peer, team: &str, to: &str) -> Vec<String> {
+    let second = (from.user.clone(), format!("d/{team}/{to}/1"));
+    let mut written = Vec::new();
+    while !world.shared(|world| world.files.contains_key(&second)) {
+        assert!(written.len() < 8, "no part was ever full");
+        let word = format!("Long-{}", written.len());
+        let at = minute(1 + written.len() as u64);
+        from.write(at, team, &alone(to), long(&word));
+        written.push(word);
+    }
+    written
+}
+
+/// The first word of each line of the person's conversation with `with`
+/// alone, as the page's call answers it.
+fn said_alone(peer: &Peer, team: &str, with: &str) -> Vec<String> {
+    peer.lines(team, &alone(with))
+        .into_iter()
+        .filter_map(|line| line.text.split(' ').next().map(str::to_string))
+        .collect()
+}
+
+/// What waits for the person in each conversation of the team, as the page's call answers it.
+fn waiting(peer: &Peer, team: &str) -> BTreeSet<(String, u32)> {
+    peer.unread(team)
+        .into_iter()
+        .map(|unread| (unread.conversation, unread.count))
+        .collect()
+}
+
+/// THE ONE QUESTION that asks for the ids of the folders of the person's
+/// conversations with these teammates alone: of each, the person's folder
+/// for the teammate, then the teammate's for the person.
+fn conversations(me: &str, peers: &[&str]) -> String {
+    let places: Vec<String> = peers
+        .iter()
+        .flat_map(|peer| [format!("{me}:d/T/{peer}"), format!("{peer}:d/T/{me}")])
+        .collect();
+    format!("ids {}", places.join(" "))
+}
+
+/// THE ONE QUESTION A START ASKS of the person's conversations with their
+/// teammates alone: every teammate's, in the order of their accounts'
+/// numbers.
+fn every_conversation(cast: &Cast) -> String {
+    let mut peers = [cast.bobby, cast.carol];
+    peers.sort_by_key(|account| number(account));
+    conversations(cast.me, &peers)
+}
+
+/// THE MEASURE'S SCENE for what is written to one alone: two
+/// conversations, which are four files of five parts.
+#[test]
+fn a_start_asks_one_question_for_every_conversation_with_one_teammate_and_reads_only_what_changed()
+{
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let carol = world.device(cast.carol);
+        // BOBBY WROTE TO THE PERSON ALONE until the file he keeps for them had a second part; carol wrote
+        // to them once; and the person wrote to each of the two.
+        let from_bobby = two_parts_for(&world, &bobby, &team, cast.me);
+        carol.write(minute(20), &team, &alone(cast.me), says("From-carol"));
+        me.write(minute(21), &team, &alone(cast.bobby), says("To-bobby"));
+        me.write(minute(22), &team, &alone(cast.carol), says("To-carol"));
+        let mut with_bobby = from_bobby.clone();
+        with_bobby.push("To-bobby".to_string());
+        let with_carol = ["From-carol", "To-carol"].map(str::to_string).to_vec();
+        let both = |device: &Peer| {
+            (
+                said_alone(device, &team, cast.bobby),
+                said_alone(device, &team, cast.carol),
+            )
+        };
+        let waits = |of_bobby: usize| -> BTreeSet<(String, u32)> {
+            [(alone(cast.bobby), of_bobby as u32), (alone(cast.carol), 1)].into()
+        };
+        // (The teammates are asked about in the order of their accounts' numbers.)
+        let mut peers = [cast.bobby, cast.carol];
+        peers.sort_by_key(|account| number(account));
+        let question = conversations(cast.me, &peers);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        let marks = |world: &World| {
+            world.shared(|world| (world.log.len(), world.traffic.len(), world.vault.len()))
+        };
+        // (What the vault is asked at a start: for the person's own record, for the store on the
+        // device, and then ONCE FOR EACH FILE that is opened, however many parts it has.)
+        let vault_asked = |store: &str| {
+            let mut asked = vec![format!("decap {}", cast.me), format!("{store} {}", cast.me)];
+            asked.extend(vec![format!("decap {}", cast.me); 4]);
+            asked
+        };
+
+        // NOTHING KEPT: a device of the person's that never ran this app. ONE QUESTION for the four
+        // folders; each is listed, and each part that is listed is read.
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        let waited = waiting(&phone, &team);
+        measure("alone, nothing kept", &world, log, traffic, vault);
+        assert_eq!(waited, waits(from_bobby.len()));
+        assert_eq!(both(&phone), (with_bobby.clone(), with_carol.clone()));
+        let mut nothing_kept = vec![question.clone()];
+        for peer in peers {
+            let (mine, theirs) = (
+                format!("{} d/T/{peer}", cast.me),
+                format!("{peer} d/T/{}", cast.me),
+            );
+            nothing_kept.extend([
+                format!("list {mine}"),
+                format!("read {mine}/0"),
+                format!("list {theirs}"),
+                format!("read {theirs}/0"),
+            ]);
+            if peer == cast.bobby {
+                nothing_kept.push(format!("read {theirs}/1"));
+            }
+        }
+        assert_eq!(asked_of(&world, log, &team, "d/"), nothing_kept);
+        assert_eq!(vault_since(&world, vault), vault_asked("seal"));
+
+        // EVERYTHING KEPT, NOTHING CHANGED: the plugin is started again there. ONE QUESTION, which reads
+        // nothing: the four folders' ids. Nothing is listed and no part is read; what waits for the
+        // person is counted from what the device kept.
+        drop(phone);
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        let waited = waiting(&phone, &team);
+        measure(
+            "alone, everything kept, nothing changed",
+            &world,
+            log,
+            traffic,
+            vault,
+        );
+        assert_eq!(waited, waits(from_bobby.len()));
+        assert_eq!(both(&phone), (with_bobby.clone(), with_carol.clone()));
+        assert_eq!(asked_of(&world, log, &team, "d/"), [question.clone()]);
+        // (The device is asked for what it keeps once: one page holds the rows of the team's files and
+        // of the four. No row is asked for by its key.)
+        assert_eq!(device_asked(&world, log, "Kept"), (0, 1));
+        assert_eq!(vault_since(&world, vault), vault_asked("open"));
+
+        // ONE NEW LINE: bobby writes to the person while their plugin does not run (his second part is
+        // not full: the line goes into it). His folder for them alone is listed, and THE ONE PART THAT
+        // CHANGED is read: not the full one before it.
+        drop(phone);
+        bobby.write(minute(30), &team, &alone(cast.me), says("One-more"));
+        let (log, traffic, vault) = marks(&world);
+        let phone = world.device_named(cast.me, "phone");
+        let waited = waiting(&phone, &team);
+        measure(
+            "alone, everything kept, one new line",
+            &world,
+            log,
+            traffic,
+            vault,
+        );
+        with_bobby.push("One-more".to_string());
+        assert_eq!(waited, waits(from_bobby.len() + 1));
+        assert_eq!(both(&phone), (with_bobby, with_carol));
+        assert_eq!(
+            asked_of(&world, log, &team, "d/"),
+            [
+                question,
+                format!("list {theirs}"),
+                format!("read {theirs}/1")
+            ]
+        );
+        // (The part that is read again is of a file whose secret the vault gave for a kept part.)
+        assert_eq!(vault_since(&world, vault), vault_asked("open"));
+    });
+}
+
+#[test]
+fn a_full_part_written_to_the_person_alone_and_stored_again_is_read_again_and_no_other_part_is() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let from_bobby = two_parts_for(&world, &bobby, &team, cast.me);
+        assert_eq!(said_alone(&me, &team, cast.bobby), from_bobby);
+
+        // BOBBY TOOK HIS FIRST LINE OUT OF THE FULL PART (as `free_space` stores it again: closed, with
+        // less in it; the test's pen).
+        world.rewrite_direct_part(cast.bobby, cast.me, &team, 0, |stored| {
+            stored.entries.remove(0);
+            stored.v = CLOSED;
+        });
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        // ONE QUESTION, for the conversation that is open and for carol's, which is not. His folder's id
+        // is another, its list says which part: THAT ONE is read again, and no other.
+        assert_eq!(
+            asked_of(&world, asked, &team, "d/"),
+            [
+                conversations(cast.me, &[cast.bobby, cast.carol]),
+                format!("list {theirs}"),
+                format!("read {theirs}/0")
+            ]
+        );
+        assert_eq!(said_alone(&me, &team, cast.bobby), &from_bobby[1..]);
+
+        // THE DEVICE KEEPS THE PART AS IT IS NOW: started again, nothing is read, and the line is not back.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (from_bobby[1..].to_vec(), vec![every_conversation(cast)])
+        );
+    });
+}
+
+#[test]
+fn what_the_person_wrote_to_one_teammate_is_kept_and_is_not_read_at_the_next_start() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("Written"));
+        let question = every_conversation(cast);
+        // STARTED AGAIN: the person's folder for bobby is listed (a storing answered no id for it), and
+        // the device has its part as it is listed. Nothing is read.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (
+                vec!["Written".to_string()],
+                vec![
+                    question.clone(),
+                    format!("list {} d/T/{}", cast.me, cast.bobby)
+                ]
+            )
+        );
+        // AND AGAIN: the folder has the id it had when it was listed. The one question, and no more.
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (vec!["Written".to_string()], vec![question])
+        );
+    });
+}
+
+#[test]
+fn a_writer_to_one_teammate_adds_to_the_part_the_device_kept_and_reads_nothing_at_a_start() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let place = format!("{} d/T/{}/0", cast.me, cast.bobby);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        // STARTED AGAIN, AND WRITTEN AGAIN before the conversation was looked at: the one part is found
+        // in what the device kept. Its id is asked for, which reads nothing, and it is the kept one's:
+        // the part is not read before it is written.
+        let me = again(&world, me);
+        let asked = world.asked();
+        me.write(minute(2), &team, &alone(cast.bobby), says("Second"));
+        let of_it: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| what.ends_with(&place))
+            .collect();
+        assert_eq!(of_it, [format!("id {place}"), format!("write {place}")]);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First", "Second"]);
+    });
+}
+
+#[test]
+fn what_is_kept_of_what_was_written_to_one_alone_says_nothing_in_the_clear() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Between-us"));
+        me.write(minute(2), &team, &alone(cast.bobby), says("And-back"));
+        me.refresh(&team);
+        assert_eq!(
+            said_alone(&me, &team, cast.bobby),
+            ["Between-us", "And-back"]
+        );
+
+        // WHAT WHOEVER HAS THE DEVICE READS in the table of what is kept: not the team, not an account,
+        // and not a stretch of either file as it is stored (which anybody can read in its owner's files:
+        // it would say who this account writes with alone).
+        let (theirs, mine) = world.shared(|world| {
+            let stored = |from: &str, to: &str| {
+                world.files[&(from.to_string(), format!("d/{team}/{to}/0"))].clone()
+            };
+            (stored(cast.bobby, cast.me), stored(cast.me, cast.bobby))
+        });
+        let clear: [&[u8]; 8] = [
+            team.as_bytes(),
+            cast.me.as_bytes(),
+            cast.bobby.as_bytes(),
+            cast.carol.as_bytes(),
+            &theirs[..48],
+            &theirs[theirs.len() - 48..],
+            &mine[..48],
+            &mine[mine.len() - 48..],
+        ];
+        let tables = world.kept_on(cast.me, cast.me);
+        let kept = &tables["Kept"];
+        // (The person's part of their file of the team and that file's row; and of each of the two
+        // files of the conversation, its part and its row.)
+        assert_eq!(kept.len(), 6);
+        let within =
+            |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|window| window == needle);
+        for (key, value) in kept {
+            for (n, needle) in clear.iter().enumerate() {
+                assert!(
+                    !within(key, needle) && !within(value, needle),
+                    "a row says in the clear what it must not (the {n}th of them)"
+                );
+            }
+        }
+    });
+}
+
+// -------------------------- a conversation that cannot be asked about
+
+#[test]
+fn a_conversation_that_cannot_be_asked_about_keeps_what_is_held_of_it_and_its_teammate_is_named() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // The person looks: the conversation with each teammate is held from here on (carol's with
+        // nothing in it).
+        me.refresh(&team);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        assert!(me.team(&team).unread_from.is_empty());
+
+        // NOTHING UNDER d/ CAN BE ASKED ABOUT JUST NOW (the network, say; the test's pen says so), and
+        // bobby writes meanwhile. THE LOOK DOES NOT FAIL, and finds nothing new. What is held of the
+        // conversation is still shown, AND BOTH TEAMMATES ARE NAMED, in the order of their accounts'
+        // numbers: what is shown of either conversation (of carol's: nothing) may lack what they wrote.
+        me.on(|host| host.fail_under = Some("d/"));
+        bobby.write(minute(2), &team, &alone(cast.me), says("Unseen"));
+        assert!(!me.refresh(&team));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        let mut both = [cast.bobby, cast.carol];
+        both.sort_by_key(|account| number(account));
+        assert_eq!(me.team(&team).unread_from, both);
+
+        // FILES ANSWERS AGAIN: what he wrote is found, and nobody is named.
+        me.on(|host| host.fail_under = None);
+        assert!(me.refresh(&team));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "Unseen"]);
+        assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+#[test]
+fn what_the_device_keeps_of_a_conversation_that_cannot_be_asked_about_at_a_start_is_shown_as_behind(
+) {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let mut from_bobby = two_parts_for(&world, &bobby, &team, cast.me);
+        assert_eq!(said_alone(&me, &team, cast.bobby), from_bobby);
+
+        // THE PLUGIN IS STARTED AGAIN WHILE NOTHING UNDER d/ CAN BE ASKED ABOUT (the test's pen says
+        // so). WHAT THE DEVICE KEPT OF THE CONVERSATION IS SHOWN, and bobby is named: it is shown as
+        // what was kept, which may lack what he wrote, and not as what Files said. Carol is not named:
+        // nothing is kept of a conversation with her, so nothing of hers is shown that could be behind.
+        drop(me);
+        let me = world.device_with(cast.me, |host| host.fail_under = Some("d/"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), from_bobby);
+        assert_eq!(me.team(&team).unread_from, [cast.bobby]);
+
+        // FILES ANSWERS AGAIN, and bobby wrote meanwhile. Nobody is named; and what was kept is what the
+        // look builds on: his folder is listed and THE ONE PART THAT CHANGED is read, not the full one.
+        bobby.write(minute(30), &team, &alone(cast.me), says("One-more"));
+        me.on(|host| host.fail_under = None);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            asked_of(&world, asked, &team, "d/"),
+            [
+                conversations(cast.me, &[cast.bobby, cast.carol]),
+                format!("list {theirs}"),
+                format!("read {theirs}/1")
+            ]
+        );
+        from_bobby.push("One-more".to_string());
+        assert_eq!(said_alone(&me, &team, cast.bobby), from_bobby);
+        assert!(me.team(&team).unread_from.is_empty());
+    });
+}
+
+// --------------- what the person stored for one teammate, and its folder
+
+#[test]
+fn what_the_person_wrote_to_one_teammate_is_not_taken_for_stored_because_the_folder_has_its_old_id_again(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        // (The person's folder for bobby was looked at: its id is held, and kept on the device.)
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        let before = world.shared(|world| world.files[&place].clone());
+        me.write(minute(2), &team, &alone(cast.bobby), says("Second"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First", "Second"]);
+
+        // THE NETWORK UNDID THE STORING: the person's files are as they were before it.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        // Started again, the folder has the id it had when the device last looked at it. What the plugin
+        // stored since is NOT shown from the device for that: the folder is listed, and the part is read.
+        let mine = format!("{} d/T/{}", cast.me, cast.bobby);
+        let asked = world.asked();
+        let me = again(&world, me);
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (
+                vec!["First".to_string()],
+                vec![
+                    every_conversation(cast),
+                    format!("list {mine}"),
+                    format!("read {mine}/0")
+                ]
+            )
+        );
+    });
+}
+
+#[test]
+fn what_the_person_wrote_to_one_teammate_is_not_held_for_stored_because_the_folder_has_its_old_id_again(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        let before = world.shared(|world| world.files[&place].clone());
+        me.write(minute(2), &team, &alone(cast.bobby), says("Second"));
+        // THE NETWORK UNDID THE STORING, and the plugin runs on.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        // Looked at again, the folder has the id that was held before the storing. What the plugin holds
+        // since is NOT taken for stored: the folder is listed, and the part is read.
+        let mine = format!("{} d/T/{}", cast.me, cast.bobby);
+        let asked = world.asked();
+        assert!(me.refresh(&team));
+        assert_eq!(
+            (
+                said_alone(&me, &team, cast.bobby),
+                asked_of(&world, asked, &team, "d/")
+            ),
+            (
+                vec!["First".to_string()],
+                vec![
+                    conversations(cast.me, &[cast.bobby, cast.carol]),
+                    format!("list {mine}"),
+                    format!("read {mine}/0")
+                ]
+            )
+        );
+    });
+}
+
+#[test]
+fn what_the_person_freed_of_what_they_wrote_to_one_teammate_is_not_held_for_freed_because_the_folder_has_its_old_id_again(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("Old"));
+        me.set_history(minute(2), &team, &alone(cast.bobby), 1);
+        me.refresh(&team);
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        let before = world.shared(|world| world.files[&place].clone());
+        // Two days on the line is past the limit, and the person frees the space: the part is stored
+        // again without it.
+        me.clock(minute(2) + 2 * DAY_MS);
+        let _: String = me.call("free_space", (team.clone(), alone(cast.bobby)));
+        assert_ne!(world.shared(|world| world.files[&place].clone()), before);
+        // THE NETWORK UNDID THAT STORING: looked at again, the folder is listed and the part is read.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        let mine = format!("{} d/T/{}", cast.me, cast.bobby);
+        let asked = world.asked();
+        me.refresh(&team);
+        assert_eq!(
+            asked_of(&world, asked, &team, "d/"),
+            [
+                conversations(cast.me, &[cast.bobby, cast.carol]),
+                format!("list {mine}"),
+                format!("read {mine}/0")
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_part_of_what_was_written_to_the_person_alone_that_is_not_listed_is_not_asked_for() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // HIS ONE PART IS FULL (closed; the test's pen): a part may follow a full one.
+        world.rewrite_direct_part(cast.bobby, cast.me, &team, 0, |stored| stored.v = CLOSED);
+        let theirs = format!("{} d/T/{}", cast.bobby, cast.me);
+        let asked = world.asked();
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        // His folder is listed, and its list has no second part: none is asked for.
+        assert_eq!(
+            asked_of(&world, asked, &team, "d/"),
+            [
+                conversations(cast.me, &[cast.bobby]),
+                format!("list {theirs}"),
+                format!("read {theirs}/0")
+            ]
+        );
+    });
+}
+
+// --------------- what is held of a conversation changes while it is read
+
+#[test]
+fn a_look_that_was_under_way_when_the_person_wrote_to_one_teammate_does_not_put_back_what_was_held_before(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        me.write(minute(2), &team, &alone(cast.bobby), says("First"));
+        me.refresh(&team);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "First"]);
+        bobby.write(minute(3), &team, &alone(cast.me), says("More"));
+
+        // A LOOK IS UNDER WAY: it asked about the conversation's folders, and the listing of bobby's is
+        // not answered yet. THE PERSON WRITES TO HIM MEANWHILE; then the listing is answered.
+        me.clock(minute(4));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
+        let (look, sent) = me.on(move |host| {
+            host.park = Some(("ipfs", "app_list_of"));
+            let look = host.begin("refresh", refresh);
+            let sent = host.begin("send", send);
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(look), sent)
+        });
+        assert!(sent);
+        // WHAT THE LOOK WAS TOLD IS NOT APPLIED: what is held of the conversation was changed while it
+        // read, and it would put back what the person's file held before they wrote. THE LOOK READS THE
+        // CONVERSATION AGAIN, from its question on: what the person wrote is shown, and what bobby wrote.
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(
+            said_alone(&me, &team, cast.bobby),
+            ["Hello", "First", "More", "Second"]
+        );
+        // (Nothing is left for the next look to find.)
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn what_a_look_was_told_of_a_conversation_before_the_person_wrote_in_it_is_asked_again() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let carol = world.device(cast.carol);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // (The person looks: both conversations are held, carol's with nothing in it.)
+        me.refresh(&team);
+        bobby.write(minute(2), &team, &alone(cast.me), says("More"));
+        carol.write(minute(2), &team, &alone(cast.me), says("From-carol"));
+
+        // A LOOK ASKS ABOUT BOTH CONVERSATIONS IN ONE QUESTION (of the one with carol: the person has no
+        // folder for her, and hers for the person is another than is held), and is held back at the
+        // listing of bobby's folder. (The device's clock is set before it begins: a call that is held
+        // back while the clock is moved on is one that took that long.)
+        me.clock(minute(3));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let look = me.on(move |host| {
+            host.park = Some(("ipfs", "app_list_of"));
+            host.begin("refresh", refresh)
+        });
+        // MEANWHILE THE PERSON WRITES THEIR FIRST WORDS TO CAROL.
+        me.write(minute(3), &team, &alone(cast.carol), says("To-carol"));
+        // THE LOOK GOES ON. What it was told of the conversation with carol is older than what is held
+        // of it (it says the person has no folder for her): IT IS NOT USED AT ALL. Nothing is listed or
+        // read by it; the question is asked again for that conversation by itself, and the conversation
+        // is read ONCE, by what that says: the person's folder is listed (a storing leaves its id not
+        // known; the part there is the one held), carol's is listed and her part is read.
+        let asked = world.asked();
+        let look = me.on(move |host| {
+            host.release();
+            host.answered(look)
+        });
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        let of_carols: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| what.contains(cast.carol))
+            .collect();
+        assert_eq!(
+            of_carols,
+            [
+                conversations(cast.me, &[cast.carol]),
+                format!("list {} d/T/{}", cast.me, cast.carol),
+                format!("list {} d/T/{}", cast.carol, cast.me),
+                format!("read {} d/T/{}/0", cast.carol, cast.me),
+            ]
+        );
+        assert_eq!(
+            said_alone(&me, &team, cast.carol),
+            ["From-carol", "To-carol"]
+        );
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "More"]);
+    });
+}
+
+#[test]
+fn the_persons_first_words_to_one_teammate_that_the_network_undid_are_shown_no_more() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First"]);
+        // THE NETWORK UNDID THE STORING: the person has no folder for bobby any more.
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        assert!(world.shared(|world| world.files.remove(&place)).is_some());
+        // Looked at again, Files says that there is no such folder: nothing of that file is held any
+        // longer, and what the person wrote is shown no more.
+        assert!(me.refresh(&team));
+        assert!(said_alone(&me, &team, cast.bobby).is_empty());
+        // (Nor is it shown from the device at the next start.)
+        let me = again(&world, me);
+        assert!(said_alone(&me, &team, cast.bobby).is_empty());
+    });
+}
+
+#[test]
+fn what_a_look_was_told_of_a_conversation_before_another_read_of_it_ended_is_asked_again() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let carol = world.device(cast.carol);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // (The conversation with bobby is open on this page; the one with carol is not.)
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello"]);
+        bobby.write(minute(2), &team, &alone(cast.me), says("More"));
+
+        // A LOOK ASKS ABOUT BOTH CONVERSATIONS IN ONE QUESTION (carol has written nothing: she has no
+        // folder for the person), and is held back at the listing of bobby's folder.
+        me.clock(minute(3));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let look = me.on(move |host| {
+            host.park = Some(("ipfs", "app_list_of"));
+            host.begin("refresh", refresh)
+        });
+        // MEANWHILE carol writes to the person, and the page opens the conversation with her: it is read
+        // by itself, and what she wrote is held.
+        carol.write(minute(3), &team, &alone(cast.me), says("From-carol"));
+        assert_eq!(said_alone(&me, &team, cast.carol), ["From-carol"]);
+        // THE LOOK GOES ON. What it was told of the conversation with carol is older than what is held
+        // of it (it says she has no folder): it is not used, which would take away what she wrote, and
+        // the question is asked again for that conversation by itself.
+        let asked = world.asked();
+        let look = me.on(move |host| {
+            host.release();
+            host.answered(look)
+        });
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(said_alone(&me, &team, cast.carol), ["From-carol"]);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "More"]);
+        let again: Vec<String> = asked_of(&world, asked, &team, "d/")
+            .into_iter()
+            .filter(|what| what.starts_with("ids "))
+            .collect();
+        assert_eq!(again, [conversations(cast.me, &[cast.carol])]);
+    });
+}
+
+#[test]
+fn a_look_whose_rows_were_being_written_when_the_person_wrote_does_not_put_back_what_was_held_before(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        me.write(minute(2), &team, &alone(cast.bobby), says("First"));
+        me.refresh(&team);
+        bobby.write(minute(3), &team, &alone(cast.me), says("More"));
+
+        // A LOOK HAS READ WHAT BOBBY WROTE and is held back while it writes the file's row to the device
+        // (its second writing there: the first is the part it read). THE PERSON WRITES TO HIM MEANWHILE.
+        me.clock(minute(4));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
+        let (look, sent) = me.on(move |host| {
+            host.park = Some((HOST, "table_apply"));
+            host.park_skip = 1;
+            let look = host.begin("refresh", refresh);
+            let sent = host.begin("send", send);
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(look), sent)
+        });
+        assert!(sent);
+        // WHAT THE LOOK HELD READY IS NOT APPLIED (it is what the person's file held before they wrote):
+        // it reads the conversation again, and both what the person wrote and what bobby wrote is shown.
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(
+            said_alone(&me, &team, cast.bobby),
+            ["Hello", "First", "More", "Second"]
+        );
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn a_look_that_listed_after_the_person_stored_says_nothing_on_the_device_of_the_id_the_folder_had_before(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        let place = (cast.me.to_string(), format!("d/{team}/{}/0", cast.bobby));
+        let before = world.shared(|world| world.files[&place].clone());
+
+        // THE PLUGIN IS STARTED AGAIN. Its look at the conversations has asked for their folders' ids and
+        // is held back BEFORE IT LISTS the person's folder for bobby: at the vault's opening of what the
+        // device kept of that file (the vault's second opening at a start: the first is of the person's
+        // own record).
+        drop(me);
+        let me = world.device_with(cast.me, |host| {
+            host.park = Some((HOST, "app_decap"));
+            host.park_skip = 1;
+        });
+        // THE PERSON WRITES TO BOBBY MEANWHILE: the part is stored again with a second line in it.
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
+        let sent = me.on(move |host| {
+            let sent = host.begin("send", send);
+            host.answered(sent).is_some_and(|sent| sent.is_ok())
+        });
+        assert!(sent);
+        assert_ne!(world.shared(|world| world.files[&place].clone()), before);
+        // THE LOOK GOES ON: it lists the folder as it is AFTER that storing, and was told the id the
+        // folder had BEFORE it. (It would read the conversation again; but from here on Files answers no
+        // question for ids, so nothing it reads after this writes anything about that file.)
+        me.on(|host| {
+            host.fail_ids = true;
+            host.release();
+        });
+        drop(me);
+        // THE NETWORK UNDID THE STORING: the folder has the id it had before again.
+        world.shared(|world| world.store_file(&place.0, &place.1, before));
+        // Started again, what the person stored and the network undid is NOT shown from the device for
+        // that id: the look said nothing on the device of an id that was older than what it listed.
+        let me = world.device(cast.me);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First"]);
+    });
+}
+
+#[test]
+fn a_conversation_whose_question_was_not_answered_when_the_person_wrote_in_it_keeps_what_they_wrote(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        // (The team is held; of the conversation with bobby nothing is yet.)
+        assert!(said_alone(&me, &team, cast.carol).is_empty());
+
+        // THE PAGE OPENS THE CONVERSATION WITH BOBBY. Its question (the ids of its two folders) is not
+        // answered yet; its answer will say what was so when it was asked: the person has no folder for
+        // bobby. THE PERSON WRITES THEIR FIRST WORDS TO HIM MEANWHILE.
+        me.clock(minute(2));
+        let lines = psio::to_pssz(&(team.clone(), alone(cast.bobby)));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("First")));
+        let (opened, sent) = me.on(move |host| {
+            host.park = Some(("ipfs", "app_ids_of"));
+            let opened = host.begin("lines", lines);
+            let sent = host.begin("send", send);
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(opened).is_some(), sent)
+        });
+        assert!(sent);
+        assert!(opened);
+        // THE ANSWER IS OLDER THAN WHAT IS HELD and is not applied: it would say that the person's file is
+        // not there, and take away what they wrote. Both are shown once the conversation is read.
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "First"]);
     });
 }

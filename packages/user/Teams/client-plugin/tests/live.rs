@@ -1921,3 +1921,42 @@ fn a_live_query_is_answered_to_teams_own_view_and_to_nobody_else() {
         }
     });
 }
+
+#[test]
+fn a_teammate_whose_conversation_cannot_be_asked_about_is_named_in_the_next_item_until_it_can_be() {
+    each(|cast| {
+        let Scene {
+            me, bobby, team, ..
+        } = garden(cast);
+        bobby.write(minute(1), &team, &to(cast.me), says("Hello"));
+        let query = Prepared::new(&format!(
+            "query($team: String!) {{ team(team: $team) {{ unreadFrom }} \
+               alone: lines(team: $team, conversation: \"{}\") {{ text }} }}",
+            to(cast.bobby)
+        ));
+        let request = me.open(query.request(&of_team(&team)));
+        let said = |answer: Answer| {
+            (
+                texts(member(&answer.data, "team"), "unreadFrom"),
+                each_text(&answer.data, "alone", "text"),
+            )
+        };
+        let hello = vec!["Hello".to_string()];
+        assert_eq!(said(one(&me, &query, request)), (vec![], hello.clone()));
+        // NOTHING UNDER d/ CAN BE ASKED ABOUT JUST NOW (the test's pen says so), and the person looks
+        // again: what is held of the conversation is still said, AND ITS TEAMMATE IS NAMED.
+        me.on(|host| host.fail_under = Some("d/"));
+        me.refresh(&team);
+        assert_eq!(
+            said(one(&me, &query, request)),
+            (vec![cast.bobby.to_string()], hello.clone())
+        );
+        // (Looked at again while it cannot be asked about: nothing is another.)
+        me.refresh(&team);
+        none(&me, request);
+        // FILES ANSWERS AGAIN: nobody is named.
+        me.on(|host| host.fail_under = None);
+        me.refresh(&team);
+        assert_eq!(said(one(&me, &query, request)), (vec![], hello));
+    });
+}
