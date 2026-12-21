@@ -9,9 +9,9 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
+import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
 import { about, amount, units } from "./lib/num";
-import { quoteFloor } from "./lib/price";
+import { quoteCeil, quoteFloor } from "./lib/price";
 import { shape } from "./lib/shape";
 import fixture from "./queries/answers.fixture.json";
 import type { Page } from "./view";
@@ -84,6 +84,7 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
         parse_price: (_m: number, _s: string, typed: string) => (h: (v: unknown) => void) => (h({ limit: { quote: BigInt(Math.round(Number(typed) * 1000)), base: 100_000n }, rests_at: { m: 576, x: -8 }, shown: typed }), () => undefined),
         margin_market: () => (h: (v: MarginMarket) => void) => (h(side), () => undefined),
         positions: () => (h: (v: Position[]) => void) => (h([position]), () => undefined),
+        stamp: (h: (v: { block: number; live: boolean }) => void) => (h({ block: 1, live: true }), () => undefined),
         take: sent("take"), place_limit: sent("place_limit"), to_margin: sent("to_margin"), to_spot: sent("to_spot"), withdraw_margin: sent("withdraw_margin"), deposit: sent("deposit"),
         ...hooks,
     } as unknown as ExHooks; // prettier-ignore
@@ -238,6 +239,15 @@ describe("the margin order form, on a network", () => {
         // trade, its fee and what waits come to is written as it stands
         await mount("type=market&side=buy&amount=0.001", LIVE, answering({ ...back, at_most: back.at_most + 7n }), formOf(coverMarket, covered, coverSide, []), [coverMarket]);
         expect([back.at_most, text("#est")]).toEqual([back.quote + back.fee, `≈ ${amount(back.at_most + 7n, 4, 4)} issuer.#2`]);
+    });
+
+    it("You get, of a sale that waits, is never more than the person receives: what waits brings at its price, rounded DOWN to the atom", async () => {
+        // (the plugin's reading of a sale that waits, with one atom more waiting: there the two roundings differ)
+        const rests = said<Quote>("quote-margin-rests", "quote"), odd = { ...rests, rests: rests.rests + 1n, at_most: rests.at_most + 1n }; // prettier-ignore
+        const brings = quoteFloor(odd.rests, odd.rests_at!);
+        expect([odd.quote, quoteCeil(odd.rests, odd.rests_at!) - brings]).toEqual([0n, 1n]);
+        await mount("type=limit&side=sell&price=2.25&amount=40.0001", LIVE, answering(odd), form);
+        expect([text("#l-est"), text("#est")]).toEqual(["You get", `${amount(brings, 2, 2)} issuer.#2`]);
     });
 
     it("the fee line: Fee with the market's rate and the quote's fee; where the quote says a surcharge, Fee alone with the quote's fee, and right under it the surcharge, the quote's own figure in the same token: of a purchase the quote token, of a sale the base", async () => {
@@ -487,16 +497,21 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         expect(sentOf(calls)).toEqual([901n]);
     });
 
-    /** The account's readings, as the page hears them: `say` is a new one. `take` is answered when the test says. */
-    const heard = (first: Position) => {
+    /**
+     * The account's readings, as the page hears them: `say` is a new one (the same one again is one too: the plugin says
+     * an answer again as it stands, at a press and at every block). `take` is answered when the test says. `live`: what
+     * the plugin says of its source. `quote`: the plugin's answer of the order (absent: a purchase's).
+     */
+    const heard = (first: Position, live = true, quote: unknown = buying(first)) => {
         const hears = new Set<(v: Position[]) => void>();
         let now = [first], answer: (r: Receipt) => void = () => undefined; // prettier-ignore
         const hooks = {
             positions: () => (h: (v: Position[]) => void) => (hears.add(h), h(now), () => void hears.delete(h)),
-            quote: buying(first),
+            stamp: (h: (v: { block: number; live: boolean }) => void) => (h({ block: 7, live }), () => undefined),
+            quote,
             take: () => new Promise<Receipt>((done) => (answer = done)),
         } as unknown as Partial<ExHooks>;
-        return { hooks, say: (next: Position | null) => act(async () => ((now = next ? [next] : []), [...hears].forEach((h) => h(now)))), applied: () => act(async () => answer(APPLIED)), listening: () => hears.size };
+        return { hooks, say: (next: Position | null) => act(async () => ((now = next ? [next] : []), [...hears].forEach((h) => h(now)))), applied: () => act(async () => answer(APPLIED)), refused: () => act(async () => answer({ state: "REFUSED", id: null, refused: "declined" })), listening: () => hears.size };
     };
     const paid: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: null };
     const stands: Position = { ...position, held: { base: 9n, quote: 11_969_293n }, owes: { ...owes, amount: 10n } };
@@ -540,6 +555,121 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         await at.shut();
         await at.say(null);
         expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+    });
+
+    it("the close's own answer is the first one after the press in which the account holds less of what the order hands over, or owes nothing: the account said again as it stood at the press (at the press itself, at a block, with a block's interest more) is not it, before the receipt or after it", async () => {
+        const did = /^Bought [\d,.]+ issuer\.#1$/;
+        const pressed = async () => {
+            const at = heard(short(0)), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        /** The account as it stood at the press, a block on: the interest of the seconds between, and nothing else. */
+        const aged: Position = { ...short(0), owes: { ...owes, amount: owes.amount + 1n, as_of: NOW + 3 } };
+        // AS A NODE SAYS THEM: the account again as it stands (at the press), the receipt, and then the close's answer
+        let at = await pressed();
+        await at.say(short(0));
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 1]);
+        // (a block more of the same account: still not the close's)
+        await at.say(aged);
+        expect([at.words.length, at.listening()]).toEqual([1, 1]);
+        await at.say(paid);
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        // THE OTHER ORDER: again as it stands, the close's answer (and that one again at the next block), then the receipt
+        at = await pressed();
+        await at.say(short(0));
+        await at.say(paid);
+        await at.say(paid);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
+        // A LOAN STANDS in the close's answer, with the account as it stood said before it: what the order did, and no more
+        for (const before of [true, false]) {
+            at = await pressed();
+            await at.say(aged);
+            if (before) await at.say(stands);
+            await at.applied();
+            await at.shut();
+            if (!before) {
+                await at.say(aged);
+                expect(at.listening()).toBe(1);
+                await at.say(stands);
+            }
+            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
+            await at.say(paid);
+            expect(at.words.length).toBe(1);
+        }
+        // NOTHING OWED is the close's answer whatever the account holds (the loan paid, and as much brought in, in one block)
+        at = await pressed();
+        await at.applied();
+        await at.shut();
+        await at.say({ ...short(0), owes: null });
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        // A PRESS THAT WAS REFUSED, after an answer that would have been its own: the next press is held against the
+        // account as it stands at THAT press, and its own answer is waited for
+        at = await pressed();
+        await at.say(stands);
+        await at.refused();
+        expect(at.words).toEqual([]);
+        await press("#dlg #ok");
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 1]);
+        await at.say(paid);
+        expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+    });
+
+    it("a long's close hands over the base token: more of either token in the account (a deposit from outside) is not the close's answer; less of the base token is, and where a loan stands in it (a part) nothing more is said, whatever comes later", async () => {
+        const did = "Position reduced";
+        const pressed = async (part: boolean) => {
+            const at = heard(long, true, selling().quote), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            if (part) await press('#dlg #c-part [data-v="50"]');
+            await settle();
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        const richer: Position = { ...long, held: { base: HELD + 5n, quote: 500n } };
+        const sold: Position = { ...long, held: { base: 3n, quote: 3_000_000n }, owes: null };
+        const half: Position = { ...long, held: { base: HELD / 2n, quote: 0n }, owes: { ...long.owes!, amount: 1n } };
+        // ALL: a deposit of both tokens before the close's answer, on either side of the receipt
+        for (const before of [true, false]) {
+            const at = await pressed(false);
+            if (before) await at.say(richer);
+            await at.applied();
+            await at.shut();
+            if (!before) await at.say(richer);
+            expect([before, at.words.length, /^Sold [\d,.]+ issuer\.#1$/.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 1]);
+            await at.say(sold);
+            expect([at.words.slice(1), at.listening()]).toEqual([["Position closed"], 0]);
+        }
+        // A PART: the close's answer has less of the base token and no more of the quote token (all the sale brought paid the loan down)
+        const at = await pressed(true);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([[did], 1]);
+        await at.say(half);
+        expect([at.words, at.listening()]).toEqual([[did], 0]);
+        await at.say(sold);
+        expect(at.words).toEqual([did]);
+    });
+
+    it("not live (the plugin's word of its source): nothing is waited for after the receipt, which says what the order did; an answer that came before it is still heard", async () => {
+        const pressed = async () => {
+            const at = heard(short(0), false), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
+            await press("#dlg #ok");
+            return { ...at, words: calls.words, shut: () => calls.again(() => null) };
+        };
+        let at = await pressed();
+        await at.applied();
+        await at.shut();
+        expect([at.words.length, /^Bought /.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        at = await pressed();
+        await at.say(paid);
+        await at.applied();
+        await at.shut();
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
     });
 
     it("a sheet that stood open while its reading aged: the press sizes the order anew and sends nothing; the sheet says the new order, and the next press sends that one", async () => {
@@ -669,6 +799,49 @@ describe("the spot form, over the plugin's answers of the play to a forced cover
         const none = said<Quote>("quote-off-grid", "quote");
         await typed(none, market, { price: "2.201", amount: "40" });
         expect([none.at_most, text("#est")]).toEqual([0n, "—"]);
+    });
+
+    it("Max, and a part of it, after a forced cover: the plugin's reading is the judge. The page's own figure would take more than is held, by what the exchange charges over the fee there; Max is the amount the reading passes, nearly all that is held, and 50% is half of that", async () => {
+        const after = { ...said<Market[]>("markets-covered", "markets")[0] }, have = 5_000_000n; // prettier-ignore
+        // (a plugin that reads any amount at the rate of its own reading of the trade back: the trade, the fee and the charge over it)
+        const reads = (of: bigint): Quote => ({ ...back, base: of, quote: (of * back.quote) / back.base, fee: (of * back.fee) / back.base + 1n, at_most: (of * back.at_most) / back.base + 1n });
+        const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (h(reads(order.amount)), () => undefined) } as unknown as Partial<ExHooks>;
+        const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        await settle();
+        const atoms = () => BigInt(Math.round(Number((document.querySelector("#amount") as HTMLInputElement).value) * 10 ** after.base.precision));
+        // (the premise: the page's own figure, what is held at the last price with room for twice the fee, is refused money)
+        const own = BigInt(Math.floor((Number(have) / 10 ** after.quote.precision / priceOf(after.last!, after) / (1 + (2 * after.fee_ppm) / 1e6)) * 1e6)) * BigInt(10 ** (after.base.precision - 6));
+        expect([back.surcharge > 0n, reads(own).at_most > have]).toEqual([true, true]);
+        await press("#form .pct button:last-child");
+        await settle();
+        const most = atoms();
+        expect([most > 0n, reads(most).at_most <= have, reads(most).at_most * 1000n >= have * 998n]).toEqual([true, true, true]);
+        await press("#form .pct button:nth-child(2)");
+        await settle();
+        expect([document.querySelector("#form .pct button:nth-child(2)")?.textContent, atoms() * 2n <= most, atoms() * 2n >= most - 200n]).toEqual(["50%", true, true]);
+    });
+
+    it("Max: a reading that comes after the person has typed an amount of their own changes nothing", async () => {
+        const after = { ...said<Market[]>("markets-covered", "markets")[0] }, have = 5_000_000n; // prettier-ignore
+        const reads = (of: bigint): Quote => ({ ...back, base: of, quote: (of * back.quote) / back.base, fee: (of * back.fee) / back.base + 1n, at_most: (of * back.at_most) / back.base + 1n });
+        // (a plugin whose readings come when they are let go)
+        const held: (() => void)[] = [];
+        const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (held.push(() => h(reads(order.amount))), () => undefined) } as unknown as Partial<ExHooks>;
+        const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
+        const box = () => (document.querySelector("#amount") as HTMLInputElement).value;
+        await press("#form .pct button:last-child");
+        // (the press wrote the page's own figure at once, and its reading is out)
+        expect([Number(box()) > 0, held.length > 0]).toEqual([true, true]);
+        await type("#amount", "0.0001");
+        await act(async () => held.splice(0).forEach((say) => say()));
+        await settle();
+        await act(async () => held.splice(0).forEach((say) => say()));
+        await settle();
+        expect(box()).toBe("0.0001");
     });
 
     it("You get, of a sale, is not that figure (it is of the token handed over): what the sale trades for, as the quote says it, and what the part that waits would bring at its price", async () => {
@@ -943,6 +1116,12 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
         // (a short's cover: the exchange bought the base token back, and the plugin says BUY)
         await drawn.tape(tape.map((t) => (t.cover ? { ...t, side: "BUY" } : t)));
         expect([...priced(rows()[at]).slice(0, 2), mark(rows()[at])]).toEqual(["up", "▲", word]);
+    });
+
+    it("a trade too small for the list's four places is not written as 0: the eleven atoms an entry to the pool converted are a trade of 0.00000011; a larger trade keeps its four places", async () => {
+        const trades = tape.filter((t) => !t.cover);
+        await pageWith([{ ...trades[0], seq: trades[0].seq + 3n, base: 11n, quote: 46n }, { ...trades[0], seq: trades[0].seq + 2n, base: 2_814_567n }, ...trades]);
+        expect(rows().slice(0, 2).map((row) => row.querySelectorAll("span")[1].textContent)).toEqual(["0.00000011", "0.0281"]);
     });
 
     it("a cover's row moves nothing else on the page: with a cover as the newest row of the tape, at three times the market's price, the strip (the last price, the day's change, high, low and volume), the chart and the book's last price are what they were without it", async () => {

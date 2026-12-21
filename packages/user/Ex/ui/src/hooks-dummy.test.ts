@@ -62,6 +62,27 @@ describe("the mock-up's margin account", () => {
             ["MOVE", "MARGIN", "MARGIN", 1, 2, 5_000n, true],
         ]);
     });
+
+    it("the order a node says its answers in (`answers: \"late\"`): at a press the account is said again as it stands, the receipt comes while it is still said so, and what the press changed is said after the receipt; where nothing is asked for, what the press changed is said before its receipt and nothing is said at the press", async () => {
+        const play = async (options: DummyOptions) => {
+            const d = dummy({ margin: "long", ...options }), said: bigint[] = []; // prettier-ignore
+            const stop = d.positions(1)((list) => void said.push(list[0].held.base));
+            const sent = d.take(1, "SELL", 1_000_000n, price("1", "SELL"), 0n, "MARGIN");
+            const atPress = [...said];
+            const receipt = await sent;
+            const atReceipt = [...said];
+            await vi.waitFor(() => expect(said.at(-1)).not.toBe(said[0]));
+            stop();
+            return { state: receipt.state, held: said[0], atPress, atReceipt, after: said.slice(atReceipt.length) };
+        };
+        const late = await play({ answers: "late" });
+        expect([late.state, late.atPress, late.atReceipt]).toEqual(["APPLIED", [late.held, late.held], [late.held, late.held]]);
+        expect([late.after.length, late.after[0] < late.held]).toEqual([1, true]);
+        const plain = await play({});
+        expect([plain.state, plain.atPress, plain.atReceipt.length, plain.atReceipt[1] < plain.held, plain.after]).toEqual(["APPLIED", [plain.held], 2, true, []]);
+        // (the two say the same account in the end)
+        expect(late.after[0]).toBe(plain.atReceipt[1]);
+    });
 });
 const spot = async (d: Dummy, token: number) => (await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore

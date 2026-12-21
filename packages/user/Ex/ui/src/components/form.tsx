@@ -326,15 +326,37 @@ export function OrderForm(props: {
     const held = (id: number) => (mg ? (props.marginBalances.find((b) => b.token.id === id)?.amount ?? 0n) : (props.balances.find((b) => b.token.id === id)?.spot ?? 0n));
     const have = buy ? held(market.quote.id) : held(market.base.id);
     const nothingHeld = mg ? !props.marginBalances.some((b) => b.amount > 0n) : !props.balances.some((b) => b.spot > 0n || b.in_orders > 0n);
-    const fill = (part: number) => {
+    /**
+     * MAX, AND A PART OF IT. At the press, the page's own figure of the most: what is held, at the price the order
+     * would go at, with room for a market order's fee. THE PLUGIN'S QUOTE IS THEN THE JUDGE OF IT (of a spot order the
+     * plugin says no most of its own): where its reading of that order takes more than is held (what the exchange
+     * charges over the fee after a forced cover, a fee rounded up at more than one price), the amount is cut in that
+     * measure and read again, a few times at most. So Max is an amount the plugin's reading passes, and a part is
+     * that part of it. A reading that comes after the person has typed or pressed anything in the form, or after the
+     * order's market, side, type or price is another, changes nothing (`touched`).
+     */
+    const touched = useRef(0);
+    useEffect(() => void touched.current++, [market.id, mode, side, type, price]);
+    const fill = async (part: number) => {
         if (!page.user) return;
-        const p = refPrice(), fee = type === "market" ? 1 + (2 * market.fee_ppm) / 1e6 : 1; // prettier-ignore
+        const p = refPrice(), fee = type === "market" ? 1 + (2 * market.fee_ppm) / 1e6 : 1, turn = touched.current; // prettier-ignore
         const a = buy ? (p ? Number(have) / 10 ** px.qp / p / fee : 0) : Number(have) / 10 ** px.bp / fee;
-        const v = Math.floor(a * (part / 100) * 1e6) / 1e6;
-        last.current = "amount";
-        setAmount(v ? String(v) : "");
-        if (type !== "market" || !v) setTotal(totalField(v * p));
-        setMsg("");
+        const write = (most: number) => {
+            const v = Math.floor(most * (part / 100) * 1e6) / 1e6;
+            last.current = "amount";
+            setAmount(v ? String(v) : "");
+            if (type !== "market" || !v) setTotal(totalField(v * p));
+            setMsg("");
+        };
+        let most = Math.floor(a * 1e6) / 1e6;
+        write(most);
+        if (mg || !limit || type === "stop") return;
+        for (let i = 0; i < 4 && most > 0; i++) {
+            const reads = await first(hooks.quote({ market: market.id, mode, side, amount: parseAmount(String(most), px.bp), limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true }, type === "market" ? 0n : null));
+            if (touched.current !== turn || reads.unread !== undefined || reads.at_most <= have) return;
+            most = Math.max(0, Math.floor(((most * Number(have)) / Number(reads.at_most)) * 1e6 - i) / 1e6);
+            write(most);
+        }
     };
 
     // ---- the preview
@@ -484,7 +506,7 @@ export function OrderForm(props: {
     const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
     const answered: Answered = trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
     return (
-        <section className="panel" id="form">
+        <section className="panel" id="form" onInputCapture={() => void touched.current++} onClickCapture={() => void touched.current++}>
             {props.marginOpen && (
                 <div className="seg modes" id="modes">
                     <button aria-pressed={!mg} onClick={() => { props.setMode("SPOT"); setMsg(""); }}>Spot</button>
@@ -511,7 +533,7 @@ export function OrderForm(props: {
                 <div className="inp"><input id="amount" inputMode="decimal" autoComplete="off" placeholder="0" value={amountText} onChange={(e) => typeAmount(e.target.value)} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             <div className="pct">
-                {[25, 50, 75, 100].map((p) => <button key={p} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
+                {[25, 50, 75, 100].map((p) => <button key={p} onClick={() => void fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
             </div>
             {type !== "stop" && (
                 <label className="fld" id="f-total">

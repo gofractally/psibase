@@ -28,7 +28,7 @@ import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Orde
 import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
-import { baseFloor, quoteCeil } from "../lib/price";
+import { baseFloor, quoteFloor } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
@@ -431,7 +431,8 @@ export function MarginForm(props: {
     const owedToken = owes ? tokenOf(market, owes.token) : null;
     const after = does && does.owes_token !== null ? tokenOf(market, does.owes_token) : null;
     const coin = (v: Quantity, t: TokenInfo) => <>{read(v, t)} <Tok t={t} m={market} /></>; // prettier-ignore
-    const restsQuote = q?.rests_at && q.rests > 0n ? quoteCeil(q.rests, q.rests_at) : 0n;
+    // (what the part of a sale that waits would bring at its price, ROUNDED DOWN: never more than the person receives)
+    const restsQuote = q?.rests_at && q.rests > 0n ? quoteFloor(q.rests, q.rests_at) : 0n;
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee, what the pool's protection
     // charges, what rests): no sum of the page's. (You get, of a sale: what it trades for, and what the rest would.)
     const sum = q ? (buy ? q.at_most : q.quote + restsQuote) : 0n;
@@ -749,41 +750,56 @@ const interestUntilLanded = (owes: Owes, now: Time): Quantity => {
     return (owes.interest_day * BigInt(span) + 86_399n) / 86_400n + 1n;
 };
 /**
- * "POSITION CLOSED" IS SAID OF A READING, never of what an order was expected to do: of the first reading of the
- * account that comes after the press, where it says nothing is owed in the market. With the receipt where that
- * reading has come by then; after it where it comes later (the sheet is gone by then, and this still hears that one
- * reading). A reading that says a loan stands is the Positions pane's to show: nothing is said of it here.
+ * "POSITION CLOSED" IS SAID OF THE CLOSE'S OWN ANSWER, never of what an order was expected to do and never of the
+ * reading the page happens to hold at the receipt. THE CLOSE'S OWN ANSWER is the first one of the account, after the
+ * press, in which it HOLDS LESS OF WHAT THE ORDER HANDS OVER than at the press (a long's base token, a short's quote
+ * token: an applied close always takes that out of the account), or OWES NOTHING. The plugin says an answer again as
+ * it stands (at a press, at every block, with a block's interest more): one in which the account is as it stood at the
+ * press is not the close's, before the receipt or after it, and is passed over.
+ * Nothing owed in it: "Position closed", with the receipt where the answer has come by then, and when it comes where
+ * the receipt came first (the sheet is gone by then, and this still hears that one answer). A loan stands in it: what
+ * the order did, which the receipt says, and no more (what a later answer says is the Positions pane's to show).
+ * NOT LIVE (the plugin's word of its source): nothing is waited for; the receipt says what the order did.
+ * NOT EXACT where something else moved that token of the account in a block between the press and the close's own (a
+ * press on another device, a forced cover in part, a waiting order's fill): that block's answer is taken for the
+ * close's, or the close's is passed over. The receipt says no block to hold an answer's block against.
  */
 function useClosed(id: MarketId) {
     const page = usePage();
-    const heard = useRef({ n: 0, clear: false, pressed: 0, waits: false });
+    const heard = useRef<{ from: { of: "base" | "quote"; held: Quantity } | null; news: Position | "none" | null; waits: boolean; live: boolean }>({ from: null, news: null, waits: false, live: true });
     useEffect(() => {
         const h = heard.current;
         if (!page.user) return;
-        let gone = false, stop: (() => void) | null = null; // prettier-ignore
-        stop = page.hooks.positions(id)((list) => {
-            const account = list.find((p) => p.market === id);
-            h.n++;
-            h.clear = !!account && !account.owes;
-            if (!h.waits) return;
-            h.waits = false;
-            if (h.clear) page.toast("Position closed");
-            if (gone) stop?.();
-        });
+        let gone = false;
+        const stops: (() => void)[] = [];
+        const end = () => stops.forEach((stop) => stop());
+        stops.push(page.hooks.stamp((stamp) => void (h.live = stamp.live)));
+        stops.push(
+            page.hooks.positions(id)((list) => {
+                const account = list.find((p) => p.market === id);
+                // (no press is waited on, or its answer has come; the account as it stood at the press)
+                if (!h.from || h.news || (account?.owes && account.held[h.from.of] >= h.from.held)) return;
+                h.news = account ?? "none";
+                if (!h.waits) return;
+                h.waits = false;
+                if (account && !account.owes) page.toast("Position closed");
+                if (gone) end();
+            }),
+        );
         return () => {
             gone = true;
-            if (!h.waits) stop?.();
+            if (!h.waits) end();
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [id, page.user]);
     return {
-        /** At the press: readings from here on are news of it. */
-        pressed: () => void (heard.current.pressed = heard.current.n),
-        /** At the receipt: "Position closed" where a reading since the press says so; else `did`, what the order did. */
+        /** At the press: what the account holds of what the order hands over; answers from here on are held against it. */
+        pressed: (of: "base" | "quote", held: Quantity) => void Object.assign(heard.current, { from: { of, held }, news: null, waits: false }),
+        /** At the receipt: "Position closed" where the close's answer has come and says so; else `did`, what the order did. */
         said: (did: string) => {
             const h = heard.current;
-            if (h.n > h.pressed) return h.clear ? "Position closed" : did;
-            h.waits = true;
+            if (h.news) return h.news !== "none" && !h.news.owes ? "Position closed" : did;
+            h.waits = h.live;
             return did;
         },
     };
@@ -835,7 +851,7 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
         if (!order) return null;
         // (the sheet stood open while the reading aged a span: the order is sized anew, and the sheet's figures with it, before anything is sent)
         if (sized(hooks.now()) !== first) return again((n) => n + 1), null;
-        closed.pressed();
+        closed.pressed(long ? "base" : "quote", long ? held.base : held.quote);
         return hooks.take(id, side, order.amount, order.limit, 0n, "MARGIN");
     };
     return (
