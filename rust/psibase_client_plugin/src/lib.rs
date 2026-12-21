@@ -38,6 +38,7 @@
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
 
 pub mod apps;
+pub mod badge;
 pub mod call;
 pub mod card;
 pub mod command;

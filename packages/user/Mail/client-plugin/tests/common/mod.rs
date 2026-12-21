@@ -20,6 +20,7 @@ use psibase_app_keys as keys;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{app_key, AppKey, Applied, DecapItem};
+use psibase_client_plugin::names::AccountNumber;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -144,7 +145,20 @@ impl World {
             .count()
     }
 
+    /// THE ACCOUNT `text` SAYS, as this world keeps it (the name it was made with): the node and the host
+    /// take an account by its name or by the text of its number, and both are the one account.
+    pub fn who(&self, text: &str) -> String {
+        let asked = AccountNumber::from_text(text).map(|account| account.value);
+        self.people
+            .keys()
+            .chain(self.keyless.iter())
+            .find(|name| asked.is_some() && Some(number(name)) == asked)
+            .cloned()
+            .unwrap_or_else(|| text.to_string())
+    }
+
     fn key_of(&self, account: &str) -> KeyOf {
+        let account = &self.who(account);
         let none = |state: u8| KeyOf {
             account: account.to_string(),
             app: APP.to_string(),
@@ -176,7 +190,7 @@ impl World {
             query[start..start + end].to_string()
         };
         if query.contains("noticed(") {
-            let to = quoted("to: \"");
+            let to = self.who(&quoted("to: \""));
             let there = self.notices.contains(&(to, user.to_string()));
             return format!("{{\"data\":{{\"noticed\":{there}}}}}");
         }
@@ -185,7 +199,9 @@ impl World {
             .notices
             .iter()
             .filter(|(to, _)| to == user)
-            .map(|(_, from)| format!("\"{from}\""))
+            // (As Mail's query service says a sender: the text of the account's NUMBER, which for a
+            // hashed account is `#` and 13 characters, not the name.)
+            .map(|(_, from)| format!("\"{}\"", AccountNumber::new(number(from)).text()))
             .collect();
         format!(
             "{{\"data\":{{\"notices\":{{\"from\":[{}],\"hasNextPage\":false,\"endCursor\":\"\"}}}}}}",
@@ -204,7 +220,9 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
+        // (The plugin is told the account as `user` writes it; the world serves the one account.)
         broker::login(plugin, user, APP, CHAIN_HEX);
+        let user = &self.who(user);
         let request = 5;
         rt::deliver(
             Envelope {
@@ -236,6 +254,16 @@ impl World {
                         let (account, app): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(app, APP, "a key in another app was asked for");
+                        // (As the key directory itself: it takes an account's NAME and no other text.)
+                        if roots::number_of(&account).is_none() {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&format!("{account:?} is not an account name")),
+                            );
+                            continue;
+                        }
                         psio::to_pssz(&self.key_of(&account))
                     }
                     ("ipfs", "app_read") => {
@@ -245,7 +273,14 @@ impl World {
                     ("ipfs", "app_read_of") => {
                         let (account, path): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
-                        psio::to_pssz(&self.files.get(&(account, path)).cloned())
+                        // (Files takes an account as its name or as the text of its number.)
+                        let asked = AccountNumber::from_text(&account).map(|account| account.value);
+                        let found = self
+                            .files
+                            .iter()
+                            .find(|((owner, at), _)| Some(number(owner)) == asked && *at == path)
+                            .map(|(_, bytes)| bytes.clone());
+                        psio::to_pssz(&found)
                     }
                     ("ipfs", "app_list") => {
                         let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();

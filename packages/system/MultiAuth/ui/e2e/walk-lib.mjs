@@ -9,7 +9,8 @@
 // WHAT IS COUNTED, per person: every request a page makes of the passkey (`prompts`: `create@<host>`,
 // `get@<host>`), and every transaction their browser pushes (`pushes`). A step says how many of each it expects.
 //
-// A PRESS is made where the thing is drawn: shown, inside the window without scrolling, on top at its own centre.
+// A PRESS is made where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its own
+// centre (./press.mjs).
 // One that is not is a RED (said, counted, and the walk fails at its end), and the walk goes on by scrolling to it,
 // so that one run says every such place. Nothing is pressed twice: a press that was not taken is a failure.
 import { execFileSync } from "node:child_process";
@@ -21,13 +22,17 @@ import path from "node:path";
 import { softPasskeys } from "../../../../user/Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../../user/Supervisor/ui/e2e/first-contact.mjs";
 import { HOST, ONLY_THIS_MACHINE, PROXY, ROOT, RUN, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
+import { T, atRest, check, menuDrawnForGood, press, type, words } from "./press.mjs";
 
 export const ENGINE = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
-export const T = 60000;
 export const HOME = originOf("home");
 export const WWW = originOf("www");
 export const SHOTS = path.join(RUN, "shots");
-export const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+/**
+ * The press, what a RED is, and the walk's reds (./press.mjs: there, so that the rules of a press can be checked
+ * without a chain).
+ */
+export { T, check, inView, press, red, reds, type, words } from "./press.mjs";
 /**
  * A free name for one of the walk's people or accounts (./free-name.mjs: there, so that what is drawn can be checked
  * without a chain). Readable, unless the walk is asked otherwise: HASHED_USER=1, the second person's name is one
@@ -63,14 +68,6 @@ setTimeout(() => {
 
 // ------------------------------------------------------------------ the walk's own count
 export const counts = { ok: 0, fail: 0 };
-export const reds = [];
-export const check = (ok, what) => {
-    if (!ok) throw new Error(what);
-};
-export const red = (tag, what) => {
-    reds.push(`${tag} ${what}`);
-    console.log(`     RED  ${tag} ${what}`);
-};
 /** A finding that is said and does not fail the walk (it is in the report). */
 export const notes = [];
 export const note = (tag, what) => {
@@ -213,67 +210,7 @@ export const costs = async (p, from, { pushes, prompts = 0, refused = 0 }, what)
     return `${pushes} transaction${pushes === 1 ? "" : "s"}${refused ? ` (${refused} refused by the chain)` : pushes ? " (applied)" : ""}, ${prompts} passkey prompt${prompts === 1 ? "" : "s"}`;
 };
 
-// ------------------------------------------------------------------ looking, then pressing where it is drawn
-const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
-const atRest = async (page, loc) => {
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
-    return box;
-};
-/**
- * A press. `scope`: the window's page, or an app's frame under the dock (the box is then the window's all the same).
- * `page`: the window. What is pressed must be on top at its centre in its own document, and, in a frame, the frame
- * must be what the window shows there (nothing of the dock over it).
- */
-export const press = async (p, page, scope, selector, what) => {
-    const loc = typeof selector === "string" ? scope.locator(selector).first() : selector;
-    await loc.waitFor({ state: "visible", timeout: T });
-    check(await loc.isEnabled(), `${what} cannot be pressed: it is drawn disabled`);
-    const label = words(await loc.innerText().catch(() => "")) || (await loc.getAttribute("aria-label").catch(() => "")) || "(no words)";
-    let box = await atRest(page, loc);
-    if (!inWindow(box, page.viewportSize())) {
-        red(p.tag, `NOT IN THE WINDOW without scrolling: ${what}: "${label}" at y ${Math.round(box?.y ?? -1)} to ${Math.round((box?.y ?? 0) + (box?.height ?? 0))} of ${page.viewportSize().height}`);
-        await loc.scrollIntoViewIfNeeded().catch(() => {});
-        box = await atRest(page, loc);
-    }
-    check(box, `${what}: "${label}" is not drawn`);
-    const x = box.x + box.width / 2, y = box.y + box.height / 2; // prettier-ignore
-    // (What is on top at its centre, said by its tag, id and class where it is not the thing itself.)
-    const over = await loc
-        .evaluate((el) => {
-            const r = el.getBoundingClientRect();
-            const at = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-            if (at && (el === at || el.contains(at) || at.contains(el))) return "";
-            const named = at?.closest("[id]") ?? at;
-            return at ? `${at.tagName.toLowerCase()}${at.id ? `#${at.id}` : ""}${typeof at.className === "string" && at.className ? `.${at.className.trim().split(/\s+/).join(".")}` : ""}${named && named !== at ? ` in #${named.id}` : ""}` : "nothing of the page";
-        })
-        .catch(() => "not known");
-    const framed = scope !== page;
-    const frameThere = !framed || (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [x, y]));
-    if (over || !frameThere) red(p.tag, `SOMETHING ELSE IS DRAWN OVER IT: ${what}: "${label}" (on top: ${over || "not the app's frame"})`);
-    await page.mouse.click(x, y);
-    p.presses += 1;
-    return label;
-};
-/** Typed where the field is drawn: a press on it, then the keys. */
-export const type = async (p, page, scope, selector, text, what) => {
-    await press(p, page, scope, selector, what);
-    await page.keyboard.type(text, { delay: 10 });
-};
-/** A thing that is only looked at: drawn, with a size, inside the window. */
-export const inView = async (page, loc, what) => {
-    check(await loc.isVisible().catch(() => false), `${what} is not drawn`);
-    const box = await atRest(page, loc);
-    check(box && box.width > 0 && box.height > 0, `${what} has no size`);
-    check(inWindow(box, page.viewportSize()), `${what} is not in the window: at x ${Math.round(box.x)}, y ${Math.round(box.y)}, ${Math.round(box.width)}x${Math.round(box.height)}`);
-    return box;
-};
+// ------------------------------------------------------------------ looking (the press itself, and when a thing is at rest: ./press.mjs)
 /**
  * THE ONE PRIMARY ACTION OF A SCREEN: among the buttons drawn in `scope`'s `within`, exactly one is the primary one
  * (`button.primary`), and it is the one named. A screen with none, or with two, is a failure of the step.
@@ -397,9 +334,9 @@ export const signUp = async (p, name) => {
         }
         const v = p.lastOpened && !p.lastOpened.isClosed() ? p.lastOpened : undefined;
         if (!home && v && hostOf(v) === `vault.${ROOT}`) {
-            const title = words(await v.locator("#title").innerText().catch(() => ""));
+            const title = words(await v.locator("#title").innerText({ timeout: 1000 }).catch(() => ""));
             if (title !== "The account was not created" && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) {
-                const label = words(await v.locator("#act").innerText().catch(() => ""));
+                const label = words(await v.locator("#act").innerText({ timeout: 1000 }).catch(() => ""));
                 // (The vault's window offers its one button where the passkey was asked for before a press: once per screen.)
                 if (`${title}/${label}` !== acted) {
                     acted = `${title}/${label}`;
@@ -419,11 +356,16 @@ export const signUp = async (p, name) => {
 };
 
 // ------------------------------------------------------------------ Home's account menu
-/** Home's account menu, open: the account's button in the bar, pressed where it is drawn. */
+/**
+ * Home's account menu, open AND DRAWN FOR GOOD (./press.mjs `menuDrawnForGood`: Home draws its rows again whenever
+ * what they say changes): the account's button in the bar, pressed where it is drawn. A row of it is looked for
+ * after this, never before.
+ */
 export const accountMenu = async (p) => {
     const { page } = p;
     if (!(await page.locator("#panel-me.open").count())) await press(p, page, page, "#me", "Home's bar: the account's button");
     await page.waitForSelector("#panel-me.open", { timeout: T });
+    await menuDrawnForGood(page, "#panel-me.open", "Home's account menu");
     return page.locator("#panel-me.open");
 };
 /** A page of an app that Home's account menu opens in the dock: its frame, once Home says that app is in front. */
@@ -434,13 +376,93 @@ export const fromAccountMenu = async (p, row, app, what) => {
     return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
 };
 
-/** An app the network's panel lists (the bar's first button), opened by its row there: its frame, once Home says it is in front. */
-export const fromNetworkPanel = async (p, app, what) => {
+// ------------------------------------------------------------------ Home's home screen
+/** Whether Home's home screen is what the window shows: Home's own page in front, with the person's icons (not an app, not the store's list). */
+const homeScreenUp = (page) =>
+    page
+        .evaluate(() => {
+            const track = document.querySelector("#launcher-root:not([hidden]) #track");
+            return !!track && track.getClientRects().length > 0 && !!track.querySelector(".slot");
+        })
+        .catch(() => false);
+/**
+ * HOME'S HOME SCREEN IN FRONT, as a person gets there: from the store's list by its "‹ Home"; with an app in front
+ * by the network's button (the bar's first) and its row "Home". Where it is in front already nothing is pressed.
+ */
+export const homeScreen = async (p) => {
     const { page } = p;
-    if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
-    await page.waitForSelector("#panel-net.open", { timeout: T });
-    await press(p, page, page, `#panel-net.open [data-open="${app}"]:visible`, what);
-    return until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
+    if (await homeScreenUp(page)) return;
+    if (await page.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) await press(p, page, page, "#store-back", 'the store\'s list: "‹ Home"');
+    else {
+        if (!(await page.locator("#panel-net.open").count())) await press(p, page, page, "#net", "Home's bar: the network's button");
+        await page.waitForSelector("#panel-net.open", { timeout: T });
+        await press(p, page, page, '#panel-net.open [data-do="desktop"]:visible', 'the network\'s panel: "Home"');
+    }
+    await until("Home's home screen in front", () => homeScreenUp(page));
+};
+/**
+ * AN APP OPENED AS A PERSON OPENS ONE: by its icon on Home's home screen (`homeScreen` brings that to the front).
+ * An icon that stands on another page is reached by that page's dot; an app in a folder by the folder's icon, then
+ * its own in the folder's panel (which folder holds it: Home's own record of the person's layout); a folder that was
+ * left open is used where it holds the app, and closed by a press beside it where it does not. Each is a press
+ * where the thing is drawn, under the rule of `press`: a thing pressed out of view is a RED. An app that has no icon
+ * there is opened no other way: the step fails. Its frame, once Home says it is in front.
+ */
+export const fromHomeScreen = async (p, app, what) => {
+    const { page } = p;
+    await homeScreen(p);
+    const place = await until(`an icon of ${app} on Home's home screen, on a page or in a folder`, () =>
+        page.evaluate((app) => {
+            const pager = document.getElementById("pager");
+            const screenOf = (key) => {
+                const slot = [...document.querySelectorAll("#track .slot")].find((one) => one.dataset.key === key);
+                if (!slot || !pager.clientWidth) return undefined;
+                const cell = slot.getBoundingClientRect(), box = pager.getBoundingClientRect(); // prettier-ignore
+                return Math.round((cell.left + cell.width / 2 - box.left + pager.scrollLeft - pager.clientWidth / 2) / pager.clientWidth);
+            };
+            const own = screenOf(app);
+            if (own !== undefined) return { screen: own };
+            const folder = (window.__home?.settings?.values?.launcher?.pages ?? []).flat().find((item) => typeof item === "object" && item !== null && Array.isArray(item.apps) && item.apps.includes(app));
+            const at = folder ? screenOf(folder.id) : undefined;
+            return at === undefined ? undefined : { screen: at, folder: folder.id, name: folder.name };
+        }, app),
+    );
+    const frame = () => until(`${app} under the dock`, async () => ((await homeState(page)).active === app ? frameOf(page, app) : undefined));
+    // (A FOLDER LEFT OPEN is open still when the home screen comes back, as on a phone, and is drawn over every icon
+    // of the screen. The app is in it: its icon there is the one press. It is not: the dimmed ground beside the
+    // folder is pressed first, which closes it.)
+    const open = await page.evaluate(() => {
+        const folder = document.getElementById("folder");
+        return folder && !folder.hidden && folder.dataset.gone !== "1" ? [...folder.querySelectorAll("#folder-grid .slot")].map((slot) => slot.dataset.key) : undefined;
+    });
+    if (open?.includes(app)) {
+        await press(p, page, page, `#folder-grid .slot[data-key="${app}"] .launch`, what);
+        return frame();
+    }
+    if (open) {
+        const panel = await atRest(page, page.locator("#folder-panel"));
+        check(panel, "a folder is open on the home screen and its panel is not drawn");
+        const beside = await page.evaluate((panel) => {
+            const spots = [[panel.x / 2, panel.y + panel.height / 2], [(panel.x + panel.width + innerWidth) / 2, panel.y + panel.height / 2], [panel.x + panel.width / 2, (panel.y + panel.height + innerHeight) / 2]]; // prettier-ignore
+            const at = spots.find(([x, y]) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && document.elementFromPoint(x, y)?.id === "folder-scrim");
+            return at ? { x: at[0], y: at[1] } : undefined;
+        }, panel);
+        check(beside, "a folder is open on the home screen and no dimmed ground beside it is in the window to press");
+        await page.mouse.click(beside.x, beside.y);
+        p.presses += 1;
+        await until("the open folder closed by the press beside it", () => page.evaluate(() => document.getElementById("folder").hidden || document.getElementById("folder").dataset.gone === "1"));
+    }
+    const inFront = () => page.evaluate((n) => Math.abs(document.getElementById("pager").scrollLeft - n * document.getElementById("pager").clientWidth) < 0.6, place.screen);
+    if (!(await inFront())) {
+        await press(p, page, page, `#dots .dot[data-n="${place.screen}"]`, `the home screen: the dot of page ${place.screen + 1}`);
+        await until(`page ${place.screen + 1} of the home screen in front`, inFront);
+    }
+    if (place.folder) {
+        await press(p, page, page, `#track .slot[data-key="${place.folder}"] .launch`, `the home screen: the folder "${place.name}"`);
+        await page.locator(`#folder-grid .slot[data-key="${app}"] .launch`).waitFor({ state: "visible", timeout: T });
+        await press(p, page, page, `#folder-grid .slot[data-key="${app}"] .launch`, what);
+    } else await press(p, page, page, `#track .slot[data-key="${app}"] .launch`, what);
+    return frame();
 };
 
 /**

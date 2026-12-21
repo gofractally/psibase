@@ -1025,7 +1025,7 @@ impl ApiHandler for Relay {
     }
 
     async fn register_from(&self, tx: u64, claim: Vec<u8>) -> Result<api::Registered> {
-        use relay_core::{ClaimProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
+        use relay_core::{ClaimProof, RelayClaim, VERIFY_RELAY};
         needs_no_person("register", claim.len())?;
         let Ok(given) = psio::from_pssz::<ClaimProof>(&claim) else {
             return Err(Error::new(

@@ -117,23 +117,35 @@ pub struct Pool {
     pub bonds: u64,
     /// What one bond costs as the pool stands, in the smallest unit of
     /// psi: `paid` over `bonds`, rounded down; 0 where nothing was paid
-    /// in. Everyone in the pool pays it. Derived.
+    /// in, and where a bond costs less than one such unit (`priceTiny`
+    /// says which). Everyone in the pool pays it. Derived.
     pub price: u64,
     /// When the pool closes, in seconds since 1970. Derived.
     pub closes_at: u64,
     /// When its bonds mature. Derived.
     pub matures_at: u64,
-    /// What a bond earns a year at `price`, in hundredths of a percent
-    /// (1234 is 12.34%): bought at the closing, paid one psi at its
-    /// maturity, compounded over a year of 365.2425 days. Nothing where
-    /// nothing was paid in; 0 where the pool is full. At most 100000000
-    /// (a million percent): more is said as that. Derived.
+    /// What a bond earns a year as the pool stands, in hundredths of a
+    /// percent (1234 is 12.34%): bought at the closing for `paid` over
+    /// `bonds` of a psi (the price before it is rounded), paid one psi at
+    /// its maturity, compounded over a year of 365.2425 days. Nothing
+    /// where nothing was paid in; 0 where the pool is full. At most
+    /// 100000000 (a million percent): more is said as that, and
+    /// `yearlyAtLeast` says so. Derived.
     pub yearly: Option<u64>,
     /// Of `bonds`, what rolled over into this pool: the bonds of the
     /// closings before it at which this term's pool took no payment,
     /// back to the last that did. 0: none. Derived: `bonds` less
     /// `config.forSale`.
     pub carried: u64,
+    /// Something was paid in and a bond costs LESS THAN THE SMALLEST UNIT
+    /// of psi, so that `price` is 0: a view says "less than the smallest
+    /// unit" and not "nothing". False where `price` is the price, and
+    /// where nothing was paid in. Derived.
+    pub price_tiny: bool,
+    /// `yearly` is the most that is said, and the bond earns AT LEAST
+    /// that: a view says so. False where `yearly` is what it earns, and
+    /// where there is none. Derived.
+    pub yearly_at_least: bool,
 }
 
 /// What a payment into an open pool would come to as the pool stands.
@@ -164,6 +176,10 @@ pub struct Quote {
     /// The bonds the payment would buy at that price: its share of the
     /// pool's bonds, rounded down.
     pub bonds: u64,
+    /// As `Pool.priceTiny` says it, of the pool with the payment in it.
+    pub price_tiny: bool,
+    /// As `Pool.yearlyAtLeast` says it, of the pool with the payment in it.
+    pub yearly_at_least: bool,
 }
 
 /// What a payment of btc into a day's pool would come to as the day
@@ -184,6 +200,8 @@ pub struct BtcQuote {
     /// The psi the payment would buy at that price: its share of the
     /// day's psi, rounded down.
     pub psi: u64,
+    /// As `Day.priceTiny` says it, of the day with the payment in it.
+    pub price_tiny: bool,
 }
 
 /// WHERE EVERY PSI IS: every psi ever issued or promised, in three parts
@@ -273,8 +291,9 @@ pub struct Day {
     /// and this is for sale the next day.
     pub psi: u64,
     /// What one psi costs as the day stands, in the smallest unit of
-    /// btc: `btc` over `psi`, rounded down; 0 where nothing was paid in.
-    /// Derived.
+    /// btc: `btc` over `psi`, rounded down; 0 where nothing was paid in,
+    /// and where a psi costs less than one such unit (`priceTiny` says
+    /// which). Derived.
     pub price: u64,
     /// When the day is over, in seconds since 1970. Derived.
     pub ends_at: u64,
@@ -282,6 +301,10 @@ pub struct Day {
     /// before it on which nobody paid in, back to the last on which
     /// somebody did. 0: none. Derived: `psi` less `config.btcRate`.
     pub carried: u64,
+    /// Something was paid in and a psi costs LESS THAN THE SMALLEST UNIT
+    /// of btc, so that `price` is 0: a view says "less than the smallest
+    /// unit" and not "nothing". Derived.
+    pub price_tiny: bool,
 }
 
 /// A budget line as the service says it: its address is due `carried`

@@ -6,7 +6,7 @@
 // goes back is a public key, a signature, ciphertext or a yes: never a
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
-import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
+import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
 import { openWith } from "../session";
 import { noteChosen } from "../enter/chosen";
@@ -315,7 +315,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             // and hands the request on unread.
             const app = String(request.app);
             const account = String(request.account);
-            if (!ACCOUNT.test(app) || !ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an app and an account");
+            // (An app is an app's name, a letter first, as the statement itself holds it: enter/statement.ts `statedBytes`.)
+            if (!appNamePattern.test(app) || !ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an app and an account");
             if (await seesOwnPage()) return {};
             const asked = decodeRequest(request.request);
             if (!asked || !(await saysHeld(asked, account))) return {};

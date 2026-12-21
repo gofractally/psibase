@@ -21,7 +21,7 @@
 // the part of the write-up (guide.ts, the place #how) that says the rest.
 import { type Column, type Position, columnChart, lineChart, ringChart } from "./chart";
 import { type Child, account, closeInfo, h, head, info, svg, token } from "./dom";
-import { amount, axisShort, dayIn, dayOf, left, lengthOf, moons, percent, share, short, tickFar, tickOf, typedAmount, u64, when } from "./format";
+import { amount, axisShort, dayIn, dayOf, left, moons, priceOf, share, short, tickFar, tickOf, typedAmount, u64, when, yearlyOf } from "./format";
 import { btcQuoteQuery } from "./generated/btcQuote.pql";
 import { daysQuery } from "./generated/days.pql";
 import { dueQuery } from "./generated/due.pql";
@@ -36,7 +36,7 @@ import psiTerms from "../../terms/psi.md?raw";
 import { type Block, TERMS, TERMS_HERE, guide } from "./guide";
 import { markdown } from "./markdown";
 import { WAITING, watch } from "./live";
-import { type Ask, type Asked, type Config, type PastPool, DONE, DUE_SHOWN, MOON, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_ACCEPT, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown } from "./model";
+import { type Ask, type Asked, type Config, type PastPool, DONE, DUE_SHOWN, NOT_FOLLOWED, NOT_SIGNED_IN, NOT_STARTED, SIGN_IN, SIGN_IN_ACCEPT, SIGN_IN_SUPPLY, askAgain, bidState, closingsShown, cover, daysShown, dueAgain, dueSpan, moonPhase, priceLine, quoteOf, sameAsked, samePayment, start, supplyParts, termShown, testCalendar } from "./model";
 import type { PsiPlugin } from "./plugin";
 
 export type Hooks = {
@@ -144,6 +144,9 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
     const btcPlaces = () => m.pub.data?.config?.btcPrecision ?? 8;
     const psi = (units: bigint) => amount(units, places());
     const btc = (units: bigint) => amount(units, btcPlaces());
+    // (A price, with the plugin's word on whether it is under the token's smallest unit: format.ts `priceOf`.)
+    const psiPrice = (of: { price: bigint; priceTiny: boolean }) => priceOf(of.price, places(), of.priceTiny);
+    const btcPrice = (of: { price: bigint; priceTiny: boolean }) => priceOf(of.price, btcPlaces(), of.priceTiny);
     const me = () => (m.user ? (m.mine.data?.me ?? undefined) : undefined);
 
     const say = (result: { ok: boolean; words: string } | null) => {
@@ -232,13 +235,13 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const open = m.pub.data?.open;
         if (ui.paying === "btc") {
             const q = m.btcQuote.data?.quoteBtc;
-            return { words: q ? (q.day === open?.today?.day ? `As the pool stands: ≈ ${psi(q.psi)} psi at ${btc(q.price)} btc a psi.` : "") : (m.btcQuote.error ?? ""), refused: false };
+            return { words: q ? (q.day === open?.today?.day ? `As the pool stands: ≈ ${psi(q.psi)} psi at ${btcPrice(q)} btc a psi.` : "") : (m.btcQuote.error ?? ""), refused: false };
         }
         const q = m.quote.data?.quote;
         if (!q) return { words: m.quote.error ?? "", refused: false };
         if (q.closing !== open?.closing) return { words: "", refused: false };
         if (!q.fits) return { words: q.room > 0n ? `The pool has room for ${psi(q.room)} psi.` : "The pool is full.", refused: true };
-        return { words: `As the pool stands: ≈ ${psi(q.bonds)} bonds at ${psi(q.price)} psi a bond${q.yearly === null ? "" : `, ${percent(q.yearly)} a year`}.`, refused: false };
+        return { words: `As the pool stands: ≈ ${psi(q.bonds)} bonds at ${psiPrice(q)} psi a bond${q.yearly === null ? "" : `, ${yearlyOf(q.yearly, q.yearlyAtLeast, true)} a year`}.`, refused: false };
     };
     const payPanel = (label: string, unit: string, unitPlaces: number, ask: (units: bigint) => Ask) => {
         const input = h("input", { id: "pay-amount", type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "0", value: ui.typed });
@@ -302,7 +305,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                     ? [
                           { name: "btc paid", value: btc(d.btc) },
                           { name: "psi sold for it", value: psi(d.psi) },
-                          { name: "btc a psi", value: btc(d.price) },
+                          { name: "btc a psi", value: btcPrice(d) },
                       ]
                     : [{ name: "btc paid", value: btc(0n) }],
             });
@@ -318,6 +321,9 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const cfg = pub.config!;
         const mine = me();
         const one = 10n ** BigInt(cfg.precision);
+        // (Where a "moon" is not the moon's month, the closings do not follow the moon in the picture: said first,
+        // so that "in 4m" beside a full moon a week away is not read as the network's.)
+        const test = testCalendar(cfg);
         const hero = h(
             "section",
             { class: "hero" },
@@ -325,11 +331,10 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
             h(
                 "div",
                 {},
+                test && h("p", { class: "test-calendar", id: "test-calendar" }, h("span", { class: "badge" }, "Test calendar"), h("span", { class: "words" }, test.words), info(test.more, "auctions")),
                 h("p", { class: "eyebrow" }, `Bond pools close · closing ${open.closing}`, info("At every closing seven pools close, one for each term. A bond pays one psi on the day it matures.", "auctions")),
                 h("p", { class: "hero-figure" }, countdown(m.now, open.closesAt)),
                 h("p", { class: "muted" }, `${when(open.closesAt)} UTC`),
-                // (Where a "moon" is not the moon's month, the closings do not follow the moon in the picture.)
-                cfg.period !== MOON && h("p", { class: "muted small", id: "test-calendar" }, `Test calendar: a closing every ${lengthOf(cfg.period)}.`),
             ),
         );
         const row = (pool: (typeof open.pools)[number]) => {
@@ -349,8 +354,8 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                         h("span", { class: `sub${full ? " full" : ""}` }, full ? "full" : `of ${psi(pool.bonds)}`),
                         h("span", { class: "meter small", role: "img", "aria-label": `${share.toFixed(1)}% of what the pool takes` }, h("span", { class: "meter-fill", width: `${share.toFixed(1)}%` })),
                     ),
-                    cell("Price", pool.paid > 0n ? psi(pool.price) : none("none yet")),
-                    cell("Yield a year", pool.yearly === null ? none("–") : percent(pool.yearly)),
+                    cell("Price", pool.paid > 0n ? psiPrice(pool) : none("none yet")),
+                    cell("Yield a year", pool.yearly === null ? none("–") : yearlyOf(pool.yearly, pool.yearlyAtLeast)),
                     cell("Yours", bid ? [psi(bid.paid), h("span", { class: "sub" }, `≈ ${psi(bid.bonds)} bonds`)] : none("nothing")),
                     h("td", { class: "do" }, h("button", { class: "primary", disabled: !m.user || full || ui.busy, "aria-expanded": String(paying), onclick: () => openPanel(pool.term) }, full ? "Full" : "Pay in")),
                 ),
@@ -380,7 +385,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                         fact("Closes", countdown(m.now, today.endsAt), `${when(today.endsAt)} UTC`),
                         fact("For sale", `${psi(today.psi)} psi`, today.carried > 0n ? `${psi(today.carried)} rolled over` : undefined),
                         fact("In the pool", `${btc(today.btc)} btc`),
-                        fact("Price now", today.btc > 0n ? `${btc(today.price)} btc` : none("none yet"), "a psi"),
+                        fact("Price now", today.btc > 0n ? `${btcPrice(today)} btc` : none("none yet"), "a psi"),
                     ),
                     h(
                         "div",
@@ -408,7 +413,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         const out: Child[] = [title, h("p", { class: "muted" }, account(mine.account))];
 
         const bonds = mine.bonds ?? [];
-        out.push(head("h2", "Bonds", "A bond is a token named for the day it matures. From that day it is redeemed for one psi.", "bonds"));
+        out.push(head("h2", "Bonds", "A bond is a token named for the day it matures. From that day it is redeemed for one psi, sent to your own balance. If your Wallet asks before it lets psi in, the psi waits there until you accept it.", "bonds"));
         if (mine.heldFailed) out.push(h("p", { class: "notice" }, `The Wallet could not say what is held: ${mine.heldFailed}`));
         else if (mine.bonds === null) out.push(h("p", { class: "empty" }, "…"));
         else if (!bonds.length) out.push(h("p", { class: "empty" }, "No bonds yet."));
@@ -488,7 +493,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
         if (mine.moreBids || mine.moreBtcBids) out.push(h("p", { class: "muted small" }, "The first 64 are shown. Take those to see the rest."));
 
         const held = (mine.held ?? []).filter((x) => (x.token === cfg.token || (cfg.btc !== 0 && x.token === cfg.btc)) && x.amount > 0n);
-        out.push(head("h2", "Held at psi", "What psi pays you is kept for you at psi until you take it out to your own balance.", "held"));
+        out.push(head("h2", "Held at psi", "Bonds you took are kept for you at psi until you take them out. So is psi you were paid and chose not to move to your balance.", "held"));
         if (mine.heldFailed) out.push(h("p", { class: "empty" }, "Not known."));
         else if (mine.held === null) out.push(h("p", { class: "empty" }, "…"));
         else if (!held.length) out.push(h("p", { class: "empty" }, "Nothing."));
@@ -557,10 +562,10 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                     tick: of.length ? tickOf(of[0].closesAt, cfg.period) : "",
                     heading: of.length ? `${when(of[0].closesAt)} UTC` : "",
                     rows: pool
-                        ? [{ name: `psi a bond of ${moons(term)}`, value: psi(pool.price) }, ...(pool.yearly !== null ? [{ name: "a year", value: percent(pool.yearly) }] : []), { name: "psi paid in", value: psi(pool.paid) }]
+                        ? [{ name: `psi a bond of ${moons(term)}`, value: psiPrice(pool) }, ...(pool.yearly !== null ? [{ name: "a year", value: yearlyOf(pool.yearly, pool.yearlyAtLeast, true) }] : []), { name: "psi paid in", value: psi(pool.paid) }]
                         : [{ name: `nobody paid into the ${moons(term)} pool`, value: "–" }],
                     // (The other terms that sold at this closing, shortest first: what the gray lines are there.)
-                    others: of.filter((p) => p.term !== term).map((p) => ({ name: moons(p.term), value: psi(p.price) })),
+                    others: of.filter((p) => p.term !== term).map((p) => ({ name: moons(p.term), value: psiPrice(p) })),
                 });
             }
             stop();
@@ -614,7 +619,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                                     h("th", { scope: "row", "data-label": "Closing" }, `${when(of[0].closesAt)} UTC`),
                                     terms.map((term) => {
                                         const pool = of.find((p) => p.term === term);
-                                        return cell(moons(term), pool ? [psi(pool.price), pool.yearly !== null && h("span", { class: "sub" }, `${percent(pool.yearly)} a\u00a0year`)] : none("–"));
+                                        return cell(moons(term), pool ? [psiPrice(pool), pool.yearly !== null && h("span", { class: "sub" }, `${yearlyOf(pool.yearly, pool.yearlyAtLeast)} a\u00a0year`)] : none("–"));
                                     }),
                                 );
                             }),
@@ -640,7 +645,7 @@ export const mount = (doc: Document, hooks: Hooks): Page => {
                             {},
                             [...days]
                                 .sort((a, b) => b.day - a.day)
-                                .map((d) => h("tr", {}, h("th", { scope: "row", "data-label": "Day" }, dayLabel(d.day), d.day === open.day && h("span", { class: "sub" }, "open")), cell("btc paid in", btc(d.btc)), cell("psi sold", psi(d.psi)), cell("btc a psi", btc(d.price)))),
+                                .map((d) => h("tr", {}, h("th", { scope: "row", "data-label": "Day" }, dayLabel(d.day), d.day === open.day && h("span", { class: "sub" }, "open")), cell("btc paid in", btc(d.btc)), cell("psi sold", psi(d.psi)), cell("btc a psi", btcPrice(d)))),
                         ),
                     ),
                 );
