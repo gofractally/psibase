@@ -70,12 +70,96 @@ pub fn branch(mut leaf: Hash, siblings: &[String], mut gindex: u64, root: Hash) 
     }
     ensure(leaf == root, "Merkle branch mismatch")
 }
+/// Where a fork keeps what a proof shows: the positions (generalized
+/// indices) of the finalized root and of the sync committees in its beacon
+/// state, and the form of the execution part of a witness
+/// ([`ExecutionProof`]). Deneb's are Deneb's; Electra's serve Electra and
+/// Fulu; Gloas's serve Gloas. A schedule never goes back to an earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layout {
+    Deneb,
+    Electra,
+    Gloas,
+}
+impl Layout {
+    /// `finalized_checkpoint.root` in the beacon state.
+    pub fn finalized_root(self) -> u64 {
+        match self {
+            Self::Deneb => 105,
+            Self::Electra => 169,
+            Self::Gloas => 735,
+        }
+    }
+    /// `current_sync_committee` in the beacon state.
+    pub fn current_committee(self) -> u64 {
+        match self {
+            Self::Deneb => 54,
+            Self::Electra => 86,
+            Self::Gloas => 2945,
+        }
+    }
+    /// `next_sync_committee` in the beacon state.
+    pub fn next_committee(self) -> u64 {
+        match self {
+            Self::Deneb => 55,
+            Self::Electra => 87,
+            Self::Gloas => 2946,
+        }
+    }
+}
+/// `execution_payload` in a beacon block body before Gloas.
+pub const EXECUTION_PAYLOAD: u64 = 25;
+/// `signed_execution_payload_bid.message.parent_block_hash` in a Gloas
+/// beacon block body: the hash of the execution block the beacon block
+/// BUILDS ON. A Gloas body holds no payload of its own.
+pub const BUILT_ON_BLOCK_HASH: u64 = 2856;
+/// A fork of the schedule: from `epoch` on, a signature's domain carries
+/// `version` and proofs have `layout`.
+///
+/// As JSON it is what it was before Gloas, `{"epoch", "version",
+/// "electra"}`, and a Gloas fork says `"gloas": true` beside `"electra":
+/// true`. So a schedule written before Gloas reads, is written and hashes
+/// (`Network::root`) as it always did.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ForkJson", into = "ForkJson")]
 pub struct Fork {
     pub epoch: u64,
     pub version: String,
-    pub electra: bool,
+    pub layout: Layout,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkJson {
+    epoch: u64,
+    version: String,
+    electra: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gloas: bool,
+}
+impl TryFrom<ForkJson> for Fork {
+    type Error = String;
+    fn try_from(f: ForkJson) -> Result<Self> {
+        Ok(Self {
+            epoch: f.epoch,
+            version: f.version,
+            layout: match (f.electra, f.gloas) {
+                (false, false) => Layout::Deneb,
+                (true, false) => Layout::Electra,
+                (true, true) => Layout::Gloas,
+                (false, true) => return Err("A Gloas fork is after Electra".into()),
+            },
+        })
+    }
+}
+impl From<Fork> for ForkJson {
+    fn from(f: Fork) -> Self {
+        Self {
+            epoch: f.epoch,
+            version: f.version,
+            electra: f.layout >= Layout::Electra,
+            gloas: f.layout == Layout::Gloas,
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +178,8 @@ impl Network {
         for (i, f) in self.forks.iter().enumerate() {
             let _: [u8; 4] = bytes(&f.version)?;
             ensure(
-                i == 0 || f.epoch > self.forks[i - 1].epoch,
+                i == 0
+                    || (f.epoch > self.forks[i - 1].epoch && f.layout >= self.forks[i - 1].layout),
                 "Fork schedule order",
             )?;
         }
@@ -168,6 +253,9 @@ impl Committee {
         ))
     }
 }
+/// The execution part of a witness BEFORE Gloas: the beacon block's own
+/// execution payload header, under its body root at [`EXECUTION_PAYLOAD`].
+///
 /// SSZ roots of all 17 Deneb ExecutionPayloadHeader fields. Only authenticated
 /// facts needed by consumers are extracted; other fields remain committed roots.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -175,6 +263,96 @@ impl Committee {
 pub struct Execution {
     pub fields: Vec<String>,
     pub branch: Vec<String>,
+}
+/// The execution part of a witness FROM Gloas: the header (RLP, as
+/// [`Witness::Header`] carries one) of the execution block the beacon
+/// block builds on, whose hash is under the body root at
+/// [`BUILT_ON_BLOCK_HASH`]. A Gloas light-client header proves that hash
+/// and nothing more of the block, so the facts are read from the header
+/// itself, which must hash to it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltOn {
+    pub header: String,
+    pub branch: Vec<String>,
+}
+impl BuiltOn {
+    pub fn check(&self, beacon: &Beacon) -> Result<ExecutionFact> {
+        let fact = execution_header(&self.header)?;
+        branch(
+            bytes(&fact.block_hash)?,
+            &self.branch,
+            BUILT_ON_BLOCK_HASH,
+            bytes(&beacon.body_root)?,
+        )?;
+        Ok(fact)
+    }
+}
+/// The execution part of a witness, in one of its two forms. As JSON it is
+/// the form itself, `{"fields", "branch"}` or `{"header", "branch"}`: a
+/// witness written before Gloas reads as it always did.
+///
+/// Which form a beacon header takes follows the fork of ITS slot, and the
+/// other one is refused: the two are under different places of the body
+/// root, and a body of one fork is not to be read by the rule of another.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(try_from = "ExecutionJson", into = "ExecutionJson")]
+pub enum ExecutionProof {
+    Payload(Execution),
+    BuiltOn(BuiltOn),
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecutionJson {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fields: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    header: Option<String>,
+    branch: Vec<String>,
+}
+impl TryFrom<ExecutionJson> for ExecutionProof {
+    type Error = String;
+    fn try_from(e: ExecutionJson) -> Result<Self> {
+        let branch = e.branch;
+        match (e.fields, e.header) {
+            (Some(fields), None) => Ok(Self::Payload(Execution { fields, branch })),
+            (None, Some(header)) => Ok(Self::BuiltOn(BuiltOn { header, branch })),
+            _ => Err("An execution proof is either `fields` or `header`, with `branch`".into()),
+        }
+    }
+}
+impl From<ExecutionProof> for ExecutionJson {
+    fn from(e: ExecutionProof) -> Self {
+        match e {
+            ExecutionProof::Payload(e) => Self {
+                fields: Some(e.fields),
+                header: None,
+                branch: e.branch,
+            },
+            ExecutionProof::BuiltOn(e) => Self {
+                fields: None,
+                header: Some(e.header),
+                branch: e.branch,
+            },
+        }
+    }
+}
+impl ExecutionProof {
+    /// The execution block that `beacon` commits to, where `layout` is the
+    /// layout of the fork of `beacon`'s slot.
+    pub fn check(&self, beacon: &Beacon, layout: Layout) -> Result<ExecutionFact> {
+        match (self, layout) {
+            (Self::Payload(e), Layout::Deneb | Layout::Electra) => e.check(beacon),
+            (Self::BuiltOn(e), Layout::Gloas) => e.check(beacon),
+            (Self::Payload(_), Layout::Gloas) => Err(
+                "A Gloas slot has no execution payload header: prove the header it builds on"
+                    .into(),
+            ),
+            (Self::BuiltOn(_), _) => {
+                Err("Before Gloas the execution proof is the payload header".into())
+            }
+        }
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -196,7 +374,7 @@ impl Execution {
         branch(
             tree(fields.clone()),
             &self.branch,
-            25,
+            EXECUTION_PAYLOAD,
             bytes(&beacon.body_root)?,
         )?;
         ensure(
@@ -219,7 +397,7 @@ pub struct Bootstrap {
     pub header: Beacon,
     pub committee: Committee,
     pub committee_branch: Vec<String>,
-    pub execution: Execution,
+    pub execution: ExecutionProof,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -234,7 +412,7 @@ pub struct Update {
     pub signature: String,
     pub next: Option<Committee>,
     pub next_branch: Vec<String>,
-    pub execution: Execution,
+    pub execution: ExecutionProof,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -260,12 +438,12 @@ pub struct UpdateFact {
 impl Bootstrap {
     pub fn check(&self) -> Result<BootstrapFact> {
         self.network.validate()?;
-        let fork = self.network.fork(self.header.slot)?;
+        let layout = self.network.fork(self.header.slot)?.layout;
         let committee = self.committee.root()?;
         branch(
             committee,
             &self.committee_branch,
-            if fork.electra { 86 } else { 54 },
+            layout.current_committee(),
             bytes(&self.header.state_root)?,
         )?;
         Ok(BootstrapFact {
@@ -273,7 +451,7 @@ impl Bootstrap {
             beacon: hex(self.header.root()?),
             slot: self.header.slot,
             committee: hex(committee),
-            execution: self.execution.check(&self.header)?,
+            execution: self.execution.check(&self.header, layout)?,
         })
     }
 }
@@ -288,7 +466,13 @@ impl Update {
                 && self.finalized.slot > 0,
             "Update slot order",
         )?;
-        let fork = self.network.fork(self.attested.slot)?;
+        // Three slots, and each is read by the fork of its own: the
+        // branches are under the ATTESTED header's state, the execution
+        // proof is under the FINALIZED header's body, and the signature's
+        // domain is of the slot before the signature's (`signing_root`).
+        // Across a fork they differ.
+        let attested = self.network.fork(self.attested.slot)?.layout;
+        let finalized = self.network.fork(self.finalized.slot)?.layout;
         let committee = self.committee.root()?;
         let bits = bytes::<64>(&self.bits)?;
         let count = bits.iter().map(|b| b.count_ones()).sum::<u32>();
@@ -296,7 +480,7 @@ impl Update {
         branch(
             self.finalized.root()?,
             &self.finality_branch,
-            if fork.electra { 169 } else { 105 },
+            attested.finalized_root(),
             bytes(&self.attested.state_root)?,
         )?;
         let next = if let Some(next) = &self.next {
@@ -304,7 +488,7 @@ impl Update {
             branch(
                 root,
                 &self.next_branch,
-                if fork.electra { 87 } else { 55 },
+                attested.next_committee(),
                 bytes(&self.attested.state_root)?,
             )?;
             Some(hex(root))
@@ -360,7 +544,7 @@ impl Update {
             finalized_slot: self.finalized.slot,
             finalized_root: hex(self.finalized.root()?),
             next_committee: next,
-            execution: self.execution.check(&self.finalized)?,
+            execution: self.execution.check(&self.finalized, finalized)?,
         })
     }
 }
@@ -462,6 +646,234 @@ mod tests {
             f["evm"]["config"]["block"]["state_root"]
         );
     }
+    /// THE SECOND TEST NETWORK, whose schedule has a Gloas fork at slot
+    /// 9024: each of its proofs is checked in the form of the forks of its
+    /// slots, and says what was recorded.
+    #[test]
+    fn the_gloas_test_chain_is_checked_before_across_and_after_its_fork() {
+        let f = fixture();
+        let g = &f["gloas"];
+        let network: Network = serde_json::from_value(g["network"].clone()).unwrap();
+        assert_eq!(
+            (network.forks[1].layout, network.forks[1].epoch * 32),
+            (Layout::Gloas, 9024)
+        );
+        for (name, proof) in g["proofs"].as_object().unwrap() {
+            let w: Witness = serde_json::from_value(proof["witness"].clone()).unwrap();
+            let fact = w.check().unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(
+                serde_json::to_value(&fact).unwrap(),
+                proof["fact"],
+                "{name}"
+            );
+            assert_eq!(hex(fact.commitment()), proof["claim"], "{name}");
+        }
+        // The form each one's execution proof has, and the lengths of its
+        // branches (finality, next committee or the checkpoint's
+        // committee, execution).
+        let shape = |name: &str| {
+            let w = &g["proofs"][name]["witness"]["witness"];
+            let length = |member: &str| w[member].as_array().map_or(0, Vec::len);
+            (
+                w["execution"].get("header").is_some(),
+                length("finality_branch"),
+                length("next_branch") + length("committee_branch"),
+                w["execution"]["branch"].as_array().unwrap().len(),
+            )
+        };
+        assert_eq!(shape("bootstrap"), (false, 0, 6, 4));
+        assert_eq!(shape("signed_across"), (false, 7, 0, 4));
+        assert_eq!(shape("finalized_before"), (false, 9, 11, 4));
+        assert_eq!(shape("bootstrap_after"), (true, 0, 11, 11));
+        assert_eq!(shape("after"), (true, 9, 0, 11));
+        // `signed_across` is attested before the fork and signed after it.
+        let across = &g["proofs"]["signed_across"]["fact"]["fact"];
+        assert!(across["attested_slot"].as_u64().unwrap() < 9024);
+        assert!(across["signature_slot"].as_u64().unwrap() > 9024);
+        // What each says of the execution chain: the blocks of the first
+        // network's proofs, then the two made-up ones, each naming the one
+        // before.
+        let execution = |name: &str| g["proofs"][name]["fact"]["fact"]["execution"].clone();
+        let block = |b: &serde_json::Value| {
+            serde_json::json!({
+                "block_hash": b["hash"],
+                "parent_hash": b["parent_hash"],
+                "state_root": b["state_root"],
+                "receipts_root": b["receipts_root"],
+                "block_number": b["number"],
+            })
+        };
+        assert_eq!(execution("bootstrap"), block(&f["evm"]["config"]["block"]));
+        assert_eq!(
+            execution("signed_across"),
+            block(&f["evm"]["deposit"]["block"])
+        );
+        assert_eq!(
+            execution("finalized_before"),
+            block(&f["evm"]["completed"]["block"])
+        );
+        assert_eq!(
+            execution("bootstrap_after"),
+            block(&f["evm"]["completed"]["block"])
+        );
+        assert_eq!(execution("after"), block(&g["blocks"]["five"]));
+        assert_eq!(
+            g["proofs"]["four"]["fact"]["fact"],
+            block(&g["blocks"]["four"])
+        );
+        assert_eq!(
+            g["blocks"]["five"]["parent_hash"],
+            g["blocks"]["four"]["hash"]
+        );
+        assert_eq!(
+            g["blocks"]["four"]["parent_hash"],
+            f["evm"]["completed"]["block"]["hash"]
+        );
+        // The first network's proofs are of another network: the schedule
+        // is part of what a fact names.
+        assert_ne!(
+            g["proofs"]["bootstrap"]["fact"]["fact"]["network"],
+            f["proofs"]["bootstrap"]["fact"]["fact"]["network"]
+        );
+    }
+    /// A header of `members` members: empty ones, but for the four that
+    /// are read (parent, state root, receipts root, number).
+    fn header_of(members: usize) -> String {
+        let mut body = vec![];
+        for index in 0..members {
+            match index {
+                0 | 3 | 5 => {
+                    body.push(0xa0);
+                    body.extend_from_slice(&[index as u8 + 1; 32]);
+                }
+                8 => body.push(7),
+                _ => body.push(0x80),
+            }
+        }
+        let mut encoded = if body.len() < 56 {
+            vec![0xc0 + body.len() as u8]
+        } else {
+            vec![0xf8, body.len() as u8]
+        };
+        encoded.extend_from_slice(&body);
+        hex(encoded)
+    }
+    /// AN EXECUTION HEADER HAS THE MEMBERS OF A FORK: 23 from the fork that
+    /// comes with Gloas, and never 18, 19 or 22. Whatever their number,
+    /// the four that are read are where they were.
+    ///
+    /// The fault this catches: a count let through that no fork has (a
+    /// header cut short or grown still hashes to SOME hash, and `backfill`
+    /// would take a header that is no block's), and a member read from
+    /// another place once the header grew.
+    #[test]
+    fn an_execution_header_has_the_members_of_a_fork() {
+        for members in 0..=32 {
+            let read = execution_header(&header_of(members));
+            if [15, 16, 17, 20, 21, 23].contains(&members) {
+                let read = read.unwrap_or_else(|e| panic!("{members}: {e}"));
+                assert_eq!(
+                    (read.parent_hash, read.state_root, read.receipts_root),
+                    (hex([1; 32]), hex([4; 32]), hex([6; 32])),
+                    "{members}"
+                );
+                assert_eq!(read.block_number, 7);
+            } else {
+                assert_eq!(
+                    read.unwrap_err(),
+                    "Unsupported execution header layout",
+                    "{members}"
+                );
+            }
+        }
+    }
+    /// A SCHEDULE WRITTEN BEFORE GLOAS IS WHAT IT WAS: it reads, it is
+    /// written and it hashes as before, so the relays that hold one and the
+    /// facts that name one are untouched. A Gloas fork says `gloas` beside
+    /// `electra`, and nothing else is a fork.
+    #[test]
+    fn a_fork_is_written_as_before_and_a_gloas_fork_says_so() {
+        let old = r#"{"genesis_root":"4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95","genesis_time":1606824023,"forks":[{"epoch":269568,"version":"04000000","electra":false},{"epoch":364032,"version":"05000000","electra":true},{"epoch":411392,"version":"06000000","electra":true}]}"#;
+        let network: Network = serde_json::from_str(old).unwrap();
+        network.validate().unwrap();
+        assert_eq!(serde_json::to_string(&network).unwrap(), old);
+        assert_eq!(
+            network.forks.iter().map(|f| f.layout).collect::<Vec<_>>(),
+            [Layout::Deneb, Layout::Electra, Layout::Electra]
+        );
+        // (It is the saved mainnet evidence's, and the network that
+        // evidence's fact names is the hash of that very text.)
+        let saved = include_str!("../fixtures/mainnet-bootstrap.json");
+        assert!(saved.contains(old));
+        let Fact::Bootstrap(fact) = serde_json::from_str::<Witness>(saved)
+            .unwrap()
+            .check()
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(fact.network, hex(hash(old.as_bytes())));
+        assert_eq!(fact.network, network.root());
+
+        let fork = |text: &str| serde_json::from_str::<Fork>(text);
+        let gloas = r#"{"epoch":9,"version":"07000000","electra":true,"gloas":true}"#;
+        assert_eq!(fork(gloas).unwrap().layout, Layout::Gloas);
+        assert_eq!(serde_json::to_string(&fork(gloas).unwrap()).unwrap(), gloas);
+        // (`gloas: false` is read, and is not written: one way to write a fork.)
+        let electra = fork(r#"{"epoch":9,"version":"07000000","electra":true,"gloas":false}"#);
+        assert_eq!(
+            serde_json::to_string(&electra.unwrap()).unwrap(),
+            r#"{"epoch":9,"version":"07000000","electra":true}"#
+        );
+        assert!(fork(r#"{"epoch":9,"version":"07000000","electra":false,"gloas":true}"#).is_err());
+        assert!(fork(r#"{"epoch":9,"version":"07000000","gloas":true}"#).is_err());
+        assert!(
+            fork(r#"{"epoch":9,"version":"07000000","electra":true,"layout":"gloas"}"#).is_err()
+        );
+
+        // A schedule does not go back to an earlier layout.
+        let mut back = network.clone();
+        back.forks[2].layout = Layout::Deneb;
+        assert_eq!(back.validate().unwrap_err(), "Fork schedule order");
+        let mut on = network.clone();
+        on.forks.push(
+            fork(r#"{"epoch":505600,"version":"07000000","electra":true,"gloas":true}"#).unwrap(),
+        );
+        on.validate().unwrap();
+        assert_ne!(on.root(), network.root());
+        assert_eq!(on.fork(505600 * 32 - 1).unwrap().layout, Layout::Electra);
+        assert_eq!(on.fork(505600 * 32).unwrap().layout, Layout::Gloas);
+    }
+    /// The execution part of a witness is one form or the other, written
+    /// as the form itself: the one before Gloas as it always was.
+    #[test]
+    fn an_execution_proof_is_one_form_or_the_other() {
+        let read = |text: &str| serde_json::from_str::<ExecutionProof>(text);
+        let payload = r#"{"fields":["00"],"branch":["11"]}"#;
+        let built_on = r#"{"header":"c0","branch":["11"]}"#;
+        assert!(matches!(read(payload).unwrap(), ExecutionProof::Payload(_)));
+        assert!(matches!(
+            read(built_on).unwrap(),
+            ExecutionProof::BuiltOn(_)
+        ));
+        assert_eq!(
+            serde_json::to_string(&read(payload).unwrap()).unwrap(),
+            payload
+        );
+        assert_eq!(
+            serde_json::to_string(&read(built_on).unwrap()).unwrap(),
+            built_on
+        );
+        assert!(read(r#"{"fields":["00"],"header":"c0","branch":[]}"#).is_err());
+        assert!(read(r#"{"branch":[]}"#).is_err());
+        assert!(read(r#"{"header":"c0"}"#).is_err());
+        assert!(read(r#"{"header":"c0","branch":[],"hash":"00"}"#).is_err());
+        // (What the first network's proofs hold is read and written back unchanged.)
+        let f = fixture();
+        let kept = &f["proofs"]["bootstrap"]["witness"];
+        let w: Witness = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(&serde_json::to_value(&w).unwrap(), kept);
+    }
     #[test]
     fn altered_roots_paths_receipts_and_domains_are_rejected() {
         let f = fixture();
@@ -491,7 +903,10 @@ mod tests {
         else {
             panic!()
         };
-        u.execution.fields[3] = "aa".repeat(32);
+        let ExecutionProof::Payload(payload) = &mut u.execution else {
+            panic!()
+        };
+        payload.fields[3] = "aa".repeat(32);
         assert!(u.check().is_err());
         let Witness::Receipt(mut r) =
             serde_json::from_value(f["proofs"]["deposit"]["witness"].clone()).unwrap()
