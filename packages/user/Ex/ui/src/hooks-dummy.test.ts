@@ -310,6 +310,32 @@ describe("a market order", () => {
     });
 });
 
+describe("a quote says what the order takes", () => {
+    it("`at_most` is what leaves the balance the order pays from, to the atom, as the plugin says it: of a purchase that waits; of one at the market, the trade and its fee and not the most it could have cost; of one that trades and waits; of a sale, in the base token", async () => {
+        const fall = async (d: Dummy, token: number, send: () => Promise<{ state: string }>) => {
+            const before = (await spot(d, token)).spot;
+            expect((await send()).state).toBe("APPLIED");
+            return before - (await spot(d, token)).spot;
+        };
+        // (a purchase that waits: what waits)
+        let d = dummy();
+        const waits = limit("BUY", "63900.1234", 1_000_000n), q1 = await now(d.quote(waits, null)); // prettier-ignore
+        expect([q1.base, q1.rests, q1.at_most > 0n, await fall(d, USD, () => d.place_limit(waits))]).toEqual([0n, 1_000_000n, true, q1.at_most]);
+        // (at the market, inside a worst price it does not reach: the trade and the fee)
+        d = dummy();
+        const worst = price("70000", "BUY"), q2 = await now(d.quote(limit("BUY", "70000", 1_000_000n), 0n)); // prettier-ignore
+        expect([q2.base, q2.at_most, q2.at_most < (1_000_000n * worst.quote) / worst.base, await fall(d, USD, () => d.take(1, "BUY", 1_000_000n, worst, 0n))]).toEqual([1_000_000n, q2.quote + q2.fee, true, q2.at_most]);
+        // (a limit purchase that trades up to its price and leaves the rest waiting)
+        d = dummy();
+        const crosses = limit("BUY", "64010", 30_000_000n), q3 = await now(d.quote(crosses, null)); // prettier-ignore
+        expect([q3.base > 0n, q3.rests > 0n, q3.at_most > q3.quote + q3.fee, await fall(d, USD, () => d.place_limit(crosses))]).toEqual([true, true, true, q3.at_most]);
+        // (a sale at the market pays with the base token: what it sells and the fee)
+        d = dummy();
+        const floor = price("60000", "SELL"), q4 = await now(d.quote(limit("SELL", "60000", 1_000_000n), 0n)); // prettier-ignore
+        expect([q4.base, q4.at_most, await fall(d, BTC, () => d.take(1, "SELL", 1_000_000n, floor, 0n))]).toEqual([1_000_000n, q4.base + q4.fee, q4.at_most]);
+    });
+});
+
 describe("the dummy keeps what the node keeps", () => {
     it("its tape is as long as the index's ring (a hand copy: red when either changes)", async () => {
         const { readFileSync } = await import("node:fs");

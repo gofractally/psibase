@@ -402,7 +402,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const leastLoan = (token: TokenId): Quantity => (marginShow === "small" ? B((token === 2 ? 100 : 0.0016) * unit(token)) : B(unit(token) / 100));
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
-        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
+        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, fee_token: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
         if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
         entries.unshift(e);
     }
@@ -420,14 +420,15 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     /**
      * `covered`: A FORCED COVER THAT HAS HAPPENED. A long of 0.1 BTC came to where its collateral was worth 1.055 x what
      * it owed (the price fell to the low of the hour before this one: the chart shows it), and SOME of it was sold to
-     * repay some of the loan: 0.021 BTC at that price, less the cover's charge. `owed`: what is still owed after it.
+     * repay some of the loan: 0.021 BTC left the account, the cover's charge in it (counted in BTC, the token sold),
+     * and the rest was sold at that price; all it brought paid the loan down. `owed`: what is still owed after it.
      */
     const cover = (() => {
         if (marginShow !== "covered") return null;
         const k = M_(MARGIN_MARKET), hour = series(k, 3600)[1], held = 0.1, sold = 0.021; // prettier-ignore
         const price = Math.round((N(hour.low.quote) / N(hour.low.base) / scale(k)) * 100) / 100;
-        const got = sold * price, charge = (got * COVER_CHARGE) / 1e6; // prettier-ignore
-        return { time: hour.start + 3360, price, sold, got, charge, repaid: got - charge, left: held - sold, owed: (held * price) / RULES.closes - (got - charge) };
+        const charge = (sold * COVER_CHARGE) / 1e6, repaid = (sold - charge) * price; // prettier-ignore
+        return { time: hour.start + 3360, price, sold, charge, repaid, left: held - sold, owed: (held * price) / RULES.closes - repaid };
     })();
     if (user && !bare) {
         // older rows first (keys rise with time): a long tail of fills, then the mock's rows
@@ -445,10 +446,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
         log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
-        // (the forced cover's one line: what was sold, for what, at what price; what of the loan it repaid; its charge)
+        // (the forced cover's one line, AS THE PLUGIN SAYS ONE: what was sold, the charge in it; what that paid back of
+        // the loan, in the loan's token; the cover's own price; the charge, in atoms of the token sold)
         if (cover) {
-            const base = B(cover.sold * unit(3)), quote = B(cover.got * unit(2)); // prettier-ignore
-            log("FORCED_COVER", { market: MARGIN_MARKET, side: "SELL", token: 2, amount: B(cover.repaid * unit(2)), incoming: false, base, quote, fee: B(cover.charge * unit(2)), avg: { quote, base } }, cover.time);
+            const base = B(cover.sold * unit(3)), quote = B(cover.repaid * unit(2)); // prettier-ignore
+            log("FORCED_COVER", { market: MARGIN_MARKET, side: "SELL", token: 2, amount: quote, incoming: false, base, quote, fee: B(cover.charge * unit(3)), fee_token: 3, avg: { quote, base }, mode: "MARGIN", borrowed: 0n, repaid: quote, interest: null, loan_token: 2 }, cover.time);
         }
         if (options.markets === "twin") log("FILL", { market: 8, side: "BUY", token: 3, amount: 2_000_000n, incoming: true, base: 2_000_000n, quote: 12_802_000n, fee: 38_406n }, NOW - 2000);
     }
@@ -824,8 +826,6 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         const g = order.limit.quote > 0n && order.limit.base > 0n ? restsAt(order.limit, order.side) : null;
         if (!g) return { q: { ...q, refused: q.refused ?? "bad price" }, t: null, g, mq };
         q.minimum = minimumBase(g, bp);
-        const most = buy ? (order.amount * order.limit.quote + order.limit.base - 1n) / order.limit.base : order.amount;
-        q.at_most = most + feeOf(most, m.fee);
         if (atLeast !== null) {
             // a market order: trades inside its worst price; nothing rests
             t = take(pool, book, order.side, order.amount, order.limit, MAX_LEVELS, m.fee);
@@ -852,6 +852,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (stage2 && order.kind === "LEND" && q.rests_at) mq.earning = withinEdge(m, order.side, priceOf(g, m));
         }
         const offered = q.rests > 0n && q.rests_at ? (buy ? quoteCeil(q.rests, q.rests_at) : q.rests) : 0n;
+        // (what the order takes from the balance it pays from, as the plugin says it: the trade, the fee and what rests)
+        q.at_most = (buy ? q.quote : q.base) + q.fee + offered;
         if (!mg && user && get(spot, buy ? m.quote : m.base) < (buy ? q.quote : q.base) + q.fee + offered) refuse("insufficient funds");
         if (atLeast === null && orders.length >= MAX_ORDERS && q.rests > 0n) refuse("too many orders");
         if (stage2 && mg) {
@@ -1298,7 +1300,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (the mock-up shows what no network has yet: every flag of what it draws is on)
         features: open<Features>([], () => ({
             stage2, lending: stage2, pay_back: stage2,
-            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, forced_cover: true, profit: true, order_most: true, margin_level: true } : null),
+            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true } : null),
         })),
         now,
         sign_in() {

@@ -209,7 +209,6 @@ export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: Tok
     RISK_GROUP_FULL: cannotNow,
     UNDER_MAINTENANCE: () => "Your collateral does not cover this loan",
     POOL_LENT_OUT: () => "The pool cannot pay this out now",
-    COVER_DUE: () => "Your loan is at its forced-cover price",
     OFF_GRID: () => "This price has too many digits here",
 };
 /**
@@ -263,6 +262,14 @@ export function loanLines(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_to
     const lines: [string, Quantity | null][] = [["Borrowed", e.what === "BORROW" ? null : e.borrowed], ["Repaid", repaidAlone(e) ? null : e.repaid], ["of which interest", e.interest]]; // prettier-ignore
     return lines.filter((line): line is [string, Quantity] => line[1] !== null && line[1] > 0n);
 }
+/**
+ * A FORCED COVER'S LINE, as the plugin says it. `coverSold`: what the exchange sold of the collateral, the line's
+ * amount: base where base was sold (`side` SELL), quote where base was bought back. `coverCharge`: its charge and the
+ * token it is counted in (the one sold), for a line of its own under it: said wherever a line names the token of its
+ * charge, converted to nothing. Null: the line has none.
+ */
+export const coverSold = (e: Pick<Entry, "side" | "base" | "quote">, m: Pick<Market, "base" | "quote">): [Quantity, TokenInfo] => (e.side === "SELL" ? [e.base ?? 0n, m.base] : [e.quote ?? 0n, m.quote]);
+export const coverCharge = (e: Pick<Entry, "fee" | "fee_token">): [Quantity, TokenId] | null => (e.fee !== null && e.fee_token !== null ? [e.fee, e.fee_token] : null);
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);
 /**

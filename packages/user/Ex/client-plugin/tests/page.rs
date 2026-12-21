@@ -8,6 +8,7 @@
 
 mod common;
 use common::*;
+use ex_model::scenarios2::{play_streams, StreamOp, PLAY_WORLD};
 use ex_model::stage2::Action2;
 use serde_json::{json, Value};
 
@@ -140,6 +141,60 @@ fn margin_world() -> Host {
         },
     )
     .unwrap();
+    host.block();
+    host
+}
+
+/// THE WORLD OF THE MODEL'S PLAYS (`scenarios2::PLAY_WORLD`, as the plugin's own tests stand on it): a token of 8
+/// places against one of 4, 1,000 and 54,000,000 of them in the pool at 0.1%, every part open, the market's first
+/// clock step made. alice is the play's borrower and carol its other trader.
+fn cover_world() -> Host {
+    let mut ledger = Ledger::default();
+    for (id, precision) in [
+        (BASE, PLAY_WORLD.precisions.0),
+        (QUOTE, PLAY_WORLD.precisions.1),
+    ] {
+        ledger
+            .create(
+                id,
+                Token {
+                    precision,
+                    flags: flags::LISTABLE,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            )
+            .unwrap();
+        ledger.accepted.insert(id);
+        for person in ["alice", "bob", "carol"] {
+            ledger
+                .issue(&Address::spot(person), id, PLAY_WORLD.rich, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(person), id, 500_000_000, terms::OWN)
+                .unwrap();
+        }
+    }
+    let mut host = Host::on(ledger);
+    host.act("ex", Action::Two(Action2::SetOpen { bits: 35 }))
+        .unwrap();
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: PLAY_WORLD.pool.0,
+            quote_amount: PLAY_WORLD.pool.1,
+            fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
+        },
+    )
+    .unwrap();
+    host.act("carol", Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
     host.block();
     host
 }
@@ -581,6 +636,96 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             quote("MARGIN", "SELL", 1_000_000, (9, 4), None),
         ),
     );
+    // A FORCED COVER: the model's play (a), long. alice moves her own quote token in and buys the base token at
+    // market on a loan (the quote before the press says the forced-cover price the order leaves; her position
+    // after it says the price, the same a day on and when interest alone brings it); carol then sells into the
+    // pool hour by hour, as the play has it, until a first part of alice's collateral is sold for her loan. Her
+    // position and her history after it (the cover's line, with its charge in the token sold), and a purchase
+    // right after: the trade back pays more than the fee, and the quote says so.
+    let mut covered = cover_world();
+    let _held = covered.watch(positions.request(&json!({ "market": null }).to_string()));
+    let steps = &play_streams()
+        .iter()
+        .find(|p| p.0 == "long")
+        .expect("the play")
+        .2;
+    let (StreamOp::Put(_, 1, own), StreamOp::Buy(_, bought)) = (steps[0], steps[1]) else {
+        panic!("the play begins with her own quote token and her purchase on loan")
+    };
+    sent(
+        &mut covered,
+        "to_margin",
+        psio::to_pssz(&(1u32, QUOTE, own)),
+    );
+    for (name, file, variables) in [
+        (
+            "markets-cover",
+            "markets",
+            json!({ "first": 100, "after": null }),
+        ),
+        (
+            "margin-market-cover",
+            "margin-market",
+            json!({ "market": 1 }),
+        ),
+        (
+            "quote-cover-price",
+            "quote",
+            quote("MARGIN", "BUY", bought, (1_000, 1), Some(0)),
+        ),
+    ] {
+        fixture.insert(name.into(), answer_of(&mut covered, file, variables));
+    }
+    sent(&mut covered, "take", margin_take("BUY", bought));
+    fixture.insert(
+        "positions-cover-price".into(),
+        answer_of(&mut covered, "positions", json!({ "market": 1 })),
+    );
+    let units = |host: &Host| {
+        host.chain
+            .model
+            .s2
+            .margin
+            .positions
+            .get(&("alice".to_string(), 1))
+            .map(|p| p.units)
+    };
+    let opened = units(&covered).expect("she owes");
+    for step in &steps[2..] {
+        match *step {
+            StreamOp::Wait(seconds) => {
+                covered.block_after(seconds);
+                continue;
+            }
+            StreamOp::Take(_, false, base) => {
+                covered.act("carol", take(1, 1, base, 1, 1_000)).unwrap()
+            }
+            other => panic!("the play goes on with hourly sales: {other:?}"),
+        };
+        if units(&covered).is_none_or(|now| now < opened) {
+            break;
+        }
+    }
+    assert!(
+        units(&covered).is_none_or(|now| now < opened),
+        "the play covers her"
+    );
+    covered.block();
+    for (name, file, variables) in [
+        ("positions-covered", "positions", json!({ "market": 1 })),
+        (
+            "history-cover",
+            "history",
+            json!({ "market": null, "what": null, "order": null, "last": 50, "before": null }),
+        ),
+        (
+            "quote-after-cover",
+            "quote",
+            quote("SPOT", "BUY", bought / 100, (1_000, 1), Some(0)),
+        ),
+    ] {
+        fixture.insert(name.into(), answer_of(&mut covered, file, variables));
+    }
     let mut closed = Host::with_market();
     fixture.insert(
         "margin-market-closed".into(),

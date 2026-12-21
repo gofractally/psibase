@@ -51,8 +51,24 @@ const times = (ppm: number) => (Math.floor(ppm / 1e4) / 100).toFixed(2) + "x";
 /** An amount of the base (1) or the quote (2) token as the page writes one. */
 const coin = (atoms: bigint, token: number) => `${about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2)} ${token === 1 ? "issuer.#1" : "issuer.#2"}`;
 
+/**
+ * THE PLAY TO A FORCED COVER (the model's own play, in a market of its own: token 1 with 8 places against token 2 with
+ * 4): the purchase on a loan before its press, the account right after it, and the account after the exchange sold
+ * some of the collateral; the trade back right after.
+ */
+const coverMarket = { ...said<Market[]>("markets-cover", "markets")[0] };
+const coverSide = said<MarginMarket>("margin-market-cover", "marginMarket");
+const bought = said<Position[]>("positions-cover-price", "positions")[0], covered = said<Position[]>("positions-covered", "positions")[0]; // prettier-ignore
+/** A price as the plugin says one (the two reserves of a pool standing at it), as a number of the market. */
+const priceOf = (at: { base: bigint; quote: bigint }, m: Market) => (Number(at.quote) / Number(at.base)) * 10 ** (m.base.precision - m.quote.precision);
+/** A price the page wrote is that figure, to the last place the page wrote. */
+const isPrice = (wrote: string | null, at: { base: bigint; quote: bigint }, m: Market) => {
+    const digits = (wrote ?? "").replace(/[^\d.]/g, "");
+    return digits !== "" && Math.abs(Number(digits) - priceOf(at, m)) <= 0.5 / 10 ** (digits.split(".")[1]?.length ?? 0) + 1e-9;
+};
+
 /** The screens' context: the hooks answer the plugin's bytes; `calls` is every intent sent. */
-async function mount(query: string, features: Features, hooks: Partial<ExHooks>, draw: (m: typeof import("./components/margin")) => React.ReactNode) {
+async function mount(query: string, features: Features, hooks: Partial<ExHooks>, draw: (m: typeof import("./components/margin")) => React.ReactNode, markets: Market[] = [market]) {
     (window as unknown as Happy).happyDOM.setURL("https://ex.test/?" + query);
     vi.resetModules();
     const margin = await import("./components/margin");
@@ -70,7 +86,7 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
         ...hooks,
     } as unknown as ExHooks; // prettier-ignore
     const page = {
-        user: "alice", markets: [market], hooks: all, features, settings: { scheme: "auto", default_expiry: null, tolerance: 5000 },
+        user: "alice", markets, hooks: all, features, settings: { scheme: "auto", default_expiry: null, tolerance: 5000 },
         act: async (intent: Promise<Receipt>) => ((await intent).refused ?? null),
     } as unknown as Page; // prettier-ignore
     document.body.innerHTML = '<div id="root"></div>';
@@ -82,17 +98,18 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
     return Object.defineProperty(calls, "again", { value: drawn }) as unknown[][] & { again: typeof drawn };
 }
 const quoting = (name: string) => ({ quote: () => (h: (v: Quote) => void) => (h(said<Quote>(name, "quote")), () => undefined) }) as unknown as Partial<ExHooks>;
-const formOf = (market: Market) => (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={position} margin={side} orders={orders} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
+const formOf = (market: Market, account: Position | undefined = position, margin: MarginMarket = side, waiting: Order[] = orders) => (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={account} margin={margin} orders={waiting} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
 const form = formOf(market);
 
 describe("a position, on a network", () => {
-    it("says what is owed, a day's interest, the rate and the collateral as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not know or does not answer", async () => {
+    it("says what is owed, a day's interest, the rate, the collateral and the forced-cover price as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not answer", async () => {
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
         // (a loan of the base token: a short of what is owed)
         expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
         expect([text(".pos [data-borrowed] [data-day]"), text(".pos [data-borrowed] [data-yr]")]).toEqual([`${about(units(owes.interest_day, 4), 4)} issuer.#1 a day`, `${(owes.rate_ppm / 1e4).toFixed(2)}% a year`]);
-        // THE PLUGIN DOES NOT KNOW the forced-cover price (null): no Liq. price, and no dash or zero in its place.
-        expect([owes.at, document.querySelector(".pos [data-liq]"), /Liq\. price|—/.test(text(".pos .pgrid") ?? "")]).toEqual([null, null, false]);
+        // THE FORCED-COVER PRICE IS THE PLUGIN'S (`at`), and under it the same a day on (`in_a_day`): each that figure,
+        // written as a price of this market; they are two figures.
+        expect([isPrice(text(".pos [data-liq]"), owes.at!, market), isPrice(text(".pos [data-drift]"), owes.in_a_day!, market), /^≈ [\d,.]+ in a day$/.test(text(".pos [data-drift]") ?? ""), text(".pos [data-drift]")!.startsWith(text(".pos [data-liq]")!)]).toEqual([true, true, true, false]);
         // THE MARGIN LEVEL is the plugin's figure, read (never a sum of the page's), and its bar is full well before it.
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width, owes.level > 2_000_000]).toEqual([times(owes.level), "100%", true]);
         // WHAT THE PLUGIN HAS NO ANSWER FOR is not there: profit and loss, stops.
@@ -105,8 +122,10 @@ describe("a position, on a network", () => {
     it("that the collateral no longer carries is said so, and nothing can be taken out; one whose forced-cover price the plugin knows has it drawn, and the same a day on", async () => {
         const at = { base: 100_000n, quote: 2_500_000n }, later = { base: 100_000n, quote: 2_400_000n }; // prettier-ignore
         // (and a day's interest that no sum of the page's gives: the figure is the plugin's, read)
-        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, level: 1_180_000 } };
+        // (and what is owed far over what was borrowed: the row says what is owed, the interest in it)
+        const under: Position = { ...position, owes: { ...owes, holds: false, at, in_a_day: later, interest_day: 120n, level: 1_180_000, amount: owes.borrowed * 2n } };
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[under]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([text(".pos [data-borrowed] [data-owed]"), text(".pos [data-size]")]).toEqual([coin(owes.borrowed * 2n, 1), coin(owes.borrowed * 2n, 1)]);
         expect([text(".pos .plevel"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual(["Margin level1.18xUnder 1.25x", true, "Take out: 1.25x needed"]);
         expect((document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width).toBe("18%");
         // (25,000.00 of the quote token for 10.0000 of the base token: 2,500 for one)
@@ -114,6 +133,22 @@ describe("a position, on a network", () => {
         // THE PLUGIN'S LARGEST FIGURE stands for itself and anything over: said so, and the bar no fuller than full.
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, level: 4_294_967_295 } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
         expect([text(".pos .plevel .lvl b"), (document.querySelector(".pos .plevel .lb i") as HTMLElement).style.width]).toEqual(["over 4,294x", "100%"]);
+        // NO PRICE BRINGS A COVER (the plugin says none): no Liq. price, and no dash or zero in its place.
+        await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[{ ...position, owes: { ...owes, at: null, in_a_day: null } }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />);
+        expect([document.querySelector(".pos [data-liq]"), document.querySelector(".pos [data-drift]"), /Liq\. price|—/.test(text(".pos .pgrid") ?? "")]).toEqual([null, null, false]);
+    });
+
+    it("the play to a forced cover: a purchase on a loan has the plugin's forced-cover price and the same a day on; after the exchange sold some of the collateral the row says the plugin's new price, less held and less owed, and that the collateral does not carry the loan", async () => {
+        const row = (p: Position) => mount("", LIVE, { margin_market: () => (h: (v: MarginMarket) => void) => (h(coverSide), () => undefined), positions: () => (h: (v: Position[]) => void) => (h([p]), () => undefined) } as unknown as Partial<ExHooks>, (m) => <m.MarginPositions positions={[p]} orders={[]} extras={[]} stops={[]} open={() => undefined} />, [coverMarket]); // prettier-ignore
+        const held = (p: Position) => `${about(units(p.held.base, 8), 8)} issuer.#1`, owed = (p: Position) => `${about(units(p.owes!.amount, 4), 4)} issuer.#2`; // prettier-ignore
+        await row(bought);
+        const before = [text(".pos [data-liq]"), text(".pos [data-drift]")];
+        expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), bought.owes!.holds, (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled]).toEqual(["Long", held(bought), owed(bought), true, false]);
+        expect([isPrice(before[0], bought.owes!.at!, coverMarket), isPrice(before[1], bought.owes!.in_a_day!, coverMarket), isPrice(before[1], bought.owes!.at!, coverMarket)]).toEqual([true, true, false]);
+        await row(covered);
+        expect([text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), covered.held.base < bought.held.base, covered.owes!.amount < bought.owes!.amount]).toEqual([held(covered), owed(covered), true, true]);
+        expect([isPrice(text(".pos [data-liq]"), covered.owes!.at!, coverMarket), isPrice(text(".pos [data-drift]"), covered.owes!.in_a_day!, coverMarket), text(".pos [data-liq]") === before[0]]).toEqual([true, true, false]);
+        expect([covered.owes!.holds, text(".pos .plevel .lvl b"), (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled, text(".pos .pwhy")]).toEqual([false, times(covered.owes!.level), true, "Take out: 1.25x needed"]);
     });
 });
 
@@ -127,9 +162,10 @@ describe("the margin order form, on a network", () => {
             "Borrows now", coin(rests.borrows, 1), `${(side.base!.rate_ppm / 1e4).toFixed(2)}% a year`, "≈ " + coin(rests.owes_after, 1), `${about(units(rests.interest_day_after, 4), 4)} issuer.#1 a day`,
         ]); // prettier-ignore
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
-        // figures; and no forced-cover price, which the plugin does not say)
-        expect([text("#mlevel b"), text("#mafter b"), document.querySelector("#r-liq"), document.querySelector("#mliqnow")]).toEqual([times(owes.level), times(rests.level_after!), null, null]);
+        // figures; and so the forced-cover price now, the position's, and the one after the order, the quote's)
+        expect([text("#mlevel b"), text("#mafter b")]).toEqual([times(owes.level), times(rests.level_after!)]);
         expect(rests.level_after).not.toBe(owes.level);
+        expect([isPrice(text("#mliqnow"), owes.at!, market), isPrice(text("#mliq"), rests.at_after!, market), isPrice(text("#mliq"), owes.at!, market), text("#r-liq span")]).toEqual([true, true, false, "Liq. price"]);
         expect([(document.querySelector("#go") as HTMLButtonElement).disabled, text("#go")]).toEqual([false, "Sell issuer.#1"]);
         await press("#go");
         await settle();
@@ -145,6 +181,29 @@ describe("the margin order form, on a network", () => {
         expect(calls.map((c) => [c[0], c[1], c[2], c[6]])).toEqual([["take", 1, "SELL", "MARGIN"]]);
         calls = await mount("type=market&side=buy&amount=30", LIVE, quoting("quote-margin-repays"), form);
         expect([text("#repays"), document.querySelector("#r-borrow"), text("#owedafter [data-owed]")]).toEqual([`≈ ${coin(repays.repays, 1)} of your loan`, null, "≈ " + coin(repays.owes_after, 1)]);
+    });
+
+    it("a purchase on a loan from nothing owed: the forced-cover price it would have is the quote's; and no price is drawn of an account that owes nothing, or after an order that leaves nothing owed", async () => {
+        const does = said<Quote>("quote-cover-price", "quote").margin!;
+        const holds: Position = { ...bought, owes: null };
+        await mount("type=market&side=buy&amount=0.1", LIVE, quoting("quote-cover-price"), formOf(coverMarket, holds, coverSide, []), [coverMarket]);
+        expect([document.querySelector("#mliqnow"), isPrice(text("#mliq"), does.at_after!, coverMarket)]).toEqual([null, true]);
+        // (an order that pays the whole loan back: nothing is owed after it, and the plugin says no price)
+        const clears = said<Quote>("quote-margin-clears", "quote").margin!;
+        await mount("type=market&side=buy&amount=3000", LIVE, quoting("quote-margin-clears"), form);
+        expect([clears.at_after, document.querySelector("#r-liq"), isPrice(text("#mliqnow"), owes.at!, market)]).toEqual([null, null, true]);
+    });
+
+    it("You pay is the quote's own figure: of a trade back after a forced cover it holds what the exchange charges over the fee, and of an order that waits what waits; the page adds nothing up", async () => {
+        const back = said<Quote>("quote-after-cover", "quote"), waits = said<Quote>("quote", "quote"); // prettier-ignore
+        // (the trade back: more than the trade and the fee at the market's rate, by what the plugin calls the surcharge)
+        expect([back.surcharge > 0n, back.at_most > back.quote + (back.quote * BigInt(coverMarket.fee_ppm)) / 1_000_000n + 1n]).toEqual([true, true]);
+        await mount("type=market&side=buy&amount=0.001", LIVE, quoting("quote-after-cover"), formOf(coverMarket, covered, coverSide, []), [coverMarket]);
+        expect([text("#l-est"), text("#est")]).toEqual(["You pay", `≈ ${amount(back.at_most, 4, 4)} issuer.#2`]);
+        // (a limit purchase that trades nothing and waits: what it takes is what waits)
+        expect([waits.quote, waits.fee, waits.rests > 0n, waits.at_most > 0n]).toEqual([0n, 0n, true, true]);
+        await mount("type=limit&side=buy&price=1.9&amount=1.5", LIVE, quoting("quote"), form);
+        expect(text("#est")).toBe(`${amount(waits.at_most, 2, 2)} issuer.#2`);
     });
 
     it("an order the plugin would refuse: the button is off before any press, its words are the kind's sentence with the plugin's figures, and what the refusal offers is a press that fills the field", async () => {
@@ -234,15 +293,19 @@ describe("a refusal is a kind with figures: the one table", () => {
             NOT_OPEN: says("NOT_OPEN"), NOT_THIS_MARKET: says("NOT_THIS_MARKET"), INSUFFICIENT: says("INSUFFICIENT", { most: 7n }), OWES_OTHER: says("OWES_OTHER", { token: 1 }),
             BORROW_TOO_SMALL: says("BORROW_TOO_SMALL", { least: 5n, token: 1 }), RISK_GROUPS_IN_USE: says("RISK_GROUPS_IN_USE"), RISK_GROUPS_IN_USE_more: says("RISK_GROUPS_IN_USE", { more: 9n }),
             UNDER_OPENING: says("UNDER_OPENING", { more: 3n }), COLLATERAL_IN_USE: says("COLLATERAL_IN_USE", { most: 4n }), DEBT_LIMIT: says("DEBT_LIMIT"), RISK_GROUP_FULL: says("RISK_GROUP_FULL", { more: 8n }),
-            UNDER_MAINTENANCE: says("UNDER_MAINTENANCE"), POOL_LENT_OUT: says("POOL_LENT_OUT"), COVER_DUE: says("COVER_DUE"), OFF_GRID: says("OFF_GRID"),
+            UNDER_MAINTENANCE: says("UNDER_MAINTENANCE"), POOL_LENT_OUT: says("POOL_LENT_OUT"), OFF_GRID: says("OFF_GRID"),
         }).toEqual({
             NOT_OPEN: "Margin is not open yet", NOT_THIS_MARKET: "This token is not one of this market's", INSUFFICIENT: "Only 7 of 2 available", OWES_OTHER: "You owe T1 in this market: repay it first",
             BORROW_TOO_SMALL: "The least loan is 5 of 1", RISK_GROUPS_IN_USE: "This loan cannot be taken at this collateral now", RISK_GROUPS_IN_USE_more: "This loan cannot be taken at this collateral now: 9 of 2 more needed",
             UNDER_OPENING: "3 of 2 more collateral needed", COLLATERAL_IN_USE: "Your collateral is backing your loan", DEBT_LIMIT: "The pool lends no more of this now", RISK_GROUP_FULL: "This loan cannot be taken at this collateral now: 8 of 2 more needed",
-            UNDER_MAINTENANCE: "Your collateral does not cover this loan", POOL_LENT_OUT: "The pool cannot pay this out now", COVER_DUE: "Your loan is at its forced-cover price", OFF_GRID: "This price has too many digits here",
+            UNDER_MAINTENANCE: "Your collateral does not cover this loan", POOL_LENT_OUT: "The pool cannot pay this out now", OFF_GRID: "This price has too many digits here",
         }); // prettier-ignore
         // (no word of how the exchange files a loan is in any sentence)
-        for (const kind of ["RISK_GROUPS_IN_USE", "RISK_GROUP_FULL", "UNDER_MAINTENANCE", "UNDER_OPENING", "COVER_DUE"]) expect([kind, /rung|step|group|level|unit|ratio|1\.25/i.test(says(kind, { more: 1n, most: 2n }))]).toEqual([kind, false]);
+        // THE KINDS ARE THE PLUGIN'S, AND NO OTHER: one it no longer says (a loan at its forced-cover price refuses
+        // nothing: the exchange covers it) has no sentence of the page's
+        const { REFUSALS } = await import("./view");
+        expect(Object.keys(REFUSALS).sort()).toEqual(["BORROW_TOO_SMALL", "COLLATERAL_IN_USE", "DEBT_LIMIT", "INSUFFICIENT", "NOT_OPEN", "NOT_THIS_MARKET", "OFF_GRID", "OWES_OTHER", "POOL_LENT_OUT", "RISK_GROUPS_IN_USE", "RISK_GROUP_FULL", "UNDER_MAINTENANCE", "UNDER_OPENING"]);
+        for (const kind of ["RISK_GROUPS_IN_USE", "RISK_GROUP_FULL", "UNDER_MAINTENANCE", "UNDER_OPENING"]) expect([kind, /rung|step|group|level|unit|ratio|1\.25/i.test(says(kind, { more: 1n, most: 2n }))]).toEqual([kind, false]);
         // what it offers: the most that passes and what that borrows; the nearest prices; INSUFFICIENT says its most in the sentence
         const below = { m: 560, x: -8 }, above = { m: 576, x: -8 }; // prettier-ignore
         expect(refusalSays("x", { ...none, kind: "UNDER_OPENING", more: 3n, most: 4n, most_borrow: 2n }, amount, name)).toMatchObject({ most: 4n, borrows: 2n, below: null, above: null });
@@ -380,19 +443,52 @@ describe("the history's lines of a margin account, in the terminal's words", () 
         expect(rows.map((r) => r[0] + ":" + r[1]).slice(5, 8)).toEqual(["BORROW:Borrowed for order #1", "FILL:Sold", "under:Borrowed"]);
     });
 
-    it("a forced cover's line is the mock-up's: with a network's flags it is not in the table", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=covered&atab=history");
+    it("a forced cover, as the plugin says it: what the exchange sold is the line's amount, its price the cover's own; under it what that paid back of the loan, in the loan's token, and the charge, in the token it is counted in", async () => {
+        const { loanLines, coverSold, coverCharge } = await import("./view");
+        const [cover, purchase, moved] = said<Entry[]>("history-cover", "history");
+        expect([cover.what, cover.side, cover.mode, cover.incoming, purchase.what, moved.what]).toEqual(["FORCED_COVER", "SELL", "MARGIN", false, "FILL", "MOVE"]);
+        // (the plugin's line: base was sold, the charge in it and counted in it; all the sale brought paid the loan of the other token)
+        expect([cover.fee_token, cover.loan_token, cover.repaid, cover.fee! > 0n, cover.fee! < cover.base!, cover.interest]).toEqual([coverMarket.base.id, coverMarket.quote.id, cover.quote, true, true, null]);
+        expect([loanLines(cover), coverSold(cover, coverMarket), coverCharge(cover)]).toEqual([[["Repaid", cover.repaid]], [cover.base, coverMarket.base], [cover.fee, coverMarket.base.id]]);
+        // (where the base token is owed, base is bought back: what was sold is the quote, and so is the charge's token, as the plugin says it)
+        const short = { ...cover, side: "BUY" as const, fee_token: coverMarket.quote.id };
+        expect([coverSold(short, coverMarket), coverCharge(short)]).toEqual([[cover.quote, coverMarket.quote], [cover.fee, coverMarket.quote.id]]);
+        // (no other line names the token of a charge: a trade's fee stands in its own column)
+        expect([purchase.fee! > 0n, purchase.fee_token, coverCharge(purchase), coverCharge(moved), coverCharge({ fee: null, fee_token: 1 })]).toEqual([true, null, null, null, null]);
+    });
+
+    it("the History table draws the plugin's forced cover with a network's flags: Forced cover, what was sold, the cover's price, and under it Repaid in the loan's token and Charge in the token sold, converted to nothing", async () => {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
         vi.resetModules();
         const { hooks } = await import("#hooks");
-        let said: Entry[] = [];
-        (hooks.history(null, null, null, 100, null) as (h: (v: Entry[]) => void) => () => void)((v) => (said = v))();
         hooks.features = (handler) => (handler(LIVE), () => undefined);
+        let listed: Market | null = null;
+        hooks.market(1)((v) => (listed = v))();
+        const { base, quote } = listed!; // prettier-ignore
+        // (the play's market is the mock-up's first market here: its base token stands for the play's token 1, its quote token for 2)
+        const here = (token: number | null) => (token === 1 ? base.id : token === 2 ? quote.id : token);
+        const lines = said<Entry[]>("history-cover", "history"), cover = lines[0]; // prettier-ignore
+        const drawn = lines.map((e) => ({ ...e, token: here(e.token)!, loan_token: here(e.loan_token), fee_token: here(e.fee_token) }));
+        hooks.history = () => (handler) => (handler(drawn), () => undefined);
         const { App } = await import("./app");
         document.body.innerHTML = '<div id="root"></div>';
         root = createRoot(document.getElementById("root")!);
         await act(async () => root!.render(<App />));
-        for (let i = 0; i < 100 && !document.querySelector("#hlines tbody tr"); i++) await settle();
-        expect([said.some((e) => e.what === "FORCED_COVER"), document.querySelectorAll("#hlines tbody tr").length > 0, document.querySelector('#hlines tr[data-what="FORCED_COVER"]'), document.querySelector("#hlines tr[data-cover]")]).toEqual([true, true, null, null]);
+        for (let i = 0; i < 100 && !document.querySelector('#hlines tr[data-what="FORCED_COVER"]'); i++) await settle();
+        const cells = (r: Element) => [...r.querySelectorAll("td")].map((c) => (c.textContent ?? "").replace(/\s+/g, " ").trim());
+        const rows = [...document.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", cells(r)[1], cells(r)[3]]);
+        const of = (atoms: bigint | null, t: typeof base) => `${amount(atoms!, t.precision)} ${t.id === base.id ? "BTC" : "USD"}`;
+        expect(rows).toEqual([
+            ["FORCED_COVER", "Forced cover", of(cover.base, base)],
+            ["under", "Repaid", of(cover.repaid, quote)],
+            ["under", "Charge", of(cover.fee, base)],
+            ["FILL", "Bought", of(lines[1].base, base)],
+            ["under", "Borrowed", of(lines[1].borrowed, quote)],
+            ["MOVE", "Moved to margin", of(lines[2].amount, quote)],
+        ]);
+        // (the cover's own price, as a price of the market it is drawn in; no fee in the trade's column, where the charge is not a trade's fee)
+        const row = document.querySelector('#hlines tr[data-what="FORCED_COVER"]')!;
+        expect([isPrice(cells(row)[4], cover.avg!, listed!), cells(row)[5], row.querySelector(".tag")?.className]).toEqual([true, "—", "tag warn"]);
     });
 });
 

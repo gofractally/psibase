@@ -97,8 +97,6 @@ tr:has(+tr.hloan) td{border-bottom:0}
 #acct tr.oloan td{height:auto;padding:0 12px 9px;text-align:left;white-space:normal;font-size:12.5px;color:var(--ink2)}
 .oloan .oline{display:flex;justify-content:space-between;gap:2px 18px;flex-wrap:wrap}
 .oloan b{color:var(--ink);font-weight:550}
-/* history: a forced cover's line */
-td [data-charge]{color:var(--ink3);font-size:11.5px}
 
 /* the sheets */
 .mdlg .fld>span i{font-style:normal;font-weight:550;float:right}

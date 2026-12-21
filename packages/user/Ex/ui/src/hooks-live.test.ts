@@ -358,12 +358,21 @@ describe("the margin side, as the plugin says it", () => {
         expect(heard("margin-market-closed", hooks.margin_market(1))).toMatchObject({ open: false, base: null, quote: null });
     });
 
-    it("the person's margin account: what it holds is the answer's own figure; what is owed, the collateral, a day's interest and the rate are read, and a forced-cover price the plugin does not know is null, not a figure", () => {
+    it("the person's margin account: what it holds is the answer's own figure; what is owed, the collateral, a day's interest and the rate are read; the forced-cover price, the same a day on and the time interest alone brings it are the plugin's, and one it does not say is null, not a figure", () => {
         const [p] = heard("positions", hooks.positions(null));
         expect(p).toEqual((said(data("positions").positions) as H.Position[])[0]);
         const owes = p.owes!;
         expect([typeof owes.amount, typeof owes.collateral, typeof owes.interest_day, owes.amount > owes.borrowed, owes.holds]).toEqual(["bigint", "bigint", "bigint", true, true]);
-        expect([owes.at, owes.in_a_day, owes.due_at]).toEqual([null, null, null]);
+        // (the forced-cover price and the same a day on, each the two whole numbers the plugin said; no time is said here)
+        const raw = (data("positions").positions as { owes: { at: { base: number; quote: number }; inADay: { base: number; quote: number } } }[])[0].owes;
+        expect([owes.at, owes.in_a_day, owes.due_at]).toEqual([{ base: BigInt(raw.at.base), quote: BigInt(raw.at.quote) }, { base: BigInt(raw.inADay.base), quote: BigInt(raw.inADay.quote) }, null]);
+        expect([raw.at.base > 0, raw.at.quote !== raw.inADay.quote]).toEqual([true, true]);
+        // (the play to a forced cover: the account after the purchase, and after the exchange sold some of the collateral)
+        const [bought] = heard("positions-cover-price", hooks.positions(1)), [covered] = heard("positions-covered", hooks.positions(1)); // prettier-ignore
+        expect([bought, covered]).toEqual([(said(data("positions-cover-price").positions) as H.Position[])[0], (said(data("positions-covered").positions) as H.Position[])[0]]);
+        const times = (name: string) => (data(name).positions as { owes: { dueAt: number } }[])[0].owes.dueAt;
+        expect([bought.owes!.due_at, covered.owes!.due_at, typeof bought.owes!.due_at, bought.owes!.holds, covered.owes!.holds]).toEqual([times("positions-cover-price"), times("positions-covered"), "number", true, false]);
+        expect([typeof covered.owes!.at!.quote, covered.owes!.at!.quote !== bought.owes!.at!.quote, covered.held.base < bought.held.base, covered.owes!.amount < bought.owes!.amount]).toEqual(["bigint", true, true, true]);
         // (the margin level is the plugin's own figure, millionths: over what a loan must have while it holds)
         expect([typeof owes.level, owes.level > 1_250_000]).toEqual(["number", true]);
         expect(p.held).toEqual({ base: 1n, quote: BigInt((data("positions").positions as { held: { quote: number } }[])[0].held.quote) });
@@ -400,6 +409,15 @@ describe("the margin side, as the plugin says it", () => {
         expect([typeof under.more, typeof under.most, typeof under.most_borrow, under.token, quote("quote-too-small").refusal!.least]).toEqual(["bigint", "bigint", "bigint", 2, 10_000n]);
         // (the nearest prices stay grid prices: the page writes them as it writes an order's)
         expect([off.below, off.above]).toEqual([{ m: 560, x: -8 }, { m: 576, x: -8 }]);
+        // THE FORCED-COVER PRICE AFTER THE ORDER, and the same a day on, are the plugin's: two whole numbers each; none
+        // where nothing would be owed. A trade back after a forced cover says what it pays over the fee, and what it
+        // takes in all.
+        for (const name of ["quote-cover-price", "quote-after-cover"]) expect(quote(name)).toEqual(said(data(name).quote));
+        const loan = quote("quote-cover-price").margin!, wrote = (data("quote-cover-price").quote as { margin: { atAfter: { base: number; quote: number }; inADayAfter: { base: number; quote: number } } }).margin; // prettier-ignore
+        expect([loan.at_after, loan.in_a_day_after]).toEqual([{ base: BigInt(wrote.atAfter.base), quote: BigInt(wrote.atAfter.quote) }, { base: BigInt(wrote.inADayAfter.base), quote: BigInt(wrote.inADayAfter.quote) }]);
+        expect([wrote.atAfter.quote !== wrote.inADayAfter.quote, quote("quote-margin-clears").margin!.at_after, quote("quote-margin-clears").margin!.in_a_day_after]).toEqual([true, null, null]);
+        const back = quote("quote-after-cover"), sent = data("quote-after-cover").quote as { surcharge: number; atMost: number }; // prettier-ignore
+        expect([back.surcharge, back.at_most, back.surcharge > 0n, back.at_most > back.quote + back.surcharge]).toEqual([BigInt(sent.surcharge), BigInt(sent.atMost), true, true]);
     });
 
     it("the history's margin lines: the account, what was borrowed, repaid and of that interest in the loan's token, and where a move went", () => {
@@ -409,6 +427,18 @@ describe("the margin side, as the plugin says it", () => {
         expect(lines.map((e) => e.what)).toEqual(["MOVE", "MOVE", "PAYOUT", "BORROW", "BORROW", "FILL", "MOVE"]);
         expect(lines.filter((e) => e.what === "MOVE").map((e) => [e.to, e.incoming])).toEqual([["WALLET", false], ["SPOT", false], ["MARGIN", true]]); // prettier-ignore
         expect([typeof lines[2].repaid, lines[2].amount, lines[2].loan_token, typeof lines[5].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
+    });
+
+    it("the history's forced cover: what was sold and paid back, the cover's price, and the charge with the token it is counted in", () => {
+        const lines = heard("history-cover", hooks.history(null, null, null, 50, null)) as H.Entry[];
+        expect(lines).toEqual(said(data("history-cover").history));
+        const [cover, purchase] = lines, sent = (data("history-cover").history as Record<string, never>[])[0]; // prettier-ignore
+        expect(lines.map((e) => e.what)).toEqual(["FORCED_COVER", "FILL", "MOVE"]);
+        expect([cover.side, cover.mode, cover.incoming, cover.base, cover.quote, cover.repaid, cover.fee, cover.fee_token, cover.loan_token, cover.avg, cover.interest]).toEqual([
+            "SELL", "MARGIN", false, BigInt(sent.base), BigInt(sent.quote), BigInt(sent.repaid), BigInt(sent.fee), sent.feeToken, sent.loanToken, { quote: BigInt(sent.quote), base: BigInt(sent.base) }, null,
+        ]); // prettier-ignore
+        // (the charge is counted in the token sold, which is not the loan's; a trade's line names no token of its fee)
+        expect([typeof cover.fee_token, cover.fee_token !== cover.loan_token, typeof cover.fee, cover.fee! > 0n, purchase.fee_token]).toEqual(["number", true, "bigint", true, null]);
     });
 
     it("nobody signed in: no margin account, and no quote of a move", () => {

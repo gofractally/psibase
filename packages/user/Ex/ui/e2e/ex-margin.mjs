@@ -159,6 +159,20 @@ for (const engine of ENGINES) {
                 return { table: Math.ceil(table.getBoundingClientRect().width), pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
             });
             ok(wide.table <= wide.pane && wide.scrolls <= 0, "the History table is wider than its pane", wide);
+            // (the forced cover's line: what was sold; right under it what that repaid, in the loan's token, and the
+            // charge, in the token sold: each a line to itself, whole within the pane, a figure and its token)
+            const cover = await page.evaluate(() => {
+                const row = document.querySelector('#hlines tr[data-what="FORCED_COVER"]'), pane = document.querySelector("#acct").getBoundingClientRect();
+                const line = (r) => {
+                    const cells = [...(r?.querySelectorAll("td") ?? [])].filter((c) => c.getBoundingClientRect().width > 0), last = cells[cells.length - 1], word = cells[1], amount = r?.querySelector("td .tok")?.closest("td"); // prettier-ignore
+                    const b = amount?.getBoundingClientRect();
+                    return { word: word?.textContent.trim() ?? null, figure: /^[\d,.]+/.test(amount?.textContent.trim() ?? ""), token: amount?.querySelector(".tok")?.getAttribute("data-tok") ?? null, within: !!b && b.left >= pane.left && b.right <= pane.right + 1 && b.width > 0, last: !!last };
+                };
+                const sold = row?.querySelector("td:nth-child(4) .tok")?.getAttribute("data-tok") ?? null;
+                return { word: row?.querySelector(".tag")?.textContent ?? null, sold, repaid: line(row?.nextElementSibling), charge: line(row?.nextElementSibling?.nextElementSibling) };
+            });
+            ok(cover.word === "Forced cover" && cover.repaid.word === "Repaid" && cover.repaid.figure && cover.repaid.within && cover.charge.word === "Charge" && cover.charge.figure && cover.charge.within, "the forced cover's line does not say under it what it repaid and its charge, each within the pane", cover);
+            ok(!!cover.sold && cover.charge.token === cover.sold && cover.repaid.token !== cover.sold, "the forced cover's charge is not in the token that was sold, or what it repaid is not in the loan's token", cover);
             // (History is the selected tab: whole within the row of tabs, which on a narrow screen had to move for it)
             const tab = await page.evaluate(() => {
                 const row = document.querySelector("#atabs"), on = row.querySelector('[aria-pressed="true"]'), a = row.getBoundingClientRect(), b = on.getBoundingClientRect(); // prettier-ignore

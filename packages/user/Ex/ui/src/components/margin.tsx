@@ -24,7 +24,7 @@
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, TokenId, TokenInfo } from "../hooks";
+import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
@@ -407,7 +407,9 @@ export function MarginForm(props: {
     const after = does && does.owes_token !== null ? tokenOf(market, does.owes_token) : null;
     const coin = (v: Quantity, t: TokenInfo) => <>{read(v, t)} <Tok t={t} m={market} /></>; // prettier-ignore
     const restsQuote = q?.rests_at && q.rests > 0n ? quoteCeil(q.rests, q.rests_at) : 0n;
-    const sum = q ? (buy ? q.quote + q.fee + restsQuote : q.quote + restsQuote) : 0n;
+    // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee, what the pool's protection
+    // charges, what rests): no sum of the page's. (You get, of a sale: what it trades for, and what the rest would.)
+    const sum = q ? (buy ? q.at_most : q.quote + restsQuote) : 0n;
     const feeText = q && q.fee > 0n ? (buy ? <>{px.quote(q.fee, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(q.fee, px.bp)} <Tok t={market.base} m={market} /></>) : null; // prettier-ignore
     // (the account holds more of what the order pays with than can wait: the rest is sold at a price by a take profit;
     // the line stands once the amount is at the most that can wait, or nothing can)
@@ -865,35 +867,6 @@ export function cancelRepays(order: Order, market: Market, positions: Position[]
     const t = tokenOf(market, owes.token), amount = "≈ " + read(back, t); // prettier-ignore
     return { words: `${amount} ${tokenLabel(t, markets, market)}`, drawn: <Of>{amount} <Tok t={t} m={market} /></Of> };
 }
-/**
- * HISTORY: a forced cover. For its row's cells Amount and Fee (`coverCells`): how much was sold (or bought back), and
- * its charge as its own figure, with its rate. Under its row (`CoverRow`), as wide as the table, so that no column is
- * wider for it: that it was sold (or bought), and what of the loan that repaid; where the row is narrow and has no
- * Price and no Fee, those too.
- */
-const coverCharge = (e: Entry, m: Market): ReactNode => (e.fee ? <>{dayCost(units(e.fee, m.quote.precision), m.quote.precision)} <Tok t={m.quote} m={m} /></> : null);
-export function coverCells(e: Entry, m: Market): [ReactNode, ReactNode] {
-    const px = prices(m), charge = coverCharge(e, m); // prettier-ignore
-    // (written as the page writes a trade's cells: the table says where a cell may take a second line)
-    return [
-        <>{e.base ? px.base(e.base) : "—"} <Tok t={m.base} m={m} /></>,
-        charge ? <>{charge}{e.quote ? <span className="l2" data-charge>{pct(Math.round((Number(e.fee) * 1e6) / Number(e.quote)))}</span> : null}</> : "—",
-    ]; // prettier-ignore
-}
-export function CoverRow({ e, m, span }: { e: Entry; m: Market; span: number }) {
-    const px = prices(m), t = e.token === m.base.id ? m.base : m.quote, charge = coverCharge(e, m); // prettier-ignore
-    return (
-        <tr className="oloan" data-cover={String(e.seq)}>
-            <td colSpan={span}>
-                <div className="oline">
-                    <span data-repaid>{e.side === "SELL" ? "Sold" : "Bought"} to repay <b><Of>{about(units(e.amount, t.precision), t.precision)} <Tok t={t} m={m} /></Of></b></span>
-                    <span className="show-n" data-cover-n>at {e.avg ? px.text(px.ratio(e.avg)) : "—"}{charge && <> · charge <Of>{charge}</Of></>}</span>
-                </div>
-            </td>
-        </tr>
-    ); // prettier-ignore
-}
-
 /** For the Balances tab: what the open market's margin account holds of a token (the wallet's figure), or nothing where it is not one of its two. */
 export function marginOf(market: Market, positions: Position[], token: TokenInfo): bigint | null {
     const held = positions.find((p) => p.market === market.id)?.held ?? NOTHING;

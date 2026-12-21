@@ -209,9 +209,10 @@ export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantit
  * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
  * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
  * the lines, newest highest.
- * A FORCED_COVER (margin; the exchange's doing, not the person's): `base` of the margin account's collateral sold
- * (`side` SELL) or bought back (BUY) for `quote`, at `avg`; `amount` of `token` (the token owed) repaid with it;
- * `fee`: its charge, in the quote token.
+ * A FORCED_COVER (margin; the exchange's doing, not the person's): some of the margin account's collateral sold to
+ * pay the loan down. `side` SELL: `base` was sold (the charge in it) and `quote` paid back; BUY: `quote` was sold (the
+ * charge in it) and `base` bought back and paid back; `avg`: the cover's own price. `repaid` of `loan_token` (and
+ * `amount` of `token`): what of the loan it paid back. `fee`: its charge, in atoms of `fee_token`, THE TOKEN SOLD.
  * A BORROW: a margin order that waits borrowed at its posting: `side`, `order`; `token` and `amount`, what was
  * borrowed. A MOVE: `token`, `amount`, `to`; `incoming` only into the margin account.
  */
@@ -228,6 +229,8 @@ export type Entry = {
     base: Quantity | null;
     quote: Quantity | null;
     fee: Quantity | null;
+    /** A forced cover: the token its charge (`fee`) is counted in, the one sold. Null on every other line (a trade's fee is of the token the taker paid with). */
+    fee_token: TokenId | null;
     avg: Ratio | null;
     memo: string;
     /** False while it is not final: shown, not yet kept. */
@@ -251,7 +254,10 @@ export type Quote = {
     base: Quantity;
     quote: Quantity;
     fee: Quantity;
-    /** The most the order can take from the exchange balance, in the token paid. */
+    /**
+     * What the order takes from the balance it pays from, in the token paid: the trade, the fee, what the pool's
+     * protection charges (`surcharge`) and what rests. The margin form's "You pay" of a purchase is this figure.
+     */
     at_most: Quantity;
     levels: number;
     /** Where the part that does not trade would wait; null: nothing would wait. */
@@ -309,7 +315,8 @@ export type Refusal = {
  * posting, and interest runs while it waits). `uses`: what it pays with of the account's own. `repays`: what it pays
  * back of the loan, atoms of the token owed. After it: the account's two balances, the token owed and how much (null
  * and 0: nothing), the collateral, a day's interest (atoms of the token owed), and whether the collateral still
- * carries the loan. `at_after`, `in_a_day_after`: the forced-cover price after it, as `Owes.at`: null, not known.
+ * carries the loan. `at_after`, `in_a_day_after`: the forced-cover price after it, as `Owes.at`: null, nothing would
+ * be owed or no price brings a cover.
  * `level_after` (`Features.margin_level`): as `Owes.level`.
  */
 export type MarginQuote = {
@@ -476,14 +483,13 @@ export type Settings = {
  * `pay_back`: the "Pay back" button of a position.
  * `order_loan`: "Borrowed for this order" on a waiting margin order (without it its row says what a cancel repays).
  * `margin_stops`: the Stop tab of the margin form, the take-profit line, and "Stop / take profit" of a position.
- * `forced_cover`: the forced cover's line in the history.
  * `profit`: a position's profit or loss (`Owes.profit`).
  * `order_most`: Max and the percent buttons of the margin form (`order_most`).
  * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`: the plugin's, on on a
  * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.
  */
 export type Features = {
-    stage2: boolean; margin?: boolean; lending?: boolean; pay_back?: boolean; order_loan?: boolean; margin_stops?: boolean; forced_cover?: boolean;
+    stage2: boolean; margin?: boolean; lending?: boolean; pay_back?: boolean; order_loan?: boolean; margin_stops?: boolean;
     profit?: boolean; order_most?: boolean; margin_level?: boolean;
 }; // prettier-ignore
 
@@ -519,8 +525,9 @@ export type MarginMarket = { market: MarketId; open: boolean; open_margin_ppm: P
  * account's balance of the other token. `rate_ppm`: the rate now, a year; `interest_day`: a day's interest at it, atoms
  * of the token owed. `holds`: the collateral carries the loan (1.25 times); false: only a market order that pays the
  * loan down is accepted. `at`, `in_a_day`: the forced-cover price (as the two reserves of a pool standing at it:
- * quote over base), and the same a day on; `due_at`: the time at which interest alone brings it. EACH NULL: NOT KNOWN
- * (nothing is drawn for it). `borrowed`: what was borrowed and is not paid back; `cost`: what that was traded for;
+ * quote over base), and the same a day on, THE PLUGIN'S OWN FIGURES (the page works neither out); null: no price
+ * brings a cover (nothing is drawn for it). `due_at`: the time at which interest alone brings it (null: none; the
+ * page draws no due time). `borrowed`: what was borrowed and is not paid back; `cost`: what that was traded for;
  * `entry`: the two as a price (null: either is 0).
  * `level`: THE MARGIN LEVEL, in millionths, rounded down (1,600,000: 1.60x). It is the service's own test, so the
  * market's figure is exactly where the service refuses: the page never works a level out. 4,294,967,295 stands for
