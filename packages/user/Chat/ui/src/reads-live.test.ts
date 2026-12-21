@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { isHashed, numberText } from "../../../Tokens/ui/e2e/names.mjs";
+import { isHashed } from "../../../Tokens/ui/e2e/names.mjs";
 import { sameAccount } from "@/lib/account";
 import type { ConvInfo } from "@/plugin";
 import type { ListPage, Live, Standing, ThreadPage } from "@/reads";
@@ -198,7 +198,7 @@ describe.each(SIGNED_IN)("what the plugin answered an account with a %s name", (
         ]);
     });
 
-    it("is the list's lines as the page's records, the person's own account named by its number", () => {
+    it("is the list's lines as the page's records, the person's own account said by its name", () => {
         const { opened, reads } = pluginOf();
         const { said, tell } = heard<ListPage>();
         reads.list("conversations", 50, null, tell);
@@ -206,11 +206,10 @@ describe.each(SIGNED_IN)("what the plugin answered an account with a %s name", (
         expect(said).toHaveLength(1);
         const page = said[0].data!;
         expect(page.rows.map((line) => ({ ...line, conv: line.conv.length }))).toEqual([
-            { conv: 32, group: false, peer: "carol-5503", title: "carol-5503", last_text: "two", last_at_ms: 1_700_000_000_006, last_from: numberText(user), unread: 0, request: false, safety_changed: false, online: false, waiting: false, picture: null },
-            { conv: 32, group: false, peer: "bobby-7302", title: "bobby-7302", last_text: "one", last_at_ms: 1_700_000_000_004, last_from: numberText(user), unread: 0, request: false, safety_changed: false, online: false, waiting: false, picture: null },
+            { conv: 32, group: false, peer: "carol-5503", title: "carol-5503", last_text: "two", last_at_ms: 1_700_000_000_006, last_from: user, unread: 0, request: false, safety_changed: false, online: false, waiting: false, picture: null },
+            { conv: 32, group: false, peer: "bobby-7302", title: "bobby-7302", last_text: "one", last_at_ms: 1_700_000_000_004, last_from: user, unread: 0, request: false, safety_changed: false, online: false, waiting: false, picture: null },
         ]);
-        // (The plugin's word for the person is the account's number: the name itself only where it is readable.)
-        expect(page.rows[0].last_from === user).toBe(kind === "readable");
+        // (The plugin's word for the person is the account's name, a hashed one too.)
         expect(sameAccount(page.rows[0].last_from!, user)).toBe(true);
         expect(sameAccount(page.rows[0].peer!, user)).toBe(false);
         expect(page.more).toBe(false);
@@ -287,20 +286,19 @@ describe.each(SIGNED_IN)("what the plugin answered an account with a %s name", (
         expect(asked).toEqual({ conv: asked.conv, group: false, title: "dana-6614", admin: null, members: [{ account: "dana-6614", name: "", nickname: "", avatar: "", online: false }], request: true, safety_changed: false, draft: "", left: false, picture: null, direct: false });
     });
 
-    it("is the conversation with oneself, and a group: the person is named by the account's number, as a member and as the admin", () => {
+    it("is the conversation with oneself, and a group: the person is said by the account's name, as a member and as the admin", () => {
         const notes = infoOf("self.answer");
         expect(notes).toMatchObject({ group: false, title: "Notes to self", admin: null });
-        expect(notes.members.map((m) => m.account)).toEqual([numberText(user)]);
-        expect(notes.members[0].account === user).toBe(kind === "readable");
+        expect(notes.members.map((m) => m.account)).toEqual([user]);
         expect(sameAccount(notes.members[0].account, user)).toBe(true);
         const { opened, reads } = pluginOf();
         reads.conversation(notes.conv, () => undefined);
         expect([...opened[0].query]).toEqual([...fixture(`conversation.${kind}.self.request`)]);
 
         const garden = infoOf("group.answer");
-        expect(garden).toMatchObject({ group: true, title: "Garden", admin: numberText(user), request: false, left: false, direct: false });
+        expect(garden).toMatchObject({ group: true, title: "Garden", admin: user, request: false, left: false, direct: false });
         // (A group's members stand in the order of their accounts' numbers, which is not the alphabet's: as a set.)
-        expect(new Set(garden.members.map((m) => m.account))).toEqual(new Set([numberText(user), "bobby-7302", "carol-5503"]));
+        expect(new Set(garden.members.map((m) => m.account))).toEqual(new Set([user, "bobby-7302", "carol-5503"]));
         expect(garden.members).toHaveLength(3);
         expect(garden.members.filter((m) => sameAccount(m.account, user))).toHaveLength(1);
         expect(sameAccount(garden.admin!, user)).toBe(true);
@@ -320,13 +318,13 @@ describe.each(SIGNED_IN)("what the plugin answered an account with a %s name", (
         expect(page.rows.map((row) => row.n)).toEqual([0, 1, 2, 4]);
         const [one, two, three, five] = page.rows.map((row) => row.line);
         const plain = { kind: "text", reply_to: null, reply_preview: null, reactions: [], attachments: [], note: "" };
-        expect(one).toEqual({ ...plain, id: one.id, from: numberText(user), mine: true, sent_ms: 1_700_000_000_004, text: "one", state: "sent" });
-        expect(two).toEqual({ ...plain, id: two.id, from: "bobby-7302", mine: false, sent_ms: 1_700_000_000_004, text: "two", state: "sent", reply_to: one.id, reply_preview: "one", reactions: [{ emoji: "+1", by: [numberText(user)] }] });
+        expect(one).toEqual({ ...plain, id: one.id, from: user, mine: true, sent_ms: 1_700_000_000_004, text: "one", state: "sent" });
+        expect(two).toEqual({ ...plain, id: two.id, from: "bobby-7302", mine: false, sent_ms: 1_700_000_000_004, text: "two", state: "sent", reply_to: one.id, reply_preview: "one", reactions: [{ emoji: "+1", by: [user] }] });
         expect(three).toEqual({ ...plain, id: three.id, from: "bobby-7302", mine: false, sent_ms: 1_700_000_000_004, text: "three", state: "sent", attachments: [{ index: 0, name: "note.txt", mime: "text/plain", size: 8 }] });
-        expect(five).toEqual({ ...plain, id: five.id, from: numberText(user), mine: true, sent_ms: 1_700_000_001_006, text: "five", state: "delivered" });
+        expect(five).toEqual({ ...plain, id: five.id, from: user, mine: true, sent_ms: 1_700_000_001_006, text: "five", state: "delivered" });
         expect(new Set(page.rows.map((row) => row.line.id)).size).toBe(4);
         for (const row of page.rows) expect(row.line.id).toMatch(/^[0-9a-f]{32}$/);
-        // (Who reacted is the person, by the account's number.)
+        // (Who reacted is the person, by the account's name.)
         expect(two.reactions[0].by.some((by) => sameAccount(by, user))).toBe(true);
         expect(sameAccount(two.from, user)).toBe(false);
         // The thread begins with this page.
@@ -358,7 +356,7 @@ describe.each(SIGNED_IN)("what the plugin answered an account with a %s name", (
 
     it("is a group's own line: what was done, to what, and by whom", () => {
         const page = linesOf("group.answer");
-        expect(page.rows.map((row) => [row.n, row.line.kind, row.line.note, row.line.text, row.line.from, row.line.mine])).toEqual([[0, "group", "created", "Garden", numberText(user), true]]);
+        expect(page.rows.map((row) => [row.n, row.line.kind, row.line.note, row.line.text, row.line.from, row.line.mine])).toEqual([[0, "group", "created", "Garden", user, true]]);
     });
 
     it("is a request's line without what is attached to it", () => {
