@@ -5,7 +5,7 @@
 // (`grant_answer`). Then it does nothing: the plugin tells the host the
 // request is decided, and in the dock the dock takes this frame away.
 // What it says and the amounts it takes are in ./lib/approve.ts.
-import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin, standing } from "@psibase/common-lib";
 
 import { isUnit } from "./lib/apps";
 import { type Words, alsoWords, answeredWords, asked as askedOf, asksWords, chosen, meaningWords, siteOf, startAmount } from "./lib/approve";
@@ -65,6 +65,37 @@ let filled: string | undefined;
 let answered: boolean | undefined;
 let pressing = false;
 
+// WHEN THE BUTTONS TAKE A PRESS AT ALL (common-lib `standing`, gofractally/psibase#2945). The window this page is
+// shown in is another page's to size, and that page makes it taller after the question is drawn; the page can be
+// scrolled; a line can come above the buttons. A press that was on its way then lands on whatever stands there
+// now: one aimed at "Don't allow" can land where "Allow" has come to be. So NEITHER BUTTON takes a press until both
+// have stood where they are, in a window of the same size and scroll, for `SETTLE_MS`, and any move starts that
+// again for both: a "no" that lands on a moved "yes" is the fault, and a "no" held for a moment costs nothing.
+// (The amount and its unit answer nothing by themselves: they are read at Allow's press, which is held.)
+const SETTLE_MS = 1000;
+let setting = false;
+/** Which of the question's buttons take a press now. */
+const setLive = () => {
+    // (Its look may tell of a move, which comes here again: once is enough.)
+    if (setting) return;
+    setting = true;
+    try {
+        const still = stood.still();
+        $<HTMLButtonElement>("allow").disabled = pressing || !still;
+        $<HTMLButtonElement>("decline").disabled = pressing || !still;
+    } finally {
+        setting = false;
+    }
+};
+const stood = standing(
+    () => [$("allow"), $("decline")],
+    SETTLE_MS,
+    // (Moved: held. Stood for the moment: live again, unless an answer is on its way.)
+    () => {
+        if (asked && !$("decide").hidden) setLive();
+    },
+);
+
 const drawDecide = (ask: GrantRequest) => {
     only("decide");
     put($("asks"), asksWords(ask));
@@ -82,10 +113,10 @@ const drawDecide = (ask: GrantRequest) => {
     }
     amount.disabled = pressing;
     unit.disabled = pressing;
-    const allow = $<HTMLButtonElement>("allow");
-    allow.textContent = "Allow";
-    allow.disabled = pressing;
-    $<HTMLButtonElement>("decline").disabled = pressing;
+    $("allow").textContent = "Allow";
+    // LAST, when everything is drawn: which buttons take a press, from where they now stand (a question that has
+    // just come on screen has moved: it stands for its moment first).
+    setLive();
 };
 
 const drawAnswered = (ask: GrantRequest, allow: boolean, quota: number) => {
@@ -127,6 +158,10 @@ const read = async () => {
 const decide = (allow: boolean) => {
     const deciding = asked;
     if (!id || !deciding || pressing) return;
+    // THE BUTTONS HAVE STOOD WHERE THEY ARE FOR THE MOMENT, or the press is not taken, whichever button it is on:
+    // looked at here, at the press, since a move can come in the same instant and before any event of it. The
+    // buttons are drawn held, and nothing is answered.
+    if (!stood.still()) return setLive();
     const status = $("status");
     status.className = "";
     status.textContent = "";

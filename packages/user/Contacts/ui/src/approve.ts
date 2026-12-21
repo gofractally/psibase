@@ -9,7 +9,7 @@
 // nothing: in the dock the dock takes this page away and the asking app's
 // call goes on; on this app's own host the host sends the person back to
 // the app that asked.
-import type { ClientPluginState } from "@psibase/common-lib";
+import { type ClientPluginState, standing } from "@psibase/common-lib";
 
 import { livePlugin } from "@/lib/live";
 import { type Asking, type Contact, ROWS, type Stop, watchRows } from "@/lib/plugin";
@@ -34,6 +34,8 @@ const status = $("status");
 const say = (text: string, bad = false) => {
     status.className = bad ? "fine bad" : "fine";
     status.textContent = text;
+    // (The line stands above the buttons: when it comes or goes they move.)
+    stood.look();
 };
 
 let asking: Asking | null = null;
@@ -60,14 +62,47 @@ const draw = (user: string | null | undefined, known: boolean) => {
     const face = $("face");
     face.hidden = !suggestion;
     if (suggestion) face.replaceChildren(identiconElement(suggestion.account, 96));
+    setLive();
     return suggestion;
 };
+
+// WHEN THE BUTTONS TAKE A PRESS AT ALL (common-lib `standing`, gofractally/psibase#2945). The window this page is
+// shown in is another page's to size, and that page makes it taller after the question is drawn; the page can be
+// scrolled; a line can come above the buttons (the status line, a longer list). A press that was on its way then
+// lands on whatever stands there now: one aimed at "Not now" can land where "Add contact" has come to be. So NO
+// BUTTON THAT ANSWERS takes a press until all of them have stood where they are, in a window of the same size and
+// scroll, for `SETTLE_MS`, and any move starts that again for all of them: a "no" held for a moment costs nothing.
+const SETTLE_MS = 1000;
+/** The buttons that answer the question: the two under it and, for a pick, each contact's. */
+const answering = (): HTMLButtonElement[] => [add, skip, ...choices.querySelectorAll("button")];
+let setting = false;
+/** Which buttons take a press now. Run last, when everything is drawn: from where they now stand. */
+const setLive = () => {
+    // (Its look may tell of a move, which comes here again: once is enough.)
+    if (setting) return;
+    setting = true;
+    try {
+        const off = held || !stood.still();
+        for (const button of answering()) button.disabled = off;
+        // ("Show more" answers nothing; what it brings moves the others, and they are held for it.)
+        moreChoices.disabled = held;
+    } finally {
+        setting = false;
+    }
+};
+const stood = standing(
+    answering,
+    SETTLE_MS,
+    // (Moved: held. Stood for the moment: live again, unless an answer is on its way.)
+    () => {
+        if (!over) setLive();
+    },
+);
 
 /** Every button of the page, on or off together: one answer is given at a time. */
 const hold = (off: boolean) => {
     held = off;
-    add.disabled = skip.disabled = moreChoices.disabled = off;
-    for (const button of choices.querySelectorAll("button")) button.disabled = off;
+    setLive();
 };
 
 /** Decided. Where nobody takes this page away or sends the person back, it says what was done. */
@@ -81,6 +116,11 @@ const decided = (text: string) => {
 
 /** One press. `call`: the plugin's answer; a problem it says (a nickname that is taken) leaves the question open. */
 const answer = (call: () => Promise<{ problem: string; text: string } | null>, done: string) => {
+    if (held || over) return;
+    // THE BUTTONS HAVE STOOD WHERE THEY ARE FOR THE MOMENT, or the press is not taken, whichever button it is on:
+    // looked at here, at the press, since a move can come in the same instant and before any event of it. The
+    // buttons are drawn held, and nothing is answered.
+    if (!stood.still()) return setLive();
     hold(true);
     say("");
     call().then(
@@ -105,7 +145,8 @@ const row = (contact: Contact) => {
     button.type = "button";
     button.className = "choice";
     button.dataset.account = contact.account;
-    button.disabled = held;
+    // (Held as it is made: `setLive` says when it takes a press.)
+    button.disabled = true;
     const name = contact.nickname || contact.display_name;
     if (name) button.append(Object.assign(document.createElement("b"), { textContent: name }));
     button.append(Object.assign(document.createElement("span"), { className: "acct", textContent: `@${contact.account}` }));
@@ -125,6 +166,7 @@ const watchChoices = () => {
         choices.replaceChildren(...item.data.contacts.map(row));
         moreChoices.hidden = item.data.contacts.length >= item.data.total;
         if (!item.data.total) say("You have no contacts yet.");
+        setLive();
     });
 };
 moreChoices.addEventListener("click", () => {

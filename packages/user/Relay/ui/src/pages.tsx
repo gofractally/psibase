@@ -5,8 +5,8 @@
 // the relay app's own transaction on its own page.
 //
 // The words are in ./lib/words.ts; the addresses in ./lib/routes.ts.
-import type { ClientPluginState } from "@psibase/common-lib";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ClientPluginState, type Standing, standing } from "@psibase/common-lib";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { Found, Made, Network, Own, Profile, Relay, Since } from "@/lib/relay";
 import { NoAnswer } from "@/lib/windows";
@@ -343,6 +343,21 @@ export const NetworkPage = ({ relay, name, now = Date.now() / 1000 }: { relay: R
     );
 };
 
+// WHEN THE BUTTONS OF "ADD A NETWORK" TAKE A PRESS AT ALL (common-lib
+// `standing`, gofractally/psibase#2945). As another app's request this page
+// is shown in a window that is another page's to size, and that page makes
+// it taller after the page is drawn; the page can be scrolled; and its own
+// buttons come and go above and in place of each other (what was found,
+// with Connect; then what was made, with "Connect there", "Back to ..."
+// and "Keep its profile" where Connect stood). A press that was on its way
+// then lands on whatever stands there now. So NO BUTTON THAT DOES
+// SOMETHING FOR THE PERSON (those marked `data-answers`: Connect, Connect
+// there, Keep, Back to the app that asked) takes a press until all of
+// them have stood where they are, in a window of the same size and
+// scroll, for `SETTLE_MS`; any move, and any of them coming or going,
+// starts that again for all of them.
+const SETTLE_MS = 1000;
+
 /**
  * ADD A NETWORK: its address, look it up, confirm, Connect. Connect is
  * the relay app's own transaction, signed once by the account signed in.
@@ -373,6 +388,35 @@ export const AddNetwork = ({
     go?: (href: string, app: string, path: string) => void;
 }) => {
     const user = useUser(relay);
+    /** The page's own box, and the watch of where its answering buttons stand; `live`: they have stood for the moment. */
+    const pane = useRef<HTMLDivElement>(null);
+    const stood = useRef<Standing | null>(null);
+    const [live, setLive] = useState(false);
+    useEffect(() => {
+        const watch = standing(
+            () => Array.from(pane.current?.querySelectorAll<HTMLElement>("[data-answers]") ?? []),
+            SETTLE_MS,
+            // (Moved: held. Stood for the moment: live again, where nothing else holds them.)
+            (edge) => setLive(edge === "still"),
+        );
+        stood.current = watch;
+        return () => {
+            stood.current = null;
+            watch.stop();
+        };
+    }, []);
+    // (Drawn: a look, from where the buttons now stand. One that has just come on screen has moved.)
+    useLayoutEffect(() => stood.current?.look());
+    /**
+     * A PRESS on a button that does something: taken only if the buttons
+     * have stood where they are for the moment, looked at here, at the
+     * press, since a move can come in the same instant and before any
+     * event of it. Otherwise they are drawn held, and nothing is done.
+     */
+    const pressed = (run: () => void) => () => {
+        if (!stood.current?.still()) return setLive(false);
+        run();
+    };
     const [address, setAddress] = useState(asked);
     const [bad, setBad] = useState("");
     const [looking, setLooking] = useState(false);
@@ -483,7 +527,7 @@ export const AddNetwork = ({
 
     return (
         <Shell back>
-            <div className="space-y-4" data-testid="add-page">
+            <div className="space-y-4" data-testid="add-page" ref={pane}>
                 <h1 className="text-2xl font-semibold tracking-tight">{W.ADD_TITLE}</h1>
                 {from && !made && !found?.connected && (
                     <p className="text-muted-foreground text-sm" data-testid="asked-by">
@@ -570,13 +614,13 @@ export const AddNetwork = ({
                             <p className="flex flex-wrap items-center gap-3 text-sm font-medium" data-testid="found-known">
                                 {found.thisNetwork ? W.ITSELF : W.ALREADY}
                                 {found.connected && from && (
-                                    <Button type="button" size="sm" onClick={goBack} data-testid="go-back">
+                                    <Button type="button" size="sm" onClick={pressed(goBack)} disabled={!live} data-answers="" data-testid="go-back">
                                         {W.backTo(W.appName(from.app))}
                                     </Button>
                                 )}
                             </p>
                         ) : (
-                            <Button type="button" size="lg" onClick={connect} disabled={busy} data-testid="connect">
+                            <Button type="button" size="lg" onClick={pressed(connect)} disabled={busy || !live} data-answers="" data-testid="connect">
                                 {busy ? W.CONNECTING : W.CONNECT}
                             </Button>
                         )}
@@ -591,12 +635,12 @@ export const AddNetwork = ({
                         <p className="flex flex-wrap items-center gap-3">
                             {/* BOTH SIDES IN ONE VISIT: that network's window, where the person (with an account there) presses Connect. */}
                             {found && there !== "done" && (
-                                <Button type="button" variant={from ? "outline" : "default"} onClick={connectThere} disabled={!own || there === "busy"} data-testid="connect-there">
+                                <Button type="button" variant={from ? "outline" : "default"} onClick={pressed(connectThere)} disabled={!own || there === "busy" || !live} data-answers="" data-testid="connect-there">
                                     {there === "busy" ? W.CONNECTING_THERE : W.connectThere(made.name || found.address)}
                                 </Button>
                             )}
                             {from && (
-                                <Button type="button" variant={there === "done" ? "default" : "outline"} onClick={goBack} data-testid="go-back">
+                                <Button type="button" variant={there === "done" ? "default" : "outline"} onClick={pressed(goBack)} disabled={!live} data-answers="" data-testid="go-back">
                                     {W.backTo(W.appName(from.app))}
                                 </Button>
                             )}
@@ -613,7 +657,7 @@ export const AddNetwork = ({
                                     </span>
                                 ) : (
                                     <>
-                                        <Button type="button" variant="outline" size="sm" onClick={keep} disabled={kept === "busy"} data-testid="keep">
+                                        <Button type="button" variant="outline" size="sm" onClick={pressed(keep)} disabled={kept === "busy" || !live} data-answers="" data-testid="keep">
                                             {kept === "busy" ? W.KEEPING : W.keepProfile(made.name || found.address)}
                                         </Button>
                                         <span className="text-muted-foreground">{W.KEEP_LINE}</span>

@@ -3,10 +3,16 @@
 // The relay app's pages: the networks as cards, one network's page, and
 // "Add a network". Drawn from what the relay app's plugin answers (stood
 // in for at its calls); Connect is the plugin's own `connect`.
+//
+// THE CLOCK IS PLAYED: a button of "Add a network" that does something
+// takes a press only when those buttons have stood where they are for a
+// moment (gofractally/psibase#2945), which `stand()` lets pass
+// (`pressStood`). Where a test is about that rule the frame the page is
+// shown in is played too (`frame`, further down).
 import type { ClientPluginState } from "@psibase/common-lib";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { type Plugin, relayOf as relayWith } from "@/lib/relay";
 import { addressOf, routeOf } from "@/lib/routes";
@@ -119,8 +125,12 @@ const relayOf = (plugin: Plugin) => relayWith(plugin, exchange);
 
 let root: Root | null = null;
 const settle = async () => {
-    for (let i = 0; i < 10; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+    for (let i = 0; i < 10; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 };
+/** Time passes on the page's clock. */
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** The moment the buttons have to stand before one takes a press. */
+const stand = () => pass(1000);
 const draw = async (page: React.ReactElement) => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -131,9 +141,15 @@ const draw = async (page: React.ReactElement) => {
 const one = (testid: string, within: ParentNode = document) => within.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 const all = (testid: string) => Array.from(document.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`));
 const words = (node: Element | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+/** A press: a button that is held is given nothing, as in a browser. */
 const press = async (node: Element | null) => {
-    await act(async () => { (node as HTMLElement).click(); });
+    await act(async () => { if (!(node as HTMLButtonElement).disabled) (node as HTMLElement).click(); });
     await settle();
+};
+/** A press on a button that does something, once the buttons have stood for the moment. */
+const pressStood = async (testid: string) => {
+    await stand();
+    await press(one(testid));
 };
 const type = async (node: Element | null, text: string) => {
     const input = node as HTMLInputElement;
@@ -148,6 +164,8 @@ const submit = async (form: Element | null) => {
 };
 
 beforeEach(() => {
+    // (The page's own clock too: the moment is counted on `performance.now`.)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     document.body.innerHTML = "";
     windowsAsked = [];
     windowSays = null;
@@ -158,6 +176,8 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => root?.unmount());
     root = null;
+    vi.clearAllTimers();
+    vi.useRealTimers();
 });
 
 describe("the networks", () => {
@@ -270,7 +290,7 @@ describe("add a network", () => {
         expect(words(one("found-address"))).toBe("closed.example:8843");
         expect(words(one("found-secured"))).toBe("Secured by its block producers");
         expect(plugin.asked("connect")).toEqual([]);
-        await press(one("connect"));
+        await pressStood("connect");
         expect(plugin.asked("connect")).toEqual([{ claim: hex("closed.example:8843"), name: hex("closed-net"), provider: "closed.example:8843" }]);
         expect(words(one("done-text"))).toBe("closed-net is connected.");
         expect(one("add-done")!.dataset.usable).toBe("true");
@@ -283,7 +303,7 @@ describe("add a network", () => {
         // network's window, which does its own Connect; then both ways are said, and the one line is gone.
         expect(words(one("connect-there"))).toBe("Connect this network on closed-net too");
         expect(handedThere).toEqual([]);
-        await press(one("connect-there"));
+        await pressStood("connect-there");
         expect(handedThere).toEqual([{ address: "closed.example:8843", claim: "claim-of-open-net", name: "open-net" }]);
         expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
         expect(one("connect-there")).toBeNull();
@@ -298,16 +318,16 @@ describe("add a network", () => {
         plugin.ownName = "";
         await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
         await submit(one("add-form"));
-        await press(one("connect"));
+        await pressStood("connect");
         thereSays = new NoAnswer("closed");
-        await press(one("connect-there"));
+        await pressStood("connect-there");
         expect(words(one("there-bad"))).toBe("closed.example:8843's window was closed before it answered. Press again.");
         expect(words(one("done-text"))).toBe("closed-net is connected.");
         thereSays = new NoAnswer("failed", "Your account has no resources left.");
-        await press(one("connect-there"));
+        await pressStood("connect-there");
         expect(words(one("there-bad"))).toBe("Your account has no resources left.");
         thereSays = null;
-        await press(one("connect-there"));
+        await pressStood("connect-there");
         expect(handedThere.at(-1)).toEqual({ address: "closed.example:8843", claim: "claim-of-open-net", name: "" });
         expect(words(one("done-text"))).toBe("closed-net is connected, both ways.");
     });
@@ -385,13 +405,13 @@ describe("add a network", () => {
         const plugin = known(new Fake("alicedemo"));
         await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
         await submit(one("add-form"));
-        await press(one("connect"));
+        await pressStood("connect");
         expect(words(one("keep-profile"))).toBe("Keep closed-net's profile hereUses a little of your storage. Then everyone on this network sees its name, description and icon.");
         plugin.keepFails = "not-allowed: relay may not contact ipfs.closed.example:8843: it is not on your list of outside hosts";
-        await press(one("keep"));
+        await pressStood("keep");
         expect(words(one("keep-bad"))).toBe("Its profile could not be fetched: ipfs.closed.example:8843 is not on your list of outside hosts for Networks, and a page cannot add it for you yet.");
         plugin.keepFails = "";
-        await press(one("keep"));
+        await pressStood("keep");
         expect(plugin.asked("keep_profile").at(-1)).toEqual({ channel: "44".repeat(32) });
         expect(words(one("kept"))).toBe("Its profile is kept here.");
         expect(one("keep")).toBeNull();
@@ -401,7 +421,7 @@ describe("add a network", () => {
         none.linkedProfile = "";
         await draw(<AddNetwork relay={relayOf(none)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
         await submit(one("add-form"));
-        await press(one("connect"));
+        await pressStood("connect");
         expect(one("keep-profile")).toBeNull();
     });
 
@@ -416,7 +436,7 @@ describe("add a network", () => {
         await submit(one("add-form"));
         expect(plugin.asked("offered")).toEqual([{ claim: hex("unnamed.example"), name: null }]);
         expect(words(one("found-name"))).toBe("unnamed.example");
-        await press(one("connect"));
+        await pressStood("connect");
         expect(plugin.asked("connect")).toEqual([{ claim: hex("unnamed.example"), name: null, provider: "unnamed.example" }]);
         expect(words(one("done-text"))).toBe("unnamed.example is added. This connection is not in use.");
     });
@@ -430,16 +450,16 @@ describe("add a network", () => {
         expect((one("add-address") as HTMLInputElement).value).toBe("closed.example:8843");
         expect(words(one("asked-by"))).toBe("No relay exists to this network yet. Token Bridge asked to create one.");
         await submit(one("add-form"));
-        await press(one("connect"));
+        await pressStood("connect");
         expect(one("asked-by")).toBeNull();
         expect(words(one("go-back"))).toBe("Back to Token Bridge");
         // THE HOST RETURNS THE PERSON (the plugin answers no path): the page goes nowhere by itself.
-        await press(one("go-back"));
+        await pressStood("go-back");
         expect(plugin.asked("finish")).toEqual([{ request: "r7" }]);
         expect(went).toEqual([]);
         // A client that does not return by itself: the plugin says the path on the asking app's site.
         plugin.finishBack = "/send?to=bobdemo12%40closed.example%3A8843";
-        await press(one("go-back"));
+        await pressStood("go-back");
         expect(went).toEqual([["https://bridge.open.example:8841/send?to=bobdemo12%40closed.example%3A8843", "bridge", "/send?to=bobdemo12%40closed.example%3A8843"]]);
     });
 
@@ -497,9 +517,168 @@ describe("add a network", () => {
         plugin.connectFails = "refused: Your account has no resources left.";
         await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} address="closed.example:8843" />);
         await submit(one("add-form"));
-        await press(one("connect"));
+        await pressStood("connect");
         expect(words(one("add-bad"))).toBe("Your account has no resources left.");
         expect(one("add-done")).toBeNull();
+    });
+});
+
+describe("add a network: its buttons take a press only when they have stood still (gofractally/psibase#2945)", () => {
+    /**
+     * THE FRAME THE PAGE IS SHOWN IN, PLAYED (happy-dom lays nothing out):
+     * as it was seen of the Wallet's sheet, 508 tall under a page of 560,
+     * the page scrolled by 52; made 53 taller, the page came back to its
+     * top and every button stood 52 lower. A press is made at a height in
+     * it (`pressAt`) and goes to the button that stands there then.
+     */
+    const frame = { height: 508, scrolled: 52 };
+    /** Where the buttons are in the PAGE (their tops; each is 48 tall, one under the other as a narrow sheet wraps them). What was made comes where Connect stood. */
+    const IN_PAGE: Record<string, number> = { connect: 350, "connect-there": 350, "go-back": 402, keep: 454 };
+    const TALL = 48;
+    /** The middle of the first button's place (Connect, then "Connect there") and of the second's ("Back to ..."), as the frame first shows them. */
+    const FIRST = 350 - 52 + TALL / 2;
+    const SECOND = FIRST + 52;
+    /** The buttons that do something for the person, by what the tests know them as. */
+    const answering = () => Array.from(document.querySelectorAll<HTMLButtonElement>(Object.keys(IN_PAGE).map((testid) => `[data-testid="${testid}"]`).join(",")));
+    const standsAt = (y: number) =>
+        answering().find((button) => {
+            const { top, height } = button.getBoundingClientRect();
+            return height > 0 && y >= top && y < top + height;
+        });
+    /** A press at `y` in the frame: it goes to whatever stands there NOW. Says which button that was. */
+    const pressAt = async (y: number) => {
+        const button = standsAt(y);
+        if (button) await press(button);
+        return button?.dataset.testid;
+    };
+    /** Home makes the sheet as tall as the page said: the page comes back to its top. `told`: the window says so. */
+    const madeTaller = async (told: boolean) => {
+        frame.height = 561;
+        frame.scrolled = 0;
+        if (told) await act(async () => { window.dispatchEvent(new Event("resize")); });
+    };
+    /** Which answering buttons are on screen, and whether each is held. */
+    const held = () => Object.fromEntries(answering().map((button) => [button.dataset.testid, button.disabled]));
+
+    const placed = HTMLElement.prototype.getBoundingClientRect;
+    beforeEach(() => {
+        frame.height = 508;
+        frame.scrolled = 52;
+        HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+            const top = IN_PAGE[this.dataset.testid ?? ""];
+            return (top === undefined ? { left: 0, top: 0, width: 0, height: 0 } : { left: 16, top: top - frame.scrolled, width: 408, height: TALL }) as DOMRect;
+        };
+        Object.defineProperty(window, "innerHeight", { configurable: true, get: () => frame.height });
+        Object.defineProperty(window, "scrollY", { configurable: true, get: () => frame.scrolled });
+    });
+    afterEach(() => {
+        HTMLElement.prototype.getBoundingClientRect = placed;
+    });
+
+    /** Another app's request, its network found: Connect is on screen. */
+    const found = async () => {
+        const plugin = new Fake("alicedemo");
+        plugin.says["closed.example:8843"] = { chain: THERE, this_network: false, channel: null, profile: DOC, changes: 0, any_one_producer: false };
+        plugin.wantedOf["r7"] = { id: "r7", asker: "bridge", address: "closed.example:8843", made: NOW };
+        await draw(<AddNetwork relay={relayOf(plugin)} signIn={() => {}} host={HOST} request="r7" go={() => {}} />);
+        await submit(one("add-form"));
+        expect(one("connect")).not.toBeNull();
+        return plugin;
+    };
+    /** What the page did for the person: the plugin's calls that change something, and what was handed to the other network's window. */
+    const done = (plugin: Fake) => [...plugin.calls.map((call) => call.method).filter((method) => ["connect", "keep_profile", "finish"].includes(method)), ...handedThere.map(() => "handed there")];
+
+    // THE FAULT THIS CATCHES: a button that is live the instant it is
+    // drawn, and one left live while the others are held. Planted:
+    // `!live` taken out of "Back to ..."'s `disabled` where what was
+    // made is drawn (pages.tsx); seen red ("Back to Token Bridge" was
+    // drawn live the instant it came under where Connect had stood),
+    // restored.
+    it("Connect is not live until it has stood for the moment; what comes in its place when it is done is held again, so a second press does nothing", async () => {
+        const plugin = await found();
+        expect(held()).toEqual({ connect: true });
+        expect(await pressAt(FIRST)).toBe("connect");
+        await pass(999);
+        expect(held()).toEqual({ connect: true });
+        expect(await pressAt(FIRST)).toBe("connect");
+        expect(done(plugin)).toEqual([]);
+
+        await pass(1);
+        expect(held()).toEqual({ connect: false });
+        expect(await pressAt(FIRST)).toBe("connect");
+        expect(done(plugin)).toEqual(["connect"]);
+
+        // What was made stands where Connect stood: "Connect there" at its place, "Back to ..." and "Keep" under it.
+        expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
+        expect(await pressAt(FIRST)).toBe("connect-there");
+        expect(await pressAt(SECOND)).toBe("go-back");
+        expect(await pressAt(SECOND + 52)).toBe("keep");
+        await pass(999);
+        expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
+        expect(await pressAt(SECOND)).toBe("go-back");
+        expect(done(plugin)).toEqual(["connect"]);
+
+        await pass(1);
+        expect(held()).toEqual({ "connect-there": false, "go-back": false, keep: false });
+        expect(await pressAt(SECOND)).toBe("go-back");
+        expect(done(plugin)).toEqual(["connect", "finish"]);
+    });
+
+    // THE FAULT THIS CATCHES: the one that was seen. A sheet made taller
+    // after the first paint puts "Connect there" where "Back to ..."
+    // was, and a press on its way to "Back to ..." hands this network
+    // over to the other one. Planted: the word "moved" not heeded
+    // (pages.tsx, what `standing` is given to tell: `live` set only at
+    // "still"); seen red (the buttons were still drawn live the instant
+    // the sheet was made taller), restored.
+    it("a sheet made taller after the first paint: a press at a button's old place does nothing", async () => {
+        const plugin = await found();
+        await stand();
+        expect(await pressAt(FIRST)).toBe("connect");
+        await stand();
+        expect(held()).toEqual({ "connect-there": false, "go-back": false, keep: false });
+        expect(standsAt(SECOND)?.dataset.testid).toBe("go-back");
+
+        await madeTaller(true);
+        // What stands where "Back to ..." was is "Connect there", and it takes no press; nor does any other.
+        expect(standsAt(SECOND)?.dataset.testid).toBe("connect-there");
+        expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
+        expect(await pressAt(SECOND)).toBe("connect-there");
+        expect(await pressAt(SECOND + 52)).toBe("go-back");
+        await pass(999);
+        expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
+        expect(await pressAt(SECOND)).toBe("connect-there");
+        expect(done(plugin)).toEqual(["connect"]);
+
+        // It has stood for the moment: live again, and "Back to ..." is taken where it now stands.
+        await pass(1);
+        expect(held()).toEqual({ "connect-there": false, "go-back": false, keep: false });
+        expect(await pressAt(SECOND + 52)).toBe("go-back");
+        expect(done(plugin)).toEqual(["connect", "finish"]);
+    });
+
+    // THE FAULT THIS CATCHES: a move in the same instant as the press,
+    // before any event of it was told: the button still looks live, and
+    // only a look at the press itself sees that it has moved. Planted:
+    // the look taken out of `pressed` (pages.tsx: it ran what it was
+    // given at once); seen red (this network was handed to the other
+    // one's window: the press meant for "Back to ..." landed on "Connect
+    // there"), restored.
+    it("a move in the same instant as the press, told by no event yet: the press is not taken", async () => {
+        const plugin = await found();
+        await stand();
+        expect(await pressAt(FIRST)).toBe("connect");
+        await stand();
+        await madeTaller(false);
+        expect(held()).toEqual({ "connect-there": false, "go-back": false, keep: false });
+        expect(await pressAt(SECOND)).toBe("connect-there");
+        expect(done(plugin)).toEqual(["connect"]);
+        // And they are drawn held from that press on, for the moment.
+        expect(held()).toEqual({ "connect-there": true, "go-back": true, keep: true });
+        await stand();
+        expect(held()).toEqual({ "connect-there": false, "go-back": false, keep: false });
+        expect(await pressAt(SECOND + 104)).toBe("keep");
+        expect(done(plugin)).toEqual(["connect", "keep_profile"]);
     });
 });
 
