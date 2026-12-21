@@ -7,6 +7,12 @@
 //! down is the request a real node would send, checked here as a push
 //! service checks it. The service's clock is the wall's; the test moves
 //! it ahead through the same door.
+//!
+//! A simulated node fires no timer either, and x-notify sends a wake-up
+//! in a timer's call only: the tests make the calls the node's timer
+//! would (`look_once`, `ask_once`, or the timer service's own `runOne`).
+//! The test's door looks at the devices too, as a timer's call does, so a
+//! test that moves the clock sees what the move brings.
 #![allow(non_snake_case)]
 
 use crate::Wrapper;
@@ -299,10 +305,15 @@ fn ask_apps(chain: &Chain) -> usize {
     died
 }
 
+/// A block's marked events handed over, AND WHAT THE NODE'S TIMER DOES
+/// AT ONCE AFTER: the apps are asked, and the look that the hand-over
+/// arranged for now looks at the devices that are due.
 fn hand(chain: &Chain, number: u32, events: Vec<MarkedEvent>) {
     let trace = hand_as(chain, AccountNumber::new(0), number, now(chain), events);
     assert!(trace.error.is_none(), "{:?}", trace.error);
     ask_apps(chain);
+    let look = look_once(chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
 }
 
 fn pending(chain: &Chain, device: &str, secret: &[u8; 32]) -> Value {
@@ -1191,6 +1202,9 @@ fn an_app_s_hour_and_an_app_nobody_opens(mut chain: psibase::Chain) -> Result<()
         Some(json!({ "id": given[0]["id"] })),
         &[as_device(&device, &secret)],
     ));
+    // (Nothing is sent in the device's request: the look after it sends.)
+    assert_eq!(sent(&chain).len(), 3);
+    look_once(&chain);
     assert_eq!(sent(&chain).len(), 4);
     assert_eq!(
         operator(&chain, "GET", "/usage?account=alice", None)["apps"][0]["held"],
@@ -1448,14 +1462,15 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
     assert_eq!(figures(&chain)["delivered"], 1);
     assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
 
-    // 403, twice where two is the operator's number: the device is given up.
+    // Refused for what it is (400), twice where two is the operator's
+    // number: the device is given up.
     operator(
         &chain,
         "POST",
         "/config",
         Some(json!({ "limits": { "tries": 2 } })),
     );
-    operator(&chain, "POST", "/test", Some(json!({ "status": 403 })));
+    operator(&chain, "POST", "/test", Some(json!({ "status": 400 })));
     hand(&chain, 102, vec![event(WALLET, 0, &[ALICE], b"three")]);
     assert_eq!(figures(&chain)["failed"], 1);
     assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
@@ -1475,6 +1490,65 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
         ),
         "gone"
     );
+
+    // NOT TAKEN FROM THIS NODE (401, 403: the key that signed is not the
+    // one the browser subscribed under, or the service does not accept
+    // the node): not the device's failure. However often, the device is
+    // not given up; what waited waits again, its turn is given back, and
+    // it is left alone for ten minutes.
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-4"),
+        &secret,
+        WALLET,
+    );
+    let denied = |chain: &Chain| figures(chain)["denied"].as_u64().unwrap();
+    let denied_before = denied(&chain);
+    let failed_before = figures(&chain)["failed"].as_u64().unwrap();
+    operator(&chain, "POST", "/test", Some(json!({ "status": 403 })));
+    let at = now(&chain);
+    hand(&chain, 110, vec![event(WALLET, 0, &[ALICE], b"denied")]);
+    assert_eq!(denied(&chain), denied_before + 1);
+    let state = test(&chain);
+    let row = &state["devices"][0];
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["sending"], 0, "{row}");
+    assert_eq!(row["tokens"], 10, "{row}");
+    let hold = row["hold"].as_u64().unwrap();
+    assert!(hold >= at + 600_000 && hold <= at + 610_000, "{row}");
+    assert_eq!(row["look"], hold, "{row}");
+    assert_eq!(state["notices"][0]["woken"], false, "{state}");
+    // Not before the ten minutes are over, whatever comes for it.
+    let tried = sent(&chain).len();
+    hand(&chain, 111, vec![event(WALLET, 0, &[ALICE], b"meanwhile")]);
+    later(&chain, &mut skew, 599_000);
+    assert_eq!(sent(&chain).len(), tried);
+    assert_eq!(denied(&chain), denied_before + 1);
+    // Then again; and not taken again, more often than a device is
+    // tried before it is given up (twice): the device stays.
+    operator(&chain, "POST", "/test", Some(json!({ "status": 401 })));
+    later(&chain, &mut skew, 2_000);
+    assert_eq!(denied(&chain), denied_before + 2);
+    for n in 3..=4 {
+        later(&chain, &mut skew, 601_000);
+        assert_eq!(denied(&chain), denied_before + n);
+    }
+    assert_eq!(test(&chain)["devices"][0]["failed"], 0);
+    assert_eq!(figures(&chain)["failed"].as_u64().unwrap(), failed_before);
+    // Taken again: everything that waited goes with one wake-up.
+    operator(&chain, "POST", "/test", Some(json!({ "status": 201 })));
+    let base = sent(&chain).len();
+    later(&chain, &mut skew, 601_000);
+    assert_eq!(sent(&chain).len(), base + 1);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 2);
+    ok(ask(
+        &chain,
+        "DELETE",
+        &format!("/devices/{device}"),
+        None,
+        &[as_device(&device, &secret)],
+    ));
 
     // The vault locked when a wake-up is due: nothing is signed, nothing
     // is sent, and it goes when the vault is open again.
@@ -1499,9 +1573,18 @@ fn a_push_service_s_answers_are_taken_in(mut chain: psibase::Chain) -> Result<()
         vec![event(WALLET, 0, &[ALICE], b"six")],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error);
+    // (The node's timer looks, while it is locked: more often than a
+    // device is tried before it is given up.)
+    for _ in 0..4 {
+        let look = look_once(&chain);
+        assert!(look.error.is_none(), "{:?}", look.error);
+    }
     chain.unlock_vault();
     assert_eq!(sent(&chain).len(), base);
     assert!(figures(&chain)["locked"].as_u64().unwrap() >= 1);
+    // That is the node's failure and not the device's.
+    let state = test(&chain);
+    assert_eq!(state["devices"][0]["failed"], 0, "{state}");
     later(&chain, &mut skew, 61_000);
     assert_eq!(sent(&chain).len(), base + 1);
     assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
@@ -1972,6 +2055,7 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     );
     assert!(trace.error.is_none(), "{:?}", trace.error);
     assert!(!asking(&chain));
+    look_once(&chain);
     assert_eq!(sent(&chain).len(), 2);
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 1);
@@ -2016,6 +2100,7 @@ fn an_app_whose_code_dies_is_asked_once_and_ends_no_request(
     );
     assert!(trace.error.is_none(), "{:?}", trace.error);
     assert!(!asking(&chain));
+    look_once(&chain);
     assert_eq!(sent(&chain).len(), sent_before + 1);
     let given = notices(&pending(&chain, &device, &secret));
     assert_eq!(given.len(), 1);
@@ -2391,14 +2476,20 @@ fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
     };
     assert!(looks(&chain).is_empty());
 
-    // Due in fifteen seconds: a look then, and the two after it.
+    // Due in fifteen seconds: a look then, and the two after it. (And
+    // one now, for the device the hand-over left due, with its two: the
+    // hand-over sends nothing itself.)
+    let before = now(&chain);
     let due = hand_one(&chain, 100, 2);
+    let arranged = looks(&chain);
+    assert!(arranged[0] >= before && arranged[0] <= now(&chain));
+    assert_eq!(arranged.len(), 6, "{arranged:?}");
     look_once(&chain);
     let arranged = looks(&chain);
     for at in [due, due + 61_000, due + 181_000] {
         assert!(arranged.contains(&second(at)), "{at} in {arranged:?}");
     }
-    assert!(arranged.len() <= 5, "{arranged:?}");
+    assert_eq!(arranged.len(), 5, "{arranged:?}");
     assert!(arranged.iter().all(|at| *at > now(&chain)), "{arranged:?}");
     // Asked for again by requests of somebody: the same looks.
     for _ in 0..5 {
@@ -2431,9 +2522,9 @@ fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
     while looks(&chain).len() < 256 {
         assert!(number < 600, "{}", looks(&chain).len());
         later(&chain, &mut skew, 1_000);
-        look_once(&chain);
         hand_one(&chain, number, 10);
         pending(&chain, &device, &secret);
+        look_once(&chain);
         number += 1;
     }
     let full = looks(&chain);
@@ -2442,15 +2533,19 @@ fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
     // One later than all of them is not arranged,
     let far = hand_one(&chain, number, 14);
     assert!(far > *full.last().unwrap());
-    assert_eq!(looks(&chain), full);
+    let after = looks(&chain);
+    assert_eq!(after.len(), 256);
+    assert!(after.iter().all(|at| *at < far), "{far}");
     pending(&chain, &device, &secret);
+    look_once(&chain);
     // and one that is sooner takes the place of the last.
+    let last = *looks(&chain).last().unwrap();
     let soon = hand_one(&chain, number + 1, 3);
     look_once(&chain);
     let after = looks(&chain);
-    assert_eq!(after.len(), 256);
+    assert!(after.len() <= 256);
     assert!(after.contains(&second(soon)), "{soon}");
-    assert!(!after.contains(full.last().unwrap()));
+    assert!(!after.contains(&last));
     Ok(())
 }
 
@@ -2764,5 +2859,120 @@ fn the_doors_answer_the_page_they_are_for_and_no_app_s(
         &[bearer(&people.alice)],
     ));
     assert!(listed["devices"].as_array().unwrap().is_empty());
+    Ok(())
+}
+
+// ---- a wake-up that cannot leave ----------------------------------------------------
+
+/// A WAKE-UP THAT CANNOT LEAVE ENDS ONE CALL OF THE TIMER AND NOTHING
+/// ELSE, AND IS COUNTED. The node's HTTP service ends the call that asks
+/// it to send where no socket can be opened (here: a simulated node
+/// opens none, and the test node is told to send as any node does). No
+/// hand-over dies of it and no other account's device waits for it: the
+/// device is found at its next look as one whose wake-up never left,
+/// counted as failed, and what waited for it waits again.
+#[psibase::test_case(packages("Tokens"))]
+fn a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let hers = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    let his = register(&chain, &people.bob, &format!("{FCM}bob-1"), &secret, ghost);
+    operator(&chain, "POST", "/test", Some(json!({ "status": 0 })));
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE, BOB], b"for both")],
+    );
+    assert!(
+        trace.error.is_none(),
+        "the hand-over of a block died of one device's wake-up: {:?}",
+        trace.error
+    );
+    assert_eq!(figures(&chain)["wakes"], 0);
+
+    // THE LOOK ENDS WHERE A WAKE-UP IS SENT, one device a call; each was
+    // decided and counted first, and said to be on its way.
+    for _ in 0..2 {
+        let look = look_once(&chain);
+        assert!(
+            format!("{:?}", look.error).contains("Failed to open socket"),
+            "{:?}",
+            look.error
+        );
+    }
+    let look = look_once(&chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
+    assert_eq!(figures(&chain)["wakes"], 2);
+    assert_eq!(figures(&chain)["failed"], 0);
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    for row in state["devices"].as_array().unwrap() {
+        let sending = row["sending"].as_u64().unwrap();
+        assert!(sending != 0 && sending <= at, "{row}");
+        assert_eq!(row["look"], sending + 60_000, "{row}");
+        assert_eq!(row["tokens"], 9, "{row}");
+    }
+    assert!(state["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|notice| notice["woken"] == true));
+    // WHILE ONE IS ON ITS WAY A DEVICE IS SENT NO OTHER: what comes for
+    // it meanwhile waits for what the push service says, or the minute.
+    hand(&chain, 101, vec![event(ghost, 0, &[ALICE], b"meanwhile")]);
+    assert_eq!(figures(&chain)["wakes"], 2);
+
+    // A MINUTE ON, EACH IS FOUND AS ONE WHOSE WAKE-UP NEVER LEFT: counted
+    // as failed, what it was for waits again, and it is not sent to
+    // again for a minute more. (Nothing is sent by this look, so it does
+    // not end.)
+    later(&chain, &mut skew, 60_001);
+    let day = figures(&chain);
+    assert_eq!(day["failed"], 2, "{day}");
+    assert_eq!(day["wakes"], 2, "{day}");
+    let state = test(&chain);
+    let at = state["now"].as_u64().unwrap();
+    for row in state["devices"].as_array().unwrap() {
+        assert_eq!(row["failed"], 1, "{row}");
+        assert_eq!(row["sending"], 0, "{row}");
+        let hold = row["hold"].as_u64().unwrap();
+        assert!(hold > at && hold <= at + 60_000, "{row}");
+        assert_eq!(row["look"], hold, "{row}");
+    }
+    assert_eq!(state["notices"].as_array().unwrap().len(), 3);
+    assert!(state["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|notice| notice["woken"] == false));
+    // Not before that minute is over, whatever comes,
+    operator(&chain, "POST", "/test", Some(json!({ "status": 201 })));
+    hand(&chain, 102, vec![event(ghost, 0, &[BOB], b"for bob")]);
+    later(&chain, &mut skew, 59_000);
+    assert!(sent(&chain).is_empty());
+    // and then, where a wake-up can leave again, each device has one for
+    // all that waited.
+    later(&chain, &mut skew, 1_001);
+    let wakes = sent(&chain);
+    assert_eq!(wakes.len(), 2);
+    assert_eq!(figures(&chain)["delivered"], 2);
+    assert_eq!(notices(&pending(&chain, &hers, &secret)).len(), 2);
+    assert_eq!(notices(&pending(&chain, &his, &secret)).len(), 2);
+    for row in test(&chain)["devices"].as_array().unwrap() {
+        assert_eq!(row["failed"], 0, "{row}");
+    }
     Ok(())
 }

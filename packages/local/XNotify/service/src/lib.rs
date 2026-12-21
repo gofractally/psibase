@@ -114,6 +114,12 @@ pub mod tables {
         /// Wake-ups that failed in a row.
         pub failed: u32,
         pub last: Option<Shown>,
+        /// When a wake-up for it was decided and counted, while what its
+        /// push service says to it is not in. 0: none is on its way.
+        pub sending: u64,
+        /// It is not sent to before then: after a wake-up that did not
+        /// leave or was not taken.
+        pub hold: u64,
     }
     impl Device {
         #[secondary_key(1)]
@@ -428,6 +434,9 @@ pub mod tables {
         pub opened: u64,
         /// Times the vault was locked when a wake-up was due.
         pub locked: u64,
+        /// Wake-ups a push service did not take from this node (401,
+        /// 403): the node's key or its name there, not the device.
+        pub denied: u64,
     }
 
     /// The next notice's place in line, how many devices there are, and
@@ -567,6 +576,12 @@ pub mod tables {
         pub socket: i32,
         pub device: u64,
     }
+    impl Sending {
+        #[secondary_key(1)]
+        pub fn by_device(&self) -> (u64, i32) {
+            (self.device, self.socket)
+        }
+    }
 
     /// A LOOK THAT IS ARRANGED: a timer of the node's that is set, and
     /// when it is for, by the wall.
@@ -645,6 +660,9 @@ pub mod service {
     /// how long a push service that refused without a time is left alone.
     const RETRY_MS: u64 = 60_000;
     const REFUSED_S: u64 = 60;
+    /// How long a device is left alone after a push service did not take
+    /// a wake-up from this node (401, 403).
+    const DENIED_MS: u64 = 10 * RETRY_MS;
     /// Notices whose apps are asked how they read in one call of the
     /// timer, and when the timer calls after a block's events are handed
     /// over, milliseconds: at once, and again for what the call before
@@ -1260,6 +1278,34 @@ pub mod service {
             remove_device(&device);
             return None;
         };
+        // A WAKE-UP ON ITS WAY: the device is not looked at before what
+        // its push service says is in, or a minute is over. After that
+        // the wake-up never left (the call that was to send it ended
+        // there) or was never answered: that is counted as a wake-up
+        // nothing came back to, and what it was for waits again.
+        if device.sending != 0 {
+            let until = device.sending.saturating_add(RETRY_MS);
+            if now < until {
+                device.look = until;
+                devices.put(&device).unwrap();
+                return None;
+            }
+            let sendings = SendingTable::new();
+            let mine: Vec<Sending> = sendings
+                .get_index_by_device()
+                .range((id, i32::MIN)..=(id, i32::MAX))
+                .collect();
+            for sending in mine {
+                sendings.erase(&sending.socket);
+            }
+            settle(id, 0, None, now, config);
+            device = devices.get_index_pk().get(&id)?;
+        }
+        if device.hold > now {
+            device.look = device.hold;
+            devices.put(&device).unwrap();
+            return None;
+        }
         let rows = fresh_notices(id, now, limits);
         // A NOTICE WHOSE APP IS STILL TO SAY HOW IT READS HOLDS THE
         // DEVICE'S WAKE-UP, for as long as the app has (`ask_s`) and no
@@ -1372,7 +1418,11 @@ pub mod service {
         service.minute.bump(minute);
         services.put(&service).unwrap();
         device.bucket.tokens = device.bucket.tokens.saturating_sub(1);
-        device.look = u64::MAX;
+        // DECIDED AND COUNTED, AND SAID SO BEFORE IT IS SENT: if the call
+        // ends where it is sent, the device is found at its next look
+        // (above) and not left counted for a wake-up that never was.
+        device.sending = now;
+        device.look = now.saturating_add(RETRY_MS);
         devices.put(&device).unwrap();
         figures(now, |figures| figures.wakes += 1);
         Some(Wake {
@@ -1382,14 +1432,37 @@ pub mod service {
         })
     }
 
+    /// A wake-up that was decided and is not the device's to answer for
+    /// (the vault did not sign it; the push service did not take it from
+    /// this node): what it was for waits again, the device's turn is
+    /// given back, and it is not sent to before `until`. Inside a
+    /// subjective transaction.
+    fn unsent(id: u64, until: u64, limits: &Limits) {
+        let devices = DeviceTable::new();
+        let Some(mut device) = devices.get_index_pk().get(&id) else {
+            return;
+        };
+        let notices = NoticeTable::new();
+        for mut notice in notices_of(id).into_iter().filter(|n| n.woken) {
+            notice.woken = false;
+            notices.put(&notice).unwrap();
+        }
+        device.bucket.tokens = (device.bucket.tokens + 1).min(limits.device_burst);
+        device.sending = 0;
+        device.look = until;
+        device.hold = until;
+        devices.put(&device).unwrap();
+    }
+
     /// What a push service said to a wake-up (`status`; 0: nothing came
-    /// back), taken in. Inside a subjective transaction.
+    /// back, or it never left), taken in. Inside a subjective transaction.
     fn settle(id: u64, status: u16, retry_after: Option<&str>, now: u64, config: &Config) {
         let limits = &config.limits;
         let devices = DeviceTable::new();
         let Some(mut device) = devices.get_index_pk().get(&id) else {
             return;
         };
+        device.sending = 0;
         // Not woken after all: what it has waits again.
         let again = |device: &mut Device, at: u64| {
             let notices = NoticeTable::new();
@@ -1399,9 +1472,16 @@ pub mod service {
             }
             device.look = at;
         };
+        // What came for the device while the wake-up was on its way is
+        // looked at now; with nothing, there is nothing to do.
+        let rest = |device: &mut Device| {
+            let waits = notices_of(device.id).iter().any(|notice| !notice.woken);
+            device.look = if waits { now } else { u64::MAX };
+        };
         match status {
             200..=299 => {
                 device.failed = 0;
+                rest(&mut device);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.delivered += 1);
             }
@@ -1430,6 +1510,18 @@ pub mod service {
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.refused += 1);
             }
+            // THE PUSH SERVICE DID NOT TAKE IT FROM THIS NODE: the key
+            // that signed is not the one the browser subscribed under
+            // (the vault's key was replaced), or the service does not
+            // accept the node. That is not the device's failure and is
+            // not counted toward giving it up: it is left alone for ten
+            // minutes, and the operator sees the count. (The dock finds a
+            // replaced key by `GET /key` and registers again.)
+            401 | 403 => {
+                devices.put(&device).unwrap();
+                unsent(id, now + DENIED_MS, limits);
+                figures(now, |figures| figures.denied += 1);
+            }
             // Refused for what it is, or nothing came back.
             _ => {
                 device.failed += 1;
@@ -1440,6 +1532,9 @@ pub mod service {
                     if status == 0 {
                         let then = now + RETRY_MS * u64::from(device.failed);
                         again(&mut device, then);
+                        device.hold = then;
+                    } else {
+                        rest(&mut device);
                     }
                     devices.put(&device).unwrap();
                 }
@@ -1459,10 +1554,13 @@ pub mod service {
         );
         let signature = wire::vault::sign(&mut Node, key.0, &wire::vapid::digest(&input));
         let Ok(signature) = signature else {
-            // (The vault was locked, or its key replaced, since the key
-            // was read: nothing is sent, and the device is looked at again.)
+            // THE VAULT DID NOT SIGN (locked, or its key replaced, since
+            // the key was read): nothing is sent. That is the node's and
+            // not the device's failure: it is not counted toward giving
+            // the device up; what waited waits again, and the device is
+            // looked at again in a minute.
             subjective_tx! {
-                settle(wake.device, 0, None, now, config);
+                unsent(wake.device, now + RETRY_MS, limits);
                 figures(now, |figures| figures.locked += 1);
             }
             return;
@@ -1516,6 +1614,13 @@ pub mod service {
     // not entered again while it runs one). So `onTimer` and `onAsk` set
     // none, and every look is arranged ahead, by what is not a timer's
     // call: the node's hand-over, a door, a push service's answer.
+    //
+    // AND A WAKE-UP IS SENT IN A TIMER'S CALL ONLY (`tick`, from
+    // `onTimer` and `onAsk`): the node's HTTP service ends the call that
+    // asks it to send where no socket can be opened. The hand-over and
+    // the doors send nothing: they leave the device due, and the look
+    // that is arranged sends. So no block's events and nobody's request
+    // end with one device's address.
 
     /// Arranges for the devices to be looked at at `at`, unless a look is
     /// arranged within a second after it. NOT IN A TIMER'S CALL.
@@ -1670,21 +1775,26 @@ pub mod service {
     }
 
     /// Looks at every device that is to be looked at now, and wakes those
-    /// whose time has come. (It sets no timer: a timer's call runs it too.)
+    /// whose time has come. IN A TIMER'S CALL (and the test node's door):
+    /// it sets no timer, and the call may end where a wake-up is sent.
     fn tick(now: u64) {
         let config = config();
         if config.off {
             return;
         }
-        let due: Vec<u64> = DeviceTable::read()
+        let mut due: Vec<(u32, u64)> = DeviceTable::read()
             .get_index_by_look()
             .range((0u64, 0u64)..=(now, u64::MAX))
             .take(LOOK_AT_ONCE)
-            .map(|device| device.id)
+            .map(|device| (device.failed, device.id))
             .collect();
         if due.is_empty() {
             return;
         }
+        // A DEVICE WHOSE WAKE-UP FAILED BEFORE IS LOOKED AT LAST: if the
+        // call ends where it is sent to, the others were sent to already.
+        due.sort_by_key(|(failed, _)| *failed);
+        let due: Vec<u64> = due.into_iter().map(|(_, id)| id).collect();
         // The key that signs, read once for all of them. With the vault
         // locked nothing can be signed: they are looked at again later.
         let key = wire::vault::key(&mut Node);
@@ -1841,6 +1951,8 @@ pub mod service {
                             look: u64::MAX,
                             failed: 0,
                             last: None,
+                            sending: 0,
+                            hold: 0,
                         })
                         .unwrap();
                     state(|state| state.devices += 1);
@@ -2039,8 +2151,11 @@ pub mod service {
             }
             let last = match devices.get_index_pk().get(&device.id) {
                 Some(mut row) => {
+                    // (It asked: it is there, and nothing waits for it
+                    // any more, whatever became of a wake-up on its way.)
                     row.seen = now;
                     row.failed = 0;
+                    row.sending = 0;
                     row.look = u64::MAX;
                     if let Some(newest) = out.last() {
                         row.last = Some(newest.clone());
@@ -2153,7 +2268,8 @@ pub mod service {
                 devices.put(&row).unwrap();
             }
         }
-        tick(now);
+        // (Nothing is sent in a request: the look that is arranged after
+        // it sends what the account's devices now may have.)
         done(request)
     }
 
@@ -2177,7 +2293,7 @@ pub mod service {
         limits: Option<serde_json::Map<String, serde_json::Value>>,
     }
 
-    fn serve_config(request: &HttpRequest, now: u64) -> Option<HttpReply> {
+    fn serve_config(request: &HttpRequest) -> Option<HttpReply> {
         if request.method == "POST" {
             let Ok(set) = serde_json::from_slice::<SetConfig>(&request.body) else {
                 return bad(request, "on, contact, services, limits");
@@ -2215,7 +2331,6 @@ pub mod service {
                 ConfigTable::new().put(&next).unwrap();
                 set_outlet();
             }
-            tick(now);
         } else if request.method != "GET" {
             return refused(request, 405, "bad", "GET or POST /config");
         }
@@ -2312,7 +2427,7 @@ pub mod service {
             "wakes": figures.wakes, "delivered": figures.delivered,
             "refused": figures.refused, "failed": figures.failed, "gone": figures.gone,
             "given": figures.given, "counted": figures.counted, "opened": figures.opened,
-            "locked": figures.locked,
+            "locked": figures.locked, "denied": figures.denied,
         })
     }
 
@@ -2433,6 +2548,7 @@ pub mod service {
                 json!({
                     "device": wire::device_text(device.id),
                     "look": device.look, "tokens": device.bucket.tokens, "failed": device.failed,
+                    "sending": device.sending, "hold": device.hold,
                 })
             })
             .collect();
@@ -2621,11 +2737,12 @@ pub mod service {
         if any_asking {
             arm_ask();
         }
-        tick(now);
-        // The looks this block's notices need: when each must have gone
-        // by (a device that waits for an app's words is looked at when
-        // they are there, and that look cannot arrange this one), and
-        // when each device is to be looked at next.
+        // NOTHING IS SENT HERE: the devices this block has something for
+        // are due, and the looks are arranged that send. The looks this
+        // block's notices need: when each must have gone by (a device
+        // that waits for an app's words is looked at when they are
+        // there, and that look cannot arrange this one), and now, for
+        // every device that is to be looked at.
         for at in times {
             arrange_after(now, at, limits);
         }
@@ -2900,7 +3017,7 @@ pub mod service {
             }
             *somebody = true;
             return match path.as_str() {
-                "/config" => serve_config(&request, now_ms()),
+                "/config" => serve_config(&request),
                 "/apps" => serve_apps(&request),
                 "/figures" => serve_figures(&request),
                 "/usage" => serve_usage(&request),
