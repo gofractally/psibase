@@ -503,7 +503,7 @@ fn interest_is_charged_at_the_markets_clock_step_for_the_time_that_passed() {
 }
 
 const LINES: &str =
-    "history(last: 10) { kind market side base quote order mode borrowed repaid interest to }";
+    "history(last: 10) { kind market side base quote order mode borrowed repaid interest loanToken to }";
 
 fn lines(chain: &mut MockEx, who: &str) -> Value {
     said(
@@ -547,20 +547,23 @@ fn a_margin_trade_a_loan_at_posting_a_payment_and_a_move_each_leave_their_line()
         lines(&mut chain, "alice"),
         json!([
             { "kind": "TOOK", "market": MK, "side": "BUY", "base": back.base, "quote": back.quote, "order": null,
-              "mode": "MARGIN", "borrowed": 0, "repaid": paid.repaid, "interest": interest, "to": null },
+              "mode": "MARGIN", "borrowed": 0, "repaid": paid.repaid, "interest": interest, "loanToken": BASE,
+              "to": null },
             { "kind": "TOOK", "market": MK, "side": "SELL", "base": took.base, "quote": took.quote, "order": null,
-              "mode": "MARGIN", "borrowed": SOLD_SHORT, "repaid": 0, "interest": 0, "to": null },
+              "mode": "MARGIN", "borrowed": SOLD_SHORT, "repaid": 0, "interest": 0, "loanToken": BASE,
+              "to": null },
             { "kind": "MOVED", "market": MK, "side": "BUY", "base": 0, "quote": 1_000_000_000, "order": null,
-              "mode": "MARGIN", "borrowed": 0, "repaid": 0, "interest": 0, "to": "MARGIN" },
+              "mode": "MARGIN", "borrowed": 0, "repaid": 0, "interest": 0, "loanToken": null, "to": "MARGIN" },
         ])
     );
     assert_eq!(
         lines(&mut chain, "bob"),
         json!([
             { "kind": "BORROWED", "market": MK, "side": "SELL", "base": 0, "quote": 0, "order": resting.order,
-              "mode": "MARGIN", "borrowed": 5_000_000, "repaid": 0, "interest": 0, "to": null },
+              "mode": "MARGIN", "borrowed": 5_000_000, "repaid": 0, "interest": 0, "loanToken": BASE,
+              "to": null },
             { "kind": "MOVED", "market": MK, "side": "BUY", "base": 0, "quote": 2_000_000_000u64, "order": null,
-              "mode": "MARGIN", "borrowed": 0, "repaid": 0, "interest": 0, "to": "MARGIN" },
+              "mode": "MARGIN", "borrowed": 0, "repaid": 0, "interest": 0, "loanToken": null, "to": "MARGIN" },
         ])
     );
 }
@@ -599,15 +602,22 @@ fn a_cancel_that_pays_a_loan_back_leaves_its_line_and_a_spot_trade_says_spot() {
     assert_eq!(
         said[0],
         json!({ "kind": "MOVED", "market": MK, "side": "BUY", "base": 0, "quote": 400_000, "order": null,
-            "mode": "MARGIN", "borrowed": 0, "repaid": rest, "interest": rest_interest, "to": "WALLET" })
+            "mode": "MARGIN", "borrowed": 0, "repaid": rest, "interest": rest_interest, "loanToken": BASE,
+            "to": "WALLET" })
     );
     assert_eq!(
-        (&said[1]["kind"], &said[1]["mode"], &said[1]["borrowed"]),
-        (&json!("TOOK"), &json!("SPOT"), &json!(0))
+        (
+            &said[1]["kind"],
+            &said[1]["mode"],
+            &said[1]["borrowed"],
+            &said[1]["loanToken"]
+        ),
+        (&json!("TOOK"), &json!("SPOT"), &json!(0), &Value::Null)
     );
     assert_eq!(
         said[2],
         json!({ "kind": "PAID", "market": MK, "side": "BUY", "base": 0, "quote": 0, "order": id,
-            "mode": "MARGIN", "borrowed": 0, "repaid": repaid, "interest": interest, "to": null })
+            "mode": "MARGIN", "borrowed": 0, "repaid": repaid, "interest": interest, "loanToken": BASE,
+            "to": null })
     );
 }

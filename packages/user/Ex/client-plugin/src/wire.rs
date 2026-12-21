@@ -614,7 +614,7 @@ pub fn lines_query(user: u64, last: usize, before: Option<u64>, market: Option<u
     let stand = market
         .map(|m| format!(" public {{ indexed(market: {m}) {{ handed done }} }}"))
         .unwrap_or_default();
-    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order mode borrowed repaid interest to }} }}{stand} }}")
+    format!("query {{ me(user: \"{user}\") {{ history(last: {last}{before}) {{ n kind time market baseToken quoteToken side base quote fee order mode borrowed repaid interest loanToken to }} }}{stand} }}")
 }
 
 // ------------------------------------------------------- the answers
@@ -1145,6 +1145,8 @@ struct JLine {
     repaid: u64,
     #[serde(deserialize_with = "u64_any")]
     interest: u64,
+    /// The token of the loan the action borrowed or paid back; null: neither.
+    loan_token: Option<u32>,
     to: Option<String>,
 }
 
@@ -1454,6 +1456,10 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 "MOVED" => crate::history::Kind::Moved,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
+            // (A loan's line is of a token: the exchange says which.)
+            if kind == crate::history::Kind::Borrowed && l.loan_token.is_none() {
+                return Err(missing("history.loanToken"));
+            }
             Ok(Line {
                 n: l.n,
                 kind,
@@ -1474,6 +1480,7 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 borrowed: l.borrowed,
                 repaid: l.repaid,
                 interest: l.interest,
+                loan_token: l.loan_token,
                 to: l.to,
             })
         })

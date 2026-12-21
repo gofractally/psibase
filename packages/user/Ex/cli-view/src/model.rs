@@ -73,6 +73,17 @@ pub const BOUGHT: &str = "Bought";
 pub const SOLD: &str = "Sold";
 pub const PAID_OUT: &str = "Order paid out";
 pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
+/// THE MARGIN ACCOUNT'S LINES. A loan made when an order was posted (the line names the order). Under a line
+/// of the margin account, each on a line of its own: what the action borrowed, what it paid back of the loan,
+/// and how much of what it paid was interest.
+pub const BORROWED: &str = "Borrowed";
+pub const BORROWED_FOR: &str = "Borrowed for order";
+pub const REPAID: &str = "Repaid";
+pub const INTEREST_IN_IT: &str = "of which interest";
+/// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
+pub const MOVED_TO_MARGIN: &str = "Moved to margin";
+pub const MOVED_TO_SPOT: &str = "Moved to spot";
+pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
 /// left open in that market and with some; and the note that stands while one of those is open.
 pub const CANCELLED_ALL: &str = "Orders cancelled";
@@ -86,6 +97,14 @@ fn line_word(e: &HistoryRow) -> String {
         ("FILL", _, _) => BOUGHT.into(),
         ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
         ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
+        ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
+        ("BORROW", _, None) => BORROWED.into(),
+        ("MOVE", _, _) => match e.to.as_deref() {
+            Some("MARGIN") => MOVED_TO_MARGIN.into(),
+            Some("SPOT") => MOVED_TO_SPOT.into(),
+            Some("WALLET") => MOVED_TO_WALLET.into(),
+            _ => what_word(&e.what).into(),
+        },
         _ => what_word(&e.what).into(),
     }
 }
@@ -252,6 +271,9 @@ pub struct MarketRow {
     pub id: u32,
     pub base: Token,
     pub quote: Token,
+    /// The short names the market's creator gave the two tokens, for this market; empty: none given.
+    pub base_name: String,
+    pub quote_name: String,
     pub fee_ppm: u32,
     pub share_token: u32,
     pub pool: (u64, u64),
@@ -313,6 +335,14 @@ pub struct HistoryRow {
     pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
     pub avg: Option<(u64, u64)>,
+    /// A line of the margin account: what the action borrowed and paid back of the loan, and the interest
+    /// in what it paid, in atoms of the loan's token (`loan_token`; none: it did neither).
+    pub borrowed: Option<u64>,
+    pub repaid: Option<u64>,
+    pub interest: Option<u64>,
+    pub loan_token: Option<u32>,
+    /// Funds moved: MARGIN, SPOT or WALLET.
+    pub to: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -601,7 +631,7 @@ fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String)
         format!(
             "{} {}",
             amount(atoms, places, places),
-            model.token_label(token)
+            model.label_in(m, token)
         )
     };
     if o.side == "SELL" {
@@ -648,11 +678,32 @@ impl Model {
         }
     }
 
+    /// What a token is called IN A MARKET: the short name the market's creator gave it there; where none
+    /// was given, what it is called anywhere ([`Model::token_label`]).
+    pub fn label_in(&self, m: &MarketRow, token: &Token) -> String {
+        self.label_in_at(m, token, 0)
+    }
+
+    fn label_in_at(&self, m: &MarketRow, token: &Token, depth: u32) -> String {
+        let short = if token.id == m.base.id {
+            m.base_name.as_str()
+        } else if token.id == m.quote.id {
+            m.quote_name.as_str()
+        } else {
+            ""
+        };
+        if short.is_empty() {
+            self.label_of(token.id, token.name.as_deref(), depth)
+        } else {
+            short.to_string()
+        }
+    }
+
     fn pair_at(&self, m: &MarketRow, depth: u32) -> String {
         format!(
             "{}/{}",
-            self.label_of(m.base.id, m.base.name.as_deref(), depth),
-            self.label_of(m.quote.id, m.quote.name.as_deref(), depth)
+            self.label_in_at(m, &m.base, depth),
+            self.label_in_at(m, &m.quote, depth)
         )
     }
 
@@ -836,6 +887,8 @@ impl Model {
                                 name: m.quote.name,
                                 precision: m.quote.precision,
                             },
+                            base_name: m.base_name,
+                            quote_name: m.quote_name,
                             fee_ppm: m.fee_ppm,
                             share_token: m.share_token,
                             pool: (m.pool.base, m.pool.quote),
@@ -870,6 +923,8 @@ impl Model {
                             name: m.quote.name,
                             precision: m.quote.precision,
                         },
+                        base_name: m.base_name,
+                        quote_name: m.quote_name,
                         fee_ppm: m.fee_ppm,
                         share_token: m.share_token,
                         pool: (m.pool.base, m.pool.quote),
@@ -954,6 +1009,11 @@ impl Model {
                             base: e.base,
                             quote: e.quote,
                             avg: e.avg.map(|a| (a.quote, a.base)),
+                            borrowed: e.borrowed,
+                            repaid: e.repaid,
+                            interest: e.interest,
+                            loan_token: e.loan_token,
+                            to: e.to,
                         })
                         .collect();
                     self.history_known = true;
@@ -1622,7 +1682,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                 };
                 let volume = m
                     .day
-                    .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.token_label(&m.base)))
+                    .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.label_in(m, &m.base)))
                     .unwrap_or_else(|| "—".into());
                 rows.push((mark(at), vec![model.pair(m), price, today, volume]));
             }
@@ -1834,7 +1894,9 @@ pub fn lines(model: &Model) -> Vec<String> {
                     format!(
                         "{sign}{} {}",
                         amount(atoms, token.precision, token.precision),
-                        model.token_label(token)
+                        // (A token of the line's market goes by its name there.)
+                        market
+                            .map_or_else(|| model.token_label(token), |m| model.label_in(m, token))
                     )
                 };
                 // (A payout, a pool entered or left: what was paid of each token of the market, the second on
@@ -1865,6 +1927,26 @@ pub fn lines(model: &Model) -> Vec<String> {
                 for more in signed {
                     let empty = String::new;
                     rows.push((" ", vec![empty(), empty(), empty(), more, empty()]));
+                }
+                // A LINE OF THE MARGIN ACCOUNT says, each on a line of its own under it, what the action
+                // borrowed and paid back of the loan, and how much of what it paid was interest, in the loan's
+                // token. (A loan's own line has what was borrowed as its amount.)
+                if let Some(loan) = e.loan_token.map(|id| model.token(id)) {
+                    let borrowed = e.borrowed.filter(|_| e.what != "BORROW");
+                    for (word, atoms) in [
+                        (BORROWED, borrowed),
+                        (REPAID, e.repaid),
+                        (INTEREST_IN_IT, e.interest),
+                    ] {
+                        if let Some(atoms) = atoms.filter(|atoms| *atoms > 0) {
+                            let empty = String::new;
+                            let figure = one("", atoms, &loan);
+                            rows.push((
+                                " ",
+                                vec![empty(), word.to_string(), empty(), figure, empty()],
+                            ));
+                        }
+                    }
                 }
             }
             let columns = [
@@ -1925,8 +2007,8 @@ pub fn lines(model: &Model) -> Vec<String> {
 fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     out.push(format!("  {}", model.pair(&m.row)));
     let last = m
@@ -2011,17 +2093,17 @@ fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
         ("order too small", true, true) => format!(
             "Minimum {} {}",
             amount(q.least_take, px.bp, px.bp),
-            model.token_label(&m.row.base)
+            model.label_in(&m.row, &m.row.base)
         ),
         ("order too small", true, false) => format!(
             "Minimum {} {}",
             amount(q.least_take, px.qp, px.qp),
-            model.token_label(&m.row.quote)
+            model.label_in(&m.row, &m.row.quote)
         ),
         ("order too small", false, _) if q.minimum > 0 => format!(
             "Minimum {} {} at this price",
             amount(q.minimum, px.bp, px.bp),
-            model.token_label(&m.row.base)
+            model.label_in(&m.row, &m.row.base)
         ),
         _ => words(why),
     })
@@ -2030,8 +2112,8 @@ fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
 fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     let f = &model.order;
     out.push(format!(
@@ -2137,8 +2219,8 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     let f = &model.pool;
     out.push(format!("  {}   Pool", model.pair(&m.row)));

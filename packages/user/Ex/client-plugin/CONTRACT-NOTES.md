@@ -1468,9 +1468,9 @@ now and the forced-cover price. How the service files a loan is in
   the order kind word LEND (a row's kind is the kind as placed, and its
   mode beside it). Added, all at the end of their shapes: `Order.mode`,
   `cancelRepays`, `claimRepays`; `Quote.surcharge`, `refusal`, `margin`;
-  `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to`
-  (optional: `HistoryRow` is a table on the device, and an older row
-  must still read); `Entry.what` BORROW and MOVE. Kept:
+  `Receipt.kind`; `Entry.mode`, `borrowed`, `repaid`, `interest`, `to`,
+  `loanToken` (optional: `HistoryRow` is a table on the device, and an
+  older row must still read); `Entry.what` BORROW and MOVE. Kept:
   `MARGIN_NOT_OPEN`, the service's text. `Balance.inOrders` and
   `claimable` are of SPOT orders (a margin order's are its position's).
 
@@ -1654,11 +1654,24 @@ tests must come in the model's order.
 
 HISTORY (`me(user) { history(last, before) { n kind time market
 baseToken quoteToken side base quote fee order mode borrowed repaid
-interest to } }`). Five fields are new on EVERY line: `mode` (SPOT or
-MARGIN, never null), `borrowed`, `repaid`, `interest` (numbers, 0 when
-none), `to` (null but on a MOVED line). Two kinds are new. Where the
-mock gets each figure is said so the service can get it the same way:
+interest loanToken to } }`). Six fields are new on EVERY line: `mode`
+(SPOT or MARGIN, never null), `borrowed`, `repaid`, `interest`
+(numbers, 0 when none), `loanToken` (a token's number, or null), `to`
+(null but on a MOVED line). Two kinds are new. Where the mock gets
+each figure is said so the service can get it the same way:
 
+- `loanToken` (ADDED AFTER THIS LIST WAS FIRST SENT, 20 Dec): the token
+  of the loan the action borrowed or paid back, which is the token
+  `borrowed`, `repaid` and `interest` are atoms of (one loan a market,
+  of one token). The mock takes it from the action's own transfers: the
+  token of the first one marked as a loan or as a payment (`BORROW`,
+  `REPAY`); null when the action has neither. WHY IT IS ASKED: a line
+  is said to a person as an amount WITH ITS TOKEN, and a payment's line
+  (a cancel, a claim, a move) has no side to work the token out from; a
+  view would have to look the position up, which by then may be gone.
+  The plugin REQUIRES it on a BORROWED line (the line's own amount is
+  of it: an answer without it there is no answer it takes) and passes
+  it on as it is on every other line.
 - `borrowed`: the sum of the action's own transfers marked as a loan
   (the model's `margin::transfer::BORROW`); a take's and a placing's
   answer says the same figure. Atoms of the token the action handed
@@ -1707,16 +1720,33 @@ must compare at the same time, or allow that atom.
 
 - A line says `mode` (SPOT or MARGIN; null on a deposit or a
   withdrawal, which the exchange has no line of) and, on a margin line,
-  `borrowed`, `repaid`, `interest` (0 where none; null on a spot line).
+  `borrowed`, `repaid`, `interest` (0 where none; null on a spot line)
+  and `loanToken`: the token those three are atoms of, as the exchange
+  says it; null where the action neither borrowed nor paid back.
 - BORROW: a margin order that waits borrowed at its posting. `side`,
-  `order`; `token` and `amount`: what was borrowed (the quote token for
-  a purchase, the base for a sale); not incoming.
+  `order`; `token` and `amount`: what was borrowed, `token` being the
+  line's `loanToken` (nothing is worked out from the side here);
+  `incoming` true (the loan came into the margin account).
 - MOVE: `token`, `amount`; `to` MARGIN, SPOT or WALLET; `incoming` only
   to MARGIN.
 - A payment's interest is said where it was paid, on the line of the
   action that paid (a FILL, a PAYOUT, a MOVE), by the service's figure.
-- The terminal view shows the two new kinds by their kind word until
-  it words them.
+- THE TERMINAL VIEW (`cli-view/src/model.rs`, `Screen::History`) words
+  them. THE PAGE'S HISTORY HAS NO WORDS FOR THESE LINES YET, so these
+  are the terminal's own choice, kept near the words the page has on
+  its margin panel ("Borrowed", "Borrowed for this order", "Repaid"),
+  and the page's builder may take them or the coordinator change them:
+  - `Moved to margin`, `Moved to spot`, `Moved to wallet`: a MOVE, by
+    its `to`; the amount with `+` into the margin account and `−` out.
+  - `Borrowed for order #7`: a BORROW; its amount is what was borrowed.
+  - Under a margin line that borrowed or paid back, each on a line of
+    its own with its amount in the loan's token: `Borrowed` (not under
+    a BORROW line, whose own amount it is), `Repaid`, `of which
+    interest`. A figure of 0 has no line.
+  - A cancelled margin order whose proceeds all went to the loan reads
+    `Order paid out #7` with no amount, then `Repaid` and `of which
+    interest` under it.
+  No word of how a position is kept is on that screen.
 
 ### 18.7 Tests
 
@@ -1782,9 +1812,15 @@ file compared back after each.
   `a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line`
   (borrowed and repaid swapped at the read; a loan's or a move's line
   read as a payout; every line read as a margin line; the interest
-  said as all that was paid; the mode wrong; a loan's token the other
-  one; a move out said incoming; where a move went not said; loan
-  figures on a spot line; what was repaid not said).
+  said as all that was paid; the mode wrong; a move out said incoming;
+  where a move went not said; loan figures on a spot line; what was
+  repaid not said; and for `loanToken`: the query not asking for it; a
+  loan's line taken without it; the token read not kept; every line
+  made to say one; the entry not saying it; a loan's line given the
+  market's other token. In the mock, each red here and in the mock's
+  own tests of the lines: a payment's line saying no token; a loan's
+  line saying none; the token said being another; the answer not
+  saying it; the line not keeping it).
 - `client-plugin/tests/seam.rs`: the wallet's rows read as the
   exchange balance and the margin account
   (`the_wallets_answer_is_read_by_the_query_prepared_against_the_wallets_own_schema`:
@@ -1795,9 +1831,22 @@ file compared back after each.
   lands a block later (the one-atom fact is met, not held); `positions`
   of more than one market; the 101st market in which a person owes;
   the page fixture's margin queries (the page selects none yet).
+- `cli-view/tests/screen.rs`,
+  `the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_tokens_owed`
+  (the whole table of a margin play, line for line, the figures the
+  chain's): red under each of 24 faults in the terminal's model: a
+  loan's line not worded, or not naming its order; each of the three
+  moves said as another; where a move went not read; a loan's line
+  saying its amount a second time under it; what was paid back and the
+  interest said as each other; the interest not said; what a trade
+  borrowed not said; the figures in the line's token and not the
+  loan's; a figure of 0 said; the loan's token, what was borrowed, what
+  was paid back or the interest not read from the answer; and each of
+  the seven words changed.
 - NOT RUN: the join against the real service (`tests/`: its reads of
   the new fields fail until the service's part 2 answers them); a
-  node; a browser; the terminal.
+  node; a browser; the terminal in a real terminal host (its model and
+  its prepared queries are tested over the plugin, `module.rs` is not).
 
 ## 19. The market's short names (2026-12-20)
 
@@ -1839,11 +1888,42 @@ each a capital letter or a digit.
   service's refusal `bad name`; the receipt says the same kind. Where
   the exchange balance lacks the first liquidity the wallet has asked
   for the payment first.
+- FOR THE PAGE'S BUILDER, IN ONE LINE (confirmed by the coordinator,
+  20 Dec): send `create_market` its two names as plain texts (or leave
+  them out); the intent's own two arguments are texts of up to 32
+  bytes so that a ninth character REACHES the plugin and is answered
+  REFUSED `bad name`, kind BAD_NAME, nothing sent and nobody asked to
+  pay, while the action's names are 8; and a market's answer says
+  `baseName` and `quoteName` as PLAIN STRINGS, "" where none was given.
 - A MARKET SAYS `baseName` and `quoteName` ("" where none was given),
   plain texts in the plugin's answer: read with the market's row (the
   list's pages and an open market; null is read as none, and a text
   over the bound fails the read) and folded from event 0 (an absent
   name is none). No action changes them.
+- THE TERMINAL VIEW (`cli-view/src/model.rs`, `label_in`) says a token
+  of a market by that market's short name wherever it names a token OF
+  THAT MARKET: the list's pair and volume, the market's heading, price,
+  volume and book, the order form and what it refuses ("Minimum 1
+  BTC"), the pool, an open order's figures, a history line of that
+  market. A token the market gave no name is said as before (the
+  token's own name, then "Token 7"). A balance, a deposit and a
+  withdrawal are of no market: the token's own name, as before. A name
+  is a market's: the same token may be BTC in one market and XBT in
+  another, and each market's lines say its own. Test:
+  `cli-view/tests/screen.rs`,
+  `a_market_says_its_tokens_by_the_short_names_it_was_given_and_a_token_given_none_as_before`,
+  red under each of 19 faults: the names not used; base and quote
+  called by each other's; a token given no name called nothing; the
+  pair, an open order's figures, the list's volume or a history line
+  left on the token's own name; the market's screen, the order form
+  and the pool each with its base and then its quote left on its own
+  name; each of the three "Minimum" refusals so; the list's answer
+  keeping no base name and the open market's no quote name; a balance
+  said by a market's name.
+- SEEN AND LEFT (not ordered): a pool's share token is listed among the
+  balances by the name the token service gives it ("ex.#4"); the
+  terminal's "BTC/USD Pool" wording is reached only by a share token
+  that has no name.
 - THE MOCK passes the model's two names on in event 0, packed as the
   service declares them, and answers them in the market's read.
 - THE TEST (`tests/intents.rs`,

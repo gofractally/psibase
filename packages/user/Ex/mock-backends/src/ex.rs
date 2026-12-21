@@ -729,6 +729,9 @@ pub struct LineRow {
     pub repaid: u64,
     pub interest: u64,
     pub to: u8,
+    /// The token of the loan the action borrowed or paid back (one loan a market, of one token): what
+    /// `borrowed`, `repaid` and `interest` are atoms of. 0: the action did neither.
+    pub loan_token: u32,
 }
 
 impl LineRow {
@@ -750,6 +753,7 @@ impl LineRow {
             repaid: 0,
             interest: 0,
             to: 0,
+            loan_token: 0,
         }
     }
 }
@@ -1132,6 +1136,12 @@ impl MockEx {
                 .sum()
         };
         let (borrowed, repaid) = (moved(BORROW.0), moved(REPAY.0));
+        // (One loan a market, of one token: the token of those transfers.)
+        let loan_token = out
+            .transfers
+            .iter()
+            .find(|t| t.data.w == BORROW.0 || t.data.w == REPAY.0)
+            .map_or(0, |t| t.token);
         let line = match action {
             Action::Take { mode, .. } => traded.map(|line| LineRow {
                 mode: *mode,
@@ -1265,6 +1275,7 @@ impl MockEx {
                 borrowed,
                 repaid,
                 interest: repaid.saturating_sub(cost_paid),
+                loan_token,
                 ..line
             }
         });
@@ -1354,6 +1365,7 @@ impl MockEx {
                     "baseToken": m.base, "quoteToken": m.quote, "side": side_word(l.side), "base": l.base, "quote": l.quote,
                     "fee": l.fee, "px": px(l.px), "order": (l.order != 0).then_some(l.order), "seq": l.seq,
                     "mode": mode_word(l.mode), "borrowed": l.borrowed, "repaid": l.repaid, "interest": l.interest,
+                    "loanToken": (l.loan_token != 0).then_some(l.loan_token),
                     "to": match l.to { TO_MARGIN => json!("MARGIN"), TO_SPOT => json!("SPOT"), TO_WALLET => json!("WALLET"), _ => Value::Null },
                 })
             })

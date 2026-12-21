@@ -365,6 +365,9 @@ pub struct Line {
     pub borrowed: u64,
     pub repaid: u64,
     pub interest: u64,
+    /// The token of the loan the action borrowed or paid back (what the
+    /// three figures are atoms of), as the exchange says it; none: neither.
+    pub loan_token: Option<u32>,
     /// Of funds moved: MARGIN, SPOT or WALLET.
     pub to: Option<String>,
 }
@@ -391,18 +394,15 @@ pub fn entry(l: &Line) -> Entry {
         borrowed: l.margin.then_some(l.borrowed),
         repaid: l.margin.then_some(l.repaid),
         interest: l.margin.then_some(l.interest),
+        loan_token: l.loan_token,
         ..Entry::default()
     };
     if l.kind == Kind::Borrowed {
         return Entry {
             what: what::BORROW.into(),
             side: Some(l.side.clone()),
-            // (A sale offers the base, a purchase the quote: the loan is of that.)
-            token: if l.side == BUY {
-                l.quote_token
-            } else {
-                l.base_token
-            },
+            // (The loan's token is the exchange's to say: a loan's line has it.)
+            token: l.loan_token.unwrap_or_default(),
             amount: l.borrowed,
             ..common
         };

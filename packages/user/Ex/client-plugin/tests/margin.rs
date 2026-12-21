@@ -25,7 +25,7 @@ const MARGIN_MARKET: &str = "{ marginMarket(market: 1) { market open openMarginP
 const ORDERS: &str =
     "{ orders(market: 1) { id side kind mode remaining claimable cancelRepays claimRepays } }";
 
-const HISTORY: &str = "{ history(last: 100) { what market side order token amount incoming base quote fee mode borrowed repaid interest to time } historyState { behind failed } }";
+const HISTORY: &str = "{ history(last: 100) { what market side order token amount incoming base quote fee mode borrowed repaid interest loanToken to time } historyState { behind failed } }";
 
 /// The history as a view shows it: the newest answer, kept while no other comes.
 struct Shown {
@@ -1194,7 +1194,7 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         vec![json!({
             "what": "MOVE", "market": 1, "side": null, "order": null, "token": QUOTE, "amount": 20_000_000,
             "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
-            "repaid": 0, "interest": 0, "to": "MARGIN", "time": at,
+            "repaid": 0, "interest": 0, "loanToken": null, "to": "MARGIN", "time": at,
         })]
     );
 
@@ -1222,7 +1222,7 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         json!({
             "what": "FILL", "market": 1, "side": "SELL", "order": null, "token": QUOTE, "amount": t.quote,
             "incoming": true, "base": t.base, "quote": t.quote, "fee": t.fee, "mode": "MARGIN",
-            "borrowed": borrowed, "repaid": 0, "interest": 0, "to": null, "time": at,
+            "borrowed": borrowed, "repaid": 0, "interest": 0, "loanToken": BASE, "to": null, "time": at,
         }),
         "{lines:?}"
     );
@@ -1242,10 +1242,30 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         json!({
             "what": "BORROW", "market": 1, "side": "SELL", "order": id, "token": BASE, "amount": 500_000,
             "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 500_000,
-            "repaid": 0, "interest": 0, "to": null, "time": at,
+            "repaid": 0, "interest": 0, "loanToken": BASE, "to": null, "time": at,
         }),
         "{lines:?}"
     );
+    // (Which token a loan is of is the exchange's to say, on the line: its answer as it is reads with it; the
+    // same answer without it on the loan's line is no answer the plugin takes.)
+    let answer = host.chain.answer(
+        Some("alice"),
+        &wire::lines_query(number("alice"), 100, None, None),
+    );
+    let (read, _) = wire::lines(answer.as_bytes()).unwrap();
+    assert_eq!(
+        (read[0].order, read[0].loan_token, read[1].loan_token),
+        (Some(id), Some(BASE), Some(BASE))
+    );
+    let mut without: Value = serde_json::from_str(&answer).unwrap();
+    without["data"]["me"]["history"][0]["loanToken"] = Value::Null;
+    let failed = wire::lines(without.to_string().as_bytes()).unwrap_err();
+    assert!(failed.contains("history.loanToken"), "{failed}");
+    // (A trade's line may say none: a margin trade that neither borrowed nor paid back.)
+    without = serde_json::from_str(&answer).unwrap();
+    without["data"]["me"]["history"][1]["loanToken"] = Value::Null;
+    let (read, _) = wire::lines(without.to_string().as_bytes()).unwrap();
+    assert_eq!(read[1].loan_token, None);
 
     // Ten days on the order is cancelled: what it gives back pays the loan, the interest of the ten days in it.
     host.block_after(10 * 86_400);
@@ -1271,7 +1291,7 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         json!({
             "what": "PAYOUT", "market": 1, "side": null, "order": id, "token": QUOTE, "amount": 0,
             "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
-            "repaid": repaid, "interest": interest, "to": null, "time": at,
+            "repaid": repaid, "interest": interest, "loanToken": BASE, "to": null, "time": at,
         }),
         "{lines:?}"
     );
@@ -1289,11 +1309,13 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
             &lines[0]["mode"],
             &lines[0]["borrowed"],
             &lines[0]["repaid"],
-            &lines[0]["interest"]
+            &lines[0]["interest"],
+            &lines[0]["loanToken"]
         ),
         (
             &json!("FILL"),
             &json!("SPOT"),
+            &Value::Null,
             &Value::Null,
             &Value::Null,
             &Value::Null

@@ -532,7 +532,9 @@ of the market); null: a deposit, a withdrawal. Of a MARGIN line:
 `borrowed`, what the action borrowed, atoms of the token it handed
 over; `repaid`, what it paid back of the loan, atoms of the token
 owed, and `interest`, the part of that which was interest (the
-exchange's own figures); null otherwise.
+exchange's own figures); null otherwise. `loanToken`: the token
+of the loan the action borrowed or paid back, which those three
+are atoms of (one loan a market, of one token); null: neither.
 """
 type Entry {
   seq: UInt64!
@@ -555,6 +557,7 @@ type Entry {
   repaid: UInt64
   interest: UInt64
   to: String
+  loanToken: Int
 }
 
 """

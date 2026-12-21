@@ -277,7 +277,9 @@ shape! {
     /// `borrowed`, what the action borrowed, atoms of the token it handed
     /// over; `repaid`, what it paid back of the loan, atoms of the token
     /// owed, and `interest`, the part of that which was interest (the
-    /// exchange's own figures); null otherwise.
+    /// exchange's own figures); null otherwise. `loanToken`: the token
+    /// of the loan the action borrowed or paid back, which those three
+    /// are atoms of (one loan a market, of one token); null: neither.
     pub struct Entry {
         pub seq: u64,
         pub time: u32,
@@ -300,6 +302,7 @@ shape! {
         pub repaid: Option<u64>,
         pub interest: Option<u64>,
         pub to: Option<String>,
+        pub loan_token: Option<u32>,
     }
 }
 
