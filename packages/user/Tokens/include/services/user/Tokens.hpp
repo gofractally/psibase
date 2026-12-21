@@ -510,8 +510,8 @@ namespace UserService
       void nameKind(std::uint8_t kind, std::string name);
       /// The two tokens a token stands for (a pool's share): `a` and `b`
       /// are tokens that exist, neither is `token_id`, and they differ.
-      /// Both 0: it stands for none. The issuer's word: the service does
-      /// not hold it true. Issuer only.
+      /// `setHalves(token_id, 0, 0)` takes the halves away. The issuer's
+      /// word: the service does not hold it true. Issuer only.
       void setHalves(std::uint32_t token_id, std::uint32_t a, std::uint32_t b);
       /// The issuer names its token, once and for good: a TokenName, made
       /// from its text with `TokenName::fromExact`. Unique for the issuer.

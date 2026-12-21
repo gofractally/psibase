@@ -1508,7 +1508,9 @@ pub mod service {
     /// - `token_id`: the number of the token that stands for the two.
     /// - `a`, `b`: the two tokens' numbers. Each is a token that exists
     ///   when this is said (a cancelled one too), is not `token_id`, and
-    ///   is not the other. Both 0: the token stands for none.
+    ///   is not the other. `setHalves(token_id, 0, 0)` TAKES THE HALVES
+    ///   AWAY: the row is removed and the token stands for none (as an
+    ///   empty name does in `nameKind`; there is no action of its own).
     ///
     /// IT IS THE ISSUER'S WORD AND NOTHING HERE HOLDS IT TRUE: this
     /// service does not know what a share can be redeemed for. A half
@@ -1516,7 +1518,7 @@ pub mod service {
     /// that finds no such token shows that half plain.
     ///
     /// Who: the token's issuer, at any time. After: `HalvesTable` holds
-    /// the two (the query service's `Token.halves`), and the issuer's
+    /// the two (the query service's `tokensDisplay`), and the issuer's
     /// log has a `HalvesSet` line. The halves the token has already
     /// change nothing.
     ///

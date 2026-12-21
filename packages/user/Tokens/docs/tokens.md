@@ -3065,7 +3065,9 @@ Source: `service/src/lib.rs` (`nameKind`), `core/src/actions.rs` (`name_kind`); 
 **Brief.** The two tokens a token stands for: a pool's share stands for the pool's two
 tokens, and a wallet draws its coin from the two.
 
-**Arguments.** `a`, `b`: the two tokens' numbers. Both 0: the token stands for none.
+**Arguments.** `a`, `b`: the two tokens' numbers. `setHalves(token_id, 0, 0)` takes the
+halves away: the row is removed and the token stands for none (as an empty name does in
+`nameKind`; there is no action of its own for it).
 
 **Details.** Each half is a token that has a record when this is said (a cancelled one
 too), is not `token_id`, and is not the other half. The row is the token's own
@@ -3933,7 +3935,7 @@ left out by a filter: give it as the next `before` (or `after`).
   (`MAX_IDS`, `lib.rs:43`).
 - The three fields of the display data take at most 64 keys each (`MAX_DISPLAY`).
   `kindNames` answers up to 240 names for each trustee asked (the kinds 16 to 255), so one
-  answer holds at most 15,360 names of at most 24 bytes.
+  answer holds at most 15,360 names of at most 24 bytes each (368,640 bytes of names).
 - `history` and `tokenHistory` take no filter: a page is one range of an index and costs
   exactly its rows. A view that shows less (one address's movements, the Activity without
   the billing service's use of the account's fuel) leaves the rest out of the pages it
@@ -4687,7 +4689,8 @@ each entry is a [NamedKind](#namedkind-query-type) and says whose it is. A trust
 named none has no entry; one given twice is answered twice. A reader that holds the answer
 is kept current by `KindNamed`.
 
-**Cost:** one walk of each trustee's names, which are at most 240.
+**Cost:** one walk of each trustee's names, which are at most 240: an answer holds at most
+15,360 names of at most 24 bytes each (368,640 bytes of names).
 
 Source: `packages/user/Tokens/query-service/src/lib.rs` (`kindNames`),
 `service/src/chain.rs` (`kind_names`); test `service/src/display_tests.rs`

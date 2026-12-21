@@ -1209,8 +1209,8 @@ pub mod Service {
 
     /// The two tokens a token stands for (a pool's share): `a` and `b`
     /// are tokens that exist, neither is `token_id`, and they differ.
-    /// Both 0: it stands for none. It is the issuer's word: the service
-    /// does not hold it true. Issuer only.
+    /// `setHalves(token_id, 0, 0)` takes the halves away. It is the
+    /// issuer's word: the service does not hold it true. Issuer only.
     #[action]
     fn setHalves(token_id: u32, a: u32, b: u32) {
         unimplemented!()

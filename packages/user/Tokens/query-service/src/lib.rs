@@ -1480,7 +1480,9 @@ mod service {
         /// WHAT UP TO 64 TRUSTEES CALL THE KINDS OF ACCOUNT THEY KEEP
         /// (`nameKind`): "Trading balance" for an exchange's kind 16.
         /// Public. One walk of each trustee's names, which are at most
-        /// 240 (the kinds 16 to 255).
+        /// 240 (the kinds 16 to 255): so one answer holds at most 64
+        /// times 240 names, 15,360, of at most 24 bytes each (368,640
+        /// bytes of names).
         ///
         /// - `trustees`: the accounts asked about, at most 64.
         ///
