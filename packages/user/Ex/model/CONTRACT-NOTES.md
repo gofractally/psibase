@@ -10694,7 +10694,7 @@ pool stands a hair ABOVE the limit (99.50000005), where one more atom could stil
 to it, so the rest "would cross"; after the purchase it stands a hair below (100.4999998).
 That is why this file's third order is a bid.
 
-## 21 Dec, 04:15: THE MODEL'S 05d189c47c (the section above) MERGED INTO THE COVERS: what the two say together
+## 21 Dec, 04:13: THE MODEL'S 05d189c47c (the section above) MERGED INTO THE COVERS: what the two say together
 
 - THE SPLIT HAS NO SECOND WRITING HERE. `cover.rs` lends nothing and rests nothing: a
   cover pays loans back. `Run::margin_rest` is the one caller of `margin::loan_split` on
@@ -10708,3 +10708,116 @@ That is why this file's third order is a bid.
 - No other file moved: the generator wrote the other 200 as they were.
 - No forced cover is made in either file. In `margin-lent-out` half of the pool's base is
   lent to a resting ask against 300,000,000,000 quote, far inside its line.
+
+## 21 Dec, 04:30 (read and measured by 03:50, before the two sections above): THE COST OF COVERS, READ AND MEASURED. Nothing changed: no direct form of the least part exists, and four changes wait for the owner
+
+Asked by the service's builder before it builds part 3: an action's covers are made before
+its effect by running the action on a copy of the state, round after round, and a service
+must stay inside one transaction whatever `stepsMax` and the book hold. Read at
+4c6b29f07b; lines are `src/cover.rs` of that commit. The tested model is "T".
+
+**WHAT A ROUND DOES** (`covers_first`, 1289-1335).
+- The sender's action is run on a copy (1299-1301) and the steps then past their line are
+  listed. Of those, the steps that stood BEFORE the action are due (1302-1308). None due:
+  the copy is the state (1313). Only a step of the sender's own making: refused (1311).
+- THE TEST of a part `x` (1317-1322): on a fresh copy, `x / 2^20` of every position on
+  the due steps is covered (both tokens, the same `x`), the action is run, and none of
+  the covered steps is past its line after it.
+- SEARCHED: the least `x` in 1 to 2^20 - 1 for which the test holds: the top first
+  (1323), then twenty halvings (`least_fraction`, 528-541), then `x` is raised so that the
+  cover buys `coverMin` atoms at least (`least`, 1072-1091). That cover is kept
+  (1325-1329). Where it cannot be kept, or the top fails, or in the last 4 rounds, the due
+  steps are covered whole (1332).
+- THE BOUNDS ARE T's and T gives no reason: `2 * max_ratio_levels + 8` rounds and
+  `round + 4 < rounds` (`T/model/r4.rs` 520, 538); `DEN = 1 << 20`, "at most 21
+  evaluations" (`T/model.rs` 2513-2527); the gap `4 * max_ratio_levels + 8` (`T/model.rs`
+  2014).
+
+**THE WORST CASE**, S = `stepsMax` (no top: `valid` asks S >= 1 only).
+- One action's own covers, and the clock's with the slice in the action's place: runs of
+  the action 22 a round in part, 1 a round whole, 1 more when the rounds run out:
+  `22 (2S + 4) + 4 + 1 = 44S + 93`. Runs of a cover: 21 tried, 1 kept, and 1 whole where
+  the raised part cannot be kept: `23 (2S + 4) + 4 = 46S + 96`.
+- The gap (`gap`, 1373-1413): `4S + 8` rounds in part, then at most `2S` whole (each
+  removes a step): `23 (4S + 8) + 2S = 94S + 184` runs of a cover, no run of an action;
+  up to 70 scans of a token's steps a round for the second a step reaches its line.
+- One action in all: `186S + 376` runs of a cover (S = 32: 6,328), `44S + 93` of the
+  action and as many of the slice (1,501 each); `10S + 24` rounds keep a cover (344), up
+  to `14S + 40` purchases (488: a round of the action's or the clock's covers buys once a
+  token).
+- ONE COVER, with J steps named (at most S a token), P ACCOUNTS on them and L
+  level-generations eaten. Read: the market, the clock's row, the debt row, J steps, P
+  positions, the level and generation of each fill. Written: two debt rows, J steps, P
+  positions, the market, the clock's row and the chase row when it bought from the pool,
+  L generations. Transfers: one a covered account, one a fill, and one for all fills
+  together (the pool's row to PAID). Events: 15 and 10 an account, 13 a purchase, 7.
+- P IS A COUNT OF ACCOUNTS: one position a person a market (`Book.positions` by (account,
+  market)); a step keeps it as `members`. Nothing bounds P but the step's capacity over
+  the least loan; nothing bounds L (`buy_exact`: "No limit of levels"). Every action that
+  names a market, but a cancel, makes the clock step and the covers first, so a step too
+  dear to cover in one transaction would stop every such action on its market.
+
+**THE RULE** the result must satisfy (r4, section 5): "How much [owner's intent]: only
+what brings the level back inside (minimum cover), pro rata over the level's members, the
+remainder keeping its exact ratio. If that cannot be made constant time, the whole level
+is covered; level capacity bounds what that costs." The halving, the grain of 2^-20 and
+the counts of rounds are T's way to it, not the rule's words.
+
+**MEASURED** (a counter put into `cover.rs` for the run and taken out again byte for byte;
+every vector, the whole suite and the judge):
+- ROUNDS. An action's own covers kept a cover in ONE round, never two (143 searches); the
+  clock's the same (once); the gap one round, but 11 times three (the two-year gap of
+  `cover-stream-quiet` and its like). The rounds never ran out.
+- THE TEST IS NOT "false under the part, true from it up". Probed about each part found:
+  in the files 29 of 234 searches hold at the part found and FAIL one grain above it (372
+  in the judge's streams, 621 in the suite); once a smaller part held (30 where the
+  halving found 41, before the raise to `coverMin`). The quarter points above all held,
+  and so did every raised part. The result is where the halving lands, not a threshold.
+- In the files a cover names at most 3 accounts and eats at most ONE level (three covers
+  buy from orders at all).
+
+**NO DIRECT FORM.** A formula for a threshold cannot say on which of two neighbouring
+grains the halving lands, and one grain moves every figure of the cover. And the test is
+not separable: it runs the sender's action AFTER the cover, and the action's own size can
+depend on what the cover did to the pool, the average and the chase row. THE CASE
+(`stage2/cover-filing-written-ratio`, step 5: carol's margin sale of 50,000,000 base;
+bob's group is covered first, in part):
+- as the file has it: 146,841 of 1,048,576 parts; 1,419,909 base bought for 139,528,468
+  quote (fee 139,390), charge 139,529; bob's row pays 139,667,998;
+- with the action run ONCE and the part computed from that: 147,195 parts; 1,423,332 base
+  for 139,865,306 (fee 139,726), charge 139,866; bob's row pays 140,005,173, which is
+  337,175 more;
+- why: alone carol would borrow 15,822,416 base; after the cover, with the pool and the
+  average where the cover left them, the speed limit ends her sale sooner and she borrows
+  15,800,172.
+The same form differs in 20 more of the suite's 89 action-caused searches (to either
+side) and in none of the judge's 43. Nothing was built and no file was changed for it.
+
+**FOUR CHANGES WOULD MAKE THE COST SMALL AND FIXED; EACH IS THE OWNER'S** (named by the
+service's builder; read here, not built):
+1. The least part by a direct form: changes what the covered pay wherever it lands on
+   another grain (above), and the tested model can no longer be compared atom by atom
+   there. The check after every action does not read the part and would hold as today.
+2. A cover that writes the step and lets each member settle at its next action. The
+   ratio a cover in part writes on the step carries the collateral a unit of what is
+   LEFT, which is all `counted` needs once the member's units are known; it does not
+   carry the part taken (for the units, the principal and the cost), the ratio before
+   (for what the row pays; the next cover writes over it), the debt's figures before and
+   after (event 15's `repaid`) or the charge's split. The step's units, its counted
+   collateral and the dust are sums of each member's rounding, held to the unit by the
+   check. And the collateral a cover sold would stay in the members' own rows while the
+   pool's row has paid the orders (custody: collateral is never pooled).
+3. A top for `stepsMax` (no rule of r4 speaks of it) and a fixed top for the rounds of
+   one action, the rest left to the next: r4 "a level is covered when its line is no
+   longer inside the edge", "no backlog", "Every line must be inside the edge". The model
+   has that path already (the rounds run out and the action goes on) and `check_state`
+   calls it a failed test. A top of 3 rounds in the gap and 1 in an action moves no file
+   and no test. One whole cover takes ALL due steps of both tokens at once.
+4. A cover that stops at a number of levels and takes the rest from the pool: r4
+   "bought from the market including limit orders", "Collateral goes to the committed
+   orders at their own prices first". The pool's leg of a cover is in `buy_exact`
+   (620-655): down to where the pool's price meets the best resting order, at the
+   constant product's own price rounded against the buyer, with the market's fee on the
+   whole purchase, no surcharge and no speed limit; with no order left, all from the
+   pool. `check_state` already covers every position from the pool at the average with no
+   orders at all; the pool as it stands with the first N levels is not checked.
