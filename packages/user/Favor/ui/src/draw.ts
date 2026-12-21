@@ -224,31 +224,35 @@ export function keyed(key: string, now: bigint, step: bigint): bigint | null {
 }
 
 // ---- amounts as they are written ------------------------------------------------------------------------------
+//
+// THE SAME TWO RULES AS favor-core's `written` and `typed` (packages/user/Favor/core/src/lib.rs), which the plugin's
+// sentences and the terminal view follow: an amount reads the same wherever it is read. draw.test.ts holds the
+// vectors favor-core's own tests hold.
 
 /**
- * An amount as it is written, exactly (no floating point, never rounded), thousands apart. THE ONE RULE, the same
- * as the plugin's sentences and the terminal view follow: at least two decimal places where the unit has two or
- * more (all of the unit's where it has fewer), and beyond those no trailing zeros. 30.00 and 19.50 USD, 200.00
- * and 1.2345 PSI, 0.001 BTC.
+ * An amount (never below zero) as it is written. Exact: no floating point, never rounded. At least two decimal
+ * places where the unit has two or more (all of the unit's where it has fewer), and beyond those no trailing zeros.
+ * No thousands separator: a comma or a point between thousands reads as the other thing to half the world.
+ * 30.00 and 19.50 USD, 200.00 and 1.2345 PSI, 0.001 BTC, 7 JPY.
  */
 export function written(amount: bigint, places: number): string {
-    const sign = amount < 0n ? "-" : "";
-    const digits = (amount < 0n ? -amount : amount).toString().padStart(places + 1, "0");
-    const whole = digits.slice(0, digits.length - places).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    if (places === 0) return amount.toString();
+    const digits = amount.toString().padStart(places + 1, "0");
     const fraction = digits
         .slice(digits.length - places)
         .replace(/0+$/, "")
         .padEnd(Math.min(places, 2), "0");
-    return sign + whole + (fraction ? "." + fraction : "");
+    return `${digits.slice(0, digits.length - places)}.${fraction}`;
 }
 
 /**
- * What a person typed as an amount, in the unit's smallest steps; `null`: not an amount of this unit (not a
- * number, below zero, more places than the unit has, or more than a UInt64 holds). Commas and spaces between
- * the digits are let through. THIS IS THE ONE PLACE TEXT BECOMES AN AMOUNT: what the plugin is given is the number.
+ * What a person typed as an amount, in the unit's smallest steps; `null`: not an amount of this unit. Digits, and
+ * after a point at least one and at most the unit's places more (a unit of no places takes no point); nothing
+ * else, so no comma and no space inside: "1,5" is refused, never taken for 15. More than a UInt64 holds is refused.
+ * THIS IS THE ONE PLACE TEXT BECOMES AN AMOUNT: what the plugin is given is the number.
  */
 export function typed(text: string, places: number): bigint | null {
-    const m = /^(\d{1,20})(?:\.(\d*))?$/.exec(text.trim().replace(/[,\s]/g, ""));
+    const m = /^(\d{1,40})(?:\.(\d+))?$/.exec(text.trim());
     if (!m || (m[2] ?? "").length > places) return null;
     const amount = BigInt(m[1]) * 10n ** BigInt(places) + BigInt((m[2] ?? "").padEnd(places, "0") || "0");
     return amount > 0xffff_ffff_ffff_ffffn ? null : amount;

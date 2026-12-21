@@ -149,10 +149,10 @@ test("the ring draws what stands beyond a lowered end apart, from that end on", 
 
 test("the amount in the middle of the ring is written smaller the longer it is, never past the ring", () => {
     assert.equal(middleSize("150.00"), 10.5);
-    assert.equal(middleSize("1,234,567.89"), 10.5);
-    assert.equal(middleSize("18,446,744,073.709551615"), 5.5);
+    assert.equal(middleSize("1234567.89"), 10.5);
+    assert.equal(middleSize("18446744073.709551615"), 6.2);
     // About 0.6 of its size a figure: what is written stays inside the ring's 83 across.
-    for (const text of ["0", "150.00", "1,234,567.8901", "12,345,678,901.23"]) assert.ok(text.length * 0.6 * middleSize(text) <= 83 || middleSize(text) === 5.5, text);
+    for (const text of ["0", "150.00", "1234567.8901", "12345678901.23", "184467440737095516.15"]) assert.ok(text.length * 0.6 * middleSize(text) <= 83 || middleSize(text) === 5.5, text);
     const html = renderToStaticMarkup(<TieRing who="bob" unit={USD} tie={bob} half={40000n} {...nothing} />);
     assert.match(html, /<tspan class="fd-rv1" x="60" y="60" style="font-size:10.5px">100\.00<\/tspan>/);
 });

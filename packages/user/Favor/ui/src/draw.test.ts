@@ -230,43 +230,57 @@ test("the knob's keys", () => {
     assert.equal(keyed("Enter", 10000n, 500n), null);
 });
 
+// The vectors favor-core's tests hold for `written` and `shown` (core/src/lib.rs): the same strings on both sides.
 test("an amount as it is written: two places at the least, further ones only where they say something, exactly", () => {
-    assert.equal(written(3000n, 2), "30.00");
-    assert.equal(written(1950n, 2), "19.50");
-    assert.equal(written(123456789n, 2), "1,234,567.89");
-    assert.equal(written(5n, 2), "0.05");
-    assert.equal(written(0n, 2), "0.00");
-    assert.equal(written(-3500n, 2), "-35.00");
-    // A unit of four places (PSI), of eight (BTC), of nine (ETH).
-    assert.equal(written(2000000n, 4), "200.00");
-    assert.equal(written(12345n, 4), "1.2345");
-    assert.equal(written(12300n, 4), "1.23");
-    assert.equal(written(12000n, 4), "1.20");
-    assert.equal(written(100000n, 8), "0.001");
-    assert.equal(written(100000000n, 8), "1.00");
-    assert.equal(written(1n, 9), "0.000000001");
-    assert.equal(written(0xffff_ffff_ffff_ffffn, 9), "18,446,744,073.709551615");
-    // A unit of fewer than two places has all of its own.
-    assert.equal(written(0n, 0), "0");
-    assert.equal(written(7n, 0), "7");
-    assert.equal(written(1234n, 0), "1,234");
-    assert.equal(written(15n, 1), "1.5");
-    assert.equal(written(10n, 1), "1.0");
+    const [USD, HOUR, PSI, XAU, BTC, ETH, KWD, JPY] = [2, 2, 4, 4, 8, 9, 3, 0];
+    const vectors: [number, bigint, string][] = [
+        [USD, 3000n, "30.00"],
+        [USD, 1950n, "19.50"],
+        [USD, 1n, "0.01"],
+        [USD, 0n, "0.00"],
+        [USD, 10000n, "100.00"],
+        [USD, 0xffff_ffff_ffff_ffffn, "184467440737095516.15"],
+        [HOUR, 150n, "1.50"],
+        [PSI, 2000000n, "200.00"],
+        [PSI, 12345n, "1.2345"],
+        [PSI, 15000n, "1.50"],
+        [PSI, 1n, "0.0001"],
+        [XAU, 10010n, "1.001"],
+        [BTC, 100000n, "0.001"],
+        [BTC, 100000000n, "1.00"],
+        [BTC, 1n, "0.00000001"],
+        [BTC, 20000000000n, "200.00"],
+        [ETH, 1500000000n, "1.50"],
+        [ETH, 1n, "0.000000001"],
+        [ETH, 0xffff_ffff_ffff_ffffn, "18446744073.709551615"],
+        [KWD, 1500n, "1.50"],
+        [KWD, 1n, "0.001"],
+        [JPY, 7n, "7"],
+        [JPY, 12345n, "12345"],
+        [JPY, 0xffff_ffff_ffff_ffffn, "18446744073709551615"],
+        // A unit of one place has its one.
+        [1, 15n, "1.5"],
+        [1, 10n, "1.0"],
+    ];
+    for (const [places, steps, text] of vectors) assert.equal(written(steps, places), text, `${steps} of ${places} places`);
 });
 
 test("what a person typed becomes a whole number of the unit's smallest steps, or nothing", () => {
     assert.equal(typed("20", 2), 2000n);
     assert.equal(typed(" 20.5 ", 2), 2050n);
-    assert.equal(typed("5.", 2), 500n);
-    assert.equal(typed("1,000.00", 2), 100000n);
     assert.equal(typed("0", 2), 0n);
     assert.equal(typed("7", 0), 7n);
+    assert.equal(typed("0.001", 8), 100000n);
     assert.equal(typed("20.505", 2), null, "more places than the unit has");
-    assert.equal(typed("7.0", 0), null);
-    for (const not of ["", " ", "-1", "abc", ".5", "1e3", "1.2.3", "0x10", "٣"]) assert.equal(typed(not, 2), null, not);
+    assert.equal(typed("7.0", 0), null, "a unit of no places takes no point");
+    assert.equal(typed("5.", 2), null, "a point with nothing after it");
+    // NO COMMA AND NO SPACE INSIDE: "1,5" is one and a half to half the world and must never become 15.
+    for (const not of ["1,5", "1,000", "1,000.00", "1 000", "1.000,00"]) assert.equal(typed(not, 2), null, not);
+    for (const not of ["", " ", "-1", "+1", "abc", ".5", "1e3", "1.2.3", "0x10", "٣"]) assert.equal(typed(not, 2), null, not);
     assert.equal(typed("18446744073709551615", 0), 0xffff_ffff_ffff_ffffn);
     assert.equal(typed("18446744073709551616", 0), null, "more than a UInt64 holds");
     assert.equal(typed("184467440737095516.16", 2), null);
+    assert.equal(typed("0000000000000000000000001", 0), 1n);
     // What is written reads back as it was.
-    for (const n of [0n, 1n, 99n, 100n, 123456789n]) for (const p of [0, 2, 4, 9]) assert.equal(typed(written(n, p), p), n);
+    for (const n of [0n, 1n, 99n, 100n, 1500n, 123456789n, 0xffff_ffff_ffff_ffffn]) for (const p of [0, 1, 2, 4, 8, 9]) assert.equal(typed(written(n, p), p), n);
 });
