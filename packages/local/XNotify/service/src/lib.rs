@@ -442,6 +442,10 @@ pub mod tables {
         /// server's code died, or was ended at its time).
         pub asked: u64,
         pub ask_died: u64,
+        /// Events not kept for a device because a notice of the same
+        /// block, app, type and data waited for it already: two events
+        /// that are the same in all of that are one notice.
+        pub same: u64,
     }
 
     /// The next notice's place in line, how many devices there are, and
@@ -1497,8 +1501,9 @@ pub mod service {
             });
         }
         let bucket = device.bucket.at(now, limits);
-        let unseen =
-            now.saturating_sub(device.seen) >= u64::from(limits.unseen_days) * wire::DAY_MS;
+        // (No days: the rule is off, and no device is "not seen".)
+        let unseen = limits.unseen_days > 0
+            && now.saturating_sub(device.seen) >= u64::from(limits.unseen_days) * wire::DAY_MS;
         let plan = wire::plan(
             now,
             &bucket,
@@ -1704,7 +1709,8 @@ pub mod service {
         let ttl = limits.hold_s.to_string();
         let urgency = if wake.urgent { "high" } else { "normal" };
         if let Some(test) = test_row().filter(|test| test.status != 0) {
-            let retry_after = test.retry_after.to_string();
+            // (No seconds: the push service says no time.)
+            let retry_after = (test.retry_after != 0).then(|| test.retry_after.to_string());
             subjective_tx! {
                 let table = SentTable::new();
                 let n = table.get_index_pk().iter().next_back().map_or(0, |sent| sent.n + 1);
@@ -1718,7 +1724,7 @@ pub mod service {
                     ttl: ttl.clone(),
                     urgency: urgency.to_string(),
                 }).unwrap();
-                settle(wake.device, test.status, Some(&retry_after), now, config);
+                settle(wake.device, test.status, retry_after.as_deref(), now, config);
             }
             return;
         }
@@ -2033,9 +2039,17 @@ pub mod service {
         if app.value == 0 || app.to_string() != body.app {
             return bad(request, "app is not an account's name");
         }
-        let endpoint_id = hash(body.endpoint.as_bytes());
-        // (The network's address goes into what is signed, as it is: it
-        // is kept only if it is plainly a host's name.)
+        // ONE ADDRESS, HOWEVER IT WAS WRITTEN: what is kept, and what "one
+        // address, one account" is keyed on, is the address in one form
+        // (`Endpoint::normal`).
+        let address = endpoint.normal();
+        let endpoint_id = hash(address.as_bytes());
+        // (The network's address goes into what is signed as whom a push
+        // service may write to, where the operator named nobody. It is
+        // the request's `Host` without this service's name, which is the
+        // operator's word and not the caller's (`root_of`): a request
+        // with another `Host` is not handed to this service. And it is
+        // kept only if it is plainly a host's name.)
         let root = Some(root_of(request))
             .filter(|root| wire::Endpoint::parse(&format!("https://{root}/")).is_some());
         let id = tx(|| {
@@ -2076,7 +2090,7 @@ pub mod service {
                         .put(&Device {
                             id,
                             account,
-                            endpoint: body.endpoint.clone(),
+                            endpoint: address.clone(),
                             endpoint_id: endpoint_id.clone(),
                             secret: hash(&secret),
                             name: body.name.clone(),
@@ -2370,15 +2384,27 @@ pub mod service {
         };
         subjective_tx! {
             let givens = GivenTable::new();
-            let app = match body.id.strip_prefix("count.") {
-                Some(name) => name.parse::<AccountNumber>().ok().filter(|app| app.to_string() == name),
-                None => givens.get_index_pk().get(&(device.id, body.id.clone())).map(|given| {
-                    givens.erase(&given.pk());
-                    given.app
-                }),
-            };
             let slots = SlotTable::new();
-            let slot = app.and_then(|app| slots.get_index_pk().get(&(device.id, app)));
+            // WHAT WAS PRESSED IS SOMETHING THE DEVICE WAS GIVEN: a notice
+            // by its id, or the app's counting notice where the app has
+            // one here (its count is not 0). An app's name alone opens
+            // nothing: its standing is not righted by a press that was
+            // not of a notice.
+            let slot = match body.id.strip_prefix("count.") {
+                Some(name) => name
+                    .parse::<AccountNumber>()
+                    .ok()
+                    .filter(|app| app.to_string() == name)
+                    .and_then(|app| slots.get_index_pk().get(&(device.id, app)))
+                    .filter(|slot| slot.count > 0),
+                None => givens
+                    .get_index_pk()
+                    .get(&(device.id, body.id.clone()))
+                    .and_then(|given| {
+                        givens.erase(&given.pk());
+                        slots.get_index_pk().get(&(device.id, given.app))
+                    }),
+            };
             let devices = DeviceTable::new();
             if let Some(mut slot) = slot {
                 slot.shown = 0;
@@ -2568,6 +2594,7 @@ pub mod service {
             "given": figures.given, "counted": figures.counted, "opened": figures.opened,
             "locked": figures.locked, "denied": figures.denied,
             "asked": figures.asked, "askDied": figures.ask_died,
+            "same": figures.same,
         })
     }
 
@@ -2805,6 +2832,7 @@ pub mod service {
                     let mut kept = 0u64;
                     let mut had = 0u64;
                     let mut full = 0u64;
+                    let mut same = 0u64;
                     let mut claimed = false;
                     let mut asking = 0usize;
                     for mut device in devices_of(reader) {
@@ -2817,7 +2845,11 @@ pub mod service {
                             had += 1;
                             continue;
                         }
+                        // (A notice's id is its block, app, type and data:
+                        // a second event with all of that the same is the
+                        // same notice. It is counted, not kept twice.)
                         if notices.get_index_by_id().get(&(device.id, id.clone())).is_some() {
+                            same += 1;
                             continue;
                         }
                         let waiting = notices_of(device.id);
@@ -2884,11 +2916,12 @@ pub mod service {
                         devices.put(&device).unwrap();
                         kept += 1;
                     }
-                    if kept + had + full > 0 {
+                    if kept + had + full + same > 0 {
                         figures(now, |figures| {
                             figures.kept += kept;
                             figures.had += had;
                             figures.full += full;
+                            figures.same += same;
                         });
                     }
                     asked_here = asked_here.max(asking);
@@ -2931,13 +2964,23 @@ pub mod service {
     }
 
     /// What an app's server said, as a notice may have it: a title, at
-    /// most so many characters of each line, and a path that stays in the
-    /// app.
+    /// most so many characters of each line, and a path that stays in
+    /// the app. A LINE WITH A CONTROL CHARACTER IN WHAT WOULD BE SHOWN OF
+    /// IT IS NO WORDS: the notice names the app. (The title is wholly
+    /// the app's: whose notice it is, the dock says itself, from the
+    /// notice's `app`. Characters that are written as nothing or turn
+    /// the text around them are for the dock's plain-text rule, where a
+    /// line is shown.)
     fn words_of(said: Option<crate::NoticeText>) -> Option<Words> {
         let said = said.filter(|said| !said.title.is_empty())?;
+        let title = wire::cut(&said.title, wire::LINE_MAX);
+        let text = wire::cut(&said.text, wire::LINE_MAX);
+        if !wire::line_allowed(&title) || !wire::line_allowed(&text) {
+            return None;
+        }
         Some(Words {
-            title: wire::cut(&said.title, wire::LINE_MAX),
-            text: wire::cut(&said.text, wire::LINE_MAX),
+            title,
+            text,
             path: Some(said.path)
                 .filter(|path| wire::path_allowed(path))
                 .unwrap_or_default(),

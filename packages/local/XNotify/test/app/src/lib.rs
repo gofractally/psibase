@@ -14,9 +14,11 @@
 //! about an account that the event does not say answers `x-notify` and
 //! nobody else, as here.
 //!
-//! A SERVER WHOSE CODE DIES WHEN ASKED, or is still running after a
-//! quarter of a second, IS NOT ASKED AGAIN FOR AN HOUR: for an event it
-//! does not know, it answers nothing.
+//! A SERVER IS ASKED ONLY IF THE SCHEMA IT PUBLISHED DECLARES THE ACTION
+//! (the package's install publishes it: nothing more to do than to have
+//! the action). One WHOSE CODE DIES WHEN ASKED, or is still running
+//! after a quarter of a second, IS NOT ASKED AGAIN FOR AN HOUR: for an
+//! event it does not know, it answers nothing.
 //!
 //! This one reads an event's data as words that say what to answer, so
 //! that x-notify's tests can have an app that answers well, one that
@@ -82,6 +84,8 @@ pub mod service {
             "long" => says(&"t".repeat(200), &"é".repeat(200), "/long"),
             // A press that would leave the app.
             "away" => says("Look", "here", rest),
+            // A line with a control character: not an answer.
+            "escape" => says("Look", "a\u{1b}[31m red line", "/x"),
             // No title: not an answer.
             "wordless" => says("", "no title", "/x"),
             "silent" => None,

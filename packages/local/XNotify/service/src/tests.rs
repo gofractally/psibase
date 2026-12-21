@@ -611,12 +611,26 @@ fn a_person_registers_a_browser_and_one_address_is_one_account_s(
         401
     );
 
-    // The same browser again by the same person: the same device, a new secret.
+    // The same browser again by the same person: the same device, a new
+    // secret. HOWEVER ITS ADDRESS IS WRITTEN: the host in other case, the
+    // port that https has anyway.
     let fresh = [2u8; 32];
-    assert_eq!(
-        register(&chain, &people.alice, &endpoint, &fresh, WALLET),
-        device
-    );
+    let written_otherwise = "https://FCM.GoogleAPIs.com:443/fcm/send/alice-1";
+    for same in [endpoint.as_str(), written_otherwise] {
+        assert_eq!(
+            register(&chain, &people.alice, same, &fresh, WALLET),
+            device,
+            "{same}"
+        );
+    }
+    let listed = ok(ask(
+        &chain,
+        "GET",
+        "/devices",
+        None,
+        &[bearer(&people.alice)],
+    ));
+    assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
     assert_eq!(
         refusal(
             &ask(
@@ -660,7 +674,7 @@ fn a_person_registers_a_browser_and_one_address_is_one_account_s(
     hand(&chain, 100, vec![event(CHAT, 4, &[ALICE], b"for alice")]);
     assert_eq!(test(&chain)["notices"].as_array().unwrap().len(), 1);
     let bobs = [3u8; 32];
-    let other = register(&chain, &people.bob, &endpoint, &bobs, WALLET);
+    let other = register(&chain, &people.bob, written_otherwise, &bobs, WALLET);
     assert_ne!(other, device);
     assert_eq!(test(&chain)["notices"].as_array().unwrap().len(), 0);
     assert_eq!(
@@ -1219,13 +1233,25 @@ fn an_app_s_hour_and_an_app_nobody_opens(mut chain: psibase::Chain) -> Result<()
         "/config",
         Some(json!({ "limits": { "appHour": 100, "quietAfter": 2 } })),
     );
-    ok(ask(
-        &chain,
-        "POST",
-        "/opened",
-        Some(json!({ "id": format!("count.{CHAT}") })),
-        &[as_device(&device, &secret)],
-    ));
+    // (Chat's one notice so far is opened: by its id. Chat has no
+    // counting notice here, and its name alone opens nothing.)
+    let chats = given
+        .iter()
+        .find(|one| one["app"] == CHAT.to_string().as_str())
+        .unwrap();
+    for (id, opened) in [
+        (json!(format!("count.{CHAT}")), 1),
+        (chats["id"].clone(), 2),
+    ] {
+        ok(ask(
+            &chain,
+            "POST",
+            "/opened",
+            Some(json!({ "id": id })),
+            &[as_device(&device, &secret)],
+        ));
+        assert_eq!(figures(&chain)["opened"], opened, "{id}");
+    }
     for n in 0..2u8 {
         hand(
             &chain,
@@ -1275,6 +1301,19 @@ fn a_device_not_seen_for_two_weeks_is_sent_only_now(
         vec![event(WALLET, 0, &[ALICE], b"tokens left your account")],
     );
     assert_eq!(sent(&chain).len(), 1);
+    // No days: the operator turned the rule off, and what can wait goes
+    // to a device however long it was not seen. (0 is not "every device
+    // is unseen".)
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "unseenDays": 0 } })),
+    );
+    later(&chain, &mut skew, 15 * 86_400_000);
+    hand(&chain, 102, vec![event(WALLET, 1, &[ALICE], b"a trade")]);
+    later(&chain, &mut skew, 6_000);
+    assert_eq!(sent(&chain).len(), 2);
     Ok(())
 }
 
@@ -1851,8 +1890,9 @@ const NTF: AccountNumber = account!("ntf-app");
 /// notice it is, and the event as it was emitted. The device is woken
 /// when the words are there. More words than a notice has room for are
 /// cut; a press that would leave the app goes nowhere; an app that gives
-/// no title or has no answer has a notice that names it; and an event
-/// with more data than is kept is not asked about.
+/// no title, has no answer, or writes a control character into a line
+/// has a notice that names it; and an event with more data than is kept
+/// is not asked about.
 #[psibase::test_case(packages("Tokens", "XNotifyTest"))]
 fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let people = set_up(&mut chain);
@@ -1878,7 +1918,7 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
     assert_eq!(app["asked"], true);
     let exactly = vec![b'y'; wire::DATA_MAX];
     let over = vec![b'x'; wire::DATA_MAX + 1];
-    let data: [&[u8]; 10] = [
+    let data: [&[u8]; 12] = [
         b"paid 7",
         b"long",
         b"away //evil.example/x",
@@ -1889,6 +1929,8 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
         b"silent",
         &exactly,
         &over,
+        b"escape",
+        b"two\nlines",
     ];
     let events: Vec<MarkedEvent> = data
         .iter()
@@ -1946,6 +1988,13 @@ fn an_app_says_how_its_notice_reads(mut chain: psibase::Chain) -> Result<(), psi
     assert_eq!(given[8]["title"], "y".repeat(80).as_str());
     assert_eq!(given[9]["title"], "ntf-app");
     assert_eq!(given[9]["text"], "New activity");
+    // A line with a control character (an escape in the text, a line
+    // break in the title) is no words: the notice names the app.
+    for one in &given[10..12] {
+        assert_eq!(one["title"], "ntf-app", "{one}");
+        assert_eq!(one["text"], "New activity");
+        assert_eq!(one["path"], "");
+    }
 
     // THE SERVER ANSWERS X-NOTIFY AND NOBODY ELSE: the same action from
     // another account has no answer.
@@ -3198,6 +3247,322 @@ fn a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted(
     assert_eq!(notices(&pending(&chain, &his, &secret)).len(), 2);
     for row in test(&chain)["devices"].as_array().unwrap() {
         assert_eq!(row["failed"], 0, "{row}");
+    }
+    Ok(())
+}
+
+// ---- smaller things, each held ---------------------------------------------------------
+
+/// TWO EVENTS OF ONE BLOCK THAT ARE THE SAME IN APP, TYPE AND DATA ARE ONE
+/// NOTICE (a notice's id is made of exactly that), and the second is
+/// counted, not lost without a trace. A DEVICE KEEPS AS MANY NOTICES AS
+/// IT MAY: the rest are counted as finding no room.
+#[psibase::test_case(packages("Tokens"))]
+fn the_same_event_twice_is_one_notice_and_a_device_keeps_as_many_as_it_may(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let twice = event(WALLET, 4, &[ALICE], b"a transfer of 5");
+    hand(&chain, 100, vec![twice.clone(), twice.clone()]);
+    let day = figures(&chain);
+    assert_eq!(day["events"], 2, "{day}");
+    assert_eq!(day["kept"], 1, "{day}");
+    assert_eq!(day["same"], 1, "{day}");
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0]["id"], id_of(100, &twice).as_str());
+    // (In another block the same bytes are another notice.)
+    hand(&chain, 101, vec![twice.clone()]);
+    assert_eq!(figures(&chain)["same"], 1);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+
+    // Room for three: of five events three are kept, the oldest, and two
+    // find none. (All shown one by one.)
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "pending": 3, "oneByOne": 20 } })),
+    );
+    let five: Vec<MarkedEvent> = (0..5u8)
+        .map(|n| event(WALLET, 4, &[ALICE], &[b'n', n]))
+        .collect();
+    hand(&chain, 102, five.clone());
+    let day = figures(&chain);
+    assert_eq!(day["kept"], 5, "{day}");
+    assert_eq!(day["full"], 2, "{day}");
+    assert_eq!(test(&chain)["notices"].as_array().unwrap().len(), 3);
+    // (One more, in a later block, finds none either.)
+    hand(&chain, 103, vec![event(WALLET, 4, &[ALICE], b"sixth")]);
+    assert_eq!(figures(&chain)["full"], 3);
+    let given = notices(&pending(&chain, &device, &secret));
+    assert_eq!(given.len(), 3);
+    for (one, event) in given.iter().zip(&five) {
+        assert_eq!(one["id"], id_of(102, event).as_str());
+    }
+    // Given, they wait no longer: there is room again.
+    hand(&chain, 104, vec![event(WALLET, 4, &[ALICE], b"seventh")]);
+    assert_eq!(figures(&chain)["full"], 3);
+    assert_eq!(test(&chain)["notices"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+/// A PRESS OPENS ONLY WHAT THE DEVICE WAS GIVEN: a notice by its id, or
+/// an app's counting notice where the app has one. An app's name alone,
+/// or an id the device was never given, rights no app's standing.
+#[psibase::test_case(packages("Tokens"))]
+fn a_press_opens_only_what_the_device_was_given(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let one = event(WALLET, 0, &[ALICE], b"one");
+    hand(&chain, 100, vec![one.clone()]);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+    let unopened = |chain: &Chain| {
+        operator(chain, "GET", "/usage?account=alice", None)["apps"][0]["unopened"].clone()
+    };
+    assert_eq!(unopened(&chain), 1);
+    let press = |id: String| {
+        ok(ask(
+            &chain,
+            "POST",
+            "/opened",
+            Some(json!({ "id": id })),
+            &[as_device(&device, &secret)],
+        ));
+    };
+    // The app has no counting notice here; no such app; an id that is
+    // nobody's; another block's.
+    for id in [
+        format!("count.{WALLET}"),
+        "count.ghost".to_string(),
+        "count.".to_string(),
+        wire::id_text(&[7u8; 16]),
+        id_of(101, &one),
+    ] {
+        press(id.clone());
+        assert_eq!(unopened(&chain), 1, "{id}");
+        assert_eq!(figures(&chain)["opened"], 0, "{id}");
+    }
+    press(id_of(100, &one));
+    assert_eq!(unopened(&chain), 0);
+    assert_eq!(figures(&chain)["opened"], 1);
+    // (Once: the same press again is of nothing.)
+    press(id_of(100, &one));
+    assert_eq!(figures(&chain)["opened"], 1);
+    Ok(())
+}
+
+/// WHAT A PUSH SERVICE SAYS, BY ITS KIND. 404 is "gone" as 410 is. 5xx
+/// is the service asking to be left alone: for as long as it says, a
+/// minute if it says no time; the device's turn is given back and what
+/// waited waits again. A redirect is no delivery: the wake-up failed
+/// for what it is, it is not repeated (what it was for is given when
+/// the device next asks), and so many in a row end the device. (Nothing
+/// coming back at all:
+/// `a_wake_up_that_cannot_leave_ends_no_hand_over_and_is_counted`.)
+#[psibase::test_case(packages("Tokens"))]
+fn what_a_push_service_says_is_taken_by_its_kind(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    let mut skew = 0;
+    operator(
+        &chain,
+        "POST",
+        "/config",
+        Some(json!({ "limits": { "nowHour": 100, "tries": 3 } })),
+    );
+    let say = |chain: &Chain, status: u16, retry_after: u32| {
+        operator(
+            chain,
+            "POST",
+            "/test",
+            Some(json!({ "status": status, "retryAfter": retry_after })),
+        );
+    };
+    let gone = |chain: &Chain, device: &str| {
+        let reply = ask(
+            chain,
+            "POST",
+            "/pending",
+            Some(json!({})),
+            &[as_device(device, &secret)],
+        );
+        reply.status == 410
+    };
+
+    // 404: gone.
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    say(&chain, 404, 0);
+    hand(&chain, 100, vec![event(WALLET, 0, &[ALICE], b"one")]);
+    assert_eq!(figures(&chain)["gone"], 1);
+    assert!(gone(&chain, &device));
+
+    // 503 that says no time: a minute. The turn is given back; what
+    // waited waits again; nothing goes to that service meanwhile.
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-2"),
+        &secret,
+        WALLET,
+    );
+    say(&chain, 503, 0);
+    let at = now(&chain);
+    hand(&chain, 101, vec![event(WALLET, 0, &[ALICE], b"two")]);
+    assert_eq!(figures(&chain)["refused"], 1);
+    let state = test(&chain);
+    let row = &state["devices"][0];
+    assert_eq!(row["failed"], 0, "{row}");
+    assert_eq!(row["sending"], 0, "{row}");
+    assert_eq!(row["tokens"], 10, "{row}");
+    let look = row["look"].as_u64().unwrap();
+    assert!(look >= at + 60_000 && look <= at + 70_000, "{row}");
+    assert_eq!(state["notices"][0]["woken"], false);
+    let tried = sent(&chain).len();
+    say(&chain, 500, 30);
+    later(&chain, &mut skew, 59_000);
+    assert_eq!(sent(&chain).len(), tried);
+    // 500 with a time: that long.
+    later(&chain, &mut skew, 2_000);
+    assert_eq!(sent(&chain).len(), tried + 1);
+    assert_eq!(figures(&chain)["refused"], 2);
+    say(&chain, 201, 0);
+    later(&chain, &mut skew, 29_000);
+    assert_eq!(sent(&chain).len(), tried + 1);
+    later(&chain, &mut skew, 2_000);
+    assert_eq!(sent(&chain).len(), tried + 2);
+    assert_eq!(figures(&chain)["delivered"], 1);
+    assert_eq!(notices(&pending(&chain, &device, &secret)).len(), 1);
+
+    // A redirect, three times where three is the operator's number: each
+    // is a failure, none is repeated, and the device is given up.
+    say(&chain, 301, 0);
+    let failed = |chain: &Chain| figures(chain)["failed"].as_u64().unwrap();
+    let base = failed(&chain);
+    let tried = sent(&chain).len();
+    hand(&chain, 110, vec![event(WALLET, 0, &[ALICE], b"three")]);
+    assert_eq!(failed(&chain), base + 1);
+    assert_eq!(sent(&chain).len(), tried + 1);
+    let state = test(&chain);
+    assert_eq!(state["devices"][0]["failed"], 1, "{state}");
+    assert_eq!(state["devices"][0]["sending"], 0, "{state}");
+    // (Not repeated: what it was for stays as sent, for the device to ask.)
+    assert_eq!(state["notices"][0]["woken"], true, "{state}");
+    later(&chain, &mut skew, 3_600_000);
+    assert_eq!(sent(&chain).len(), tried + 1);
+    hand(&chain, 111, vec![event(WALLET, 0, &[ALICE], b"four")]);
+    assert_eq!(failed(&chain), base + 2);
+    assert!(!gone(&chain, &device));
+    // (It asked just now: the count of failures in a row begins again.)
+    assert_eq!(test(&chain)["devices"][0]["failed"], 0);
+    for n in 0..3u32 {
+        hand(
+            &chain,
+            120 + n,
+            vec![event(WALLET, 0, &[ALICE], &n.to_le_bytes())],
+        );
+        later(&chain, &mut skew, 200_000);
+    }
+    assert_eq!(failed(&chain), base + 5);
+    assert!(gone(&chain, &device));
+    Ok(())
+}
+
+/// ONLY THE NODE'S SERVICES CALL WHAT IS THEIRS: the timer's calls are
+/// the timer service's, a push service's answer and a request are the
+/// HTTP service's. Anybody else, an account, this service itself or the
+/// other of the two, is refused before anything is read.
+#[psibase::test_case(packages("Tokens"))]
+fn only_the_node_s_services_call_what_is_theirs(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    set_up(&mut chain);
+    let timer = account!("x-timer");
+    let http = account!("x-http");
+    let reply = HttpReply {
+        status: 201,
+        contentType: String::new(),
+        body: Vec::new().into(),
+        headers: Vec::new(),
+    };
+    let request = HttpRequest {
+        host: AT.into(),
+        method: "GET".into(),
+        target: "/key".to_string().into(),
+        contentType: String::new(),
+        headers: Vec::new(),
+        body: Vec::new().into(),
+    };
+    let calls: Vec<(MethodNumber, Vec<u8>, AccountNumber)> = vec![
+        (method!("onAsk"), psio::to_pssz(&(0u64,)), timer),
+        (method!("onTimer"), psio::to_pssz(&(0u64,)), timer),
+        (
+            method!("onPush"),
+            psio::to_pssz(&(7i32, reply.clone())),
+            http,
+        ),
+        (
+            method!("onFail"),
+            psio::to_pssz(&(7i32, Some(reply.clone()))),
+            http,
+        ),
+        (
+            method!("serveSys"),
+            psio::to_pssz(&(request.clone(), None::<i32>)),
+            http,
+        ),
+    ];
+    for (method, args, whose) in calls {
+        for sender in [ALICE, AccountNumber::new(0), Wrapper::SERVICE, timer, http] {
+            let trace = chain.run_action(
+                RunMode::RPC,
+                false,
+                Action {
+                    sender,
+                    service: Wrapper::SERVICE,
+                    method,
+                    rawData: args.clone().into(),
+                },
+            );
+            if sender == whose {
+                assert!(
+                    trace.error.is_none(),
+                    "{method} {sender}: {:?}",
+                    trace.error
+                );
+            } else {
+                assert!(
+                    format!("{:?}", trace.error).contains("Wrong sender"),
+                    "{method} from {sender}: {:?}",
+                    trace.error
+                );
+            }
+        }
     }
     Ok(())
 }
