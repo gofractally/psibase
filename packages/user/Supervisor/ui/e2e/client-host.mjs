@@ -36,6 +36,8 @@ import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
+// (An app's page is used in Home, gofractally/psibase#2892: the walks' one helper for that, read from its place.)
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 // (The way through a sign-up, as every script of this directory takes it: beside this file.)
 import { carryOn } from "./signup-steps.mjs";
 
@@ -407,22 +409,50 @@ const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z
  * `page` from then on.
  */
 const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true };
-/** From the sign-up service's first page (after "Create an account") to the wallet, as the new account `name`. */
+/**
+ * From the sign-up service's first page (after "Create an account") to Home, as the new account `name`: A SIGN-UP ENDS
+ * IN HOME (gofractally/psibase#2532), which shows the app the visitor was on their way to.
+ */
 const signedUp = async (name) => {
     visitor.page = page;
-    const did = await carryOn(visitor, name, { host: `tokens.${root}` });
+    const did = await carryOn(visitor, name, { host: `home.${root}` });
     page = visitor.page;
     watch(page);
     return did;
 };
+/**
+ * THE WALLET'S OWN PAGE IS USED IN HOME (gofractally/psibase#2892): opened at its own address it hands the tab to Home
+ * and draws nothing, and Home shows it in its frame. `walletIn(tab)` is that page, wherever it is (Home/ui/e2e/in-home.mjs).
+ */
+const walletIn = (p) => appIn(p, "tokens", root);
+/** The tab rests in Home, which shows the wallet's front page, drawn. */
+const onTokens = async (p) => {
+    const wallet = walletIn(p);
+    await wallet.shown({ ms: 60000 });
+    const began = Date.now();
+    while (!(wallet.where() === "home" && wallet.at()?.pathname === "/") && Date.now() - began < 60000) await p.waitForTimeout(250);
+    expect(wallet.where() === "home" && wallet.at()?.pathname === "/", `the wallet's front page is not shown in Home: the tab is at ${p.url()}${wallet.at() ? `, the wallet's page at ${wallet.at().href}` : ""}`);
+};
 
-await step(`${A}: an account made in the browser with a passkey`, async () => {
+await step(`${A}: an account made in the browser with a passkey; the sign-up, begun at the wallet's address, ends in Home showing the wallet`, async () => {
     await page.goto(`https://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
     await signedUp(A);
-    await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/", { timeout: 60000 });
+    await onTokens(page);
     await page.waitForTimeout(1500);
+});
+
+// THE SIGN-UP ENTERED HOME, AND NOT THE WALLET'S OWN HOST: the wallet's page in Home asks Home's frame, and is the
+// account's there (gofractally/psibase#2892). The pages of this script are HARNESS PAGES AT AN APP'S ORIGIN, at the
+// top of a tab, and such a page is the account's only where the app's own host is entered as it. The wallet's address,
+// typed, enters it today with no question (the entering round), and the tab ends in Home again.
+await step("the wallet's address, typed after the sign-up, ends in Home showing the wallet again; its own host is entered on the way, with no question", async () => {
+    await go(page, `https://tokens.${root}/`);
+    await onTokens(page);
+    // (Whose the wallet's own host is: the node's answer to this browser at that host.)
+    const who = await (await context.request.get(`https://tokens.${root}/common/whoami`)).json().catch(() => undefined);
+    expect(who?.account === A, `the wallet's own host answers that this browser is ${JSON.stringify(who)?.slice(0, 200)}, not ${A}`);
 });
 
 const frameList = (p = page) => p.evaluate(() => [...document.querySelectorAll("iframe")].map((f) => `${f.id} ${new URL(f.src).pathname}`));
@@ -810,15 +840,17 @@ await step("a host-only frame that speaks other messages: the same, at once", as
     });
 });
 
-await step("the wallet's own page (the legacy path) still shows the balance", async () => {
-    // In a tab of its own, closed afterwards: the steps below go on in the first tab. (The
-    // legacy page has been seen to keep its tab from navigating on for 30 s and more.)
-    const wallet = await context.newPage();
+await step("the wallet's own page, opened at its own address, is shown by Home and still shows the balance", async () => {
+    // In a tab of its own, closed afterwards: the steps below go on in the first tab.
+    const tab = await context.newPage();
     try {
-        await wallet.goto(`https://tokens.${root}/`);
-        await wallet.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
+        // (The address typed: the wallet's document hands the tab to Home, which shows the wallet's page in its frame.)
+        const shown = await walletIn(tab).open("/", { ms: 60000 });
+        expect(walletIn(tab).where() === "home", `the wallet's page is at the top of the tab, not in Home: ${tab.url()}`);
+        await shown.waitForFunction(() => /98\.[05]/.test(document.body.innerText), null, { timeout: 60000 });
+        return `the tab rests at ${new URL(tab.url()).host.split(".")[0]}${new URL(tab.url()).pathname}`;
     } finally {
-        await wallet.close();
+        await tab.close();
     }
 });
 
@@ -1922,7 +1954,6 @@ const B = `hosb${rand()}`;
 const SIGN_IN = `https://supervisor.${root}/sign-in.html`;
 const sessionOf = (p = page) => p.evaluate(() => window.plugin.session());
 const notAnswered = () => log.filter((l) => /the session is not answered here/.test(l));
-const onTokens = (p) => p.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/", { timeout: 60000 });
 /** The page's state says `user`, and it is no longer starting. */
 const enteredAs = (user, p = page) =>
     p.waitForFunction((u) => window.plugin.state().user === u && window.plugin.state().status !== "starting" && window.plugin.state().session !== 0, user, { timeout: 30000 });
@@ -2005,7 +2036,8 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     // account it had. The visitor chooses the new one for the wallet, as any other of this device's.
     await page.goto(`${SIGN_IN}?step=account&app=tokens&path=/`);
     await page.click(`button:has-text("Continue as ${B}")`, { timeout: 60000 });
-    await carryOn(visitor, B, { host: `tokens.${root}`, switching: true });
+    // (The round enters the wallet's own host as the new account; the wallet's document then hands the tab to Home.)
+    await carryOn(visitor, B, { host: `home.${root}`, switching: true });
     await onTokens(page);
     await enteredAs(B, other);
     const state = await other.evaluate(() => window.plugin.state());
