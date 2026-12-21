@@ -1,5 +1,5 @@
-// coins.mjs: A TOKEN'S COIN ON THE WALLET'S PAGE (gofractally/psibase#2848, stage B), at the wallet's own address, at
-// a desk's width and at a phone's. A coin is drawn by the token's ISSUER'S client plugin, had by the wallet's plugin
+// coins.mjs: A TOKEN'S COIN ON THE WALLET'S PAGE (gofractally/psibase#2848, stage B), at a desk's width and at a
+// phone's. A coin is drawn by the token's ISSUER'S client plugin, had by the wallet's plugin
 // once and kept on the device; the page shows it only as an image. One new account, which has the psi the network
 // gives a newcomer (so it accepted psi: psi is an issuer whose plugin may be asked), and creates one token of its own
 // (an issuer with no plugin):
@@ -30,7 +30,15 @@
 // asked and who is not, that a coin is asked once, the bound on what is kept, halves (the plugin's own tests,
 // client-plugin/tests/coins.rs); what an image can and cannot do to the page (coin-guard.mjs); the terminal view
 // (it draws no coin).
+//
+// THE WALLET IS WHEREVER THE NETWORK SHOWS IT (gofractally/psibase#2892): its own address is typed into the tab, and
+// its page is then the tab's own document or Home's frame of the wallet. `page` is the tab answering as the wallet's
+// document (Home/ui/e2e/in-home.mjs `asPage`); `p.page` is the tab itself. A load is counted wherever the wallet's
+// page is loaded as a document (`wallet.loads()`), and what is said in error is heard on the whole tab: Home's page
+// too, while the wallet is in it. A SIZE THAT FOLLOWS THE WINDOW (the large coin's) is measured against the window
+// the wallet's page has, which in Home is the frame's and not the tab's.
 import { T, carryOn, check, done, needsNewAccounts, originOf, person, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
+import { appIn } from "../../../Home/ui/e2e/in-home.mjs";
 import { hashedName, kindOf, readableName } from "./names.mjs";
 
 const DESK = { width: 1280, height: 1000 };
@@ -45,12 +53,32 @@ const LATE = 2500;
 await needsNewAccounts("coins.mjs");
 console.log(`coins.mjs on ${root}: ${kindOf(A)}`);
 const p = await person(DESK);
-const { page } = p;
-let loads = 0;
+const wallet = appIn(p.page, "tokens", root);
+const page = wallet.asPage();
+/** Each load of the wallet's page as a document: `loads.n`, set back to 0 after a load the walk made. */
+const loads = wallet.loads();
+/** What the pages said in error, the whole walk long. */
 const errors = [];
+/**
+ * What HOME'S OWN PAGE said in error while the wallet was in it: an error whose place (the script that said it, or
+ * the file that was refused) is at Home's address. It is heard on the same tab, is not the wallet's, and is counted
+ * and named in the last step's result and not held against this walk.
+ */
+const homes = [];
+const ofHome = (at) => {
+    try {
+        return new URL(at).host === `home.${root}`;
+    } catch {
+        return false;
+    }
+};
 const listen = (which, tab) => {
     tab.on("pageerror", (e) => errors.push(`${which}: [pageerror] ${e.message.slice(0, 200)}`));
-    tab.on("console", (m) => m.type() === "error" && errors.push(`${which}: [console.error] ${m.text().slice(0, 200)}`));
+    tab.on("console", (m) => {
+        if (m.type() !== "error") return;
+        const at = m.location()?.url ?? "";
+        (ofHome(at) ? homes : errors).push(`${which}: [console.error] ${m.text().slice(0, 200)}${at ? ` (${at})` : ""}`);
+    });
 };
 const main = () => page.locator("main");
 const until = async (what, held, ms = T) => {
@@ -127,16 +155,16 @@ let OWN = 0;
 let listFront = "";
 let listBack = "";
 
-await step(p, `${A} signs up and opens the wallet at its own address`, async () => {
+await step(p, `${A} signs up and opens the wallet, its own address typed`, async () => {
     await signUpAtWww(p, A);
     // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
     const open = () => page.goto(`${APP}/issuer`).catch(() => {});
     await open();
-    const atWallet = async () => new URL(page.url()).host === `tokens.${root}`;
+    const atWallet = async () => !!wallet.where();
     const up = async () => (await atWallet()) && (await page.locator("#create-name").isVisible().catch(() => false));
     const end = Date.now() + T * 3;
     while (!(await up())) {
-        if (Date.now() > end) throw new Error(`the Issue page did not come up; at ${page.url()}`);
+        if (Date.now() > end) throw new Error(`the Issue page did not come up; the tab is at ${p.page.url()}`);
         const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
         if (!(await atWallet())) {
             await carryOn(p, A, atWallet, 90000);
@@ -147,9 +175,9 @@ await step(p, `${A} signs up and opens the wallet at its own address`, async () 
         }
         await page.waitForTimeout(300);
     }
-    listen("the page", page);
-    // Not "framenavigated": that also fires for the router's own moves.
-    page.on("load", () => loads++);
+    listen("the page", p.page);
+    // (Counted from here: the way in, with its sign-in and the hand-over to Home, is not a load of a page in use.)
+    loads.n = 0;
 });
 
 await step(p, `${A} creates a token of its own and mints 10: a token whose issuer has no plugin`, async () => {
@@ -202,7 +230,7 @@ await step(p, "the list: psi's row has the coin psi's plugin drew, an image in t
 
 await step(p, "a press turns a coin where it is: the row is not opened and nothing is loaded; psi's back is psi's drawing, the own token's the wallet's disc; each turns back by itself about 7 seconds later", async () => {
     const at = page.url();
-    const before = loads;
+    const before = loads.n;
     const coin = row(PSI).locator('[data-testid="coin"]');
     await coin.click();
     const since = Date.now();
@@ -234,7 +262,7 @@ await step(p, "a press turns a coin where it is: the row is not opened and nothi
     check(o.back.drawn === "wallet" && !o.back.image, `the own token's back was drawn by the ${o.back.drawn}`);
     const tookOwn = await turnedBack(own, sinceOwn, "the own token's coin");
     check(page.url() === at, `a press on a coin opened ${page.url()}`);
-    check(loads === before, "the page was loaded again");
+    check(loads.n === before, "the page was loaded again");
     return `psi's back: ${listBack.length} characters; turned back after ${took} ms and ${tookOwn} ms`;
 });
 
@@ -320,7 +348,7 @@ await step(p, "psi names the account it keeps: 5 psi deposited with psi are call
     check(said === "Auction account", `the row is called "${said}"`);
     check(!/type|16/i.test(said), `the row's name says its type: ${said}`);
     await page.screenshot({ path: `${shots}/coins-auction-account.png`, fullPage: true });
-    loads = 0;
+    loads.n = 0;
     return `"${said}"`;
 });
 
@@ -357,7 +385,7 @@ await step(p, "loaded again, the coin is there, and nothing of it is in the page
         const c = await coinOf(coin).catch(() => null);
         return (c !== null && c.front.drawn === "issuer" && c.front.svg === listFront) || "not yet";
     });
-    loads = 0;
+    loads.n = 0;
 });
 
 await step(p, "a person who asked for less motion: the coin changes side with no turn", async () => {
@@ -399,7 +427,10 @@ await step(p, "A PHONE'S WIDTH: the same coin in the list and large, pressed and
     await page.waitForURL(`${APP}/token/${PSI}`, { timeout: T });
     await openLarge();
     const big = await coinOf(large());
-    const want = Math.round(Math.min(PHONE.width, PHONE.height) * 0.6 * 100) / 100;
+    // (60 of a hundredth of the shorter side of the window the wallet's page has: the frame's, in Home.)
+    const short = await page.evaluate(() => Math.min(window.innerWidth, window.innerHeight));
+    const want = Math.round(Math.min(short * 0.6, 340) * 100) / 100;
+    check(short <= PHONE.width, `the wallet's page has a window ${short} px on its shorter side in a tab ${PHONE.width} wide`);
     check(big.width === want && big.height === want && big.front.inBox, `the large coin is ${big.width} x ${big.height}, not ${want}`);
     await fits("the large coin");
     await large().click();
@@ -417,6 +448,13 @@ await step(p, "A PHONE'S WIDTH: the same coin in the list and large, pressed and
 
 await step(p, "nothing was said in error on the page's console", async () => {
     check(errors.length === 0, `${errors.length} said: ${errors.slice(0, 4).join(" | ")}`);
+    if (!homes.length) return "";
+    const kinds = new Map();
+    for (const said of homes) {
+        const kind = said.replace(/^[^:]+: /, "");
+        kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    }
+    return `HOME'S OWN PAGE said ${homes.length} in error, not the wallet's: ${[...kinds].map(([kind, n]) => `${n} x ${kind}`).join(" | ")}`;
 });
 
 await done();
