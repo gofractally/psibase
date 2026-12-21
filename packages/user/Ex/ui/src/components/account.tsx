@@ -328,7 +328,7 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
                                     {(has || mg > 0n) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
                                     {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
                                     {features.stage2 && !features.margin && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
-                                    {features.margin && inMargin !== null && (has || mg > 0n) && <button className="mini" data-move={t.id} onClick={() => props.openMargin({ kind: "move", market: props.market.id, dir: has ? "in" : "out", token: t.id })}>Move</button>}
+                                    {features.margin && inMargin !== null && (has || mg > 0n) && <button className="mini" data-move={t.id} onClick={() => props.openMargin({ kind: "move", market: props.market.id, dir: has ? "in" : "out", token: t.id })}>Transfer</button>}
                                 </td>
                             </tr>
                         ); // prettier-ignore

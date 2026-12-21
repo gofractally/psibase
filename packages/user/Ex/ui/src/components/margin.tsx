@@ -40,7 +40,10 @@ import { Of, Pair, Tok } from "./token";
 import "../margin.css";
 
 /** The sheets of the margin account of one market. */
-export type MarginSheet = { kind: "close"; market: MarketId } | { kind: "stops"; market: MarketId } | { kind: "move"; market: MarketId; dir: "in" | "out"; token?: TokenId };
+/** The two places outside a margin account that funds come from and go to: the person's wallet, and the exchange balance (Spot). */
+export type Outside = "WALLET" | "SPOT";
+/** `move`: the Transfer dialog, into the account (`in`) or out of it; `place`, `token`: the other place and the token it opens with (absent: the dialog's own choice). */
+export type MarginSheet = { kind: "close"; market: MarketId } | { kind: "stops"; market: MarketId } | { kind: "move"; market: MarketId; dir: "in" | "out"; place?: Outside; token?: TokenId };
 
 type OrderType = "limit" | "market" | "stop";
 const MAX_ORDERS = 256;
@@ -351,7 +354,8 @@ export function MarginForm(props: {
     const stopIs = type === "stop" && trigger > 0 ? stopKind(side, trigger, P) : null;
     let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "add" = "trade"; // prettier-ignore
     if (!page.user) [goText, goClass, action] = ["Sign in", "n", "signin"];
-    else if (nothing) [goText, goClass, action] = ["Add collateral", "n", "add"];
+    // (funds in a margin account are collateral only where a loan stands: an account with nothing in it is given funds)
+    else if (nothing) [goText, goClass, action] = ["Add funds", "n", "add"];
     else if (type === "stop") [goText, goClass] = [stopIs === "STOP" ? "Set stop loss" : stopIs === "TAKE_PROFIT" ? "Set take profit" : "Set stop", "n"];
     else if (full) goText = "Order limit reached";
     /**
@@ -451,7 +455,8 @@ export function MarginForm(props: {
             </div>
             <div className="mhead" id="mhead" data-standing={st}>
                 {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /></div>}
-                <div><span>Collateral</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b>{page.user && <button className="mini" id="mmove" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Move</button>}</span></div>
+                {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
+                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b>{page.user && <button className="mini" id="mmove" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Transfer</button>}</span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
                     ? <div><span>Margin level</span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></div>
@@ -664,9 +669,9 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
             <div className="pacts">
                 <button className="close" data-close={id} onClick={() => open({ kind: "close", market: id })}>Close</button>
                 <button className="ghost" data-add={id} onClick={() => open({ kind: "move", market: id, dir: "in" })}>Add collateral</button>
-                <button className="ghost" data-out={id} disabled={!owes.holds} aria-describedby={owes.holds ? undefined : "pwhy" + id} onClick={() => open({ kind: "move", market: id, dir: "out" })}>Take out</button>
+                <button className="ghost" data-out={id} disabled={!owes.holds} aria-describedby={owes.holds ? undefined : "pwhy" + id} onClick={() => open({ kind: "move", market: id, dir: "out" })}>Withdraw</button>
                 {features.margin_stops && <button className="ghost" data-stops={id} onClick={() => open({ kind: "stops", market: id })}>Stop / take profit</button>}
-                {!owes.holds && <span className="pwhy" id={"pwhy" + id}>Take out: {times(needed)} needed</span>}
+                {!owes.holds && <span className="pwhy" id={"pwhy" + id}>Withdraw: {times(needed)} needed</span>}
             </div>
         </article>
     ); // prettier-ignore
@@ -678,7 +683,7 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
     const k = JSON.stringify(sheet);
     if (sheet.kind === "close") return <CloseSheet key={k} market={sheet.market} close={close} />;
     if (sheet.kind === "stops") return <StopsSheet key={k} market={sheet.market} close={close} />;
-    return <MoveSheet key={k} market={sheet.market} dir={sheet.dir} token={sheet.token} close={close} balances={balances} />;
+    return <TransferSheet key={k} market={sheet.market} dir={sheet.dir} place={sheet.place} token={sheet.token} close={close} balances={balances} />;
 }
 
 /**
@@ -875,46 +880,71 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
     ); // prettier-ignore
 }
 
+/** A press that turns From and To round. */
+const SwapIcon = () => (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5" />
+    </svg>
+);
 /**
- * MOVE: into the margin account of a market, from the exchange balance or straight from the wallet; out of it, back
- * to the exchange balance or to the wallet. What the move repays, what is owed after it, the most that can leave and
- * why it would be refused are the plugin's (`margin_move`).
+ * TRANSFER: between the margin account of a market and the wallet or the exchange balance (Spot), either way. ONE
+ * dialog, whatever opens it (the form's button and its head, a position's two buttons, Balances' Transfer), with the
+ * two places and the token set by what opened it. "From", "To" and "Amount" stand on one grid, the labels one column
+ * and the boxes one width; a press between From and To turns the two round. One of the two is always the margin
+ * account, a plain value; the other is the choice Wallet | Spot. THE TOKEN IS CHOSEN AT THE AMOUNT: it is the
+ * amount's unit, and nothing in the dialog names it again. Under the amount, what the From place has of it
+ * ("Available": of the margin account, the most that can leave now), and Max, which fills the amount with it.
+ * What the transfer repays, what is owed after it, the most that can leave and why it would be refused are the
+ * plugin's (`margin_move`). THE BUTTON IS OFF WHILE THE DIALOG KNOWS THE TRANSFER WOULD BE REFUSED, with the reason in
+ * its message line: nothing entered; more than the wallet has; what the plugin says; and, out of an account whose
+ * loan its funds do not carry, that (the reason a position's own button is off with).
+ * THE WORD: nothing here says "collateral". Funds in a margin account are collateral only where a loan stands, and
+ * the dialog is the same with a loan and without one.
  */
-function MoveSheet({ market: id, dir: dir0, token: token0, close, balances }: { market: MarketId; dir: "in" | "out"; token?: TokenId; close: () => void; balances: Balance[] }) {
+function TransferSheet({ market: id, dir, place: place0, token: token0, close, balances }: { market: MarketId; dir: "in" | "out"; place?: Outside; token?: TokenId; close: () => void; balances: Balance[] }) {
     const page = usePage(), { hooks, features } = page, { m, held, owes, needed } = useAccount(id); // prettier-ignore
-    const [dir, setDir] = useState(dir0);
-    const [acct, setAcct] = useState<"spot" | "wallet">("spot");
+    const [into, setInto] = useState(dir === "in");
+    const [placed, setPlace] = useState<Outside | null>(place0 ?? null);
     const [chosen, setToken] = useState<TokenId | null>(token0 ?? null);
     const [text, setText] = useState("");
-    const into = dir === "in", to: MoveTo = into ? "MARGIN" : acct === "spot" ? "SPOT" : "WALLET"; // prettier-ignore
-    // (nothing chosen: taking out, the token the account holds; adding, the quote token)
+    // (nothing chosen: out of the account, the token it holds; into it, the quote token)
     const token = !m ? 0 : chosen !== null && (chosen === m.base.id || chosen === m.quote.id) ? chosen : !into && held.base > 0n ? m.base.id : m.quote.id;
+    const row = balances.find((x) => x.token.id === token), wallet = row?.wallet ?? null, spot = row?.spot ?? 0n; // prettier-ignore
+    // (no place chosen: the exchange balance; into the account, the wallet where the exchange balance has none of the token)
+    const place: Outside = placed ?? (into && spot === 0n ? "WALLET" : "SPOT");
+    const to: MoveTo = into ? "MARGIN" : place;
     const t = m ? tokenOf(m, token) : undefined, v = t ? parseAmount(text, t.precision) : 0n; // prettier-ignore
     const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${to}`, m && page.user ? () => hooks.margin_move(id, token, v, to) : null);
     const refusal = useRefusal(m, t);
     if (!m || !t) return null;
-    const name = <Tok t={t} m={m} />, row = balances.find((x) => x.token.id === token), wallet = row?.wallet ?? null; // prettier-ignore
     // (from the wallet the move's quote says what the deposit does to the account; what the wallet has is the wallet's to say)
-    const fromWallet = into && acct === "wallet";
-    const max: Quantity | null = fromWallet ? wallet : into ? (row?.spot ?? 0n) : (quote?.most ?? null);
+    const fromWallet = into && place === "WALLET";
+    const available: Quantity | null = fromWallet ? wallet : into ? spot : (quote?.most ?? null);
     const short = fromWallet && wallet !== null && v > wallet;
     const no = quote && !fromWallet ? refusal(quote.refused, quote.refusal) : null;
-    const why = short ? "Not enough in wallet" : (no?.says ?? null);
+    const why = !into && owes && !owes.holds ? `Margin level under ${times(needed)}` : v === 0n ? "Enter an amount" : short ? "Not enough in wallet" : (no?.says ?? null);
     const does = quote && !quote.refused && v > 0n ? quote : null, owed = owes ? tokenOf(m, owes.token) : null; // prettier-ignore
     const send = () =>
-        v === 0n ? null : into ? (acct === "wallet" ? hooks.deposit(token, v, "MARGIN", id, false) : hooks.to_margin(id, token, v)) : acct === "wallet" ? hooks.withdraw_margin(id, token, v) : hooks.to_spot(id, token, v);
+        v === 0n ? null : into ? (place === "WALLET" ? hooks.deposit(token, v, "MARGIN", id, false) : hooks.to_margin(id, token, v)) : place === "WALLET" ? hooks.withdraw_margin(id, token, v) : hooks.to_spot(id, token, v);
+    const outside = <Seg id="mv-place" items={[["WALLET", "Wallet"], ["SPOT", "Spot"]]} value={place} set={(p) => { setPlace(p); setText(""); }} />; // prettier-ignore
+    const account = <span className="place" id="mv-margin">Margin <Pair m={m} /></span>; // prettier-ignore
     return (
-        <Frame title={<><Pair m={m} /> margin</>} ok={into ? "Add collateral" : "Take out"} done={into ? "Collateral added" : "Taken out"} why={why} disabled={v === 0n || !quote} close={close} send={send}>
-            <Seg id="mv-dir" items={acct === "spot" ? [["in", "Spot → Margin"], ["out", "Margin → Spot"]] : [["in", "Wallet → Margin"], ["out", "Margin → Wallet"]]} value={dir} set={(d) => { setDir(d); setText(""); }} />
-            <Seg id="mv-acct" items={[["spot", "Spot"], ["wallet", "Wallet"]]} value={acct} set={(a) => { setAcct(a); setText(""); }} />
-            <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />
-            <label className="fld">
-                <span>Amount</span>
-                <div className="inp"><input id="mv-amt" inputMode="decimal" autoComplete="off" placeholder="0" value={text} onChange={(e) => setText(clean(e.target.value, t.precision))} /><em>{name}</em></div>
-            </label>
+        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={!quote} close={close} send={send}>
+            <div className="tgrid" id="mv" data-from={into ? place : "MARGIN"} data-to={to}>
+                <span className="lbl" id="mv-l-from">From</span>
+                <div id="mv-from">{into ? outside : account}</div>
+                <button type="button" className="swap" id="mv-swap" aria-label="Swap From and To" title="Swap From and To" onClick={() => { setInto(!into); setText(""); }}><SwapIcon /></button>
+                <span className="lbl" id="mv-l-to">To</span>
+                <div id="mv-to">{into ? account : outside}</div>
+                <label className="lbl" htmlFor="mv-amt">Amount</label>
+                <div className="tamt">
+                    <div className="inp"><input id="mv-amt" inputMode="decimal" autoComplete="off" placeholder="0" value={text} onChange={(e) => setText(clean(e.target.value, t.precision))} /></div>
+                    <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />
+                </div>
+                {available !== null && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{read(available, t)}</b><button type="button" className="mini" id="mv-max" disabled={available === 0n} onClick={() => setText(fieldText(available, t.precision))}>Max</button></div>}
+            </div>
             <div className="sum">
-                {max !== null && <div><span>{into ? "Available" : "Can take out"}</span><button type="button" className="mini" id="mv-max" disabled={max === 0n} onClick={() => setText(fieldText(max, t.precision))}>{read(max, t)} {name}</button></div>}
-                {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} {name} of your loan</b></div>}
+                {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} <Tok t={t} m={m} /> of your loan</b></div>}
                 {does && owed && does.owes_after > 0n && does.repays > 0n && <div><span>Owed after</span><b id="mv-owed">≈ {read(does.owes_after, owed)} <Tok t={owed} m={m} /></b></div>}
                 {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" /></div>}
             </div>
