@@ -203,6 +203,33 @@ fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> V
     e
 }
 
+/// What the query service says a spot take with a vector's `args` would do
+/// now: (base, quote, fee, surcharge).
+fn quote_of_take(chain: &Chain, args: &Value) -> R<[u64; 4]> {
+    // (A query's text takes a whole number up to 2^63 - 1. The vectors write "any price" as 2^64 - 1 to 1
+    // or 1 to 2^64 - 1: asked as 2^63 - 1, which no trade of a vector comes near either.)
+    let int = |v: &Value| num(v).min(i64::MAX as u64);
+    let side = if num(&args["side"]) == 0 {
+        "BUY"
+    } else {
+        "SELL"
+    };
+    let query = format!(
+        "{{ public {{ quote(order: {{ market: {}, side: {side}, amount: {}, limit: {{ quote: {}, base: {} }}, kind: STANDARD }}, atLeast: {}) {{ base quote fee surcharge refused }} }} }}",
+        num(&args["market"]),
+        num(&args["amount"]),
+        int(&args["worstPrice"]["quote"]),
+        int(&args["worstPrice"]["base"]),
+        num(&args["atLeast"]),
+    );
+    let said = super::queries::ask(chain, None, &query)?;
+    let q = &said["public"]["quote"];
+    if let Some(why) = q["refused"].as_str() {
+        return Err(format!("refused `{why}`"));
+    }
+    Ok(["base", "quote", "fee", "surcharge"].map(|f| num(&q[f]) as u64))
+}
+
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
 pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if let Some(why) = not_played(vector) {
@@ -245,6 +272,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             .start_block_at(BlockTime::from_ticks(day + time));
         let chain_block = run.b.block();
         let mut expected: Vec<Value> = Vec::new();
+        let first = i;
         for (i, step) in all.iter().enumerate().skip(i).take(count) {
             let action = step["action"].as_str().unwrap();
             let sender = acct(step["sender"].as_str().unwrap());
@@ -259,7 +287,29 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 .map(|m| (m.id, run.b.pool(m.id)))
                 .map(|(id, p)| (id, p.t, p.k))
                 .collect();
+            // THE QUERY SERVICE'S QUOTE of a spot take the vector says is done, asked in the take's own block
+            // just before it: what it would trade, its fee and the surcharge in it are the vector's own
+            // figures of the take. (Of the FIRST step of a block only: a query here answers from what the
+            // last block left, at the open block's time; it does not see the block's earlier steps.)
+            let quoted = (action == "take"
+                && i == first
+                && num(&step["args"]["mode"]) == 0
+                && expect["result"].is_object())
+            .then(|| quote_of_take(&run.b.chain, &step["args"]));
             let done = run.play(sender, action, &step["args"]);
+            if let (Some(quoted), None) = (quoted, &done.refused) {
+                let r = &expect["result"];
+                let stated = ["base", "quote", "fee", "surcharge"].map(|f| num(&r[f]) as u64);
+                match quoted {
+                    Ok(quoted) if quoted == stated => {}
+                    Ok(quoted) => {
+                        return Err(at(&format!(
+                            "the query service quotes {quoted:?} (base, quote, fee, surcharge), the vector's take does {stated:?}"
+                        )))
+                    }
+                    Err(why) => return Err(at(&format!("the quote of the take: {why}"))),
+                }
+            }
             match (
                 expect.get("refused").and_then(|r| r.as_str()),
                 &done.refused,

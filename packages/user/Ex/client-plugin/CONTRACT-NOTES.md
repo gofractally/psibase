@@ -3026,3 +3026,44 @@ Ordered by the coordinator, on limit 2 of 22.6.
   `Reached.points` are set where a series is read with fewer than 500
   rows and are not taken out when a later read of the same series (a
   reload makes one) gives a whole page. Said to the coordinator.
+
+### 22.10 A margin order's quote wants the person's part (21 Dec)
+
+Ordered by the coordinator, on issue 2995 (found by the join).
+
+- WHAT. `quote(mode: MARGIN)` is run on the person's margin account and
+  their loan. It took both from the picture as it happened to be: a
+  view that asked the quote and nothing else of the person was answered
+  AS NOBODY'S, the figures of the trade with no loan and no refusal
+  (the page has the person's positions open beside the form, so it was
+  not seen there). NOW THE QUOTE WANTS THE PERSON'S PART ITSELF, with
+  the market, as `marginMove` does: the one subscription holds it for
+  as long as a margin quote is asked, whatever is asked beside it, and
+  the quote is not answered before the part and the wallet's rows are
+  held. Where the part cannot be read the quote fails with the read's
+  words, as `positions` does.
+- NOBODY SIGNED IN: as before, and as `Quote.margin` says it. The trade
+  itself is said (what the chain would make of the order for somebody
+  with the funds), no loan, no refusal of a person's.
+- WHERE. `query.rs`, `quote`: one want (`Root::mine`), after the
+  market's. Nothing more is subscribed to for a view that asks no
+  margin quote, and nothing more for the page, whose other queries hold
+  the part already.
+- TESTS (`client-plugin/tests/margin.rs`, the five whose names begin
+  `a_margin_quote_asked_alone` and `nobody_signed_in_a_margin_quote`;
+  the join's loan world on the mock; a person under a name the coding
+  holds and under one it does not): the quote asked alone, asked with
+  only the market on show, and asked beside the person's positions are
+  one answer; what it says is borrowed, paid back, held after, owed
+  after and the collateral are the chain's own (the same order on a
+  copy of the chain at the time the picture is of); a purchase the
+  person's collateral does not carry is refused in the chain's words.
+- FOUND, NOT CHANGED. (i) A SPOT quote asked alone is answered funds
+  apart, for the reason the margin one was: a sale of more than the
+  person has says no refusal alone and "insufficient funds" beside
+  their balances (run once as a probe; no test is kept of it). (ii) AS
+  READ IN THE CODE, NOT RUN: where the wallet could not say the
+  person's rows at all (`Root::funds` takes a failed answer as none), a
+  margin quote is still answered as nobody's, asked alone or not;
+  `Quote.margin` names the case ("the wallet has not said it"). Both
+  said to the coordinator.

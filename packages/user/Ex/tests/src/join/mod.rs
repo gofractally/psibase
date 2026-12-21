@@ -30,6 +30,7 @@ pub mod played;
 pub mod rig;
 
 mod fold;
+mod loan;
 mod names;
 mod package;
 mod walk;

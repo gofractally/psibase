@@ -96,7 +96,8 @@ describe("the page", () => {
         const doc = await page("");
         const price = doc.querySelector("#price") as HTMLInputElement;
         await type(price, "63,900.12349x");
-        expect(price.value).toBe("63900.1234");
+        // (the number is 63900.1234; the field writes its thousands comma itself)
+        expect(price.value).toBe("63,900.1234");
         expect(doc.querySelector("#rests")?.textContent).toBe("63,828.125");
         // Under the minimum of that price: the button says it while it is typed, and is off for as long. Nothing stands under it.
         const go = doc.querySelector("#go") as HTMLButtonElement;
@@ -1642,7 +1643,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         expect([...sheetSays(doc), doc.querySelector("#d-max")]).toEqual(["Deposit", "", false, null]);
         await press(doc, "#dlg #ok");
         await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
-        expect([deposit.mock.calls.length, ...sheetSays(doc), field(doc, "#d-amt").value]).toEqual([1, "Deposit", "Not enough balance", false, "99000000"]);
+        expect([deposit.mock.calls.length, ...sheetSays(doc), field(doc, "#d-amt").value]).toEqual([1, "Deposit", "Not enough balance", false, "99,000,000"]);
     });
     it("a transfer to Margin and back: over what is at the exchange, or over what may leave Margin, is said with no press", async () => {
         const doc = await page("stage2=on"), mock = mockOf(), over = vi.spyOn(mock, "to_margin"), back = vi.spyOn(mock, "to_spot"); // prettier-ignore
@@ -1667,7 +1668,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#acct [data-edit]");
         await until(() => !!doc.querySelector("#e-rests"));
         // (A buy that lends 3,191.4063 USD at 63,828.125; 25,000 more are at the exchange. As it stands there is nothing to move.)
-        expect([doc.querySelector("#dlg h3")?.textContent, field(doc, "#e-price").value, field(doc, "#e-amt").value, doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["Edit BTC/USD", "63828.125", "3191.4063", "63,828.125", "Move", "", true]);
+        expect([doc.querySelector("#dlg h3")?.textContent, field(doc, "#e-price").value, field(doc, "#e-amt").value, doc.querySelector("#e-rests")?.textContent, ...sheetSays(doc)]).toEqual(["Edit BTC/USD", "63,828.125", "3,191.4063", "63,828.125", "Move", "", true]);
         await type(field(doc, "#e-price"), "");
         expect(sheetSays(doc)).toEqual(["Move", "Enter a price", true]);
         // (From here the readings of a price are held back until the test lets them come.)
@@ -1910,9 +1911,9 @@ describe("a new market of two tokens a pool already prices", () => {
         // The other way: the first emptied and the second typed, the first is proposed. All of a token is all of it: nothing holds it to the other.
         await type(field(doc, "#m-b"), "");
         await type(field(doc, "#m-q"), "0.5");
-        expect([...fields(doc), off()]).toEqual(["32000", "0.5", "Same as BTC/USD"]);
+        expect([...fields(doc), off()]).toEqual(["32,000", "0.5", "Same as BTC/USD"]);
         await press(doc, "#m-bmax");
-        expect([...fields(doc), off()]).toEqual(["107000", "0.5", "70.09% below BTC/USD"]);
+        expect([...fields(doc), off()]).toEqual(["107,000", "0.5", "70.09% below BTC/USD"]);
         // (The summary under the fee's own box says the amounts, the prices and the shares, and not the fee a second time.)
         const summary = [...doc.querySelectorAll("#m-funds > div > span")].map((e) => e.textContent).filter(Boolean);
         expect(summary).toEqual(["Into the pool", "Price now", "Starting price", "You receive"]);

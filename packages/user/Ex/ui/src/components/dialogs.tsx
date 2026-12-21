@@ -6,12 +6,13 @@ import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffec
 import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
-import { amount as show, clean, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
+import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
 import { pairFill, sharesWorth } from "../lib/pool";
 import { baseFloor, fit, rank } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Sheet, WHILE_ANY_DEVICE, type Within, prices, tokenLabel, tokenShown, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
+import { Figure } from "./figure";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
 import { Coin, Of, Pair, Tok } from "./token";
 
@@ -110,7 +111,7 @@ function AmountField(props: { id: string; label: string; unit: ReactNode; dec: n
         <label className="fld">
             <span>{props.label}</span>
             <div className="inp">
-                <input id={props.id} inputMode="decimal" autoComplete="off" placeholder="0" value={props.value} onChange={(e) => props.set(clean(e.target.value, props.dec))} />
+                <Figure id={props.id} placeholder="0" value={props.value} set={props.set} places={props.dec} />
                 <em>{props.unit}</em>
             </div>
         </label>
@@ -444,7 +445,7 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
                 )}
                 {filling && (
                     <div className="fill">
-                        <div className="inp amt"><input id={k === "b" ? "m-b" : "m-q"} aria-label={`${label} amount`} inputMode="decimal" autoComplete="off" placeholder="0" value={value} onChange={(e) => type(clean(e.target.value, t.precision))} /><em><Tok t={t} m={within} /></em></div>
+                        <div className="inp amt"><Figure id={k === "b" ? "m-b" : "m-q"} aria-label={`${label} amount`} placeholder="0" value={value} set={type} places={t.precision} /><em><Tok t={t} m={within} /></em></div>
                         <div className="avail"><Max id={k === "b" ? "m-bmax" : "m-qmax"} label="Available" atoms={available(t.id)} token={t} unit={<Tok t={t} m={within} />} set={all} /></div>
                     </div>
                 )}

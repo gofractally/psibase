@@ -92,9 +92,9 @@ describe("the margin screens name a token one way: the page's component", () => 
         await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /owe/.test(one(doc, "#go").textContent ?? ""));
         expect(one(doc, "#go").textContent).toBe("You owe My dollar savings in this market: repay it first");
         doc = await page("margin=waiting&tokens=long&type=limit&amount=0.01");
-        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /collateral/.test(one(doc, "#go").textContent ?? ""));
+        await until("the reason", () => (one(doc, "#go") as HTMLButtonElement).disabled && /smallest order/.test(one(doc, "#go").textContent ?? ""));
         // (the most this account could borrow is under the smallest order at that price: said so, with the token's short name)
-        expect(one(doc, "#go").textContent).toBe("Too little collateral for the smallest order (0.00122101 BTCONPSI)");
+        expect(one(doc, "#go").textContent).toBe("Too little in margin for the smallest order (0.00122101 BTCONPSI)");
     });
 
     it("the Positions row and its three sheets: the market, the position, what is held and owed, a waiting order's loan, every amount of a sheet and its title, each by the component", async () => {
@@ -217,7 +217,7 @@ describe("the account pane's row of tabs", () => {
 describe("Max and the parts of it, in the mock-up", () => {
     it("are off, and no Max is written, where they would fill nothing that passes (too little collateral for the smallest order; a small collateral whose loan would be under the least loan), with an amount typed and with none; where an amount passes they are on", async () => {
         const parts = (doc: Document) => [...doc.querySelectorAll<HTMLButtonElement>("#form .pct button")].map((b) => b.disabled);
-        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little collateral for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
+        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little in margin for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
             const doc = await page(query);
             await until("the button's reason: " + query, () => one(doc, "#go").textContent === says);
             expect([query, parts(doc), one(doc, "#mmax").textContent]).toEqual([query, [true, true, true, true], "—"]);
@@ -448,5 +448,86 @@ describe("the transfer of a margin account opens from its entries, and by an add
         doc = await page("margin=long");
         await until("the form", () => !!doc.querySelector("#mmove"));
         expect(stands(doc)).toBeNull();
+    });
+
+    it("Transfer in the order-type row opens the dialog over the form, which is as it was when the dialog closes; signed out it is not drawn", async () => {
+        const kinds = (doc: Document) => [...doc.querySelectorAll("#form .types button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : ""));
+        let doc = await page("margin=long&type=market&amount=0.05");
+        await until("the form", () => !!doc.querySelector("#mmove"));
+        const before = [kinds(doc), (one(doc, "#amount") as HTMLInputElement).value];
+        expect(before).toEqual([["Limit", "Market*", "Stop", "Transfer"], "0.05"]);
+        await press(doc, "#mmove");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv"));
+        expect([one(doc, "#dlg h3").textContent, one(doc, "#mv").getAttribute("data-to")]).toEqual(["Transfer", "MARGIN"]);
+        await press(doc, "#dlg .foot .ghost");
+        await until("the dialog gone", () => !doc.querySelector("#dlg"));
+        expect([kinds(doc), (one(doc, "#amount") as HTMLInputElement).value]).toEqual(before);
+        // (signed out there is no account to transfer to: the kinds of order alone)
+        doc = await page("margin=long&show=signedout");
+        await until("the form", () => doc.querySelectorAll("#form .types button").length > 0);
+        expect([kinds(doc).map((k) => k.replace("*", "")), doc.querySelector("#mmove")]).toEqual([["Limit", "Market", "Stop"], null]);
+    });
+});
+
+// THE THIRTEEN FIELDS A FIGURE IS TYPED IN ARE THE ONE COMPONENT (components/figure.tsx): each writes its thousands
+// commas itself as its number is typed, in the two forms and in every sheet. A field of a time is not one of them.
+describe("every field a figure is typed in writes its thousands commas", () => {
+    const key = async (doc: Document, selector: string, text: string) => {
+        const field = one(doc, selector) as HTMLInputElement;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        return field.value;
+    };
+    const there = (doc: Document, selector: string) => until(selector, () => !!doc.querySelector(selector));
+
+    it("the spot form: price, amount, total, and a market order's worst price", async () => {
+        let doc = await page("");
+        expect([await key(doc, "#price", "1234567"), await key(doc, "#amount", "1234567"), await key(doc, "#total", "1234567")]).toEqual(["1,234,567", "1,234,567", "1,234,567"]);
+        doc = await page("");
+        // (a market order: its worst price is in the Advanced fold)
+        await press(doc, "#form .types button:nth-child(2)");
+        await press(doc, "#adv");
+        await there(doc, "#worst");
+        // (a worst price within what one order reaches: one past it is set back to that, the form's own rule)
+        expect(await key(doc, "#worst", "65000.5")).toBe("65,000.5");
+    });
+
+    it("the margin form: price, amount, total, a market order's worst price and a stop's", async () => {
+        let doc = await page("margin=long&type=limit");
+        expect([await key(doc, "#price", "1234567"), await key(doc, "#amount", "1234567"), await key(doc, "#total", "1234567")]).toEqual(["1,234,567", "1,234,567", "1,234,567"]);
+        doc = await page("margin=long&type=market");
+        await press(doc, "#adv");
+        await there(doc, "#worst");
+        expect(await key(doc, "#worst", "1234567")).toBe("1,234,567");
+        doc = await page("margin=long&type=stop");
+        await there(doc, "#worst");
+        expect(await key(doc, "#worst", "1234567")).toBe("1,234,567");
+    });
+
+    it("the sheets: a transfer's amount, the two prices of Stop / take profit, a deposit's amount, a new market's two amounts; and a time's field is left as it is", async () => {
+        let doc = await page("margin=long&sheet=transfer");
+        await there(doc, "#dlg #mv-amt");
+        expect(await key(doc, "#mv-amt", "1234567")).toBe("1,234,567");
+        doc = await page("margin=long&atab=positions");
+        await there(doc, ".pos [data-stops]");
+        await press(doc, ".pos [data-stops]");
+        await there(doc, "#st-tp");
+        expect([await key(doc, "#st-sl", "1234567"), await key(doc, "#st-tp", "1234567")]).toEqual(["1,234,567", "1,234,567"]);
+        doc = await page("atab=balances");
+        await there(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        await there(doc, "#d-amt");
+        expect(await key(doc, "#d-amt", "1234567")).toBe("1,234,567");
+        doc = await page("sheet=new");
+        await there(doc, "#m-b");
+        expect([await key(doc, "#m-b", "1234567"), await key(doc, "#m-q", "7654321")]).toEqual(["1,234,567", "7,654,321"]);
+        // (the time an order ends at: digits with the page's own marks between them, and no comma)
+        doc = await page("margin=long&type=limit");
+        await press(doc, "#adv");
+        await act(async () => { const choice = one(doc, "#expires") as HTMLSelectElement; choice.value = "custom"; choice.dispatchEvent(new Event("change", { bubbles: true })); }); // prettier-ignore
+        await there(doc, "#expat");
+        expect(await key(doc, "#expat", "202612251230")).toBe("2026-12-25 12:30");
     });
 });

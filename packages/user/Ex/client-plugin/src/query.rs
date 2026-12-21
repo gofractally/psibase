@@ -1192,11 +1192,12 @@ impl Root {
             mode.unwrap_or_else(|| "SPOT".into()),
             kind.unwrap_or_else(|| "STANDARD".into()),
         );
+        let margin = preview::mode_number(&mode) == 1;
         let found = self.open(market, |w, open| {
             let me = self.me_in(w, open);
             // (An order from the margin account is run on the account and the loan; one from the exchange
             // balance on neither.)
-            if me.is_some() && preview::mode_number(&mode) == 1 {
+            if me.is_some() && margin {
                 self.joins(w, open);
             }
             preview::quote(
@@ -1210,6 +1211,14 @@ impl Root {
                 me.as_ref(),
             )
         })?;
+        // A MARGIN ORDER IS THE PERSON'S: it is run on their margin account and their loan, so their part is
+        // wanted with the market, as `margin_move` wants it, whatever else a view asks beside the quote. Until
+        // it is held the quote is not answered (and never as nobody's, the figures of the trade with no loan
+        // and no refusal: so it was answered to a view that asked the quote alone). Nobody signed in has no
+        // part: the trade itself is said, and no loan (`Quote::margin`).
+        if margin && self.user != 0 {
+            self.mine(|_, _| ())?;
+        }
         Ok(found.unwrap_or_else(|| Quote {
             refused: Some("no market".into()),
             ..Quote::default()

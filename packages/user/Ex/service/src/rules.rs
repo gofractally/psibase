@@ -615,6 +615,9 @@ pub struct PlaceOut {
     pub rested: u64,
     pub returned: u64,
     pub levels: u32,
+    /// The part of `fee` above the market's fee: the pool legs' surcharge.
+    /// (Not in the action's result, whose shape is declared: for a quote.)
+    pub surcharge: u64,
     /// Margin: what the order borrowed and what it paid back.
     pub borrowed: u64,
     pub repaid: u64,
@@ -1890,6 +1893,7 @@ impl<'a, W: World> Act<'a, W> {
             quote: l.quote,
             fee: l.fee,
             levels: l.levels,
+            surcharge: l.surcharge,
             returned: l.left,
             ..Default::default()
         };

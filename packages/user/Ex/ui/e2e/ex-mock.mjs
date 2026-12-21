@@ -475,12 +475,13 @@ async function stage1(context, narrow, scheme, tag) {
     const level = num(await w.text("#bids .lv:nth-child(3) span:first-of-type"));
     await w.press("#bids .lv:nth-child(3)");
     if (narrow) ok((await page.getAttribute("#app", "data-ntab")) === "order", "a price picked in the book does not open the order form");
-    ok(Math.abs(Number(await w.value("#price")) - level) < 0.01, `the price picked (${level}) is not in the form (${await w.value("#price")})`);
+    ok(Math.abs(num(await w.value("#price")) - level) < 0.01, `the price picked (${level}) is not in the form (${await w.value("#price")})`);
 
     // ---- the order form: any price may be typed; it is never sent back
     await w.section("order");
     await w.type("#price", "63,900.12345678x9");
-    ok((await w.value("#price")) === "63900.1234", `what was typed became "${await w.value("#price")}", not 63900.1234`);
+    // (the number is 63900.1234: the field writes its thousands comma itself, key by key)
+    ok((await w.value("#price")) === "63,900.1234", `what was typed became "${await w.value("#price")}", not 63,900.1234`);
     // no amount yet: the button asks for one, and is off
     ok((await w.value("#amount")) === "", "an amount is typed already");
     await w.refused("Enter an amount");
@@ -570,12 +571,12 @@ async function stage1(context, narrow, scheme, tag) {
     await w.fold("closed", "Advanced");
     await w.press("#adv");
     await w.fold("open", "Advanced");
-    ok((await w.count("#f-price")) === 0 && Number(await w.value("#worst")) > 64000, "a market order has no worst price filled in");
+    ok((await w.count("#f-price")) === 0 && num(await w.value("#worst")) > 64000 && /^\d\d,\d{3}(\.\d+)?$/.test(await w.value("#worst")), "a market order has no worst price filled in, or it is not written with its thousands comma");
     ok(/^[\d,.]+ now$/.test(await w.text("#reach")), `"One order reaches to <price> now" is not shown: ${await w.text("#reach")}`);
     ok(!(await page.isChecked("#whole")), "All or nothing is ticked to begin with");
     // more than the worst price allows (here: just over the pool's price, under the best offer): what fits is filled and the rest returned ...
     await w.type("#worst", "64,010");
-    ok((await w.value("#worst")) === "64010", "the worst price typed is not kept as typed");
+    ok((await w.value("#worst")) === "64,010", "the worst price typed is not kept as typed");
     await w.type("#amount", "0.3");
     await w.until("a part is returned", async () => (await w.count("#returned")) > 0);
     const back = num(await w.text("#returned"));
@@ -675,13 +676,13 @@ async function stage1(context, narrow, scheme, tag) {
     await w.type("#d-amt", "82000.0001");
     await w.sheetOff("More than in your wallet");
     await w.type("#d-amt", "1,000.5");
-    ok((await w.value("#d-amt")) === "1000.5", "the amount typed is not made a number");
+    ok((await w.value("#d-amt")) === "1,000.5", "the amount typed is not made a number, written with its thousands comma");
     await w.press("#ok");
     await w.toast("Deposited");
     await w.until("1,000.5 USD more", async () => Math.abs((await avail(2)) - usd - 1000.5) < 0.01);
     await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
     await w.press("#d-max");
-    ok(Math.abs(Number(await w.value("#d-amt")) - (usd + 1000.5)) < 0.01, "the line that says how much there is does not fill the field");
+    ok(Math.abs(num(await w.value("#d-amt")) - (usd + 1000.5)) < 0.01, "the line that says how much there is does not fill the field");
     await w.type("#d-amt", "500");
     await w.press("#ok");
     await w.toast("Withdrawn");

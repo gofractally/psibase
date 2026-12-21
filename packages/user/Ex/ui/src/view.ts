@@ -253,7 +253,7 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
     // NO AMOUNT PASSES, FOR THE SMALLEST ORDER IS TOO LARGE (the plugin's `least_order`, of whatever kind): the sentence
     // is that one, and nothing is offered. (`coin` of no token: the token the screen counts an order's amount in, the
     // market's base token.)
-    if (refusal.least_order !== null) return { says: `Too little collateral for the smallest order (${coin(refusal.least_order, null, true)})`, ...none, none_passes: true };
+    if (refusal.least_order !== null) return { says: `Too little in margin for the smallest order (${coin(refusal.least_order, null, true)})`, ...none, none_passes: true };
     // (INSUFFICIENT says its `most` in the sentence: what there is)
     const most = refusal.kind !== "INSUFFICIENT" && refusal.most !== null && refusal.most > 0n ? refusal.most : null;
     return { says: sentence(refusal, coin, name), most, borrows: refusal.most_borrow, below: refusal.below, above: refusal.above, none_passes: refusal.more !== null && most === null };

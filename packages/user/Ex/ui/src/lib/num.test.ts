@@ -1,7 +1,7 @@
 // An amount is read exactly, whatever its size.
 import { describe, expect, it } from "vitest";
 
-import { about, amount, fieldText, fixed, parseAmount, priceDecimals, priceText } from "./num";
+import { about, amount, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, typedFigure } from "./num";
 
 describe("an amount for reading", () => {
     it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {
@@ -54,5 +54,52 @@ describe("a price, and a figure that is worked out", () => {
         expect([about(0.6, 8), about(0.0003, 8, 2), about(0.00034567, 8, 2), about(20.345, 8)]).toEqual(["0.6", "0.0003", "0.0003457", "20.35"]);
         expect([about(1234567.89, 4), about(1234.5678, 4, 2), about(0, 8, 2), about(-0.05, 8)]).toEqual(["1,234,568", "1,234.57", "0", "-0.05"]);
         expect([about(0.00004, 4, 2), about(2.34567, 2)]).toEqual(["0", "2.35"]);
+    });
+});
+
+describe("a figure's field: grouped by three as it is typed", () => {
+    it("the whole part is grouped with commas, the point and the places are as typed; nothing else is touched", () => {
+        expect(["", "0", "999", "1000", "100000", "1234567", "1234567.891234", "1000.", "0.00001234", "12."].map(grouped)).toEqual(["", "0", "999", "1,000", "100,000", "1,234,567", "1,234,567.891234", "1,000.", "0.00001234", "12."]);
+    });
+    it("a digit typed: the number is plain, and the caret stays after the digit typed whatever commas come: at the end, in the middle, before the point; the places past the unit's are not taken", () => {
+        // (what the field showed, what it holds after the key with the caret marked |, the places)
+        const key = (shown: string, raw: string, places = 8, deleted: "back" | "forward" | null = null) => {
+            const at = raw.indexOf("|"), typed = typedFigure(shown, raw.replace("|", ""), at, places, deleted); // prettier-ignore
+            return [typed.plain, typed.text.slice(0, typed.caret) + "|" + typed.text.slice(typed.caret)];
+        };
+        expect(key("999", "9990|")).toEqual(["9990", "9,990|"]);
+        expect(key("10,000", "10,0000|")).toEqual(["100000", "100,000|"]);
+        expect(key("12,345", "12,9|345")).toEqual(["129345", "129|,345"]);
+        expect(key("1,234.5", "71|,234.5")).toEqual(["71234.5", "71|,234.5"]);
+        expect(key("1,234", "1,234.|")).toEqual(["1234.", "1,234.|"]);
+        expect(key("1,234.56", "1,234.567|", 2)).toEqual(["1234.56", "1,234.56|"]);
+        expect(key("", ".|")).toEqual(["0.", "0.|"]);
+        expect(key("0", "05|")).toEqual(["5", "5|"]);
+        expect(key("1.5", "1.5.|2")).toEqual(["1.52", "1.5|2"]);
+        expect(key("12", "12.|", 0)).toEqual(["12", "12|"]);
+    });
+    it("a key that takes a digit out: the comma goes or moves with it and the caret stays at its digit; Backspace just after a comma takes the digit before the comma, Delete just before one the digit after it", () => {
+        const key = (shown: string, raw: string, deleted: "back" | "forward" | null) => {
+            const at = raw.indexOf("|"), typed = typedFigure(shown, raw.replace("|", ""), at, 8, deleted); // prettier-ignore
+            return [typed.plain, typed.text.slice(0, typed.caret) + "|" + typed.text.slice(typed.caret)];
+        };
+        expect(key("1,000", "1,00|", "back")).toEqual(["100", "100|"]);
+        expect(key("1,234,567", "1,23|,567", "back")).toEqual(["123567", "123|,567"]);
+        expect(key("1,234", "1|234", "back")).toEqual(["234", "|234"]);
+        expect(key("12,345", "12|345", "back")).toEqual(["1345", "1|,345"]);
+        expect(key("1,234", "1|234", "forward")).toEqual(["134", "1|34"]);
+        expect(key("12,345", "12|345", "forward")).toEqual(["1245", "1,2|45"]);
+        // (a comma typed, or one taken out by nothing that deletes: the number stands)
+        expect(key("1,234", "1,|,234", null)).toEqual(["1234", "1|,234"]);
+        expect(key("1,234", "1|234", null)).toEqual(["1234", "1|,234"]);
+    });
+    it("what is pasted with commas, spaces or wide digits is the number it says, to the unit's places", () => {
+        const pasted = (raw: string, places = 4) => typedFigure("", raw, raw.length, places, null);
+        expect([pasted("100,000").plain, pasted(" 1 000 000.50 ").plain, pasted("１２３４.５").plain, pasted("1,234.567891").plain, pasted("abc").plain]).toEqual(["100000", "1000000.50", "1234.5", "1234.5678", ""]);
+        expect([pasted("1,234.567891").text, pasted("1,234.567891").caret]).toEqual(["1,234.5678", 10]);
+    });
+    it("`clean` says what it always said, and `cleanAt` the caret in it", () => {
+        expect([clean("1,234.5678", 2), clean("..5", 4), clean("007", 2), clean("12.9", 0), clean("a1b2", 2)]).toEqual(["1234.56", "0.5", "7", "12", "12"]);
+        expect([cleanAt("1,234.5", 2, 3), cleanAt("007", 2, 2), cleanAt(".5", 2, 1), cleanAt("1.2.3", 4, 4), cleanAt("12.9", 0, 4)]).toEqual([["1234.5", 2], ["7", 0], ["0.5", 2], ["1.23", 3], ["12", 2]]);
     });
 });
