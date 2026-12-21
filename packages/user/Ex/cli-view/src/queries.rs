@@ -13,7 +13,7 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod market,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } baseName quoteName feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time } }",
+    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } baseName quoteName feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time cover } }",
 }
 
 psio_pql_macros::pql_query! {

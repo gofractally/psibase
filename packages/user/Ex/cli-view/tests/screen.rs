@@ -3016,6 +3016,120 @@ fn the_history_says_a_forced_cover_what_it_sold_what_it_paid_back_and_its_charge
     }
 }
 
+/// A FORCED COVER ON THE MARKET'S TAPE, in the history's own words for it. Alice owes on a loan (a short sale:
+/// BTC; a purchase: USD); bob's trades move the price against her hour by hour, and one of them makes the
+/// exchange sell some of her collateral for the loan. The market's Trades then have a row for the cover, under
+/// bob's own trade of that action: the cover's own time, Sell (her BTC was sold for the USD owed) or Buy (BTC
+/// was bought back with her USD), its own price, the BTC it was of, and "Forced cover" behind it. A trade's row
+/// is as it was, with nothing behind it. The side, the amount and the time are the exchange's own word of the
+/// cover (its event to everybody); the price is the plugin's of that row.
+#[test]
+fn the_tape_says_a_forced_cover_in_the_historys_words_and_a_trade_as_before() {
+    use ex_model::cover::CoverEvent;
+    use ex_model::stage2::Event2;
+    for (short, own, against) in [
+        (true, (QUOTE, 200_000u64), 0u8),
+        (false, (BASE, 100_000), 1),
+    ] {
+        let mut open = margin_markets("alice");
+        let put = Action::ToMargin {
+            market: 1,
+            token: own.0,
+            amount: own.1,
+        };
+        does(&mut open, put);
+        does(&mut open, margin_take(short as u8, 200_000));
+        let owed = |open: &Open| {
+            let book = &open.host.chain.model.s2.margin;
+            book.positions
+                .get(&("alice".to_string(), 1))
+                .map_or(0, |p| p.units)
+        };
+        let opened = owed(&open);
+        let mut covering = None;
+        for _ in 0..12 {
+            open.host.block_after(3_600);
+            let worst = if against == 0 { (1_000, 1) } else { (1, 1_000) };
+            let out = open
+                .host
+                .act("bob", take(1, against, 3_000_000, worst.0, worst.1))
+                .unwrap();
+            open.block();
+            if owed(&open) < opened {
+                covering = Some(out);
+                break;
+            }
+        }
+        // (The exchange's own word of each cover of that action: the token owed, what was bought of it, what
+        // was sold for it, and the cover's own time.)
+        let made: Vec<(u32, u64, u64, u32)> = covering
+            .expect("this play covers her")
+            .more
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event2::Cover(CoverEvent::CoverMade {
+                    token,
+                    bought,
+                    sold,
+                    time,
+                    ..
+                }) => Some((*token, *bought, *sold, *time)),
+                _ => None,
+            })
+            .collect();
+        assert!(!made.is_empty(), "his trade covered her");
+        open.press("Enter");
+        assert_eq!(open.model.screen, Screen::Market);
+        let said = open
+            .host
+            .now("{ trades(market: 1, last: 12) { px { text } } }");
+        let rows = said["trades"].as_array().expect("the tape");
+        let shown = lines(&open.model);
+        let head = shown
+            .iter()
+            .position(|l| l.trim() == "Trades")
+            .unwrap_or_else(|| panic!("no tape:\n{}", open.text()));
+        let tape: Vec<Vec<&str>> = shown[head + 1..]
+            .iter()
+            .take_while(|l| !l.trim().is_empty())
+            .map(|l| cells(l))
+            .collect();
+        assert_eq!(tape.len(), rows.len(), "{}", open.text());
+        // His own trade is the newest row, and nothing stands behind it; the covers of his action are under it,
+        // the newest first, each with the words behind it; and no other row has them.
+        assert_eq!(tape[0].len(), 4, "{:?}", tape[0]);
+        let marked = tape
+            .iter()
+            .filter(|row| row.ends_with(&["Forced", "cover"]))
+            .count();
+        assert_eq!(marked, made.len(), "{}", open.text());
+        for (at, &(token, bought, sold, time)) in made.iter().rev().enumerate() {
+            // (A short: BTC was owed and bought back. A purchase on loan: her BTC was sold for the USD owed.)
+            let (word, loan, base) = if short {
+                ("Buy", BASE, bought)
+            } else {
+                ("Sell", QUOTE, sold)
+            };
+            assert_eq!(token, loan);
+            let price = model::places(rows[1 + at]["px"]["text"].as_str().unwrap(), 2);
+            assert_eq!(
+                tape[1 + at],
+                [
+                    &model::clock(time)[..],
+                    word,
+                    &price[..],
+                    &model::amount(base, 4, 4)[..],
+                    "Forced",
+                    "cover"
+                ],
+                "{}",
+                open.text()
+            );
+        }
+    }
+}
+
 /// What a table's rows are of: each row's first cell, whole, with the spaces inside it (the rows from `from`
 /// down to the first empty line).
 fn named(open: &Open, from: usize) -> Vec<String> {

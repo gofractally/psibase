@@ -117,10 +117,14 @@ pub struct Model {
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
-    /// The block the next action is in, and the trades it has had so far
-    /// (`traded.seq`). `at_block` moves it.
+    /// The block the next action is in, and the rows of the tape it has had
+    /// so far: its trades (`traded.seq`) and its forced covers
+    /// (`coverMade.seq`), counted together. `at_block` moves it.
     pub block: u32,
     pub trades_in_block: u32,
+    /// THE TAPE (src/tape.rs): each market's ring, which the index service
+    /// keeps on a chain and the read `trades` answers.
+    pub tape: BTreeMap<u32, crate::tape::Tape>,
     pub faults: Faults,
     /// Stage 2 (actions-2.md section 2): everything it adds to the state.
     pub s2: crate::stage2::State,
@@ -428,7 +432,9 @@ pub enum Event {
         kind: u8,
         open: bool,
     },
-    /// `seq` = block number << 32 | the number of this trade in the block.
+    /// `seq` = block number << 32 | the number of this row of the tape in
+    /// the block: trades and forced covers (`coverMade.seq`) are counted
+    /// together, in the order made.
     /// `px`: the price reached by the final fill (list 13).
     Traded {
         market: u32,
@@ -552,6 +558,7 @@ impl Model {
             orders: BTreeMap::new(),
             block: 0,
             trades_in_block: 0,
+            tape: BTreeMap::new(),
             faults: Faults::NONE,
             s2: crate::stage2::State::new(),
         }
@@ -621,15 +628,15 @@ impl Model {
             run.m.trades_in_block += 1;
         }
         let more = run.more2(self);
-        Ok((
-            run.m,
-            Outcome {
-                result,
-                transfers: run.transfers,
-                events,
-                more,
-            },
-        ))
+        let out = Outcome {
+            result,
+            transfers: run.transfers,
+            events,
+            more,
+        };
+        // The tape: a row for each event 13 and for event 3, by their numbers.
+        crate::tape::keep(&mut run.m, time, &out);
+        Ok((run.m, out))
     }
 
     /// `step`, kept: the state changes only when the action is accepted.
@@ -786,8 +793,24 @@ impl Run {
             .get_mut(&g)
             .expect("generation")
     }
+    /// The block's next number on the tape. An action's trade carries it
+    /// (its event 3 and its transfers); the count goes on when the action is
+    /// accepted.
     pub(crate) fn seq(&self) -> u64 {
         (self.m.block as u64) << 32 | self.m.trades_in_block as u64
+    }
+    /// A FORCED COVER'S NUMBER: the block's next, TAKEN where the cover is
+    /// made, so that the cover made after it and the action's own trade carry
+    /// the numbers after. (A trade already made in the action holds the next
+    /// number until the action ends: a cover made after it, which only the
+    /// planted `CvAfterAction` does, takes the one after that.)
+    pub(crate) fn cover_seq(&mut self) -> u64 {
+        let seq = self.seq() + self.traded.is_some() as u64;
+        // PLANTED (TpCoverSeqNotTaken): the number is read and not taken.
+        if !self.f().has(Fault::TpCoverSeqNotTaken) {
+            self.m.trades_in_block += 1;
+        }
+        seq
     }
     pub(crate) fn spot(&self, token: u32) -> u64 {
         self.m.ledger.balance(&Address::spot(&self.sender), token)

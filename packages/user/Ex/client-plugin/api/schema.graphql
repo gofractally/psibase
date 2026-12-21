@@ -19,8 +19,11 @@ type Query {
   "The open market's price levels, at most 100 a side, best first."
   book(market: Int!): [Level!]
   """
-  The open market's trades, newest first, at most 100; `before`: a
-  trade's seq, for the page of older ones.
+  The open market's tape, newest first, at most 100; `before`: a
+  row's seq, for the page of older ones. A row is a trade or a FORCED
+  COVER (`cover` true): the exchange sold or bought to pay a loan
+  down. A cover's `px` is its own average price and its `time` its
+  own second; it is in no candle, no volume and no last price.
   """
   trades(market: Int!, last: Int, before: UInt64): [Trade!]
   """
@@ -248,7 +251,17 @@ type Level {
   remaining: UInt64!
 }
 
-"A public trade. `px`: the price it reached."
+"""
+A row of a market's tape: a public trade, or a forced cover.
+`px`: the price a trade reached. `cover` (the last field): true,
+the row is a FORCED COVER, the exchange's own sale (`side` SELL)
+or purchase (BUY) of `base` to pay a loan down; its `px` is then
+the cover's own average price, the fee in it (`quote` over
+`base`), not a price the market reached, and its `time` the
+cover's own second. false: a trade. A cover's `seq` is its own
+number in the one sequence trades and covers share; it is in no
+candle, no volume, no last price and no day figure.
+"""
 type Trade {
   seq: UInt64!
   side: String!
@@ -256,6 +269,7 @@ type Trade {
   quote: UInt64!
   px: Px!
   time: Int!
+  cover: Boolean!
 }
 
 """
