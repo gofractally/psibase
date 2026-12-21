@@ -11,8 +11,9 @@ import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
 import { zoomFor } from "./components/charts";
 import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
+import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
-import type { Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
+import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
@@ -21,7 +22,7 @@ import { type Page, PageContext, type Pending, type Sheet, words } from "./view"
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
-const NO_FEATURES = { stage2: false, short_names: false };
+const NO_FEATURES: Features = { stage2: false, short_names: false };
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -43,7 +44,9 @@ export function App() {
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
-    const [mode, setMode] = useState<Mode>("SPOT");
+    // Spot or Margin is chosen for each market (`?margin=`, the mock: the form opens on Margin).
+    const [modes, setModes] = useState<Record<MarketId, Mode>>({});
+    const [msheet, setMsheet] = useState<MarginSheet | null>(null);
     const [picked, setPicked] = useState<{ price: Price; n: number } | null>(null);
     const [marked, setMarkedId] = useState<OrderId | null>(null);
     const [pending, setPending] = useState<Pending[]>([]);
@@ -65,6 +68,8 @@ export function App() {
     const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
     const positions = useLive(`pos:${who}`, user && stage2 ? () => hooks.open_positions : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    const mode: Mode = id !== null && margin ? (modes[id] ?? (features.margin && asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
+    const setMode = (m: Mode) => { if (id !== null) setModes((all) => ({ ...all, [id]: m })); }; // prettier-ignore
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
@@ -202,19 +207,28 @@ export function App() {
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
-                <OrderForm
-                    market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
-                    picked={picked} onPending={onPending} onLendPreview={setLendPreview}
-                    onPlaced={(rested) => { if (rested) setAtab("orders"); }}
-                />
+                {features.margin && mode === "MARGIN" ? (
+                    <MarginForm
+                        market={market} book={book} marginBalances={marginBalances} positions={positions} margin={margin} orders={orders} extras={extras} setMode={setMode}
+                        picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
+                    />
+                ) : (
+                    <OrderForm
+                        market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
+                        marginOpen={!features.margin || !!margin} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
+                        onPlaced={(rested) => { if (rested) setAtab("orders"); }}
+                    />
+                )}
                 <Account
                     market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions}
                     pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
+                    openMargin={setMsheet}
                 />
                 <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} />
             </main>
             <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <MarginSheets sheet={msheet} close={() => setMsheet(null)} balances={balances} />
             {toasted}
         </PageContext.Provider>
     ); // prettier-ignore
