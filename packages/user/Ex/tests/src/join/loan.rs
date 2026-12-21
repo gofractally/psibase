@@ -495,3 +495,75 @@ fn a_margin_orders_quote_says_what_the_services_rows_then_are(chain: Chain) -> R
     }
     Ok(())
 }
+
+/// THE SURCHARGE, WHERE THERE IS ONE. The join's first world never opens
+/// the band, so there the service's quote and the plugin's both say a
+/// surcharge of 0. Here the band is open and bob's sale has moved the
+/// price off the slow average: the real query service's `quote` and the
+/// plugin's own say the same trade, fee and surcharge, of market orders
+/// and of limit orders that trade at once, and some of them above 0.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_open(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    // A DAY LATER, the clock stepped: the slow average has come to the pool's price. (The service quotes at
+    // the head's time and the plugin at the time its picture is of, a block earlier; while the average is
+    // still moving the two stand on other figures. Here it rests, and a surcharge is what the order's own
+    // move of the price brings.)
+    w.rig.roll_after(86_400);
+    w.rig
+        .act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
+        .unwrap();
+    let rig = &mut w.rig;
+    rig.sign_in(ALICE);
+    // (side, amount, limit quote/base, at least: a market order has one)
+    // (Purchases: after bob's sale the band lets nothing more be sold, and a quote that is refused says no
+    // figures.)
+    let orders: [(&str, u64, u64, u64, Option<u64>); 4] = [
+        ("BUY", 300_000, 1_000, 1, Some(0)),
+        ("BUY", 20_000, 1_000, 1, Some(0)),
+        ("BUY", 250_000, 250, 100, None),
+        ("BUY", 400_000, 275, 100, None),
+    ];
+    const FIELDS: [&str; 4] = ["base", "quote", "fee", "surcharge"];
+    let (mut takes, mut limits) = (0, 0);
+    for (side, amount, quote, base, at_least) in orders {
+        let least = at_least
+            .map(|n| format!(", atLeast: {n}"))
+            .unwrap_or_default();
+        let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
+        let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
+        assert!(service.get("errors").is_none(), "{asked}: {service}");
+        let service = &service["data"]["public"]["quote"];
+        let least = at_least
+            .map(|n| format!(r#","atLeast":"{n}""#))
+            .unwrap_or_default();
+        let variables = format!(
+            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}}}"#
+        );
+        let plugin = rig.now(QUOTE, &variables);
+        let plugin = &plugin["data"]["quote"];
+        assert!(
+            service["refused"].is_null() && plugin["refused"].is_null(),
+            "{variables}: {service} {plugin}"
+        );
+        let said = |v: &Value| FIELDS.map(|f| number(&v[f]));
+        assert_eq!(
+            said(service),
+            said(plugin),
+            "{variables}: the service's quote and the plugin's (base, quote, fee, surcharge)"
+        );
+        if number(&service["surcharge"]) > 0 {
+            match at_least {
+                Some(_) => takes += 1,
+                None => limits += 1,
+            }
+        }
+    }
+    assert!(
+        takes > 0 && limits > 0,
+        "a market order and a limit order with a surcharge above 0: {takes}, {limits}"
+    );
+    Ok(())
+}

@@ -964,14 +964,13 @@ fn the_services_quote_and_the_plugins_own_say_the_same(chain: Chain) -> Result<(
         ("BUY", 1, 150, 100, "STANDARD", None),
     ];
     const FIELDS: &str =
-        "base quote fee atMost levels restsAt { m x } rests returned minimum leastTake reach { m x } refused";
+        "base quote fee atMost levels restsAt { m x } rests returned minimum leastTake reach { m x } refused surcharge";
     // THE PLUGIN'S OWN: what the page's `quote` also selects and the
     // service's quote does not say; the plugin works each out itself, so
     // nothing here holds it to the chain. Each with a selection of it
     // (asked of the service below). THE DAY THE SERVICE SAYS ONE, THIS
     // TEST IS RED until it is compared here like the rest.
-    const PLUGINS_OWN: [(&str, &str); 3] = [
-        ("surcharge", "surcharge"),
+    const PLUGINS_OWN: [(&str, &str); 2] = [
         ("refusal", "refusal { kind }"),
         ("margin", "margin { uses }"),
     ];
