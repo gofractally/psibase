@@ -1911,6 +1911,58 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect([placed.mock.calls.length, doc.querySelector("#msg")?.textContent]).toEqual([3, ""]);
     });
 
+    it("the margin order form: a press the wallet left unanswered, one whose outcome is not known and one that was declined are said under its button as under the spot form's, the text as it came behind Details only", async () => {
+        const doc = await page("margin=long&type=limit&amount=0.01"), mock = mockOf(), placed = vi.spyOn(mock, "place_limit"); // prettier-ignore
+        const go = () => doc.querySelector("#go") as HTMLButtonElement;
+        const all = () => doc.querySelector("#form")!.textContent! + foot(doc);
+        await until(() => doc.querySelector("#form")?.getAttribute("data-mode") === "margin" && !!go() && !go().disabled);
+        mock.fail(ASKED, "closed");
+        await press(doc, "#go");
+        await until(() => doc.querySelector("#msg")?.textContent !== "");
+        expect([line(doc, "#msg"), foot(doc), go().disabled, field(doc, "#amount").value, CAME.test(all())]).toEqual([["Not approved", "calm", ["Details", "false", null]], "Not approved", false, "0.01", false]);
+        await press(doc, "#msg .det");
+        expect(line(doc, "#msg")).toEqual(["Not approved", "calm", ["Details", "true", ASKED]]);
+        // (an outcome that is not known is said as an error is, and its text is behind Details, closed again)
+        mock.fail("unknown-outcome: request 41 of alice42 at node-7");
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 2 && !go().disabled);
+        expect([line(doc, "#msg"), foot(doc), CAME.test(all())]).toEqual([["No answer came. Check before trying again", "", ["Details", "false", null]], "No answer came. Check before trying again", false]);
+        await press(doc, "#msg .det");
+        expect(doc.querySelector("#msg .raw")?.textContent).toBe("unknown-outcome: request 41 of alice42 at node-7");
+        // (the wallet's no: calmly, with nothing behind it)
+        mock.fail("declined");
+        await press(doc, "#go");
+        await until(() => placed.mock.calls.length === 3 && !go().disabled);
+        expect([line(doc, "#msg"), foot(doc)]).toEqual([["Declined", "calm", null], "Declined"]);
+    });
+
+    it("a margin sheet (a move of collateral): its message line says a failed press the same way, and the sheet stays open with what was typed", async () => {
+        const doc = await page("margin=long"), mock = mockOf(), moved = vi.spyOn(mock, "to_margin"); // prettier-ignore
+        const ok = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        await until(() => !!doc.querySelector("#mmove"));
+        await press(doc, "#mmove");
+        await until(() => !!doc.querySelector("#dlg #mv-amt"));
+        await type(field(doc, "#mv-amt"), "100");
+        await until(() => !ok().disabled);
+        const read: unknown[] = [];
+        for (const [refused, how] of [[ASKED, "closed"], ["unknown-outcome: request 41 of alice42 at node-7", undefined], ["declined", undefined]] as const) {
+            const before = moved.mock.calls.length;
+            mock.fail(refused, how);
+            await press(doc, "#dlg #ok");
+            await until(() => moved.mock.calls.length > before && !ok().disabled);
+            read.push([line(doc), foot(doc), CAME.test(doc.querySelector("#dlg")!.textContent! + foot(doc)), field(doc, "#mv-amt").value]);
+            if (doc.querySelector("#dlg #dmsg .det")) {
+                await press(doc, "#dlg #dmsg .det");
+                expect(doc.querySelector("#dlg #dmsg .raw")?.textContent).toBe(refused);
+            }
+        }
+        expect(read).toEqual([
+            [["Not approved", "calm", ["Details", "false", null]], "Not approved", false, "100"],
+            [["No answer came. Check before trying again", "", ["Details", "false", null]], "No answer came. Check before trying again", false, "100"],
+            [["Declined", "calm", null], "Declined", false, "100"],
+        ]);
+    });
+
     it("a press that has no line of its own (an order's Cancel): the word at the foot says it; the text as it came is in the page's Details, under the last press that failed", async () => {
         const doc = await page(""), mock = mockOf(); // prettier-ignore
         const last = () => (doc.querySelector("#detailtext")!.textContent!.split("\n").find((l) => l.startsWith("the last press that failed")) ?? null);

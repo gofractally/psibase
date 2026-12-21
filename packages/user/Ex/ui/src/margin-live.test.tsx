@@ -75,12 +75,15 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
     } as unknown as Page; // prettier-ignore
     document.body.innerHTML = '<div id="root"></div>';
     root = createRoot(document.getElementById("root")!);
-    await act(async () => root!.render(<PageContext.Provider value={page}>{draw(margin)}</PageContext.Provider>));
+    const drawn = (node: (m: typeof margin) => React.ReactNode) => act(async () => root!.render(<PageContext.Provider value={page}>{node(margin)}</PageContext.Provider>));
+    await drawn(draw);
     await settle();
-    return calls;
+    /** `again`: the same screen drawn anew with other properties (the same component, as on a change of market). */
+    return Object.defineProperty(calls, "again", { value: drawn }) as unknown[][] & { again: typeof drawn };
 }
 const quoting = (name: string) => ({ quote: () => (h: (v: Quote) => void) => (h(said<Quote>(name, "quote")), () => undefined) }) as unknown as Partial<ExHooks>;
-const form = (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={position} margin={side} orders={orders} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
+const formOf = (market: Market) => (m: typeof import("./components/margin")) => <m.MarginForm market={market} book={[]} position={position} margin={side} orders={orders} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
+const form = formOf(market);
 
 describe("a position, on a network", () => {
     it("says what is owed, a day's interest, the rate and the collateral as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not know or does not answer", async () => {
@@ -166,6 +169,17 @@ describe("the margin order form, on a network", () => {
             await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting(name), form);
             expect([name, go().disabled, text("#go"), document.querySelector("#offers")]).toEqual([name, true, says, null]);
         }
+    });
+
+    it("what a failed press was answered with stands under the button of the market it was pressed in, and not under the button of another market", async () => {
+        const refusing = { ...quoting("quote-margin-rests"), place_limit: () => Promise.resolve({ state: "REFUSED", id: null, refused: "token frozen" }) } as unknown as Partial<ExHooks>;
+        const screen = await mount("type=limit&side=sell&price=225&amount=40", LIVE, refusing, form);
+        await press("#go");
+        await settle();
+        expect(text("#msg")).toBe("token frozen");
+        await screen.again(formOf({ ...market, id: 7 }));
+        await settle();
+        expect([text("#msg"), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual(["", "margin"]);
     });
 });
 
