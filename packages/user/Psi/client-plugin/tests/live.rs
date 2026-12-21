@@ -732,6 +732,7 @@ fn the_services_events_keep_what_is_held_current_and_nothing_is_read() {
         block,
         answer: None,
         events: vec![said_by("other", totals(1, 1, 1)), vec![1, 2, 3]],
+        time: None,
     });
     assert!(host.items(page).is_empty());
 

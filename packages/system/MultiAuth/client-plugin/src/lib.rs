@@ -18,7 +18,7 @@
 //! | `approve` `reject` `withdraw` `propose_set_record`       | the app's own view  |
 //! | `propose_invite_members`                                 | the app's own view  |
 //! | `create` `accept_invite` `decline_invite`                | the app's own view  |
-//! | `pending_wrap` `answer_wrap` `shared` `live`             | the app's own view  |
+//! | `pending_wrap` `answer_wrap` `shared` `live` `badge`     | the app's own view  |
 //! | `wrap` `render` `working_on` `page` `level`              | the host            |
 //!
 //! The app's own view: the chain of requests started in this app
@@ -39,6 +39,7 @@
 
 pub use auth_multi_client_api as api;
 
+pub mod badge;
 pub mod names;
 pub mod picture;
 pub mod query;
@@ -584,12 +585,17 @@ fn named(text: &str) -> String {
 /// service's ([`method_name`]), and by the text of its number otherwise;
 /// where that text is no name, the service alone.
 pub fn sends_line(action: &Action) -> String {
-    let service = called(action.service);
-    let method = action.method.to_string();
-    if action.service.to_string() == api::SERVICE {
-        api::plain_line(&service, &method_name(&method))
+    sends_words(action.service, &action.method.to_string())
+}
+
+/// The same line, of an action held as its service and the text of its
+/// method's number (what the picture holds of a proposal's actions).
+pub fn sends_words(service: AccountNumber, method: &str) -> String {
+    let name = called(service);
+    if service.to_string() == api::SERVICE {
+        api::plain_line(&name, &method_name(method))
     } else {
-        api::plain_line(&service, &method)
+        api::plain_line(&name, method)
     }
 }
 
@@ -939,6 +945,8 @@ impl ApiHandler for AuthMulti {
         host_only()?;
         WAITING.with(|w| w.borrow_mut().clear());
         picture::start();
+        // (The account's badge is said once what waits for it was read.)
+        badge::signed_in();
         Ok(())
     }
 
@@ -1073,6 +1081,16 @@ impl ApiHandler for AuthMulti {
         picture::start();
         let changed = picture::changed();
         psibase_client_plugin::live::serve(&changed, || evaluate(&query)).await
+    }
+
+    // ---- the app's badge ----
+
+    async fn badge(&self) -> Result<psibase_client_plugin::badge::Badge> {
+        // (Asked first: for nobody else is anything read.)
+        own_view_only()?;
+        picture::start();
+        let (of, value) = badge::now().await?;
+        psibase_client_plugin::badge::answer(&of, value)
     }
 
     // ---- commands ----

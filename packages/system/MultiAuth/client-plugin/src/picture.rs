@@ -29,6 +29,14 @@
 //! without having said anything is not asked for again until a view opens
 //! a query or the host signs the plugin in.
 //!
+//! THE CHAIN'S TIME is kept as the subscription's updates say it (a
+//! block's own; the host says every block, with events or none): the
+//! latest one heard ([`heard`]). It serves one thing, what waits for the
+//! person ([`waits`]): a proposal that can no longer be approved waits for
+//! nobody. No list a view reads is made with it, nothing is read or
+//! followed for it, and while the events are not followed none is heard.
+//! The device's clock is never read.
+//!
 //! THE PERSON'S OWN APPROVAL shows at once as `pending` on the proposal;
 //! it is dropped when the service's event of it arrives, when the chain
 //! says the transaction was applied (the approval is then held as of that
@@ -120,6 +128,16 @@ pub struct Pending {
     making: Vec<(u64, String)>,
 }
 
+impl Proposal {
+    /// It can no longer be approved at `time` (the chain's, as heard):
+    /// the service takes an approval only before `expires`. Not known
+    /// where no time was heard, or where the proposal says no `expires`
+    /// (0: the service gives every proposal one).
+    fn past(&self, time: Option<u32>) -> bool {
+        self.expires != 0 && time.is_some_and(|time| self.expires <= time)
+    }
+}
+
 impl Account {
     fn approver(&self, account: u64) -> bool {
         self.members
@@ -134,6 +152,25 @@ impl Account {
         self.members
             .iter()
             .any(|(member, level)| *member == account && *level >= PROPOSE)
+    }
+
+    /// How many approvals `proposal` needs: the account's for a change of
+    /// who controls it, or for a send.
+    fn needs(&self, proposal: &Proposal) -> u32 {
+        if proposal.control {
+            self.control
+        } else {
+            self.needed
+        }
+    }
+
+    /// IT HAS THE APPROVALS IT NEEDS, as they are held: those of who
+    /// approves now, each once (`fold` keeps them so, as the service
+    /// does). (The service also counts no two approvals given by the same
+    /// one key; which key gave an approval is not held here. The
+    /// proposal's own page asks the service.)
+    fn ready(&self, proposal: &Proposal) -> bool {
+        proposal.approved.len() as u32 >= self.needs(proposal)
     }
 }
 
@@ -182,6 +219,12 @@ struct State {
     log: Vec<(u32, Vec<u8>)>,
     pending: Pending,
     next: u64,
+    /// THE CHAIN'S TIME AS IT WAS HEARD: the latest a block's update of the
+    /// subscription said (`host::Update::time`: the block's own, seconds).
+    /// None: no update has said one yet. It is the chain's and nobody's
+    /// own, so it stays when another account signs in. Never the device's
+    /// clock: nothing here reads one.
+    time: Option<u32>,
 }
 
 thread_local! {
@@ -204,6 +247,8 @@ pub fn changed() -> Signal {
 /// Each open query is evaluated again, and answered again if its answer differs.
 pub fn announce() {
     CHANGED.with(Signal::notify_all);
+    // (What waits for the person may be another number now: the badge's keeper is handed it.)
+    crate::badge::look();
 }
 
 /// Whether changes made elsewhere arrive by themselves: false once a
@@ -266,19 +311,8 @@ pub fn groups(user: u64) -> (Vec<Group>, bool) {
                     .iter()
                     .map(|proposal| {
                         let has = proposal.approved.contains(&user);
-                        let needed = if proposal.control {
-                            account.control
-                        } else {
-                            account.needed
-                        };
-                        // IT HAS THE APPROVALS IT NEEDS, as they are held:
-                        // those of who approves now, each once (`fold`
-                        // keeps them so, as the service does). (The
-                        // service also counts no two approvals given by
-                        // the same one key; which key gave an approval is
-                        // not held here. The proposal's own page asks the
-                        // service.)
-                        let ready = proposal.approved.len() as u32 >= needed;
+                        let needed = account.needs(proposal);
+                        let ready = account.ready(proposal);
                         let pending =
                             !has && s.pending.approvals.iter().any(|(_, id)| *id == proposal.id);
                         any |= pending;
@@ -376,6 +410,107 @@ pub fn invites(user: u64) -> (Vec<Invite>, bool) {
             .collect();
         invites.sort_by(|a, b| a.account.cmp(&b.account));
         (invites, any)
+    })
+}
+
+/// WHAT WAITS FOR THE PERSON'S OWN WORD, as it is held: what the app's
+/// badge counts (`crate::badge`). Every account is its number.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// The open proposals that wait for the person's approval: (the
+    /// account, the proposal's number, what it would send as (the
+    /// service, its method), in order).
+    pub proposals: Vec<(u64, u64, Vec<(u64, String)>)>,
+    /// The accounts whose invite to the person is not answered.
+    pub invites: Vec<u64>,
+}
+
+/// Whether anything is held of `user`: their picture was read.
+pub fn holds(user: u64) -> bool {
+    with(|s| user != 0 && s.user == user && s.held.is_some())
+}
+
+/// Whether the picture is ANOTHER person's than `user`: somebody else was
+/// signed in before, in this instance, and the events that are followed
+/// are theirs.
+pub fn anothers(user: u64) -> bool {
+    with(|s| s.user != 0 && s.user != user)
+}
+
+/// What waits for `user` (their number) in what is held; none: nothing is
+/// held of them ([`holds`]).
+///
+/// A PROPOSAL WAITS FOR THE PERSON while they may approve it (an Approve
+/// member of its account), it is short of the approvals it needs, and they
+/// have said nothing to it: it does so no more once the chain says they
+/// approved or rejected it, or that it is gone (sent, withdrawn, expired,
+/// rejected for good). One that has its approvals waits to be SENT, which
+/// anybody of the account who may can do: it is nobody's own.
+/// AN INVITE WAITS from when it is made until the chain says it ended
+/// (accepted, declined, withdrawn).
+///
+/// AS THE CHAIN SAID IT: what the person did here that the chain has not
+/// yet said (`Pending`) changes nothing of this.
+///
+/// A PROPOSAL THAT CAN NO LONGER BE APPROVED WAITS FOR NOBODY: one whose
+/// `expires` is at or before the chain's time as it was heard
+/// ([`heard`]) is left out, as the service refuses an approval from that
+/// time on. The service says "expired" only when somebody has it close
+/// such proposals, so the event is not waited for. Until a time is heard
+/// nothing can be told to have expired: the proposal is counted, and
+/// leaves at the first time heard that is not before its `expires`. No
+/// clock is read. (The lists a view reads, [`groups`], are not made by
+/// this rule: they say every open proposal with its `expires`.)
+pub fn waits(user: u64) -> Option<Waits> {
+    with(|s| {
+        let (held, waiting) = waiting(s, user)?;
+        Some(Waits {
+            proposals: waiting
+                .into_iter()
+                .map(|(account, proposal)| (account, proposal.id, proposal.methods.clone()))
+                .collect(),
+            invites: held.invites.keys().copied().collect(),
+        })
+    })
+}
+
+/// What is held of `user`, and the proposals in it that wait for them,
+/// each with its account's number: the rule of [`waits`]. (Nothing is
+/// copied: a block's time asks this, [`heard`].)
+fn waiting(s: &State, user: u64) -> Option<(&Held, Vec<(u64, &Proposal)>)> {
+    let held = s.held.as_ref().filter(|_| user != 0 && s.user == user)?;
+    let mut waiting = Vec::new();
+    for (number, account) in &held.accounts {
+        if !account.approver(user) {
+            continue;
+        }
+        for proposal in &account.proposals {
+            if account.ready(proposal)
+                || proposal.approved.contains(&user)
+                || proposal.rejected.contains(&user)
+                || proposal.past(s.time)
+            {
+                continue;
+            }
+            waiting.push((*number, proposal));
+        }
+    }
+    Some((held, waiting))
+}
+
+/// THE CHAIN'S TIME WAS HEARD: `time`, a block's own, as an update of the
+/// subscription said it. The latest one heard is kept (a block of another
+/// fork that is earlier puts nothing back). Whether FEWER PROPOSALS WAIT
+/// for `user` by it: the badge is then looked at again.
+fn heard(time: u32, user: u64) -> bool {
+    with(|s| {
+        if s.time.is_some_and(|latest| latest >= time) {
+            return false;
+        }
+        let count = |s: &State| waiting(s, user).map_or(0, |(_, waiting)| waiting.len());
+        let before = count(s);
+        s.time = Some(time);
+        count(s) != before
     })
 }
 
@@ -1084,8 +1219,15 @@ async fn follow() -> Result<()> {
                         });
                     }
                 }
+                // (The block's time, where the update says it: after what the
+                // block brought was put in, so that what leaves by the time
+                // alone is told from what the events took.)
+                let fewer = update.time.is_some_and(|time| heard(time, me));
                 if changed {
                     announce();
+                } else if fewer {
+                    // (No list a view reads is another by it: the badge alone is looked at.)
+                    crate::badge::look();
                 }
             }
         }

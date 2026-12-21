@@ -758,11 +758,13 @@ impl Host {
                                     block,
                                     answer: Some(self.answer(&query).into_bytes()),
                                     events: vec![],
+                                    time: None,
                                 },
                                 Update {
                                     block: block + 1,
                                     answer: None,
                                     events: vec![],
+                                    time: None,
                                 },
                             ] {
                                 broker::reply(
@@ -848,6 +850,7 @@ impl Host {
             block: self.node.block,
             answer: Some(self.answer(&query).into_bytes()),
             events: vec![],
+            time: None,
         });
     }
 
@@ -858,6 +861,32 @@ impl Host {
             block: self.node.block,
             answer: None,
             events,
+            time: None,
+        });
+    }
+
+    /// The newest subscription's query is answered at the node's block,
+    /// which the host knows as the head: the update says that block's
+    /// time (its header's, seconds).
+    pub fn answer_subscription_at(&mut self, time: u32) {
+        let query = self.subscriptions.last().expect("a subscription").1.clone();
+        self.update(Update {
+            block: self.node.block,
+            answer: Some(self.answer(&query).into_bytes()),
+            events: vec![],
+            time: Some(time),
+        });
+    }
+
+    /// The node's NEXT block, whose time is `time`, with these events of
+    /// the service in it (often none: the host says every block).
+    pub fn block_at(&mut self, time: u32, events: Vec<Vec<u8>>) {
+        self.node.block += 1;
+        self.update(Update {
+            block: self.node.block,
+            answer: None,
+            events,
+            time: Some(time),
         });
     }
 

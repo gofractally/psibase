@@ -1110,6 +1110,21 @@ impl Sub {
     }
 }
 
+/// A head's time as an update says it: whole seconds since 1970; none
+/// for a time that is no u32 of seconds.
+fn block_seconds(head: &Head) -> Option<u32> {
+    u32::try_from(head.time).ok()
+}
+
+/// The time of `block` for an update, where only the head's is known: the
+/// head's if `block` is the head, and none otherwise.
+fn time_if_head(head: &Option<Head>, block: u32) -> Option<u32> {
+    match head {
+        Some(head) if head.block == block => block_seconds(head),
+        _ => None,
+    }
+}
+
 struct Tables {
     store: Store,
     path: PathBuf,
@@ -2709,6 +2724,8 @@ impl Driver {
                     block: head.block,
                     answer: None,
                     events: vec![],
+                    // Of the block's own event, which this is.
+                    time: block_seconds(&head),
                 });
                 for call in calls {
                     self.broker.host_reply(call, NEXT, update.clone());
@@ -2798,15 +2815,24 @@ impl Driver {
                 entry.answered = Some(block);
                 entry.answered_at = Some(Instant::now());
                 entry.told = block;
+                let time = time_if_head(&self.head, block);
                 let update = host::Update {
                     block,
                     // As the service gave it, or as it was read above.
                     answer: Some(body),
                     events: vec![],
+                    // An answer says its block and not when that was: the
+                    // time is known only if it is the head's block.
+                    time,
                 };
                 self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
             }
-            events::Event::Events { sub, block, bodies } => {
+            events::Event::Events {
+                sub,
+                block,
+                time,
+                bodies,
+            } => {
                 self.told_of = self.told_of.max(block);
                 if let Some(entry) = self.subs.get_mut(&sub).filter(|s| s.answered.is_some()) {
                     if entry
@@ -2823,6 +2849,8 @@ impl Driver {
                         block,
                         answer: None,
                         events: bodies,
+                        // As the node said it with the events.
+                        time: Some(time),
                     };
                     self.broker
                         .host_reply(entry.call, NEXT, psio::to_pssz(&update));
@@ -3095,6 +3123,7 @@ impl Driver {
                         block,
                         answer: Some(Vec::new()),
                         events: vec![],
+                        time: self.head.as_ref().and_then(block_seconds),
                     };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -9961,6 +9990,119 @@ pub(crate) mod tests {
         )));
         assert_eq!(asked_again(&mut driver), 1);
         assert_eq!(asked_again(&mut driver), 0);
+    }
+
+    /// gofractally/psibase#2659: what the host knows of a block's time
+    /// goes into every update, and where it knows none the update has none.
+    #[test]
+    fn an_update_says_its_blocks_time_where_the_host_knows_it() {
+        let runtime = never_run();
+        let _entered = runtime.enter();
+        let (mut driver, plugin, _home) = a_driver("update-time", false);
+        const DAY: i64 = 1_766_102_400;
+        let head = |block: u32| {
+            events::Event::Head(Head {
+                block,
+                time: DAY + i64::from(block),
+                ref_block_suffix: 0,
+                ref_block_index: 0,
+            })
+        };
+        let updates = |plugin: &Fake| -> Vec<host::Update> {
+            plugin
+                .replies(1)
+                .into_iter()
+                .map(|(method, body)| {
+                    assert_eq!(method, NEXT);
+                    psio::from_pssz(&body).unwrap()
+                })
+                .collect()
+        };
+        let update =
+            |block: u32, answer: Option<&[u8]>, events: &[&[u8]], time: Option<u32>| host::Update {
+                block,
+                answer: answer.map(<[u8]>::to_vec),
+                events: events.iter().map(|e| e.to_vec()).collect(),
+                time,
+            };
+        // The chain's head, asked for before the socket said anything:
+        // block 0 (none yet), and no time.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            1,
+            "subscribe",
+            &(host::Query {
+                content_type: host::HEAD.to_string(),
+                body: Vec::new(),
+            },),
+        );
+        let sub = driver.next_sub;
+        let mut expected = vec![update(0, Some(b""), &[], None)];
+        assert_eq!(updates(&plugin), expected);
+        // The block moved on, with nothing in it for this subscription:
+        // the time of the block's own event.
+        driver.socket_event(head(44));
+        driver.settle();
+        expected.push(update(44, None, &[], Some(DAY as u32 + 44)));
+        assert_eq!(updates(&plugin), expected);
+        // Events of a block the host has heard nothing else of (the node
+        // sends a transaction's while the block is being built): the time
+        // the node said with them, not the head's.
+        driver.socket_event(events::Event::Events {
+            sub,
+            block: 45,
+            time: 1_800_000_045,
+            bodies: vec![vec![1, 2]],
+        });
+        driver.settle();
+        expected.push(update(45, None, &[&[1, 2]], Some(1_800_000_045)));
+        assert_eq!(updates(&plugin), expected);
+        // An answer says its block and not when that was. Of a block that
+        // is not the head the host knows no time...
+        driver.socket_event(events::Event::Answer {
+            sub,
+            block: 46,
+            status: 200,
+            body: b"{}".to_vec(),
+        });
+        driver.settle();
+        expected.push(update(46, Some(b"{}"), &[], None));
+        assert_eq!(updates(&plugin), expected);
+        // ...and of the head's block it has the head's.
+        driver.socket_event(head(47));
+        driver.settle();
+        expected.push(update(47, None, &[], Some(DAY as u32 + 47)));
+        driver.socket_event(events::Event::Answer {
+            sub,
+            block: 47,
+            status: 200,
+            body: b"{}".to_vec(),
+        });
+        driver.settle();
+        expected.push(update(47, Some(b"{}"), &[], Some(DAY as u32 + 47)));
+        assert_eq!(updates(&plugin), expected);
+        // A plugin that subscribes to the head now is told it with its time.
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            None,
+            2,
+            "subscribe",
+            &(host::Query {
+                content_type: host::HEAD.to_string(),
+                body: Vec::new(),
+            },),
+        );
+        let (method, body) = plugin.replies(2).pop().unwrap();
+        assert_eq!(method, NEXT);
+        assert_eq!(
+            psio::from_pssz::<host::Update>(&body).unwrap(),
+            update(47, Some(b""), &[], Some(DAY as u32 + 47))
+        );
     }
 
     #[test]
