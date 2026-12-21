@@ -1815,8 +1815,8 @@ async fn read_conversation_once(
             (theirs_held.0, theirs_held.1, false)
         }
     };
-    // WHAT IS HELD WAS CHANGED WHILE THIS READ: its answer is not applied, and nothing is said of it on the
-    // device (the id a folder had BEFORE a storing would be said of the parts listed AFTER it).
+    // WHAT IS HELD WAS CHANGED WHILE THIS READ: its answer is not applied (it is read again), and the device
+    // is not told the files' rows for nothing.
     if direct_changes(&team.id, peer) != began {
         return Ok(None);
     }
