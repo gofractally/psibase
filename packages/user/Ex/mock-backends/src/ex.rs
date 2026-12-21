@@ -390,6 +390,9 @@ fn record(e: &Event) -> (u8, Option<String>, Vec<u8>) {
             base_precision,
             side_pool_of,
             quote_precision,
+            // Point (e): the two short names are not sent on until the service's event
+            // has them.
+            ..
         } => (
             0,
             None,

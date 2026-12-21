@@ -208,6 +208,9 @@ pub fn model(open: &Open, me: &Me) -> Model {
             unclaimed: [0, 0],
             last: None,
             next_g,
+            // Point (e): the plugin's picture has no short names yet.
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     );
     if let Some((c, params)) = staged {

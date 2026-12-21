@@ -35,6 +35,16 @@ fn small<T: TryFrom<u64>>(v: &Value, name: &str) -> R<T> {
         .ok_or_else(|| format!("`{name}`: not a small number"))
 }
 
+/// An optional trailing text of an action: an absent key (the older caller) and `null` are
+/// the empty text.
+fn text_or_none(v: &Value, name: &str) -> R<String> {
+    match v.get(name) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(t)) => Ok(t.clone()),
+        Some(_) => Err(format!("`{name}`: not text")),
+    }
+}
+
 fn text<'a>(v: &'a Value, name: &str) -> R<&'a str> {
     field(v, name)?
         .as_str()
@@ -134,6 +144,8 @@ pub fn action(name: &str, a: &Value) -> R<Action> {
             base_amount: big(a, "baseAmount")?,
             quote_amount: big(a, "quoteAmount")?,
             fee_ppm: small(a, "feePpm")?,
+            base_name: text_or_none(a, "baseName")?,
+            quote_name: text_or_none(a, "quoteName")?,
         },
         "enterPool" => Action::EnterPool {
             market: small(a, "market")?,
@@ -236,10 +248,18 @@ pub fn action_json(a: &Action) -> (&'static str, Value) {
             base_amount,
             quote_amount,
             fee_ppm,
-        } => (
-            "createMarket",
-            json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm }),
-        ),
+            base_name,
+            quote_name,
+        } => {
+            let mut args = json!({ "base": base, "quote": quote, "baseAmount": s(base_amount), "quoteAmount": s(quote_amount), "feePpm": fee_ppm });
+            // A name not given is a key not written (the older caller's form).
+            for (key, name) in [("baseName", base_name), ("quoteName", quote_name)] {
+                if !name.is_empty() {
+                    args[key] = json!(name);
+                }
+            }
+            ("createMarket", args)
+        }
         Action::EnterPool {
             market,
             base,
@@ -395,6 +415,8 @@ fn event(e: &Event) -> Value {
             base_precision,
             side_pool_of,
             quote_precision,
+            base_name,
+            quote_name,
         } => (
             "marketCreated",
             json!([
@@ -405,7 +427,9 @@ fn event(e: &Event) -> Value {
                 share_token,
                 base_precision,
                 side_pool_of,
-                quote_precision
+                quote_precision,
+                base_name,
+                quote_name
             ]),
         ),
         Event::ConfigChanged {
@@ -546,6 +570,14 @@ pub fn finals(m: &Model) -> Value {
             "query": format!("public {{ market(id: {id}) {{ pool {{ base quote feeBase feeQuote shares product }} }} }}"),
             "answer": { "public": { "market": { "pool": { "base": s(mk.x), "quote": s(mk.y), "feeBase": s(mk.fx), "feeQuote": s(mk.fy), "shares": s(mk.t), "product": s(mk.k) } } } }
         }));
+        // Point (e): the short names, asked of a market that was given one (the files of
+        // markets without names stay as they were).
+        if !(mk.base_name.is_empty() && mk.quote_name.is_empty()) {
+            queries.push(json!({
+                "query": format!("public {{ market(id: {id}) {{ baseName quoteName }} }}"),
+                "answer": { "public": { "market": { "baseName": mk.base_name, "quoteName": mk.quote_name } } }
+            }));
+        }
         // What the index service answers (one block late on a chain): list 12.
         queries.push(json!({
             "query": format!("public {{ market(id: {id}) {{ last {{ m x }} }} }}"),
@@ -849,6 +881,7 @@ pub const TEXTS: &[&str] = &[
     "token not listable",
     "token frozen",
     "bad fee",
+    "bad name",
     "market exists",
     "pool too small",
     "margin not open",
