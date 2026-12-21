@@ -777,9 +777,9 @@ struct TeamFile<'a> {
     team: &'a Joined,
     account: &'a str,
     /// The parts the folder has NOW, each with its id, where the folder
-    /// was listed: then an id costs no request, and a part that is not
-    /// listed is not asked for. None: not listed (a writer looks at the
-    /// one part it adds to, whose id is asked for by itself).
+    /// was listed: then a part that is not listed is not asked for.
+    /// None: not listed (a writer looks at the one part it adds to,
+    /// whose id is asked for by itself).
     listed: Option<&'a BTreeMap<usize, Id>>,
     /// The store on this device, where it is open.
     device: Option<&'a Secret>,
@@ -820,14 +820,11 @@ impl parts::Store for TeamFile<'_> {
     type What = Stored;
     type Id = Id;
     async fn id(&self, n: usize) -> Result<Option<Id>> {
-        match self.listed {
-            Some(listed) => Ok(listed.get(&n).copied()),
-            None => {
-                files()
-                    .app_id_of(self.account.to_string(), self.path(n))
-                    .await
-            }
-        }
+        // (A writer's question, and a writer has no list. Who reads by the folder's list asks for no id:
+        // `read_listed`.)
+        files()
+            .app_id_of(self.account.to_string(), self.path(n))
+            .await
     }
     async fn get(&self, n: usize) -> Result<Option<(Stored, Id, bool)>> {
         // (A part the folder's list does not have is not there: nothing is asked.)
@@ -1763,10 +1760,8 @@ impl parts::Store for DirectFileOf<'_> {
     type What = DirectPart;
     type Id = Id;
     async fn id(&self, n: usize) -> Result<Option<Id>> {
-        match self.listed {
-            Some(listed) => Ok(listed.get(&n).copied()),
-            None => files().app_id_of(self.from.to_string(), self.path(n)).await,
-        }
+        // (A writer's question, as of a member's file of the team: `TeamFile`.)
+        files().app_id_of(self.from.to_string(), self.path(n)).await
     }
     async fn get(&self, n: usize) -> Result<Option<(DirectPart, Id, bool)>> {
         // (A part the folder's list does not have is not there: nothing is asked.)
