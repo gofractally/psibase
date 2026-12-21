@@ -17,10 +17,12 @@ vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
 type Happy = { happyDOM: { setURL(url: string): void } };
 
 let root: Root | null = null;
-async function page(query: string) {
+/** `before`: with the dummy hooks made and nothing drawn yet (what a page asks as it is drawn can be answered otherwise). */
+async function page(query: string, before?: (mock: Dummy) => void) {
     (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
     vi.resetModules();
     const { App } = await import("./app");
+    before?.((globalThis as unknown as { exMock: Dummy }).exMock);
     document.body.innerHTML = '<div id="root"></div>';
     root = createRoot(document.getElementById("root")!);
     await act(async () => root!.render(<App />));
@@ -1249,6 +1251,55 @@ describe("the page", () => {
         expect([read.mock.calls.length, entries(doc, "m-quote"), chosenToken(doc, "m-base"), chosenToken(doc, "m-quote"), doc.querySelector("#dlg h3")?.textContent]).toEqual([2, ["2", "3", "4", "1", "5", "11", "9", "10"], "2", "4", "New market"]);
         await act(async () => (doc.querySelector("#m-quote") as HTMLButtonElement).click());
         expect(doc.querySelector("#m-bmax")?.textContent).toBe("107,000 USD");
+    });
+    it("a new market's two tokens stay as the sheet first showed them when the wallet's list comes after it: the list adds to what can be chosen and moves neither token, typed against or not; a token moves at the person's own choice only", async () => {
+        // The exchange knows two of the person's tokens, the dollar and Bitcoin (which have a market). The wallet's list,
+        // which has three more, is held back until `come`. (Met on a node: "Priced in" went to a token the list had
+        // brought, under an amount typed.)
+        let come = () => {};
+        const open = async () => {
+            const doc = await page("", (mock) => {
+                const balances = mock.balances, list = mock.wallet_tokens; // prettier-ignore
+                vi.spyOn(mock, "balances").mockImplementation((asked) => (tell) => balances(asked)((rows) => tell(rows.filter((r) => r.token.id === 2 || r.token.id === 3))));
+                vi.spyOn(mock, "wallet_tokens").mockImplementation((tell) => {
+                    let stop = () => {};
+                    come = () => void (stop = list(tell));
+                    return () => stop();
+                });
+            });
+            await act(async () => (doc.querySelector("#pick") as HTMLButtonElement).click());
+            await act(async () => (doc.querySelector("#newmk") as HTMLButtonElement).click());
+            return doc;
+        };
+        /** What a row's list offers (opened and closed again). */
+        const offered = async (doc: Document, id: string) => {
+            await act(async () => (doc.querySelector(`#${id}`) as HTMLButtonElement).click());
+            const now = [...doc.querySelectorAll(`#${id}-list [role=option]`)].map((o) => o.getAttribute("data-v"));
+            await act(async () => (doc.querySelector(`#${id}`) as HTMLButtonElement).click());
+            return now;
+        };
+        const tokens = (doc: Document) => [chosenToken(doc, "m-base"), chosenToken(doc, "m-quote")];
+        let doc = await open();
+        const first = [tokens(doc), await offered(doc, "m-quote")];
+        // NOTHING TYPED, and the list comes. Neither token moves (of what the list brought, the Savings Dollar, 10, is
+        // the first that makes a market with the dollar that there is not yet), and all it brought can be chosen.
+        await act(async () => come());
+        expect([first[0], tokens(doc)]).toEqual([["2", "3"], ["2", "3"]]);
+        expect([first[1], await offered(doc, "m-quote")]).toEqual([["2", "3"], ["2", "3", "1", "9", "10"]]);
+        // THE PERSON'S OWN CHOICE moves a token, and the other row's stands as it stood...
+        await pickToken(doc, "m-base", "10");
+        expect(tokens(doc)).toEqual(["10", "3"]);
+        // ...but for the one case in which it cannot: the person makes this row's token of it, and it is chosen anew.
+        await pickToken(doc, "m-base", "3");
+        expect(tokens(doc)).toEqual(["3", "1"]);
+        await act(async () => root?.unmount());
+
+        // TYPED AGAINST, as it was met: the tokens stand under the amounts, which are as they were typed.
+        doc = await open();
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "100");
+        await type(doc.querySelector("#m-q") as HTMLInputElement, "0.002");
+        await act(async () => come());
+        expect([tokens(doc), (doc.querySelector("#m-b") as HTMLInputElement).value, (doc.querySelector("#m-q") as HTMLInputElement).value]).toEqual([["2", "3"], "100", "0.002"]);
     });
     it("two tokens that differ in places and in worth (4 and 8; 0.0000075 of the second pays for one of the first): a price has the places that say it, an amount its own token's, to the last", async () => {
         const doc = await page("");
