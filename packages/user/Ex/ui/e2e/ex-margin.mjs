@@ -637,29 +637,93 @@ for (const engine of ENGINES) {
             await page.close();
         }
         // ---- "fit": THE MARGIN FORM IN A WINDOW'S HEIGHT.
-        // ONE LINE FOR ONE FACT: a loan and what it costs are one line, the cost beside the loan: the head's Borrowed,
-        // and of an order that borrows "Borrows" and "Owed after". Where the two do not fit beside the line's label
-        // (names at their limit) the cost stands under the loan, whole, and nothing is cut; the words are the same.
+        // A LOAN'S COST IS ITS INTEREST, SAID AS AN APR: beside the loan the words "interest" and "APR" and the rate as
+        // the mock's plugin says it (`rate_ppm`), and no money a day on the form, in the Positions row or anywhere under
+        // them; the word "a year" is nowhere. THE RATE IS SAID ONCE: at the loan that stands (the head's Borrowed), and at
+        // an order's "Borrows" only where no loan of that token stands; "Owed after" is the money alone.
+        // ONE LINE FOR ONE FACT: a loan and its interest are one line, the interest beside the loan. Where the two do
+        // not fit beside the line's label (names at their limit) the interest stands under the loan, whole, and nothing
+        // is cut; the words are the same. In each scheme the interest's ink can be read on what is behind it.
         if (part("fit") && !keptOnly) {
             const loans = (page) =>
                 page.evaluate(() => {
                     const form = document.querySelector("#form").getBoundingClientRect();
                     return ["#mowed", "#borrows", "#owedafter"].map((id) => {
-                        const loan = document.querySelector(id), owed = loan?.querySelector("[data-owed]"), cost = loan?.querySelector(".cost");
-                        if (!loan || !owed || !cost) return { id, there: false };
-                        const o = owed.getBoundingClientRect(), c = cost.getBoundingClientRect(), row = loan.parentElement.getBoundingClientRect(), label = loan.parentElement.firstElementChild.getBoundingClientRect(); // prettier-ignore
-                        return { id, there: true, says: [owed.textContent, cost.textContent], beside: c.top < o.bottom - 2 && c.bottom > o.top + 2 && c.left >= o.right, under: c.top >= o.bottom - 2, row: Math.round(row.height), whole: Math.min(o.left, c.left) >= label.right && Math.max(o.right, c.right) <= row.right + 0.5 && row.right <= form.right && o.width > 0 && c.width > 0 };
+                        const loan = document.querySelector(id), owed = loan?.querySelector("[data-owed]"), cost = loan?.querySelector(".cost") ?? null;
+                        if (!loan || !owed) return { id, there: false };
+                        const o = owed.getBoundingClientRect(), c = cost?.getBoundingClientRect() ?? null, row = loan.parentElement.getBoundingClientRect(), label = loan.parentElement.firstElementChild.getBoundingClientRect(); // prettier-ignore
+                        return { id, there: true, says: [owed.textContent, cost?.textContent ?? null], all: loan.textContent, beside: !!c && c.top < o.bottom - 2 && c.bottom > o.top + 2 && c.left >= o.right, under: !!c && c.top >= o.bottom - 2, row: Math.round(row.height), whole: Math.min(o.left, c?.left ?? o.left) >= label.right && Math.max(o.right, c?.right ?? o.right) <= row.right + 0.5 && row.right <= form.right && o.width > 0 && (!c || c.width > 0) };
                     });
                 });
-            let page = await fresh("margin=long&type=market&amount=0.05");
-            await page.waitForSelector("#form #owedafter .cost");
-            let read = await loans(page);
-            ok(read.every((l) => l.there && l.beside && l.whole && l.row <= 24) && /a day$/.test(read[0].says?.[1] ?? "") && /a year$/.test(read[1].says?.[1] ?? "") && /^≈ .* a day$/.test((read[2].says ?? []).join(" ")), "the margin form: a loan and its cost are not one line, the cost beside the loan (Borrowed, Borrows, Owed after)", read);
+            /** The rates the mock's plugin says now, as the page writes one: the loan's own (null: nothing owed), and the market's of each token. */
+            const rates = (page) =>
+                page.evaluate(async () => {
+                    const first = (live) => new Promise((said) => { const stop = live((v) => { said(v); queueMicrotask(() => stop()); }); }); // prettier-ignore
+                    const apr = (ppm) => (ppm == null ? null : `interest ${(ppm / 1e4).toFixed(2)}% APR`);
+                    const market = await first(globalThis.exMock.margin_market(1)), owes = (await first(globalThis.exMock.positions(1))).find((p) => p.market === 1)?.owes ?? null;
+                    return { loan: apr(owes?.rate_ppm), base: apr(market.base?.rate_ppm), quote: apr(market.quote?.rate_ppm) };
+                });
+            /** How well an element's ink stands out from what is behind it (the contrast of the two colours; null: one could not be read). */
+            const contrast = (page, selector) =>
+                page.evaluate((s) => {
+                    const rgb = (text) => { const m = /^rgba?\(([^)]+)\)$/.exec(text); const p = m ? m[1].split(/[\s,/]+/).filter(Boolean).map(Number) : []; return p.length >= 3 ? { c: p.slice(0, 3), a: p[3] ?? 1 } : null; }; // prettier-ignore
+                    const light = ({ c }) => { const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }; // prettier-ignore
+                    const e = document.querySelector(s), ink = e && rgb(getComputedStyle(e).color);
+                    let behind = null;
+                    for (let n = e; n && !behind; n = n.parentElement) { const b = rgb(getComputedStyle(n).backgroundColor); if (b && b.a === 1) behind = b; } // prettier-ignore
+                    if (!ink || ink.a !== 1 || !behind) return null;
+                    const [more, less] = [light(ink), light(behind)].sort((x, y) => y - x);
+                    return Math.round(((more + 0.05) / (less + 0.05)) * 100) / 100;
+                }, selector);
+            const APR = /^interest \d+\.\d\d% APR$/;
+            /** No money a day and no "a year" in a text of the page ("in a day" is the liq. price's, and stays). */
+            const noDay = (text) => !/a year/.test(text ?? "a year") && !/(?<!in) a day/.test(text ?? "");
+            for (const scheme of ["dark", "light"]) {
+                // (a loan stands and the order borrows more of its token: the rate at the loan, the two lines the money alone)
+                let page = await fresh(`scheme=${scheme}&margin=long&type=market&amount=0.05`);
+                await page.waitForSelector("#form #owedafter [data-owed]");
+                let read = await loans(page), said = await rates(page), text = await page.evaluate(() => document.querySelector("#form").textContent); // prettier-ignore
+                const [loan, borrows, after] = read;
+                ok(loan.there && loan.beside && loan.whole && loan.row <= 24 && APR.test(loan.says[1] ?? "") && loan.says[1] === said.loan, `the margin form, ${scheme}: the loan that stands does not say its interest as an APR, the plugin's rate, on the loan's own line beside what is owed`, { loan, said });
+                ok([borrows, after].every((l) => l.there && l.says[1] === null && l.all === l.says[0] && l.whole && l.row <= 24) && /^[\d,.]+ USD$/.test(borrows.all ?? "") && /^≈ [\d,.]+ USD$/.test(after.all ?? ""), `the margin form, ${scheme}: "Borrows" of the token already owed, or "Owed after", is not the money alone on one line (the rate is said once, at the loan)`, { borrows, after });
+                ok(noDay(text), `the margin form, ${scheme}: money a day, or "a year", is said on the form`, text);
+                const ink = await contrast(page, "#mowed .cost");
+                ok(ink !== null && ink >= 4.5, `the margin form, ${scheme}: the interest's ink does not stand out from what is behind it (4.5 to 1 at least)`, ink);
+                await page.close();
+                // (nothing is owed: the order's own line says the interest its loan would run at, the market's rate of the token it borrows)
+                page = await fresh(`scheme=${scheme}&margin=none&type=market&amount=0.03`);
+                await page.waitForSelector("#form #owedafter [data-owed]");
+                (read = await loans(page)), (said = await rates(page));
+                ok(!read[0].there && said.loan === null && read[1].there && read[1].beside && read[1].whole && read[1].row <= 24 && APR.test(read[1].says[1] ?? "") && read[1].says[1] === said.quote && read[2].there && read[2].says[1] === null && read[2].all === read[2].says[0], `the margin form, ${scheme}, nothing owed: "Borrows" does not say the interest as an APR, the market's rate of the token borrowed, beside the loan; or "Owed after" is not the money alone`, { read, said });
+                await page.close();
+                // (the Positions row: the loan, and under it its interest, whole within the cell)
+                page = await fresh(`scheme=${scheme}&margin=long&atab=positions`, { tab: "account" });
+                await page.waitForSelector(".pos [data-borrowed] [data-owed]");
+                const cell = await page.evaluate(() => {
+                    const loan = document.querySelector(".pos [data-borrowed]"), owed = loan.querySelector("[data-owed]").getBoundingClientRect(), cost = loan.querySelector(".cost"), c = cost?.getBoundingClientRect(), card = document.querySelector(".pos").getBoundingClientRect(); // prettier-ignore
+                    return { says: cost?.textContent ?? null, under: !!c && c.top >= owed.bottom - 2 && Math.abs(c.left - owed.left) <= 1, whole: !!c && c.width > 0 && c.right <= card.right && c.bottom <= card.bottom, text: document.querySelector(".pos").textContent };
+                });
+                said = await rates(page);
+                ok(APR.test(cell.says ?? "") && cell.says === said.loan && cell.under && cell.whole && noDay(cell.text), `the Positions row, ${scheme}: under what is borrowed its interest is not said as an APR, the plugin's rate, whole within the row; or money a day is said`, { ...cell, said });
+                const inkRow = await contrast(page, ".pos [data-borrowed] .cost");
+                ok(inkRow !== null && inkRow >= 4.5, `the Positions row, ${scheme}: the interest's ink does not stand out from what is behind it (4.5 to 1 at least)`, inkRow);
+                // (the Pool tab's rates of borrowing: by the same one word)
+                if (narrow) await tap(page, '#ntabs [data-ntab="chart"]');
+                await tap(page, "#mode button:nth-child(3)");
+                await page.waitForSelector("#brates");
+                const pool = await page.evaluate(() => { const box = document.querySelector("#brates"), b = box.getBoundingClientRect(), pane = document.querySelector("#chart").getBoundingClientRect(); return { label: box.querySelector("span").textContent, rates: [...box.querySelectorAll("[data-rate]")].map((e) => e.textContent), text: box.textContent, whole: b.width > 0 && b.left >= pane.left && b.right <= pane.right + 0.5 }; }); // prettier-ignore
+                ok(pool.label === "Borrow APR" && pool.rates.length === 2 && pool.rates.every((r) => /^\d+\.\d\d% (USD|BTC)$/.test(r)) && noDay(pool.text) && pool.whole, `the Pool tab, ${scheme}: the rates of borrowing are not said as "Borrow APR" with a rate of each token, whole within the pane`, pool);
+                await page.close();
+            }
+            let page = await fresh("margin=long&tokens=long&type=market&amount=0.05");
+            await page.waitForSelector("#form #owedafter [data-owed]");
+            let read = (await loans(page)).filter((l) => l.there && l.says[1] !== null);
+            ok(read.length === 1 && read.every((l) => l.whole && (l.beside || l.under) && APR.test(l.says[1])) && (narrow || read.some((l) => l.under)), "the margin form, names at their limit: a loan's interest is neither beside the loan nor whole under it, or something is cut (the walk's premise at three columns: the interest does not fit beside its loan)", read);
             await page.close();
-            page = await fresh("margin=long&tokens=long&type=market&amount=0.05");
-            await page.waitForSelector("#form #owedafter .cost");
-            read = await loans(page);
-            ok(read.every((l) => l.there && l.whole && (l.beside || l.under)) && (narrow || read.some((l) => l.under)), "the margin form, names at their limit: a loan's cost is neither beside the loan nor whole under it, or something is cut (the walk's premise at three columns: one cost at least does not fit beside its loan)", read);
+            page = await fresh("margin=none&tokens=long&type=market&amount=0.03");
+            await page.waitForSelector("#form #owedafter [data-owed]");
+            read = (await loans(page)).filter((l) => l.there && l.says[1] !== null);
+            ok(read.length === 1 && read[0].id === "#borrows" && read[0].whole && (read[0].beside || read[0].under) && APR.test(read[0].says[1]), "the margin form, names at their limit, nothing owed: the interest of what the order borrows is neither beside the loan nor whole under it, or something is cut", read);
             await page.close();
             // A DENSER FORM IN A SHORT WINDOW (three columns, a pointer that hits small things). THE MEASURE: in a window of
             // 800 under Home's bar (a frame 756 high) and in one of 800, the form that opens a position and the form with

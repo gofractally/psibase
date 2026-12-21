@@ -4,7 +4,7 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 
 import type { Balance, Entry, HistoryState, LendingMarket, MarginBalance, Market, Mode, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stage2Position, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
-import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from "../lib/num";
+import { about, amount, dayText, shortStamp, stamp, timeText, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
@@ -12,7 +12,7 @@ import { FORCED_COVER, type Pending, coverCharge, coverSold, expiryWords, loanLi
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf, openPositions } from "./margin";
+import { MarginPositions, type MarginSheet, OrderLoanRow, Rate, cancelRepays, marginOf, openPositions } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -275,7 +275,7 @@ function Positions(props: { positions: Stage2Position[]; marginBalances: MarginB
                 <div className="stat"><small>Margin ratio</small><b id="posratio">{(pos.ratio / 1e4).toFixed(1)}%</b></div>
                 <div className="stat"><small>Mark</small><b>{px.text(px.last)}</b></div>
                 <div className="stat"><small>Liq. price</small><b className={room < 0.06 ? "down" : ""}>{pos.line ? px.grid(pos.line) : "—"}</b></div>
-                <div className="stat"><small>Rate now</small><b>{pct(rate)}</b></div>
+                <div className="stat"><small>Rate now</small><b id="posrate"><Rate ppm={rate} /></b></div>
                 <div className="stat"><small>To limit {(limit / 1e4).toFixed(0)}%</small><b id="tolimit">{Math.max(0, (limit - pos.ratio) / 1e4).toFixed(1)}%</b></div>
             </div>
         </>

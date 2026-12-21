@@ -14,9 +14,11 @@
 // words (`tokenLabel`). Nothing here names a token another way, and no handle is written here: the strip writes it.
 //
 // WHAT A MARGIN TRADER KNOWS AND WATCHES (the owner, 2026-12-20), and where it stands: what I owe (Borrowed), what I
-// have as collateral (Collateral), what I am paying now (the money a day beside the loan, the rate after it), where
+// have as collateral (Collateral), what I am paying now (the loan's rate of interest beside it, an APR), where
 // some of the collateral would be sold for the loan (Liq. price, and the same a day on), and that under 1.25x
 // nothing leaves the account but a market sell (the buttons that are off, with their reason).
+// A LOAN'S COST IS SAID AS A RATE, never as money a day (the owner, 2026-12-21): "interest 3.68% APR", the plugin's
+// `rate_ppm`, and every rate of the page by that one word.
 // THE ONE DIFFERENCE FROM OTHER EXCHANGES, shown by figures alone: a limit order's loan is taken WHEN IT IS POSTED
 // ("Borrows now"), and interest runs while it waits.
 //
@@ -27,7 +29,7 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
-import { about, amount as exact, clean, fieldText, fixed, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
+import { about, amount as exact, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { useKept, useLive } from "../lib/use";
 import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
@@ -51,12 +53,6 @@ const NOTHING: Two = { base: 0n, quote: 0n };
 /** A margin level for reading (millionths: 1,600,000 is 1.60x). The plugin's largest figure stands for itself and anything over. */
 const LEVEL_MOST = 4_294_967_295;
 const times = (ppm: number) => (ppm >= LEVEL_MOST ? "over 4,294x" : (Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2) + "x");
-/** What a loan costs a day, for reading: two digits that say something (0.24; 12.35; 0.0000063), in the token's places. */
-const dayCost = (v: number, places: number): string => {
-    if (!(v > 0)) return "0";
-    const d = v >= 100 ? 0 : v >= 1 ? Math.min(places, 2) : Math.min(places, 1 - Math.floor(Math.log10(v))), k = 10 ** d; // prettier-ignore
-    return Math.round(v * k) > 0 ? fixed(v, d) : "< " + fixed(1 / k, d);
-};
 const STOP_SET: Record<StopKind, string> = { STOP: "Stop loss set", TAKE_PROFIT: "Take profit set" };
 /** A stop loss is on the losing side of the price, a take profit on the winning side. */
 const stopKind = (side: Side, trigger: number, mark: number): StopKind => ((side === "SELL") === trigger < mark ? "STOP" : "TAKE_PROFIT");
@@ -83,23 +79,23 @@ export function LevelBar({ ppm, needed, standing: st, id, bar }: { ppm: number; 
 /** How the account stands, where it is not well: marked calmly, with a shape beside the colour. */
 const StandingTag = ({ st, needed }: { st: Standing; needed: number }) =>
     st === "near" ? <span className="tag warn" data-near>▲ Near liq. price</span> : st === "under" ? <span className="tag wait" data-under>Under {times(needed)}</span> : null;
-const Rate = ({ ppm }: { ppm: number }) => <>{pct(ppm)} a year</>;
+/** A RATE OF INTEREST, a year: the page's one word for it. The figure is the plugin's (millionths a year), written and not worked out. */
+export const Rate = ({ ppm }: { ppm: number }) => <>{pct(ppm)} APR</>;
 /** THE COLLATERAL: what the margin account of a market holds, of each of its two tokens (the wallet's figures). */
 function Held({ held, market: m }: { held: Two; market: Market }) {
     const has = ([[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]).filter(([v]) => v > 0n); // prettier-ignore
     return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <>—</>; // prettier-ignore
 }
 /**
- * A LOAN AND WHAT IT COSTS NOW. The money first: what is owed, and what a day of it costs in the token borrowed
- * (`day`: the plugin's figure; null: not said); the rate after (`rate`). `stack`: the cost on a line of its own.
+ * A LOAN AND WHAT IT COSTS NOW: what is owed and, where the rate is given (`ppm`: the plugin's `rate_ppm`; null or
+ * left out: not said here), the interest it runs at, said as interest and as an APR. No money a day is drawn.
+ * `stack`: the interest on a line of its own.
  */
-function Loan({ owed, day, token, m, ppm, rate, stack, id, mark, near }: { owed: Quantity; day?: Quantity | null; token: TokenInfo; m: Market; ppm?: number | null; rate?: boolean; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean }) {
-    const cost = day != null && owed > 0n ? <>{dayCost(units(day, token.precision), token.precision)} <Tok t={token} m={m} /> a day</> : null;
-    const yearly = rate && ppm != null && owed > 0n ? <span data-yr><Rate ppm={ppm} /></span> : null;
+function Loan({ owed, token, m, ppm, stack, id, mark, near }: { owed: Quantity; token: TokenInfo; m: Market; ppm?: number | null; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean }) {
     return (
         <b id={id} className={"loan" + (stack ? " stack" : "")} {...mark}>
             <span data-owed>{near ? "≈ " : ""}{read(owed, token)} <Tok t={token} m={m} /></span>
-            {(cost || yearly) && <span className="cost">{!stack && " · "}{cost && <span data-day>{cost}</span>}{cost && yearly && " · "}{yearly}</span>}
+            {ppm != null && owed > 0n && <span className="cost" data-apr>{!stack && " · "}interest <Rate ppm={ppm} /></span>}
         </b>
     ); // prettier-ignore
 }
@@ -454,7 +450,7 @@ export function MarginForm(props: {
                 <button aria-pressed={true}>Margin</button>
             </div>
             <div className="mhead" id="mhead" data-standing={st}>
-                {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} day={owes.interest_day} token={owedToken} m={market} /></div>}
+                {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /></div>}
                 <div><span>Collateral</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b>{page.user && <button className="mini" id="mmove" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Move</button>}</span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
@@ -562,9 +558,10 @@ export function MarginForm(props: {
                 {type !== "stop" && (
                     <>
                         {does && does.repays > 0n && owedToken && <div id="r-repay"><span>Repays</span><b id="repays">≈ {coin(does.repays, owedToken)} of your loan</b></div>}
-                        {/* (a limit order's loan is taken when it is posted, not when it fills: "now"; the rate is said where it is paid) */}
-                        {does && does.borrows > 0n && <div id="r-borrow"><span id="l-borrow">{does.borrows_now ? "Borrows now" : "Borrows"}</span><Loan id="borrows" stack rate owed={does.borrows} token={paid} m={market} ppm={rate} /></div>}
-                        {does && after && does.owes_after > 0n && <div id="r-owed"><span>Owed after</span><Loan id="owedafter" stack near owed={does.owes_after} day={does.interest_day_after} token={after} m={market} /></div>}
+                        {/* (a limit order's loan is taken when it is posted, not when it fills: "now"; the rate is said where it is paid, ONCE:
+                            at the loan that stands, in the head, and here only of a token the head says no rate of) */}
+                        {does && does.borrows > 0n && <div id="r-borrow"><span id="l-borrow">{does.borrows_now ? "Borrows now" : "Borrows"}</span><Loan id="borrows" stack owed={does.borrows} token={paid} m={market} ppm={owes?.token === paid.id ? null : rate} /></div>}
+                        {does && after && does.owes_after > 0n && <div id="r-owed"><span>Owed after</span><Loan id="owedafter" stack near owed={does.owes_after} token={after} m={market} /></div>}
                         {does && (features.margin_level ? does.level_after != null : !does.holds_after) && <div id="r-after"><span>Margin level after</span>{level(does.level_after, does.holds_after, "mafter")}</div>}
                         {does?.at_after && <div id="r-liq"><span>Liq. price</span><b id="mliq">≈ {px.text(px.ratio(does.at_after))}</b></div>}
                         {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(typedPrice)}</b></div>}
@@ -646,7 +643,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {owes.at && <div className="stat"><small>Liq. price</small><Liq at={owes.at} later={owes.in_a_day} px={px} warn={st === "near"} mark={{ "data-liq": "" }} /></div>}
                 {/* (two tokens may be held: the cell is two columns wide, beside what is borrowed, and each amount keeps to one line) */}
                 <div className="stat wide"><small>Collateral</small><b data-coll><Held held={position.held} market={m} /></b></div>
-                <div className="stat wide"><small>Borrowed</small><Loan owed={owes.amount} day={owes.interest_day} token={t} m={m} ppm={owes.rate_ppm} rate stack mark={{ "data-borrowed": "" }} /></div>
+                <div className="stat wide"><small>Borrowed</small><Loan owed={owes.amount} token={t} m={m} ppm={owes.rate_ppm} stack mark={{ "data-borrowed": "" }} /></div>
                 {features.margin_stops && <div className="stat"><small>Stop loss</small><b data-sl>{sl ? px.text(px.ratio(sl.trigger)) : "—"}</b></div>}
                 {features.margin_stops && <div className="stat"><small>Take profit</small><b data-tp>{tp ? px.text(px.ratio(tp.trigger)) : "—"}</b></div>}
             </div>

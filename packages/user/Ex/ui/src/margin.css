@@ -10,15 +10,15 @@
 .lvl b{font-weight:600;min-width:40px;text-align:right}
 .warnink{color:var(--warn)}
 
-/* a loan and what it costs now: the money first (what is owed, what a day of it costs), the rate after */
+/* a loan and what it costs now: what is owed, and the interest it runs at (an APR) */
 .loan{font-weight:550}
 .loan .cost{font-weight:450;color:var(--ink2)}
-/* (a figure and its token stay together: a line breaks between the loan, its cost a day and the rate, never inside one) */
-.loan [data-owed],.loan [data-day],.loan [data-yr]{white-space:nowrap}
+/* (a figure and its token stay together, and so the rate and its two words: a line breaks between the loan and its interest, never inside one) */
+.loan [data-owed],.loan .cost{white-space:nowrap}
 .loan.stack{display:flex;flex-direction:column;align-items:flex-end;line-height:1.3;text-align:right}
-/* IN THE FORM A LOAN AND ITS COST ARE ONE LINE (the head's Borrowed; of an order that borrows, Borrows and Owed
-   after): the cost beside the loan, as the liq. price's day stands beside it, and under it only where the two do not
-   fit beside the line's label (names at their limit, large figures). */
+/* IN THE FORM A LOAN AND ITS INTEREST ARE ONE LINE (the head's Borrowed; of an order that borrows, Borrows): the
+   interest beside the loan, as the liq. price's day stands beside it, and under it only where the two do not fit
+   beside the line's label (names at their limit, large figures). */
 #form .loan.stack{flex-direction:row;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:0 6px}
 /* the liq. price; under it, small, how a day's interest moves it */
 .liq{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.2}

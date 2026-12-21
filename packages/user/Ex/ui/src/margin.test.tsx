@@ -61,15 +61,15 @@ const marginMarket = async () => (await first(mock().markets(100, null))).find((
 describe("the margin screens name a token one way: the page's component", () => {
     it("the order form: what is owed and held, each field's token, the most, what the order borrows and pays, each by the component and by its short name in this market; nothing of the form names a token beside it", async () => {
         const doc = await page("margin=long&type=limit&amount=0.01");
-        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-day] .tok") && !!doc.querySelector("#est .tok"));
+        await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-owed] .tok") && !!doc.querySelector("#est .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        // the account: 4,000 USD owed and what a day of it costs; 0.1 BTC held
-        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd, usd], [btc]]);
+        // the account: 4,000 USD owed (its interest is a rate: no token in it); 0.1 BTC held
+        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd], [btc]]);
         expect([one(doc, "#mowed [data-owed]").textContent, one(doc, "#mcoll").textContent]).toEqual(["4,000 USD", "0.1 BTC"]);
         // the fields: the price and the total in the quote token, the amount and the most of it in the base token
         expect([toks(doc, "#f-price em"), toks(doc, "#mmax"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [btc], [usd]]);
-        // the lines: what it borrows, what is owed after it (and what a day of that costs), and what it pays
-        expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd, usd], [usd]]);
+        // the lines: what it borrows, what is owed after it, and what it pays
+        expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd], [usd]]);
         // (every name drawn is the market's own short name for the token, with its coin)
         expect([...new Set([...doc.querySelectorAll("#form .tok")].map((e) => `${e.getAttribute("data-tok")}:${e.querySelector(".nm")?.textContent}:${e.querySelectorAll(".coin").length}`))].sort()).toEqual([`${usd}:USD:1`, `${btc}:BTC:1`].sort());
         // NOTHING BESIDE THE COMPONENT names a token in the form's figures (the button's reason is a sentence: below)
@@ -98,9 +98,9 @@ describe("the margin screens name a token one way: the page's component", () => 
 
     it("the Positions row and its three sheets: the market, the position, what is held and owed, a waiting order's loan, every amount of a sheet and its title, each by the component", async () => {
         const doc = await page("margin=waiting&atab=positions");
-        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-day] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
+        await until("the position", () => !!doc.querySelector(".pos [data-borrowed] [data-owed] .tok") && !!doc.querySelector(".pos .pwait .loan .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        expect([toks(doc, ".pos .pm"), toks(doc, ".pos [data-size]"), toks(doc, ".pos [data-coll]"), toks(doc, ".pos [data-borrowed]")]).toEqual([[btc, usd], [btc], [btc], [usd, usd]]);
+        expect([toks(doc, ".pos .pm"), toks(doc, ".pos [data-size]"), toks(doc, ".pos [data-coll]"), toks(doc, ".pos [data-borrowed]")]).toEqual([[btc, usd], [btc], [btc], [usd]]);
         // (the waiting buy: its amount in the base token; its loan in the quote token)
         expect([toks(doc, ".pos .pwait .pwo"), toks(doc, ".pos .pwait .loan")]).toEqual([[btc], [usd]]);
         expect(named(outside(doc, ".pos"), names)).toEqual([]);

@@ -901,6 +901,9 @@ async function stage2(context, narrow, tag) {
     ok((await w.count("#marginbox")) === 0 && (await w.count("#ratebox")) === 0, "the strip shows a margin figure or a borrow rate in Margin");
     await w.atab("positions");
     ok((await w.text("#acct")).includes("Borrowed") && (await w.count("#closepos")) === 1, "the position is not shown");
+    // (a rate of interest is said by the page's one word for it)
+    const rateNow = await w.text("#posrate");
+    ok(/^\d+\.\d\d% APR$/.test(rateNow), `the position's rate now is not said as an APR: "${rateNow}"`);
     await w.targets("positions");
     await w.atab("lending");
     ok((await w.count("#acct [data-earning]")) >= 1, "lending orders are not shown");
