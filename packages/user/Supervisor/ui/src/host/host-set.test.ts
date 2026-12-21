@@ -4,7 +4,7 @@
 // role entered, and the plugin of the fourth could not be started for want of memory).
 import { describe, expect, it } from "vitest";
 
-import { hostSet } from "./host-set";
+import { hostSet, onePageEach } from "./host-set";
 
 type Host = { key: string; n: number };
 const made = () => {
@@ -86,5 +86,19 @@ describe("the hosts a frame is on", () => {
         expect(set.keys()).toEqual([]);
         expect(set.keyOf(app)).toBeUndefined();
         expect((await set.enter("ann", app, make("ann"))).key).toBe("ann");
+    });
+});
+
+describe("one page for each host the pages are on", () => {
+    it("is the first page found of each host, once a host; a page that is on no host yet is nobody's", () => {
+        const [ann, team] = [{ key: "ann" }, { key: "ann>team" }];
+        const pages = [
+            { name: "entering", host: undefined },
+            { name: "dock", host: ann },
+            { name: "wallet", host: ann },
+            { name: "board", host: team },
+            { name: "shop", host: ann },
+        ];
+        expect(onePageEach(pages).map((page) => page.name)).toEqual(["dock", "board"]);
     });
 });
