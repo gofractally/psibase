@@ -558,13 +558,15 @@ request's secret opens nothing and stays on the device until its expiry.
 When `create_request`'s transaction FAILS, the secret is erased only where
 the failure says nothing was applied: the chain refused (`chain`), the
 person declined (`declined`), nobody is signed in (`not-signed-in`), the
-account's key was replaced (`key-replaced`), there is no fuel
-(`out-of-fuel`), or the host could not send (`host`). After any other
-failure (`unknown-outcome`: no reply came; `instance-ended`; a kind this
-plugin does not know) the transaction may have applied all the same: the
-secret STAYS and the failure is passed on as it is. If the request is there
-after all, the next `requests` gives it with its secret; if it never
-appears, the secret goes when the chain's time is past its expiry.
+account's key was replaced (`key-replaced`), or there is no fuel
+(`out-of-fuel`): the kinds whose own meaning says so. After any other
+failure (`unknown-outcome`: no reply came; `instance-ended`; `host`;
+`plugin`; a kind this plugin does not know) the transaction is taken as one
+that may have applied all the same: the secret STAYS and the failure is
+passed on as it is. If the request is there after all, the next `requests`
+gives it with its secret; if it never appears, the secret goes when the
+chain's time is past its expiry. (Keeping a secret too long costs nothing;
+erasing the secret of a request that was made cannot be undone.)
 
 ### Signing in and events
 

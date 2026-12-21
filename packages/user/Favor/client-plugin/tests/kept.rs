@@ -340,14 +340,13 @@ fn a_used_requests_secret_goes_only_at_its_expiry() {
 #[test]
 fn a_failed_submit_erases_the_secret_only_where_nothing_was_applied() {
     // Nothing was applied: the chain refused, the person declined, nobody
-    // is signed in, the key was replaced, no fuel, the host could not send.
+    // is signed in, the key was replaced, no fuel.
     for said in [
         kind::CHAIN,
         kind::DECLINED,
         kind::NOT_SIGNED_IN,
         kind::KEY_REPLACED,
         kind::OUT_OF_FUEL,
-        kind::HOST,
     ] {
         let mut host = Host::start();
         host.outcome = Err(format!("{said}: it was not done"));
@@ -357,12 +356,21 @@ fn a_failed_submit_erases_the_secret_only_where_nothing_was_applied() {
         assert_eq!(host.kept(), 0, "{said}: nothing was applied");
     }
     // It may have applied: no reply came, or the module that was asked
-    // ended. The secret stays, and the failure is passed on as it is.
-    for said in [kind::UNKNOWN_OUTCOME, kind::INSTANCE_ENDED] {
+    // ended; and a failure whose kind does not itself say that nothing was
+    // applied (the host could not do it, a module said no) is taken so.
+    // The secret stays, and the failure is passed on as it is.
+    for said in [
+        kind::UNKNOWN_OUTCOME,
+        kind::INSTANCE_ENDED,
+        kind::HOST,
+        kind::PLUGIN,
+    ] {
         let mut host = Host::start();
         host.outcome = Err(format!("{said}: who knows"));
         let failure = host.make(3600).unwrap_err();
-        assert_eq!((failure.kind(), failure.text()), (said, "who knows"));
+        // (A module's own "no" keeps its whole words.)
+        assert_eq!(failure.kind(), said);
+        assert!(failure.text().ends_with("who knows"), "{}", failure.text());
         assert_eq!(host.kept(), 1, "{said}: it may have applied");
     }
 }

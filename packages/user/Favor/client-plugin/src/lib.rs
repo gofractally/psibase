@@ -76,9 +76,12 @@ pub fn run_out(kept: &Kept, chain_time: u32) -> bool {
 
 /// Whether a failed submit says that NOTHING WAS APPLIED: the chain
 /// refused, the person declined, nobody is signed in, the account's key
-/// was replaced, there is no fuel, or the host could not send. Any other
-/// failure (no reply came, the module that was asked ended, or one this
-/// plugin does not know) may have applied all the same.
+/// was replaced, or there is no fuel. These are the kinds whose own
+/// meaning says so. Any other failure (no reply came, the module that was
+/// asked ended, the host could not do it, or one this plugin does not
+/// know) is taken as one that may have applied all the same: keeping a
+/// secret too long costs nothing (it goes at its expiry), and erasing the
+/// secret of a request that was made cannot be undone.
 pub fn nothing_applied(failure: &Error) -> bool {
     [
         kind::CHAIN,
@@ -86,7 +89,6 @@ pub fn nothing_applied(failure: &Error) -> bool {
         kind::NOT_SIGNED_IN,
         kind::KEY_REPLACED,
         kind::OUT_OF_FUEL,
-        kind::HOST,
     ]
     .contains(&failure.kind())
 }
@@ -728,7 +730,7 @@ mod tests {
         assert!(run_out(&kept, u32::MAX));
     }
 
-    /// Which failures of a submit say that nothing was applied: these six
+    /// Which failures of a submit say that nothing was applied: these five
     /// kinds and no other. A failure of any other kind, of a kind this
     /// plugin does not know, or of none may have applied.
     #[test]
@@ -742,14 +744,14 @@ mod tests {
                     kind::DECLINED,
                     kind::NOT_SIGNED_IN,
                     kind::KEY_REPLACED,
-                    kind::OUT_OF_FUEL,
-                    kind::HOST
+                    kind::OUT_OF_FUEL
                 ]
                 .contains(kind),
                 "{kind}"
             );
         }
         assert!(!said(kind::UNKNOWN_OUTCOME) && !said(kind::INSTANCE_ENDED));
+        assert!(!said(kind::HOST) && !said(kind::PLUGIN));
         assert!(!said("a-kind-of-tomorrow"));
         assert!(!nothing_applied(&Error::new("words of no kind")));
         assert!(!nothing_applied(&Error::timeout()));

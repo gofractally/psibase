@@ -369,12 +369,13 @@ interface! {
         /// `from` or, where that is empty, for whoever holds the secret.
         ///
         /// The secret is kept on the device before the transaction is
-        /// sent. Where the call FAILS with `unknown-outcome` (no reply
-        /// came) or `instance-ended`, the request may have been made all
-        /// the same: the secret is still kept, and `requests` gives the
-        /// request with it if it is there. After any failure that says
-        /// nothing was applied (the chain refused, the person declined)
-        /// there is no request and no secret.
+        /// sent. After a failure whose kind says that nothing was applied
+        /// (`chain`, `declined`, `not-signed-in`, `key-replaced`,
+        /// `out-of-fuel`) there is no request and no secret. After any
+        /// other (`unknown-outcome`: no reply came; `instance-ended`;
+        /// `host`; `plugin`) the request may have been made all the same:
+        /// the secret is still kept, and `requests` gives the request
+        /// with it if it is there.
         fn create_request(unit: u16, amount: u64, valid_seconds: u32, from: String) -> Made;
         /// Withdraws your request of this name (`Request::hash`), one that
         /// can still be used or one that ran out: the chain deletes it. One
