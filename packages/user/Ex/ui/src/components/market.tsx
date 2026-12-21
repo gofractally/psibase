@@ -32,7 +32,7 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                 <span id="pair"><Pair m={market} full /></span>
                 <span className="car" />
             </button>
-            <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
+            <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>

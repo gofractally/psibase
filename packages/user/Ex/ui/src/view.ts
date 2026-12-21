@@ -4,7 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { AutoState, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
 import { type Said, failureSaid } from "./lib/failure";
-import { amount, fixed, gridNumber, priceDecimals, priceText, ratioNumber } from "./lib/num";
+import { amount, fixed, gridNumber, marketPrice, priceText, ratioNumber } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -106,11 +106,10 @@ export const marketsAlike = (markets: Market[]): Set<MarketId> =>
  */
 export function prices(m: Market) {
     const bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
-    const pool = ratioNumber(m.pool, bp, qp);
-    const last = m.last ? ratioNumber(m.last, bp, qp) : pool;
-    const d = priceDecimals(last || pool);
+    const { pool, last, decimals: d, text: shown } = marketPrice(m);
     return {
-        bp, qp, pool, last, decimals: d, typed: Math.max(qp, d),
+        /** `shown`: the market's price as its price line writes it (`marketPrice`). */
+        bp, qp, pool, last, shown, decimals: d, typed: Math.max(qp, d),
         num: (p: Price) => gridNumber(p, bp, qp),
         ratio: (r: Ratio) => ratioNumber(r, bp, qp),
         text: (v: number) => fixed(v, d),

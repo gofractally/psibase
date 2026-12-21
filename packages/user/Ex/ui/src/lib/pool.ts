@@ -3,6 +3,7 @@
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
 import type { Level, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
+import { marketPrice, pow10 } from "./num";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
 const M = 1_000_000n;
@@ -176,10 +177,12 @@ export const sharesWorth = (pool: Reserves, shares: Quantity): Pair =>
  * other. (1) Shares of a market's pool against one of that pool's two tokens: a share is worth twice its part of
  * either side (`sharesWorth`, the figure the Pool tab shows as a share's worth). THAT IS ARITHMETIC, and the pair is
  * `lock`ed to it: one amount is the person's, the other is what it is worth. (2) The two tokens of a market there
- * is (a market of the same two at another fee is a market of its own): that pool's price; of several, the pool that
- * holds the most of the token priced in. THAT IS A PROPOSAL (`lock` false): the other amount is filled at it and may
- * be typed over, and the new market then starts at a price of its maker's own. `toQuote`, `toBase`: the other
- * amount, ROUNDED DOWN to its own token's atoms, so the pair never asks more than was typed. `one`: which of the two
+ * is (a market of the same two at another fee is a market of its own): THAT MARKET'S PRICE AS ITS PRICE LINE WRITES
+ * IT (`marketPrice`: the figure the person sees everywhere, with its rounding and no other; never the pool's own
+ * ratio, which is a hair beside it: half a token at 100,625.00 is 50,312.5 and not 50,312.4999); of several, the
+ * market whose pool holds the most of the token priced in. THAT IS A PROPOSAL (`lock` false): the other amount is
+ * filled at it and may be typed over, and the new market then starts at a price of its maker's own. `toQuote`,
+ * `toBase`: the other amount, ROUNDED DOWN to its own token's atoms, so the pair never asks more than was typed. `one`: which of the two
  * the price line counts one of (the shares; without shares the token). Null: no pool prices this pair, and nothing
  * is filled.
  */
@@ -197,10 +200,13 @@ export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): Pair
         const same = m.base.id === base && m.quote.id === quote, turned = m.base.id === quote && m.quote.id === base; // prettier-ignore
         if ((!same && !turned) || m.pool.base <= 0n || m.pool.quote <= 0n) continue;
         // (as the new market has them: the reserve of its Token, and of what it is priced in)
-        const B = same ? m.pool.base : m.pool.quote, Q = same ? m.pool.quote : m.pool.base; // prettier-ignore
-        if (Q <= most) continue;
+        const Q = same ? m.pool.quote : m.pool.base;
+        // (that market's own way round: so many atoms of its quote token for an atom of its base, at its price as written)
+        const { scaled, decimals } = marketPrice(m), up = scaled * pow10(m.quote.precision), down = pow10(decimals + m.base.precision); // prettier-ignore
+        if (Q <= most || scaled <= 0n) continue;
         most = Q;
-        best = { market: m, one: "base", lock: false, toQuote: (x) => (x * Q) / B, toBase: (y) => (y * B) / Q };
+        const quoteOf = (x: Quantity) => (x * up) / down, baseOf = (y: Quantity) => (y * down) / up; // prettier-ignore
+        best = { market: m, one: "base", lock: false, toQuote: same ? quoteOf : baseOf, toBase: same ? baseOf : quoteOf };
     }
     return best;
 }
