@@ -101,6 +101,21 @@ fn plugin(incoming: Incoming) -> LocalFuture<Result<Vec<u8>>> {
             }
             // Every row with its own key, as they were read (a test sorts them).
             "all" => Ok(psio::to_pssz(&rows::all::<Thing>(&store().await?).await?)),
+            // `plain` is added after what the row holds, written only over what was seen there:
+            // looked at again where the device held something else by then. How often it looked.
+            "append" => {
+                let (own, plain) = two()?;
+                let store = store().await?;
+                for looks in 1..=4u32 {
+                    let (held, seen) = rows::seen::<Thing>(&store, &own).await?;
+                    let mut now = held.unwrap_or_default();
+                    now.extend_from_slice(&plain);
+                    if rows::put_if::<Thing>(&store, &own, &now, &seen).await? {
+                        return Ok(psio::to_pssz(&looks));
+                    }
+                }
+                Err(Error::new("the row keeps changing"))
+            }
             other => Err(Error::new(format!("no such method: {other}"))),
         }
     })
@@ -325,6 +340,16 @@ impl World {
             psio::from_pssz(&self.ask(user, VIEW, "all", Vec::new()).unwrap()).unwrap();
         all.sort();
         all
+    }
+    /// `plain` added after what the row holds, only over what was seen: how often it looked.
+    fn append(&mut self, user: &str, own: &[u8], plain: &[u8]) -> std::result::Result<u32, String> {
+        self.ask(
+            user,
+            VIEW,
+            "append",
+            psio::to_pssz(&(own.to_vec(), plain.to_vec())),
+        )
+        .map(|bytes| psio::from_pssz(&bytes).unwrap())
     }
     /// How often the plugin asked the host `method` since this was last asked.
     fn asked(&mut self, method: &str) -> usize {
@@ -914,4 +939,96 @@ fn the_longest_key_with_the_largest_row_is_kept_and_one_byte_more_of_either_is_n
         ),
         (refused.clone(), refused, 1)
     );
+}
+
+// ------------------------------------------- a row that two may write
+
+#[test]
+fn a_row_is_written_only_over_what_was_seen_and_what_another_wrote_meanwhile_is_not_lost() {
+    for user in [READABLE, HASHED] {
+        let mut world = world(user);
+        world.open(user).unwrap();
+        let body = |plain: &[u8]| psio::to_pssz(&(b"shared".to_vec(), plain.to_vec()));
+        // (Nobody else writes: one look.)
+        assert_eq!(world.append(user, b"alone", b"x"), Ok(1));
+
+        // THERE IS NO ROW YET, and another task writes it between this one's look and its write: the
+        // device does not answer the write until that one is done.
+        world.hold = Some("table_apply");
+        let first = world.start(user, VIEW, "append", body(b"one,"));
+        assert!(world.answer(first).is_none());
+        world.hold = None;
+        world.put(user, b"shared", b"another's,");
+        world.release(user);
+        // IT LOOKED AGAIN, and what the other wrote is not lost.
+        assert_eq!(
+            world
+                .answer(first)
+                .map(|a| a.map(|b| psio::from_pssz::<u32>(&b).unwrap())),
+            Some(Ok(2))
+        );
+        assert_eq!(
+            world.get(user, b"shared"),
+            Ok(Some(b"another's,one,".to_vec()))
+        );
+
+        // THERE IS A ROW, and another task writes it meanwhile: the same.
+        world.hold = Some("table_apply");
+        let second = world.start(user, VIEW, "append", body(b"two,"));
+        world.hold = None;
+        assert_eq!(world.append(user, b"shared", b"between,"), Ok(1));
+        world.release(user);
+        assert_eq!(
+            world
+                .answer(second)
+                .map(|a| a.map(|b| psio::from_pssz::<u32>(&b).unwrap())),
+            Some(Ok(2))
+        );
+        assert_eq!(
+            world.get(user, b"shared"),
+            Ok(Some(b"another's,one,between,two,".to_vec()))
+        );
+        // (Each write is sealed afresh: one row all along.)
+        assert_eq!(world.rows(user, Thing::NAME), 2);
+    }
+}
+
+#[test]
+fn what_is_no_row_of_the_store_is_seen_as_nothing_and_is_written_over() {
+    for user in [READABLE, HASHED] {
+        let mut world = world(user);
+        let (_, secret) = world.open(user).unwrap();
+        // What is sealed for the place of the row "mine" and is no row of it: the row of another
+        // key, something with no key in it, and a key cut short.
+        let mut anothers = (b"theirs".len() as u16).to_le_bytes().to_vec();
+        anothers.extend_from_slice(b"theirs");
+        anothers.extend_from_slice(b"what theirs holds");
+        for forged in [anothers, b"x".to_vec(), vec![200, 0, b'm']] {
+            world.put(user, b"mine", b"what mine holds");
+            world.forge(user, &secret, b"mine", &forged);
+            // (By its key it is a failure, not an absence: nothing is written there.)
+            assert!(world.get(user, b"mine").is_err());
+            // FOR A WRITE it holds nothing, and the write goes over it: one look.
+            assert_eq!(world.append(user, b"mine", b"new"), Ok(1));
+            assert_eq!(world.get(user, b"mine"), Ok(Some(b"new".to_vec())));
+        }
+    }
+}
+
+#[test]
+fn a_write_over_what_was_seen_holds_to_the_bounds_of_a_row() {
+    for user in [READABLE, HASHED] {
+        let mut world = world(user);
+        world.open(user).unwrap();
+        let (longest, largest) = (vec![b'k'; MAX_OWN], vec![7u8; MAX_PLAIN]);
+        assert_eq!(world.append(user, &longest, &largest), Ok(1));
+        assert_eq!(world.get(user, &longest), Ok(Some(largest.clone())));
+        // ONE BYTE MORE of either fails, and nothing is written.
+        assert!(world.append(user, &vec![b'k'; MAX_OWN + 1], b"x").is_err());
+        assert!(world
+            .append(user, b"large", &vec![7u8; MAX_PLAIN + 1])
+            .is_err());
+        assert_eq!(world.get(user, b"large"), Ok(None));
+        assert_eq!(world.rows(user, Thing::NAME), 1);
+    }
 }

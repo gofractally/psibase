@@ -22,6 +22,10 @@
 //! keys). Whoever needs many rows at a start reads the table once with
 //! [`all`] and looks them up in memory.
 //!
+//! A ROW THAT TWO MAY WRITE (two tasks of the plugin, two pages of the
+//! person's on one device) is written with [`seen`] and [`put_if`]: only
+//! over what was looked at, so that neither's write is lost.
+//!
 //! A plugin declares its tables with [`sealed_table!`]:
 //!
 //! ```ignore
@@ -119,10 +123,10 @@ pub async fn get<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<Option<Vec<u8
         .ok_or_else(|| not_opening(T::NAME))
 }
 
-/// Seals `plain` as the row with this key of its own (a row that was there
-/// is replaced). The key is at most [`MAX_OWN`] bytes and `plain` at most
-/// [`MAX_PLAIN`]: more of either fails, and nothing is written.
-pub async fn put<T: Sealed>(secret: &Secret, own: &[u8], plain: &[u8]) -> Result<()> {
+/// `plain` sealed as the row with this key of its own, for its place. The
+/// key is at most [`MAX_OWN`] bytes and `plain` at most [`MAX_PLAIN`]:
+/// more of either fails.
+fn sealed<T: Sealed>(secret: &Secret, own: &[u8], plain: &[u8]) -> Result<T> {
     if own.len() > MAX_OWN || plain.len() > MAX_PLAIN {
         return Err(not_written(T::NAME));
     }
@@ -130,7 +134,54 @@ pub async fn put<T: Sealed>(secret: &Secret, own: &[u8], plain: &[u8]) -> Result
     let nonce = rand::bytes::<12>()?;
     let value = seal_row(secret.bytes(), T::NAME, &key, &with_key(own, plain), &nonce)
         .map_err(|_| not_written(T::NAME))?;
-    Table::<T>::new().put(&T::make(key, value)).await
+    Ok(T::make(key, value))
+}
+
+/// Seals `plain` as the row with this key of its own (a row that was there
+/// is replaced). The key is at most [`MAX_OWN`] bytes and `plain` at most
+/// [`MAX_PLAIN`]: more of either fails, and nothing is written.
+pub async fn put<T: Sealed>(secret: &Secret, own: &[u8], plain: &[u8]) -> Result<()> {
+    Table::<T>::new()
+        .put(&sealed::<T>(secret, own, plain)?)
+        .await
+}
+
+/// WHAT THE DEVICE HELD AT A ROW'S PLACE when it was looked at ([`seen`]):
+/// the row as it was kept there, or that there was none.
+pub struct Seen<T>(Option<T>);
+
+/// The row with this key of its own FOR A WRITE THAT DEPENDS ON IT: what
+/// it holds, and what the device held at its place ([`put_if`] writes only
+/// over that).
+///
+/// What it holds is none where there is no row, AND where what is there is
+/// no row of this store's (it does not open, or it is not the row of that
+/// place): that is nobody's word, and a [`put_if`] over what was seen
+/// replaces it. ([`get`] fails on such a thing: it has nothing to write.)
+pub async fn seen<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<(Option<Vec<u8>>, Seen<T>)> {
+    let key = kept_under(secret.bytes(), T::NAME, own).to_vec();
+    let Some(row) = Table::<T>::new().get(&key).await? else {
+        return Ok((None, Seen(None)));
+    };
+    let (key, value) = row.parts();
+    let plain = opened::<T>(secret, &key, &value).map(|(_, plain)| plain);
+    Ok((plain, Seen(Some(T::make(key, value)))))
+}
+
+/// Seals `plain` as the row with this key of its own ONLY IF the device
+/// still holds at its place what was seen there. False: it holds something
+/// else by now (another task of the plugin, or another page of the
+/// person's, wrote meanwhile) and nothing was written: whoever writes
+/// looks again ([`seen`]). The bounds are [`put`]'s.
+pub async fn put_if<T: Sealed>(
+    secret: &Secret,
+    own: &[u8],
+    plain: &[u8],
+    seen: &Seen<T>,
+) -> Result<bool> {
+    Table::<T>::new()
+        .put_if(&sealed::<T>(secret, own, plain)?, seen.0.as_ref())
+        .await
 }
 
 pub async fn erase<T: Sealed>(secret: &Secret, own: &[u8]) -> Result<()> {
