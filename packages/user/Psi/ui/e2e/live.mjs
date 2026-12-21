@@ -47,9 +47,10 @@
 //  17. the account sets its Wallet to accept psi (the Wallet's own setting, by its plugin, called from the terminal);
 //  18. the third pool matures: redeemed straight from the pool. The Wallet lets psi in now: no question is asked, the
 //      psi is in the account's own balance in the one press, nothing waits and nothing is held at psi.
-// A press on the Wallet's question that does not land (it threw, or the sheet still asks after it) is said, with
-// its reason, and made again (`press`); the walk names every such press in a NOTE line above its count, and an
-// answer the sheet REFUSED in its own words is a FAIL line besides.
+// A press on the Wallet's question is made only once Home lets one through to the sheet (`#ask` without `hold`).
+// One that does not land all the same (it threw, or the sheet still asks after it) is said, with its reason, and
+// made again (`press`); the walk names every such press in a NOTE line above its count, and an answer the sheet
+// REFUSED in its own words is a FAIL line besides.
 // NOT WALKED HERE: Supply while nobody is signed in or the Wallet cannot say; btc paid into the day's pool; the page
 // while the node sends no changes; WebKit's own passkey. The unit tests in ../src/page.test.ts draw the first two
 // from recorded answers. WebKit is Playwright's WebKit: NOT Safari.
@@ -527,13 +528,19 @@ if (process.env.WALK_LATER === "1") {
     const saidNow = () => view.evaluate(() => { const s = document.getElementById("said"); return s && !s.hidden ? s.textContent : ""; });
     // (A press, the Wallet's question answered where it asks one (approved, or with `answer` "decline" declined), and
     // the sentence the page then says.
-    // AN ANSWER HAS LANDED ONLY WHEN THE SHEET NO LONGER ASKS WITH ITS BUTTON LIVE. `until` drops what a look throws,
-    // and this recorded the answer BEFORE the picture and the press: when either threw once (the sheet's frame made
-    // again between the look and the press, or its button not reached in the time a press is given), or when the
-    // press was made and the sheet did not take it (it puts the question back, its button live, and says "Not
-    // declined: ..." when its call is refused), no later look pressed again, the question stood, and the walk stopped
-    // two minutes on with nothing said of why. Now every look that finds the question standing with its button live
-    // asks what became of the press before it:
+    // A PRESS IS MADE IN THE SHEET ONLY ONCE HOME LETS ONE THROUGH. Home takes no press for a sheet in its first
+    // moment (`#ask.hold`: the sheet's frame has `pointer-events: none`) and slides the sheet's box in for the first
+    // fifth of a second. A press Playwright makes in that fifth of a second is LOST: while anything above a frame is
+    // transformed, Playwright does not ask whether the frame can take the pointer; it sends the press, the browser
+    // gives it to Home's own page, the click is reported as made, and the sheet never hears of it. The Wallet's
+    // Decline is live from the instant the question is drawn (its Approve is held back for a second), so it was the
+    // first Decline of the walk, step 16, that lost its press once in a while, and the walk stopped two minutes on
+    // with nothing said of why. Shown on 21 Dec 2026 with a page of Home's three styles and one button in a frame
+    // (gofractally/psibase#2945). So: no press before `#ask` has lost `hold`.
+    // AND AN ANSWER HAS LANDED ONLY WHEN THE SHEET NO LONGER ASKS WITH ITS BUTTON LIVE. `until` drops what a look
+    // throws, and this once recorded the answer BEFORE the picture and the press, so a press that threw, or that
+    // was made and not taken, was never made again. Every look that finds the question standing with its button
+    // live asks what became of the press before it:
     //   - IT THREW: said at once with its reason; a miss, and the press is made again. (A press that threw and whose
     //     question is gone, or whose button is not live, at the next look did land: nothing more is said of it.)
     //   - IT WAS MADE, AND `STANDS_MS` LATER THE SHEET STILL ASKS: a miss, and the press is made again. Where the
@@ -541,10 +548,9 @@ if (process.env.WALK_LATER === "1") {
     //     WALLET REFUSING AN ANSWER, the page's fault and not the press's: a FAIL line of the walk, with the words.
     // Every miss is kept for the NOTE at the walk's end. `MAX_PRESSES` presses on one question, and the walk stops.)
     // (WHERE THE SHEET'S ANSWER BUTTON STANDS, from the first sight of the question on: kept in the sheet's own
-    // window, each change with its time, and read only when a press did not land. A sheet whose buttons move after
-    // they are drawn puts another button under a press that is on its way: the press is lost on a button that is
-    // held back, or answers the other way. Seen on 21 Dec 2026: the buttons went down by one button's height a
-    // moment after the question was drawn, and a press on Decline went to where Approve, still held back, then was.)
+    // window, each change with its time, and read only when a press did not land, so that a miss says whether the
+    // button moved. Home makes the sheet's frame taller in steps for about a tenth of a second after the question is
+    // drawn; no button was seen to move under a press.)
     const watchButton = (f, id) => f.evaluate((id) => {
         const el = document.getElementById(id);
         if (!el || window.__stood) return;
@@ -597,7 +603,8 @@ if (process.env.WALK_LATER === "1") {
                         threw = "";
                         pressedAt = 0;
                     }
-                    if (!pressedAt) {
+                    // (Not while Home holds the sheet: a press made then can go to Home's own page. See above.)
+                    if (!pressedAt && !(await home.locator("#ask.hold").count().catch(() => 1))) {
                         try {
                             await f.locator(`#${answer}`).click({ timeout: 10000 });
                             pressedAt = Date.now();
