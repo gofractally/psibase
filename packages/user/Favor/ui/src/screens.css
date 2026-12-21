@@ -77,5 +77,5 @@
 .fs-secret { display: grid; gap: 8px; min-width: 0; }
 .sheet .fs-secret { margin: 0 0 14px; }
 .fs-secret-line { display: flex; align-items: flex-start; gap: 8px; }
-/* All 64 digits, wrapped and never cut; a press selects them all. */
-.fs-secret-text { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); font: 0.85em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; word-break: break-all; -webkit-user-select: all; user-select: all; }
+/* All 64 digits, wrapped and never cut; a press selects them all. (They wrap by the page's own rule for every long word: style.css, body.) */
+.fs-secret-text { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); font: 0.85em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; -webkit-user-select: all; user-select: all; }
