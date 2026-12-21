@@ -63,7 +63,9 @@
                 "rateFloorPpm": 5000,
                 "rateCeilingPpm": 5000000,
                 "rateInitialPpm": 50000,
-                "rateCatchupMax": 512
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
               }
             ]
           },
@@ -123,7 +125,9 @@
                 "rateFloorPpm": 5000,
                 "rateCeilingPpm": 5000000,
                 "rateInitialPpm": 50000,
-                "rateCatchupMax": 512
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
               }
             ]
           },

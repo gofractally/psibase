@@ -23,6 +23,12 @@ pub struct Gen {
 }
 
 /// The low 256 bits of a figure the service states in 256 bits.
+/// The ratio written on the group a position stands in (0: none is).
+fn written(m: &Model, market: u32, p: Option<&Position>) -> ex_model::wide::W {
+    p.and_then(|p| m.s2.margin.steps.get(&(market, p.token, p.step)))
+        .map_or(ex_model::wide::W::default(), |s| s.ratio)
+}
+
 pub fn limbs(v: ex_model::wide::W) -> [u64; 4] {
     assert!(v.0[4..].iter().all(|l| *l == 0), "more than 256 bits");
     [v.0[0], v.0[1], v.0[2], v.0[3]]
@@ -77,7 +83,8 @@ pub struct Picture2 {
     /// By (account, market): the position (none: nothing is owed) and the
     /// margin rows [base, quote], as event 10 said them. A person who owes
     /// nothing is pictured from their first event 10 after the read.
-    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2])>,
+    /// (Part 3: and the ratio a cover wrote on the group it stands in; 0: none.)
+    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2], ex_model::wide::W)>,
     /// Events applied, by number.
     pub applied: BTreeMap<u8, u32>,
     /// Exits whose `waiting` and `claimable` were derived and compared: in
@@ -141,8 +148,14 @@ impl Picture2 {
             derived: [0, 0],
         };
         for (key, pos) in &s.margin.positions {
-            p.positions
-                .insert(key.clone(), (Some(pos.clone()), held(m, &key.0, key.1)));
+            p.positions.insert(
+                key.clone(),
+                (
+                    Some(pos.clone()),
+                    held(m, &key.0, key.1),
+                    written(m, key.1, Some(pos)),
+                ),
+            );
         }
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
@@ -295,6 +308,7 @@ impl Picture2 {
                     step,
                     principal,
                     cost,
+                    ratio,
                 }) => {
                     let position = (units != 0).then_some(Position {
                         token,
@@ -303,8 +317,11 @@ impl Picture2 {
                         principal,
                         cost,
                     });
-                    self.positions.insert((account, market), (position, held));
+                    self.positions
+                        .insert((account, market), (position, held, ratio));
                 }
+                // 7, 13, 15 say what happened; the rows they changed are in 8, 11 and 10.
+                Event2::Cover(_) => {}
             }
         }
     }
@@ -378,9 +395,11 @@ impl Picture2 {
             }
         }
         for (key, pictured) in &self.positions {
+            let position = m.s2.margin.positions.get(key);
             let read = (
-                m.s2.margin.positions.get(key).cloned(),
+                position.cloned(),
                 held(m, &key.0, key.1),
+                written(m, key.1, position),
             );
             if *pictured != read {
                 return Err(format!(

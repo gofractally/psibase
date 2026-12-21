@@ -274,6 +274,8 @@ pub enum Event2 {
     OpenChanged { open: u32, built: u32 },
     /// 10 and 11: margin, part 2 (src/margin.rs).
     Margin(crate::margin::MarginEvent),
+    /// 7, 13 and 15: margin, part 3 (src/cover.rs).
+    Cover(crate::cover::CoverEvent),
 }
 
 impl Event2 {
@@ -287,6 +289,7 @@ impl Event2 {
             Event2::SurchargeChanged { .. } => 9,
             Event2::OpenChanged { .. } => 17,
             Event2::Margin(e) => e.number(),
+            Event2::Cover(e) => e.number(),
         }
     }
     /// Its place in the fixed order of one action.
@@ -297,11 +300,12 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17. (9, the surcharge pot, stands
-/// right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, the sender's
-/// position, after 3.)
+/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
+/// stands right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, a
+/// position, after 3. Part 3: 7 after 8, the clock it belongs to; 13 after 11, the debt it
+/// paid; 15 right before 10, the position it left.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 15] = [0, 16, 8, 12, 1, 9, 11, 2, 4, 3, 10, 14, 5, 6, 17];
+    const ORDER: [u8; 18] = [0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -363,10 +367,20 @@ pub struct More {
     pub slices: Vec<SliceLeg>,
     /// Margin, part 2: what a margin `take` or `placeLimit` borrowed and paid back.
     pub lent: Option<crate::margin::Lent>,
+    /// Margin, part 3 (with its bit open): how many covers the action made (events 13).
+    pub covers: Option<crate::cover::Covers>,
+    /// Each purchase a cover made from the pool: the pool before and after it. (The slow
+    /// average went with each: C2 is worked again with them.)
+    pub cover_legs: Vec<PoolLeg>,
+    /// What the covers put in the fee pots of the market they were made in, base and
+    /// quote: their fees and their charges. (An action makes covers in the one market it
+    /// names.)
+    pub cover_pots: [u64; 2],
+    pub cover_market: u32,
 }
 
 /// What an action notes while it runs.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Scratch {
     pub(crate) stopped: u8,
     /// The surcharge of the take's pool legs (the answer's `surcharge`).
@@ -387,6 +401,14 @@ pub struct Scratch {
     pub(crate) late: Option<(u32, u32)>,
     /// Margin, part 2.
     pub(crate) mg: crate::margin::Notes,
+    /// Margin, part 3: events 13 and 15 in the order made; the purchases from the pool;
+    /// what went to the fee pots.
+    pub(crate) covers: Vec<crate::cover::CoverEvent>,
+    pub(crate) cover_legs: Vec<PoolLeg>,
+    pub(crate) cover_pots: [u64; 2],
+    pub(crate) cover_market: u32,
+    /// (For the planted fault `CvAfterAction` only.)
+    pub(crate) covering: bool,
 }
 
 fn part(v: u64, n: u64, t: u64) -> u64 {
@@ -672,11 +694,18 @@ impl Run {
         }
         m2.time = now;
         self.x2.clock.push(mk);
-        // Margin, part 2: interest up to now and the rate's periods, from the pool as the
-        // step found it, before the slice.
-        self.margin_clock(mk, x, y)?;
-        // C5.
-        self.slice(mk, None)?;
+        // Margin, part 2: interest up to now and the rate's periods, before the slice.
+        // Part 3: a step that interest brought to its line inside the gap is covered at
+        // that moment; then the steps past their line at the new average are covered,
+        // before the slice (C5).
+        self.margin_clock(mk)?;
+        if self.is_open(crate::margin::BIT) {
+            self.covers(mk, crate::cover::CLOCK, &|run: &mut Run| {
+                run.slice(mk, None).map(|_| ())
+            })?;
+        } else {
+            self.slice(mk, None)?;
+        }
         Ok(())
     }
 
@@ -1422,10 +1451,24 @@ impl Run {
             }
             events.push(e);
         }
-        // 11, then 10 (margin, part 2).
-        let (debts, positions) = crate::margin::events(before, &self.m, &self.sender);
+        // 11 (margin, part 2); 13 and 15 (part 3) in the order made; then 10, for each
+        // covered account in the order of its first 15, then for the sender.
+        let mut accounts: Vec<String> = vec![];
+        for e in &self.x2.covers {
+            if let crate::cover::CoverEvent::Covered { account, .. } = e {
+                if !accounts.contains(account) {
+                    accounts.push(account.clone());
+                }
+            }
+        }
+        if !accounts.contains(&self.sender) {
+            accounts.push(self.sender.clone());
+        }
+        let (debts, positions) = crate::margin::events(before, &self.m, &accounts);
         events.extend(debts.into_iter().map(Event2::Margin));
+        events.extend(self.x2.covers.iter().cloned().map(Event2::Cover));
         events.extend(positions.into_iter().map(Event2::Margin));
+        let covers = self.x2.covers.iter().filter(|e| e.number() == 13).count() as u32;
         // 14.
         let mut keys: Vec<&(String, u32)> = was
             .exits
@@ -1480,6 +1523,12 @@ impl Run {
             pool_legs: std::mem::take(&mut self.x2.pool_legs),
             slices: std::mem::take(&mut self.x2.slices),
             lent: self.x2.mg.mode.map(|_| self.x2.mg.lent),
+            covers: self
+                .is_open(crate::margin::BIT)
+                .then_some(crate::cover::Covers { covers }),
+            cover_legs: std::mem::take(&mut self.x2.cover_legs),
+            cover_pots: self.x2.cover_pots,
+            cover_market: self.x2.cover_market,
         }
     }
 }

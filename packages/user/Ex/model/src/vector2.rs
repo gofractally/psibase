@@ -6,6 +6,7 @@
 //! 1 vector and reads exactly as stage 1 wrote it (a stage 2 build plays it
 //! with every part closed and ignores what stage 2 adds).
 
+use crate::cover::CoverEvent;
 use crate::ledger::EX;
 use crate::margin::MarginEvent;
 use crate::model::{Action, Event, Model, Outcome};
@@ -207,6 +208,7 @@ pub fn event2(e: &Event2) -> Value {
             step,
             principal,
             cost,
+            ratio,
         }) => (
             "positionChanged",
             json!([
@@ -217,8 +219,60 @@ pub fn event2(e: &Event2) -> Value {
                 s(units),
                 step,
                 s(principal),
-                s(cost)
+                s(cost),
+                s(ratio)
             ]),
+        ),
+        Event2::Cover(CoverEvent::ChaseChanged {
+            market,
+            token,
+            top,
+            low,
+            since,
+        }) => (
+            "chaseChanged",
+            json!([market, token, s(top), s(low), since]),
+        ),
+        Event2::Cover(CoverEvent::CoverMade {
+            market,
+            token,
+            cause,
+            time,
+            bought,
+            sold,
+            fee,
+            charge,
+            from_pool,
+            crossed,
+            part_ppm,
+            accounts,
+        }) => (
+            "coverMade",
+            json!([
+                market,
+                token,
+                cause,
+                time,
+                s(bought),
+                s(sold),
+                s(fee),
+                s(charge),
+                s(from_pool),
+                s(crossed),
+                part_ppm,
+                accounts
+            ]),
+        ),
+        Event2::Cover(CoverEvent::Covered {
+            account,
+            market,
+            token,
+            sold,
+            repaid,
+            charge,
+        }) => (
+            "covered",
+            json!([account, market, token, s(sold), s(repaid), s(charge)]),
         ),
         Event2::Margin(MarginEvent::DebtChanged {
             market,
@@ -287,6 +341,17 @@ pub fn lent_more(out: &Outcome, result: &mut Value) {
     if let (Some(l), Some(o)) = (out.more.lent, result.as_object_mut()) {
         o.insert("borrowed".into(), s(l.borrowed));
         o.insert("repaid".into(), s(l.repaid));
+    }
+    // Margin, part 3: how many covers a `take` or a `placeLimit` made before its own
+    // effect, in any mode; left out where it made none.
+    let trade = matches!(
+        out.result,
+        crate::model::Answer::Take(_) | crate::model::Answer::Place(_)
+    );
+    if let (Some(c), Some(o), true) = (out.more.covers, result.as_object_mut(), trade) {
+        if c.covers > 0 {
+            o.insert("covers".into(), json!(c.covers));
+        }
     }
 }
 

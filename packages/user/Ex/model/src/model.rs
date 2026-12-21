@@ -344,6 +344,7 @@ impl Data {
             "move" => "Margin transfer",
             "borrow" => "Margin borrow",
             "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -500,6 +501,7 @@ pub(crate) struct Legs {
     pub(crate) band_cut: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) m: Model,
     pub(crate) sender: String,
@@ -811,7 +813,12 @@ impl Run {
         };
         // Margin, part 2: a margin row is debited in its beneficiary's own action only, and
         // the pool's row cannot pay what it has lent.
-        if from.is_margin() && from.beneficiary != self.sender {
+        // (Part 3: but by a forced cover, which takes from the covered row what the cover
+        // cost.)
+        if from.is_margin()
+            && from.beneficiary != self.sender
+            && data.w != crate::cover::transfer::COVER.0
+        {
             return no("fault: margin");
         }
         if from.kind == kind::POOL
@@ -841,16 +848,42 @@ impl Run {
     }
 
     pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
+        // Margin, part 3: an action that names a market (but an order's cancel) makes the
+        // market's clock step first, with the covers time has made due; then the covers
+        // its own effect would make due are made BEFORE that effect, from the state as it
+        // stood (T `apply_r4`, `r4_covers`).
+        let covered = self.margin_named(action).filter(|mk| {
+            self.m.s2.is_open(crate::margin::BIT)
+                && self.m.markets.contains_key(mk)
+                && self.m.s2.markets.contains_key(mk)
+        });
+        let Some(mk) = covered else {
+            return self.act_plain(action);
+        };
+        if matches!(action, Action::Cancel { .. }) {
+            // T: a cancel makes no cover. Nothing but the sender's own position can be
+            // past its line after one.
+            let answer = self.act_plain(action)?;
+            if !self.failing(mk).is_empty() {
+                return no(crate::margin::text::PAST_LINE);
+            }
+            return Ok(answer);
+        }
+        self.clock_step(mk)?;
+        self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
+            run.act_plain(action)
+        })
+    }
+
+    /// The action's own effect.
+    fn act_plain(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
-        let named = self.margin_named(action);
         let answer = match self.before2(action) {
             Some(answer) => answer?,
             None => self.act1(action)?,
         };
         self.after2(action, &answer)?;
-        // Margin, part 2 (until part 3): a step past its line is a cover due.
-        self.cover_check(named)?;
         Ok(answer)
     }
 
@@ -2693,6 +2726,12 @@ impl Run {
         let Some((base, quote)) = amounts else {
             return Ok(Answer::None);
         };
+        // (Margin, part 3: the covers the action itself makes before its effect.)
+        if self.m.s2.is_open(crate::margin::BIT) && self.m.s2.markets.contains_key(&mk) {
+            self.covers_first(mk, crate::cover::ACTION, &|run: &mut Run| {
+                run.act_plain(action)
+            })?;
+        }
         let answer = Answer::Enter(self.enter_alone(mk, base, quote)?.0);
         self.after2(action, &answer)?;
         Ok(answer)
