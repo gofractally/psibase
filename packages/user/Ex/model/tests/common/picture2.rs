@@ -80,6 +80,8 @@ pub struct Picture2 {
     pub exits: BTreeMap<(String, u32), Exit>,
     /// By (market, token): the debt's row as event 11 said it.
     pub debts: BTreeMap<(u32, u32), Debt>,
+    /// By (market, token): the chase row as event 7 said it, `(top, low, since)`.
+    pub chases: BTreeMap<(u32, u32), (i64, i64, u32)>,
     /// By (account, market): the position (none: nothing is owed) and the
     /// margin rows [base, quote], as event 10 said them. A person who owes
     /// nothing is pictured from their first event 10 after the read.
@@ -143,6 +145,12 @@ impl Picture2 {
             queue: BTreeMap::new(),
             exits: s.exits.clone(),
             debts: s.margin.debts.clone(),
+            chases: s
+                .margin
+                .chases
+                .iter()
+                .map(|(k, c)| (*k, (c.top, c.low, c.since)))
+                .collect(),
             positions: BTreeMap::new(),
             applied: BTreeMap::new(),
             derived: [0, 0],
@@ -320,7 +328,17 @@ impl Picture2 {
                     self.positions
                         .insert((account, market), (position, held, ratio));
                 }
-                // 7, 13, 15 say what happened; the rows they changed are in 8, 11 and 10.
+                // 7: the chase row, whole.
+                Event2::Cover(ex_model::cover::CoverEvent::ChaseChanged {
+                    market,
+                    token,
+                    top,
+                    low,
+                    since,
+                }) => {
+                    self.chases.insert((market, token), (top, low, since));
+                }
+                // 13, 15 say what happened; the rows they changed are in 8, 11 and 10.
                 Event2::Cover(_) => {}
             }
         }
@@ -378,6 +396,12 @@ impl Picture2 {
             return Err(format!(
                 "exit: pictured {:?}, read {:?}",
                 self.exits, fresh.exits
+            ));
+        }
+        if self.chases != fresh.chases {
+            return Err(format!(
+                "chase (event 7): pictured {:?}, read {:?}",
+                self.chases, fresh.chases
             ));
         }
         if self.debts != fresh.debts {

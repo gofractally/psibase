@@ -4,7 +4,7 @@
 //! the one that turns red.
 
 use ex_model::check::check_invariants;
-use ex_model::cover::{self, CoverEvent};
+use ex_model::cover::{self, Chase, CoverEvent};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
 use ex_model::margin::{self, text, Pool, Position};
@@ -1172,6 +1172,174 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
     )?;
     // The same action with every invariant and the picture.
     w.ok("the margin is raised", "ex", raise).map(|_| ())
+}
+
+/// NO CHASE, THE ROW (T `nc_note`, `nc_now`). Ann owes base with the least collateral
+/// accepted, and the maintenance margin is raised step by step: each raise covers her in
+/// part first, and each cover buys base from the pool. The row of base says the pool's
+/// price before the cover, after it, and when; a cover made while an earlier row still
+/// stands keeps for its top the price still standing (on the straight line from the old top
+/// to the old low), which is further from the pool's than the price before it; a cover made
+/// when the window has just ended takes the price before it. `zero`: the same first cover
+/// with `chaseWindow` 0 writes no row.
+fn the_chase_row(f: Faults, zero: bool) -> Play {
+    use ex_model::clock::lq;
+    let mut w = World::new(f);
+    let mut params = w.m.s2.markets[&MK].params;
+    params.pos.open_margin_ppm = 1_000_000;
+    if zero {
+        params.cover.chase_window = 0;
+    }
+    w.act("ex", Action::Two(Action2::SetParams { market: MK, params }))?;
+    let window = params.cover.chase_window;
+    let short = take(1, SELL, 10_000_000);
+    let puts = least_put(&w, "ann", QUOTE, 1_000_000, &short)?;
+    w.act("ann", to_margin(QUOTE, puts))?;
+    w.act("ann", short)?;
+    let price = |w: &World| lq(w.m.markets[&MK].x, w.m.markets[&MK].y);
+    let row = |w: &World| w.m.s2.margin.chases.get(&(MK, BASE)).copied();
+    let raise = |w: &mut World, ppm: u32, label: &str| -> Result<(i64, i64), String> {
+        let mut params = params;
+        params.pos.maint_margin_ppm = ppm;
+        let before = price(w);
+        let out = w.ok(
+            label,
+            "ex",
+            Action::Two(Action2::SetParams { market: MK, params }),
+        )?;
+        let (made, _) = cover_events(&out);
+        check(
+            label,
+            made.iter().any(|e| matches!(e, CoverEvent::CoverMade { token: BASE, from_pool, .. } if *from_pool > 0))
+                && price(w) > before,
+            || format!("no cover bought base from the pool: {made:?}"),
+        )?;
+        Ok((before, price(w)))
+    };
+    // The first cover.
+    let (top, low) = raise(
+        &mut w,
+        100_000,
+        "the margin is raised and a cover buys from the pool",
+    )?;
+    if zero {
+        return check(
+            "with no window a cover writes no row",
+            row(&w).is_none(),
+            || format!("the row: {:?}", row(&w)),
+        );
+    }
+    let first = Chase {
+        top,
+        low,
+        since: w.now,
+    };
+    check(
+        "the row says the pool's price before the cover, after it, and when",
+        row(&w) == Some(first),
+        || format!("the row {:?}; the prices and the time {first:?}", row(&w)),
+    )?;
+    // Half the window later, a second cover: the price still standing is half way down the
+    // straight line, and further from the pool's than the price before this cover.
+    w.now += window / 2;
+    let (before, after) = raise(
+        &mut w,
+        150_000,
+        "the margin is raised again inside the window",
+    )?;
+    let standing = first.low
+        + ((first.top - first.low) as i128 * (window - window / 2) as i128 / window as i128) as i64;
+    let second = Chase {
+        top: standing,
+        low: after,
+        since: w.now,
+    };
+    check(
+        "inside the window the top is the price still standing, on the straight line",
+        standing < before && row(&w) == Some(second),
+        || {
+            format!(
+                "the row {:?}; the first {first:?}; the price before this cover {before}, still standing {standing}, after {after}",
+                row(&w)
+            )
+        },
+    )?;
+    // The margin goes back, so that a purchase covers nobody; the pool's price rises; and
+    // exactly a window after the second cover a third is made: the old row says nothing.
+    // (`params` still holds the first figure, 5.5%.)
+    w.ok(
+        "the margin goes back",
+        "ex",
+        Action::Two(Action2::SetParams { market: MK, params }),
+    )?;
+    w.ok("a purchase lifts the price", "cyd", take(0, BUY, 5_000_000))?;
+    check(
+        "a purchase lifts the price",
+        price(&w) > second.low && row(&w) == Some(second),
+        || {
+            format!(
+                "the price {} and the row {:?}; the second {second:?}",
+                price(&w),
+                row(&w)
+            )
+        },
+    )?;
+    w.now = second.since + window;
+    let (before, after) = raise(
+        &mut w,
+        200_000,
+        "the margin is raised when the window has just ended",
+    )?;
+    let third = Chase {
+        top: before,
+        low: after,
+        since: w.now,
+    };
+    check(
+        "at the window's end the old row says nothing: the top is the price before the cover",
+        row(&w) == Some(third),
+        || {
+            format!(
+                "the row {:?}; the prices and the time {third:?}; the second {second:?}",
+                row(&w)
+            )
+        },
+    )
+}
+
+#[test]
+fn a_cover_that_buys_from_the_pool_writes_the_chase_row() {
+    red(
+        "the chase row",
+        |f| the_chase_row(f, false),
+        &[
+            (
+                Fault::ChaseNotWritten,
+                "the row says the pool's price before the cover, after it, and when",
+            ),
+            (Fault::ChaseEventNotSent, "the picture"),
+            (
+                Fault::ChaseTopForgotten,
+                "inside the window the top is the price still standing, on the straight line",
+            ),
+            (
+                Fault::ChaseFallNotStraight,
+                "inside the window the top is the price still standing, on the straight line",
+            ),
+            (
+                Fault::ChaseWindowOff,
+                "at the window's end the old row says nothing: the top is the price before the cover",
+            ),
+        ],
+    );
+    red(
+        "the chase row, no window",
+        |f| the_chase_row(f, true),
+        &[(
+            Fault::ChaseZeroWrites,
+            "with no window a cover writes no row",
+        )],
+    );
 }
 
 #[test]

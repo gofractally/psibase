@@ -299,6 +299,32 @@ pub fn cover_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
     ]
 }
 
+/// THE NO CHASE STREAMS: name, what it shows, the steps. `ex-vec gen` writes each as
+/// `chase-<name>`; the judge runs them through both models with the one window (600 s).
+/// The rule name: NC1, the row a cover writes (the pool's price before it, or the price
+/// still standing where that is further; the price after it; when).
+pub fn chase_streams() -> Vec<(&'static str, &'static str, Vec<StreamOp>)> {
+    use StreamOp::*;
+    let mut again = vec![Put(TAKER, 1, 6_000_000), Sell(TAKER, 500_000)];
+    // (A poke before each later raise: the block's clock step is made with the margin as
+    // it stood, in both models; the tested model has no action that sets the margin, the
+    // judge sets its figure and pokes.)
+    again.extend([
+        Line(100_000),
+        Wait(300),
+        Poke(MAKER),
+        Line(150_000),
+        Line(55_000),
+        Take(OTHER, true, 1_000_000),
+        Wait(600),
+        Poke(MAKER),
+        Line(200_000),
+    ]);
+    vec![
+        ("again", "THE CHASE ROW, WRITTEN AGAIN. Base is owed, and the maintenance margin is raised three times; each raise covers the one group in part first, and each cover buys base from the pool. (1) The first cover writes the row of base (event 7): `top` the pool's price before it, `low` its price after it (both as the clock's log), `since` the second. (2) 300 s later, half the window, the second cover: its `top` is not the pool's price before it but the price STILL STANDING from the first row, half way down the straight line from the first `top` to the first `low`, which is further from the pool's. (3) The margin is set back, a purchase lifts the pool's price (it hands the pool quote: no trade back), and exactly 600 s after the second cover the third is made: the second row has just ended and says nothing, so `top` is the pool's price before this cover.", again),
+    ]
+}
+
 /// A stream as a vector's steps, in the world the judge runs it in: the five people with
 /// `STREAM_RICH` of each token, the pool of `STREAM_POOL`, every part open, the opening
 /// margin at the line's own figure (so that a position can stand near its line), all at
@@ -309,10 +335,26 @@ fn stream_vector(name: &str, note: &str, stream: &[StreamOp]) -> (String, Value)
     } else {
         &["CV1", "CV2", "CV3"]
     };
-    let note = format!("{note} (ONE OF THE COVER STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)");
-    let mut v = s2(&format!("cover-stream-{name}"), rules, &note, M)
-        .token(1, 4)
-        .token(2, 4);
+    stream_file(
+        &format!("cover-stream-{name}"),
+        rules,
+        "COVER",
+        note,
+        stream,
+    )
+}
+
+/// The same for any family of streams: the file's name, its rule names, and the family's
+/// word in the note.
+fn stream_file(
+    file: &str,
+    rules: &[&str],
+    family: &str,
+    note: &str,
+    stream: &[StreamOp],
+) -> (String, Value) {
+    let note = format!("{note} (ONE OF THE {family} STREAMS: the judge runs these same steps through this model and the tested model and compares them after every step; the opening margin is set to the line's own figure so that a loan can stand near its line.)");
+    let mut v = s2(file, rules, &note, M).token(1, 4).token(2, 4);
     v.clock = 1;
     for who in STREAM_PEOPLE {
         v = v.fund(who, 1, STREAM_RICH).fund(who, 2, STREAM_RICH);
@@ -436,6 +478,15 @@ fn covers() -> Vec<(String, Value)> {
     );
     for (name, note, stream) in cover_streams() {
         out.push(stream_vector(name, note, &stream));
+    }
+    for (name, note, stream) in chase_streams() {
+        out.push(stream_file(
+            &format!("chase-{name}"),
+            &["NC1"],
+            "NO CHASE",
+            note,
+            &stream,
+        ));
     }
     out
 }

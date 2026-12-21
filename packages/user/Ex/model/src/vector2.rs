@@ -419,6 +419,8 @@ pub const RULES2: &[&str] = &[
     // the exact collateral a unit written), the charge, the whole cover and the crossing,
     // filing meets a written ratio.
     "CV1", "CV2", "CV3", "CV4", "CV5",
+    // Margin, part 3, no chase: the row a cover writes.
+    "NC1",
 ];
 
 /// Every refusal of an action of these sub-stages, as (action, text): each

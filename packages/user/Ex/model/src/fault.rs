@@ -176,6 +176,12 @@ faults! {
     CvFillsUnpaid = "cover-stream", "the orders a cover bought from are not paid: the pool's row keeps it";
     CvChargeNotBooked = "cover-stream", "a cover's charge is taken from the covered and counted in no pot";
     CvDustNotBooked = "cover-stream", "what a cover's rounding leaves is taken and booked nowhere";
+    ChaseNotWritten = "chase", "a cover that bought from the pool writes no chase row";
+    ChaseTopForgotten = "chase", "a cover inside a standing window takes the pool's price before it for the top, though the standing price is further";
+    ChaseFallNotStraight = "chase", "the standing price stays at the top until the window ends, not falling in a straight line";
+    ChaseWindowOff = "chase", "the row still speaks at the window's last second";
+    ChaseEventNotSent = "chase", "a chase row is written and event 7 is not sent";
+    ChaseZeroWrites = "", "with `chaseWindow` 0 a cover writes a chase row all the same";
     CvCostEvenly = "cover-stream", "the groups of a whole cover pay equal shares of what was sold, not by what each owed";
     CvSurplusToFirst = "cover-stream", "what a whole cover leaves of a group goes to its first member, not to each by his units";
     MgCollateralPooled = "", "a loan's collateral is moved to the pool's row";

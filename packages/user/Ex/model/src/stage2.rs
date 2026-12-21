@@ -1465,6 +1465,21 @@ impl Run {
             accounts.push(self.sender.clone());
         }
         let (debts, positions) = crate::margin::events(before, &self.m, &accounts);
+        // 7 (part 3, no chase): each chase row a cover of this action wrote, whole.
+        for ((market, token), row) in &self.m.s2.margin.chases {
+            // PLANTED (ChaseEventNotSent): it is not said.
+            if before.s2.margin.chases.get(&(*market, *token)) != Some(row)
+                && !f.has(Fault::ChaseEventNotSent)
+            {
+                events.push(Event2::Cover(crate::cover::CoverEvent::ChaseChanged {
+                    market: *market,
+                    token: *token,
+                    top: row.top,
+                    low: row.low,
+                    since: row.since,
+                }));
+            }
+        }
         events.extend(debts.into_iter().map(Event2::Margin));
         events.extend(self.x2.covers.iter().cloned().map(Event2::Cover));
         events.extend(positions.into_iter().map(Event2::Margin));

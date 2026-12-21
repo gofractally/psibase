@@ -564,6 +564,65 @@ impl Run {
             before,
             after,
         });
+        self.chase_note(mk, d, lq(before.0, before.1), lq(after.0, after.1));
+    }
+
+    /// T `nc_now`: the price (as `lq`) a trade back that hands the pool the token `d` is
+    /// held to now, while a cover's row stands: from `top` at `since` in a straight line
+    /// to `low` at `since + chaseWindow`. None: no row, no window, or the row is older.
+    pub(crate) fn chase_now(&self, mk: u32, d: usize) -> Option<i64> {
+        let f = self.f();
+        let (td, _) = self.pair(mk, d);
+        let n = self.m.s2.margin.chases.get(&(mk, td))?;
+        let w = self.m.s2.markets.get(&mk)?.params.cover.chase_window;
+        let age = self.time - n.since;
+        // PLANTED (ChaseWindowOff): it still speaks at the window's last second.
+        let over = if f.has(Fault::ChaseWindowOff) {
+            age > w
+        } else {
+            age >= w
+        };
+        if w == 0 || over {
+            return None;
+        }
+        // PLANTED (ChaseFallNotStraight): the top, until the window ends.
+        if f.has(Fault::ChaseFallNotStraight) {
+            return Some(n.top);
+        }
+        Some(n.low + ((n.top - n.low) as i128 * (w - age) as i128 / w as i128) as i64)
+    }
+
+    /// T `nc_note`: a cover of the token `d` has just bought from the pool; `l0` was the
+    /// pool's price before it and `l1` is its price now. The row is written only where the
+    /// price moved away (up for base bought, down for quote bought); its top is the price
+    /// before the cover, or the price still standing from an earlier cover where that is
+    /// further from the pool's.
+    fn chase_note(&mut self, mk: u32, d: usize, l0: i64, l1: i64) {
+        let f = self.f();
+        let window = self.m.s2.markets[&mk].params.cover.chase_window;
+        // PLANTED (ChaseNotWritten): no row. (ChaseZeroWrites): a row with no window.
+        if (window == 0 && !f.has(Fault::ChaseZeroWrites)) || f.has(Fault::ChaseNotWritten) {
+            return;
+        }
+        if (d == 1 && l1 >= l0) || (d == 0 && l1 <= l0) {
+            return;
+        }
+        let top = match self.chase_now(mk, d) {
+            // PLANTED (ChaseTopForgotten): the price before this cover, whatever stands.
+            Some(_) if f.has(Fault::ChaseTopForgotten) => l0,
+            Some(a) if d == 1 => a.max(l0),
+            Some(a) => a.min(l0),
+            None => l0,
+        };
+        let (td, _) = self.pair(mk, d);
+        self.m.s2.margin.chases.insert(
+            (mk, td),
+            Chase {
+                top,
+                low: l1,
+                since: self.time,
+            },
+        );
     }
 
     /// What a covered row hands the pool's row (or, by rounding, is handed):

@@ -327,6 +327,11 @@ struct Both {
     repaid: bool,
     /// COVERS: the forced covers each has made since the stream's last step, [ours, tested].
     made: [Vec<Made>; 2],
+    /// NO CHASE: whether the tested model runs with its window (the chase rows are then
+    /// compared, and a stream stops at its first trade back until the charge is built);
+    /// and the step at which a take handed the pool a token whose chase row stood there.
+    chase: bool,
+    backs: Vec<usize>,
 }
 
 /// A forced cover as each model tells it (our event 13; the tested model's `Batch`): the
@@ -465,6 +470,8 @@ impl Both {
             mode: 0,
             repaid: false,
             made: [vec![], vec![]],
+            chase: false,
+            backs: vec![],
         };
         b.start = [
             (0..PEOPLE.len()).map(|i| b.held(i)).collect(),
@@ -1364,12 +1371,24 @@ fn margin_faults_are_seen() {
 //   row's `residual`), two each there (`fees` and `penalty`; `residual` and `surplus_dust`).
 
 impl Both {
-    fn covers(faults: Faults) -> Both {
-        let no_chase = Params {
-            nochase_window: 0,
-            ..Params::r4()
-        };
-        let mut b = Both::with(faults, no_chase);
+    /// `chase`: the tested model with its own no chase window, which is ours
+    /// (`chaseWindow`, 600 s). Without: its window is 0 and it charges no trade back, as
+    /// this model does until that charge is built; the chase rows are then not compared.
+    fn covers(faults: Faults, chase: bool) -> Both {
+        let params = Params::r4();
+        assert_eq!(params.nochase_window, 600);
+        let mut b = Both::with(
+            faults,
+            Params {
+                nochase_window: if chase { params.nochase_window } else { 0 },
+                ..params
+            },
+        );
+        b.chase = chase;
+        assert_eq!(
+            b.ours.s2.markets[&MK].params.cover.chase_window as u64, params.nochase_window,
+            "one window in both"
+        );
         b.ours
             .apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS | 1 }))
             .expect("margin opens");
@@ -1421,6 +1440,21 @@ impl Both {
         if ours != tested {
             return Err(format!("the slow average: ours {ours}, tested {tested}"));
         }
+        if !self.chase {
+            return Ok(());
+        }
+        // NO CHASE: the row a cover wrote (the tested model's clock begins a second before
+        // ours).
+        for (d, token, of) in [(tm::BASE, BASE, "base"), (tm::QUOTE, QUOTE, "quote")] {
+            let ours = self.ours.s2.margin.chases.get(&(MK, token));
+            let ours = ours.map(|c| (c.top, c.low, c.since as u64));
+            let tested = self.t.nc[d].map(|n| (n.top, n.low, n.t0 + 1));
+            if ours != tested {
+                return Err(format!(
+                    "the chase row of {of} (top, low, since): ours {ours:?}, tested {tested:?}"
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -1433,7 +1467,17 @@ fn judge_covers(stream: &[MOp], faults: Faults) -> Result<Vec<(usize, Made)>, St
 
 /// The same, with both models as the stream left them.
 fn run_covers(stream: &[MOp], faults: Faults) -> Result<(Vec<(usize, Made)>, Both), String> {
-    let mut b = Both::covers(faults);
+    run_covers_at(stream, faults, false)
+}
+
+/// `chase`: with the tested model's no chase window, the chase rows compared; the stream
+/// stops, uncompared, at its first take that trades back inside the window (`backs`).
+fn run_covers_at(
+    stream: &[MOp],
+    faults: Faults,
+    chase: bool,
+) -> Result<(Vec<(usize, Made)>, Both), String> {
+    let mut b = Both::covers(faults, chase);
     let mut charged = true;
     let mut all = vec![];
     for (i, op) in stream.iter().enumerate() {
@@ -1454,6 +1498,17 @@ fn run_covers(stream: &[MOp], faults: Faults) -> Result<(Vec<(usize, Made)>, Bot
             MOp::LeastCover(atoms) => b.least_cover(atoms),
             MOp::Line(ppm) => b.line(ppm),
         };
+        // NO CHASE: a take hands the pool quote (a purchase) or base (a sale). Where the
+        // chase row of that token stands now, it stood for this take (covers come before
+        // an action's own effect, and time does not pass inside one).
+        if let MOp::Buy(_, _) | MOp::Sell(_, _) | MOp::Take(_, _, _) = *op {
+            let buy = matches!(*op, MOp::Buy(_, _) | MOp::Take(_, true, _));
+            let handed = if buy { tm::QUOTE } else { tm::BASE };
+            if b.chase && b.t.nc_now(handed).is_some() {
+                b.backs.push(i);
+                return Ok((all, b));
+            }
+        }
         charged |= !matches!(op, MOp::Wait(_));
         // MAKERS: ours are paid by claim, and a cover fills orders as a take does: every open
         // order is claimed after each action (not after a wait: the claim would be the
@@ -1545,6 +1600,93 @@ fn cover_streams_agree_with_the_tested_model() {
             }
         };
         assert!(reached, "{name} does not reach its cover: {made:?}");
+    }
+}
+
+fn chase_streams() -> Vec<(&'static str, Vec<MOp>)> {
+    ex_model::scenarios2::chase_streams()
+        .into_iter()
+        .map(|(name, _, stream)| (name, stream))
+        .collect()
+}
+
+/// NO CHASE, THE ROW. Both models run every cover stream and every no chase stream with the
+/// one window (600 s), and after every step the chase row of each token is the tested
+/// model's (`compare_covers`), with all a cover stream compares. THE CHARGE on a trade back
+/// is not built yet: a stream is compared up to its first take that hands the pool a token
+/// whose row stands, and which streams have one is said here: `loan` alone, at its last
+/// step (the cover made before her loan bought base; her own sale hands the pool base).
+#[test]
+fn the_chase_row_agrees_with_the_tested_model() {
+    let mut wrote = vec![];
+    let mut back = vec![];
+    for (name, stream) in cover_streams().into_iter().chain(chase_streams()) {
+        let (_, b) = run_covers_at(&stream, Faults::NONE, true)
+            .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+        let rows: Vec<u32> = b.ours.s2.margin.chases.keys().map(|k| k.1).collect();
+        wrote.push((name, rows));
+        if !b.backs.is_empty() {
+            back.push((name, b.backs.clone(), stream.len()));
+        }
+    }
+    // What the streams are there to reach: a row of each token, of both in one stream,
+    // and none where the pool supplied nothing of a cover.
+    for (name, rows) in [
+        ("rising", vec![BASE]),
+        ("falling", vec![QUOTE]),
+        ("quiet", vec![BASE, QUOTE]),
+        ("bid", vec![]),
+        ("again", vec![BASE]),
+    ] {
+        assert!(
+            wrote.contains(&(name, rows.clone())),
+            "{name}: not rows of {rows:?}: {wrote:?}"
+        );
+    }
+    assert_eq!(
+        back,
+        [("loan", vec![56], 57)],
+        "the trades back inside a window"
+    );
+}
+
+/// The chase row's comparison, seen red from a fault planted in OUR model: the row of each
+/// token not written; and in `again` each of the three covers' own rule.
+#[test]
+fn chase_faults_are_seen() {
+    let streams: Vec<_> = cover_streams().into_iter().chain(chase_streams()).collect();
+    for (name, fault, says) in [
+        (
+            "rising",
+            Fault::ChaseNotWritten,
+            "the chase row of base (top, low, since): ours None",
+        ),
+        (
+            "falling",
+            Fault::ChaseNotWritten,
+            "the chase row of quote (top, low, since): ours None",
+        ),
+        (
+            "again",
+            Fault::ChaseTopForgotten,
+            "step 5 (Line(150000)): the chase row of base",
+        ),
+        (
+            "again",
+            Fault::ChaseFallNotStraight,
+            "step 5 (Line(150000)): the chase row of base",
+        ),
+        (
+            "again",
+            Fault::ChaseWindowOff,
+            "step 10 (Line(200000)): the chase row of base",
+        ),
+    ] {
+        let stream = &streams.iter().find(|s| s.0 == name).expect("a stream").1;
+        let e = run_covers_at(stream, Faults::one(fault), true)
+            .map(|_| ())
+            .expect_err(&format!("{} is not seen in {name}", fault.name()));
+        assert!(e.contains(says), "{}: seen, but as: {e}", fault.name());
     }
 }
 
@@ -1648,8 +1790,14 @@ fn driven(v: &Value, faults: Faults) -> Result<Model, String> {
 /// Everything in which this model, driven by the vector of a stream, does not end where the
 /// judge's run of that stream left this model: each line begins with what differs.
 fn vector_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<String> {
+    file_ends_elsewhere(&format!("cover-stream-{name}"), stream, faults, false)
+}
+
+/// The same for any stream's file; `chase`: the judge's run is the one with the tested
+/// model's no chase window.
+fn file_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults, chase: bool) -> Vec<String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../vectors/stage2");
-    let file = dir.join(format!("cover-stream-{name}.vec.json"));
+    let file = dir.join(format!("{name}.vec.json"));
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) => return vec![format!("no vector file: {e}")],
@@ -1659,8 +1807,12 @@ fn vector_ends_elsewhere(name: &str, stream: &[MOp], faults: Faults) -> Vec<Stri
         Ok(m) => m,
         Err(e) => return vec![format!("the steps: {e}")],
     };
-    let (_, b) = run_covers(stream, Faults::NONE)
+    let (_, b) = run_covers_at(stream, Faults::NONE, chase)
         .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+    assert!(
+        b.backs.is_empty(),
+        "{name}: the judge's run stopped at a trade back"
+    );
     let here = &b.ours;
     let mut differ = Vec::new();
     if here.markets[&MK] != there.markets[&MK] {
@@ -1739,6 +1891,17 @@ fn the_cover_vectors_are_the_streams_the_judge_compares() {
             differ.iter().any(|d| d.starts_with(says)),
             "{} in {name}: not seen as `{says}` but as {short:#?}",
             fault.name()
+        );
+    }
+    // The no chase streams' files (`chase-<name>`), against the run with the one window.
+    for (name, stream) in chase_streams() {
+        let file = format!("chase-{name}");
+        let differ = file_ends_elsewhere(&file, &stream, Faults::NONE, true);
+        assert!(differ.is_empty(), "{file}: {}", differ.join("\n"));
+        let differ = file_ends_elsewhere(&file, &stream, Faults::one(Fault::ChaseNotWritten), true);
+        assert!(
+            differ.iter().any(|d| d.starts_with("the margin book:")),
+            "ChaseNotWritten in {file}: not seen in the margin book"
         );
     }
 }

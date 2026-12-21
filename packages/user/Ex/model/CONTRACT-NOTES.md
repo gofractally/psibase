@@ -9762,3 +9762,70 @@ its member for more than was left, and the model stopped on a subtraction (the f
 and the suite's fault test with it) where it must answer. The subtraction is checked now:
 with the fault the cover in part fails and the file turns red; without it nothing changes
 (the hair is what keeps every member's rounding inside what is left).
+
+## 20 Dec, 20:34: MARGIN PART 3, NO CHASE (1): THE ROW AND EVENT 7 (T `nc_note`, `nc_now`; the charge on a trade back is the next piece)
+
+WHAT IS BUILT. The `Chase` row is kept (`Book.chases`, by market and the token a cover
+bought from the pool) and written where both cover paths meet, `Run::cover_moved`, right
+after the average has gone with the purchase (`chase_note`, T `nc_note`, r4.rs:278-302):
+- only when `chaseWindow` is over 0 and the pool's price moved AWAY (up for base bought,
+  down for quote bought; T's test on the two logs, so a purchase too small to move the log
+  writes nothing, and a cover that orders or the other token's cover supplied whole writes
+  nothing);
+- `top`: the pool's price before the purchase; or, while an earlier row of the token still
+  stands, the price still standing where that is further from the pool's (the lower for
+  base, the higher for quote);
+- `low`: the pool's price after the purchase; `since`: the block time of the action (for a
+  cover inside a gap too: T's `now` is the block's time there).
+THE PRICE STILL STANDING (`Run::chase_now`, T `nc_now`, r4.rs:268-276): from `top` at `since`
+in a straight line to `low` at `since + chaseWindow`, the product divided toward zero as T
+divides it; nothing at window 0 and nothing from the window's last second on (`age >=
+window`). Several purchases of one action leave ONE row: the top of the first, the low of
+the last.
+EVENT 7 `chaseChanged` (market, token, top, low, since), as declared: one for each row an
+action changed, the row whole, after 8. The events' picture (`tests/common/picture2.rs`)
+keeps the rows by event 7 alone and must equal a read after every action.
+NOT IN A FILE'S `final`: a stage 2 file's `final` holds no row of the margin book at all
+(no position, no debt either: part 2's rows are in the files by events 10 and 11); the chase
+row is in the files by event 7, whole, in the step that wrote it. A page that loads inside
+a window needs a read of the row; none is declared yet (the coordinator's to say).
+NOTHING CHARGES YET: a trade back pays what any take pays until piece (2).
+
+BY HAND (`tests/margin.rs`, `the_chase_row`). Ann owes base with the least collateral; the
+maintenance margin is raised step by step, each raise covering her in part from the pool.
+The first row is the price before, the price after, the second. Half a window later the
+second cover's top is the price still standing, half way down the line, not the price
+before it. The margin is set back, a purchase lifts the price, and exactly a window after
+the second cover a third is made: its top is the price before it. With `chaseWindow` 0 the
+first cover writes no row. Planted, each on its named check: `ChaseNotWritten`,
+`ChaseEventNotSent` (the picture), `ChaseTopForgotten`, `ChaseFallNotStraight`,
+`ChaseWindowOff`, `ChaseZeroWrites`.
+
+AGAINST T AT ITS OWN WINDOW (600 s; `judge/judge.rs`, `the_chase_row_agrees_with_the_tested_model`).
+The ten cover streams and one new stream, `again`, run through both models with T's
+`nochase_window` as `Params::r4()` has it; after every step the row of each token is T's
+`nc` (top, low, and T's `t0`, whose clock begins a second before ours), with all a cover
+stream compares. EQUAL at every step compared. Rows written: of base in rising, interest,
+loan, crossing, orders, groups, whole-ask, again; of quote in falling; of both in quiet;
+none in bid (the bid supplied all of it) and none of quote in crossing (crossed whole).
+- `again` (file `stage2/chase-again`, rule name NC1; one definition for the judge and for
+  `ex-vec gen`, as the cover streams): three covers of one position, at seconds 1, 301 and
+  901. Rows (logs of the price, Q32): top 31,041,345,085, low 31,043,594,473; then top
+  31,042,469,779 (the middle of the first two, the price still standing) with low
+  31,044,890,263; then, the price lifted by a purchase and the second row just ended, top
+  31,057,286,467 (the price before the cover), low 31,057,965,071.
+- A TRADE BACK INSIDE A WINDOW, in the ten cover streams: ONE, `loan`'s last step (step 56
+  of 57). The cover made before the maker's loan buys base, and her own sale, in the same
+  action, hands the pool base: T charges it (T's answer to her sale of 1,000,000 base
+  says a surcharge of 16; this model's fee there is 1,002 and no more).
+  The reading sent before ("none trades back inside 600 s") was wrong by that one. Until the
+  charge is built the window run stops there, uncompared, and the test says so by name and
+  step; the cover streams' own tests still run T with its window at 0, as before.
+- Planted, each red in the judge: `ChaseNotWritten` (the row of base in rising, of quote in
+  falling), `ChaseTopForgotten` and `ChaseFallNotStraight` (again, the second cover),
+  `ChaseWindowOff` (again, the third). The file `chase-again` is held to the judge's run
+  like the cover files, and the five faults of the family `chase` must each turn a
+  `chase-*` file red (`ex-vec faults`).
+
+THE FILES THAT MOVED: nine cover stream files and `cover-filing-written-ratio` gained
+event 7 in the steps whose covers bought from the pool (62 events in all), and nothing else.

@@ -745,6 +745,8 @@ pub struct Book {
     pub steps: BTreeMap<(u32, u32, i32), Step>,
     /// By (market, token).
     pub debts: BTreeMap<(u32, u32), Debt>,
+    /// Margin, part 3, no chase: by (market, the token a cover bought from the pool).
+    pub chases: BTreeMap<(u32, u32), crate::cover::Chase>,
 }
 
 impl Book {
