@@ -141,7 +141,9 @@ export const hooks: H.ExHooks = {
     request_read: () => intent("request_read", {}),
     deposit: (token, amount, target, market, standing) => intent("deposit", { token, amount: u64(amount), target, market, standing }),
     withdraw: (token, amount) => intent("withdraw", { token, amount: u64(amount) }),
-    create_market: (base, quote, base_amount, quote_amount, fee_ppm) => intent("create_market", { base, quote, base_amount: u64(base_amount), quote_amount: u64(quote_amount), fee_ppm }),
+    // (the two short names are plain texts; none given: the five older arguments alone)
+    create_market: (base, quote, base_amount, quote_amount, fee_ppm, names) =>
+        intent("create_market", { base, quote, base_amount: u64(base_amount), quote_amount: u64(quote_amount), fee_ppm, ...(names ? { base_name: names.base, quote_name: names.quote } : {}) }),
     place_limit: (order) => intent("place_limit", { order: orderArg(order) }),
     take: (market, side, amount, worst_price, at_least) => intent("take", { market, side, amount: u64(amount), worst_price: ratio(worst_price), at_least: u64(at_least) }),
     cancel: (order) => intent("cancel", { order: u64(order) }),
@@ -166,7 +168,7 @@ export const hooks: H.ExHooks = {
         say();
         return preferences.subscribe(say);
     },
-    features: fixed<H.Features>({ stage2: false, short_names: false }),
+    features: fixed<H.Features>({ stage2: false }),
     now: () => Math.floor(Date.now() / 1000),
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),

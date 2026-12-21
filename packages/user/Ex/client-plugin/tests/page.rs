@@ -72,9 +72,6 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
                 .to_str()
                 .and_then(|n| n.strip_suffix(".graphql").map(String::from))
         })
-        // (`rateHistory` is gone from the plugin's schema: it answered nothing, and comes back when an
-        // index of rates is declared. The page's file for it is the page's to remove.)
-        .filter(|name| name != "rate-history")
         .collect();
     let mut named: Vec<&str> = cases().iter().map(|c| c.0).collect();
     let mut found: Vec<&str> = files.iter().map(String::as_str).collect();
@@ -274,6 +271,36 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     );
     fixture.insert(
         "wallet-tokens-unread".into(),
+        json!({ "answer": hex(&item.answer), "data": read["data"] }),
+    );
+    // A MARKET WHOSE MAKER NAMED ITS TWO TOKENS (the market of the play above has no names: its two are ""):
+    // the list of markets as the plugin writes it then.
+    let text = std::fs::read_to_string(format!("{QUERIES}/markets.graphql")).unwrap();
+    let prepared = Prepared::new(&text);
+    let mut titled = Host::start();
+    titled
+        .act(
+            "carol",
+            Action::CreateMarket {
+                base: BASE,
+                quote: QUOTE,
+                base_amount: 10_000_000,
+                quote_amount: 20_000_000,
+                fee_ppm: 3000,
+                base_name: "BTC".into(),
+                quote_name: "USD2027".into(),
+            },
+        )
+        .unwrap();
+    titled.block();
+    let watch = titled.watch(prepared.request(&json!({ "first": 100, "after": null }).to_string()));
+    let item = titled
+        .watched(watch)
+        .pop()
+        .expect("markets-named: no answer");
+    let read = prepared.read(&item.answer);
+    fixture.insert(
+        "markets-named".into(),
         json!({ "answer": hex(&item.answer), "data": read["data"] }),
     );
     let text = serde_json::to_string_pretty(&Value::Object(fixture)).unwrap() + "\n";

@@ -59,11 +59,11 @@ export const usePage = (): Page => {
  */
 export type Shown = { name: string; handle: string; coin: string | null; letter: string; hue: number; back: string | null; backLetter: string | null; halves: [TokenInfo, TokenInfo] | null };
 /** A market as far as its names go: its two tokens and the short names its maker gave them. */
-export type Within = Pick<Market, "base" | "quote" | "base_short" | "quote_short">;
+export type Within = Pick<Market, "base" | "quote" | "base_name" | "quote_name">;
 const letterOf = (text: string): string | null => (/[a-z0-9]/i.exec(text) ?? [null])[0];
 export function tokenShown(token: TokenInfo, markets: Market[], within?: Within | null, depth = 0): Shown {
     const of = depth < 4 ? markets.find((m) => m.share_token === token.id) : undefined;
-    const given = !within ? null : within.base.id === token.id ? within.base_short : within.quote.id === token.id ? within.quote_short : null;
+    const given = !within ? null : within.base.id === token.id ? within.base_name : within.quote.id === token.id ? within.quote_name : null;
     const pool = (how: (t: TokenInfo, m: Market) => string, m: Market) => `${how(m.base, m)}/${how(m.quote, m)} Pool`;
     const handle = of ? pool((t) => tokenShown(t, markets, null, depth + 1).handle, of) : (token.name ?? `Token ${token.id}`);
     const name = token.own_name || given || (of ? pool((t, m) => tokenShown(t, markets, m, depth + 1).name, of) : token.issuer_name || handle);
@@ -131,6 +131,7 @@ const WORDS: Record<string, string> = {
     "token not listable": "This token cannot be listed",
     "bad fee": "Fee too high",
     "market exists": "This market exists already",
+    "bad name": "Short name: A to Z and 0 to 9, 8 at most",
     "pool too small": "A pool cannot be left empty",
     "margin not open": "Margin is not open yet",
     "bad kind": "Lending is not open yet",
@@ -165,3 +166,9 @@ export function stopWords(sell: boolean, state: StopState, here: boolean, price:
 }
 
 export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);
+/**
+ * A REFUSAL THE PLUGIN KNOWS BY KIND, in a person's words: what a receipt says where its `kind` is one of these; any
+ * other receipt is worded from its text (`words`).
+ */
+const KIND_WORDS: Record<string, string> = { BAD_NAME: WORDS["bad name"] };
+export const refusedWords = (receipt: Pick<Receipt, "refused" | "kind">): string => (receipt.kind && KIND_WORDS[receipt.kind]) || words(receipt.refused ?? "refused");

@@ -320,7 +320,7 @@ function AskAtOnce({ when }: { when: boolean }) {
  * market yet: it needs none.) THE TOKENS ARE THE PERSON'S: what the wallet lists for them and what the exchange holds
  * for them. The first of the pool is taken from the exchange balance, and what that lacks is paid in from the wallet
  * in the same transaction (the wallet asks the person). A MARKET IS NAMED BY ITS TWO TOKENS, and its maker says what
- * each is called in it for short (`lib/names.ts`; where the exchange keeps short names: `Features.short_names`): the
+ * each is called in it for short (`lib/names.ts`): the
  * box is filled in from the handle's own name, and what is typed in it is shaped as it is typed. The amounts of the
  * sheet are written with those names, as the market's will be. Under the two rows stands what funds it, as figures: the two amounts, the price that follows
  * from them both ways round, the fee, and the shares its maker receives (as many as the amount of the Token: the
@@ -358,17 +358,16 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const T = (id: number) => tokens.find((t) => t.id === id);
     const tb = T(base), tq = T(quote); // prettier-ignore
     // THE SHORT NAMES: what the person typed; until they type, what the token's handle offers (a pool's shares: the two names of its pool's market).
-    const naming = page.features.short_names;
     const [typedNames, setNames] = useState<{ b: string | null; q: string | null }>({ b: null, q: null });
     // (Never from the person's own label for a token: a market's short names are for everybody.)
     const fromHandle = (t: TokenInfo) => shortFromHandle(tokenShown(t, page.markets).handle);
     const offered = (t: TokenInfo | undefined) => {
         const of = t && pooled(t.id);
-        return !t ? "" : of ? shortName((of.base_short || fromHandle(of.base)) + (of.quote_short || fromHandle(of.quote))) : fromHandle(t);
+        return !t ? "" : of ? shortName((of.base_name || fromHandle(of.base)) + (of.quote_name || fromHandle(of.quote))) : fromHandle(t);
     };
     const nb = typedNames.b ?? offered(tb), nq = typedNames.q ?? offered(tq); // prettier-ignore
     /** The market to be, as far as its names go: the amounts of the sheet are written as the market will write them. */
-    const within: Within | null = tb && tq && naming ? { base: tb, quote: tq, base_short: nb || null, quote_short: nq || null } : null;
+    const within: Within | null = tb && tq ? { base: tb, quote: tq, base_name: nb, quote_name: nq } : null;
     const available = (id: number) => has(rows.find((b) => b.token.id === id));
     const feePpm = Math.round((fee === "" ? 0.1 : Number(fee)) * 1e4);
     // the fee is at most 10%: more than that is set back as it is typed
@@ -407,22 +406,22 @@ export function NewMarket({ shares, amount, close, balances, listed }: Pick<Comm
     const why = showWallet || asking ? null
         : !tb || !tq ? "Two tokens needed"
         : base === quote ? "Pick two different tokens"
-        : naming && !(isShortName(nb) && isShortName(nq)) ? "Enter a short name"
+        : !(isShortName(nb) && isShortName(nq)) ? "Enter a short name"
         : !x || !y ? (fill ? "Enter an amount" : "Enter both amounts")
         : exists ? words("market exists")
         : x > available(base) ? `Not enough ${tokenLabel(tb, page.markets, within)}`
         : y > available(quote) ? `Not enough ${tokenLabel(tq, page.markets, within)}` : null; // prettier-ignore
-    const send = () => (showWallet ? hooks.request_read() : hooks.create_market(base, quote, x, y, feePpm, naming ? { base: nb, quote: nq } : undefined));
+    const send = () => (showWallet ? hooks.request_read() : hooks.create_market(base, quote, x, y, feePpm, { base: nb, quote: nq }));
     const price = (a: Quantity, b: Quantity, ta: TokenInfo, tb_: TokenInfo) => { const v = ratioNumber({ quote: b, base: a }, ta.precision, tb_.precision); return fixed(v, priceDecimals(v)); }; // prettier-ignore
     const one = fill && tb && tq ? (fill.one === "base" ? { t: tb, in: tq, worth: fill.toQuote(pow10(tb.precision)) } : { t: tq, in: tb, worth: fill.toBase(pow10(tq.precision)) }) : null;
     const row = (k: "b" | "q", id: string, label: string, t: TokenInfo | undefined, value: string, type: (v: string) => void, all: (v: string) => void, set: (id: number) => void, fixedToken: boolean) => {
         const filling = !showWallet && !asking && t && open !== k;
         return (
-            <div className={filling && naming ? "mkrow named" : "mkrow"} id={`${id}-row`}>
+            <div className={filling ? "mkrow named" : "mkrow"} id={`${id}-row`}>
                 <span className="lbl" id={`${id}-l`}>{label}</span>
-                {filling && naming && <label className="lbl" htmlFor={`${id}-name`}>Short name</label>}
+                {filling && <label className="lbl" htmlFor={`${id}-name`}>Short name</label>}
                 <Chooser id={id} label={label} tokens={tokens} value={t} has={available} open={open === k} setOpen={(o) => setOpen(o ? k : null)} set={pick(k, set)} fixed={fixedToken || showWallet || asking} other={unread && !showWallet} />
-                {filling && naming && (
+                {filling && (
                     <div className="inp short"><input id={`${id}-name`} autoComplete="off" autoCapitalize="characters" spellCheck={false} value={k === "b" ? nb : nq} onChange={(e) => setNames((n) => ({ ...n, [k]: shortName(e.target.value) }))} /></div>
                 )}
                 {filling && (

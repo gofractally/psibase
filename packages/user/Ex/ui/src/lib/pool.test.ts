@@ -372,7 +372,7 @@ describe("a new market of two tokens a pool already prices: the one amount follo
     const token = (id: number, precision: number) => ({ id, name: `t${id}`, precision, listable: true });
     const market = (id: number, base: number, quote: number, share: number, reserves: { base: bigint; quote: bigint; shares: bigint }, fee = 1000): Market => ({
         id, base: token(base, 8), quote: token(quote, 4), fee_ppm: fee, share_token: share, side_pool_of: null, pool: { ...reserves, fee_base: 999n, fee_quote: 999n },
-        best_bid: null, best_ask: null, last: null, prev_close: null, day: null,
+        best_bid: null, best_ask: null, last: null, prev_close: null, day: null, base_name: "", quote_name: "",
     }); // prettier-ignore
     // 3 of token 3 and 1,000 of token 2 in the pool, 7 shares (token 5): nothing here divides evenly.
     const M = market(1, 3, 2, 5, { base: 300_000_000n, quote: 10_000_000n, shares: 700_000_000n });

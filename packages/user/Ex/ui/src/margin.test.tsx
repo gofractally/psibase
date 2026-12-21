@@ -51,7 +51,7 @@ const outside = (doc: ParentNode, place: string | Element) => {
     return copy.textContent ?? "";
 };
 /** Every way the two tokens of a market could be written: its maker's short names, their handles, their issuers' names, the person's own labels. */
-const waysToName = (m: Market) => [m.base_short, m.quote_short, m.base.name, m.quote.name, m.base.issuer_name, m.quote.issuer_name, m.base.own_name, m.quote.own_name].filter((x): x is string => !!x);
+const waysToName = (m: Market) => [m.base_name, m.quote_name, m.base.name, m.quote.name, m.base.issuer_name, m.quote.issuer_name, m.base.own_name, m.quote.own_name].filter((x): x is string => !!x);
 /** Of those, the ones written in a text as a word of their own. */
 const named = (text: string, names: string[]) => names.filter((name) => new RegExp("(^|[^A-Za-z0-9])" + name.replace(/[.*+?^${}()|[\]\\/#-]/g, "\\$&") + "($|[^A-Za-z0-9])").test(text));
 /** How often a text stands in what the page says. */
@@ -168,16 +168,16 @@ describe("a pool's shares in the margin screens", () => {
         (globalThis as { exMock?: unknown }).exMock = hooks;
         const markets = await first(hooks.markets(100, null));
         // (the sample market whose base token is the first market's pool's shares; and that market had its maker named neither token)
-        const named4 = markets.find((m) => markets.some((of) => of.share_token === m.base.id))!, bare = { ...named4, base_short: null, quote_short: null }; // prettier-ignore
+        const named4 = markets.find((m) => markets.some((of) => of.share_token === m.base.id))!, bare = { ...named4, base_name: "", quote_name: "" }; // prettier-ignore
         const shares = named4.base, word = shares.name!; // prettier-ignore
-        expect([/^ex\.#\d+$/.test(word), named4.base_short]).toEqual([true, "BTCUSD"]);
+        expect([/^ex\.#\d+$/.test(word), named4.base_name]).toEqual([true, "BTCUSD"]);
         const order = { id: 77n, market: named4.id, side: "SELL", kind: "STANDARD", price: { m: 512, x: 0 }, remaining: 150_000_000n, claimable: 0n, open: true, expires: null, auto: "NONE" } as unknown as Order;
         const extra: OrderExtra = { id: order.id, mode: "MARGIN", earning: false, interest: 0n, notice_ends: null, after_notice: null, borrowed: 150_000_000n };
         const positions: Position[] = [{ market: named4.id, borrowed: { base: 400_000_000n, quote: 0n }, ratio: 0, line: null, free: { base: 0n, quote: 0n } }];
         const cover = { seq: 9n, time: 0, what: "FORCED_COVER", market: named4.id, side: "BUY", order: null, token: shares.id, amount: 25_000_000n, incoming: false, base: 25_000_000n, quote: 320_000_000n, fee: 320_000n, avg: null, memo: "", final: true } as unknown as Entry;
         const shown: Record<string, { says: (string | undefined)[]; text: string; drawn: number; halves: number }> = {};
         for (const [name, m] of [["named by its maker", named4], ["not named", bare]] as [string, Market][]) {
-            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, short_names: true, margin: true } } as unknown as Page;
+            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, margin: true } } as unknown as Page;
             const repays = cancelRepays(order, extra, m, positions, ctx.markets), [amount, fee] = coverCells(cover, m); // prettier-ignore
             document.body.innerHTML = '<div id="root"></div>';
             root = createRoot(document.getElementById("root")!);

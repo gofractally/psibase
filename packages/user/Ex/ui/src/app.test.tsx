@@ -1362,7 +1362,7 @@ describe("how a token is shown", () => {
         const [psi, usd, , ether] = (await first(mockOf().balances([1, 2, 3, 4]))).map((b) => b.token);
         const market = (await first(mockOf().markets(100, null))).find((m) => m.id === 2)!;
         // (etherfund.eth: its issuer calls it Ether, the market's maker ETH, the person labelled it My ether; it has no picture.)
-        expect([ether.issuer_name, ether.own_name, market.base_short, market.quote_short, usd.issuer_name]).toEqual(["Ether", "My ether", "ETH", "USD", "US Dollar"]);
+        expect([ether.issuer_name, ether.own_name, market.base_name, market.quote_name, usd.issuer_name]).toEqual(["Ether", "My ether", "ETH", "USD", "US Dollar"]);
         // IN THE MARKET: her own label for the one; the maker's name for the other, which she has not labelled.
         expect([strip(doc), named(doc.querySelector("#bk-a .tok")), named(doc.querySelector("#bk-p .tok")), named(doc.querySelector("#avail .tok"))]).toEqual(["My ether/USD", "My ether", "USD", "USD"]);
         expect(drawn(doc.querySelector("#bk-a .tok")!)).toEqual({ name: "My ether", handle: null, title: "My ether · etherfund.eth", coin: "e", back: "e" });
@@ -1439,7 +1439,7 @@ describe("how a token is shown", () => {
         const { marketsAlike, tokensAlike } = await import("./view");
         const sample = (await first(mockOf().markets(100, null)))[0];
         const token = (id: number, name: string) => ({ id, name, precision: 4, listable: true });
-        const market = (id: number, base: number, quote: number, names: string) => ({ ...sample, id, share_token: 900 + id, base: token(base, `issuer${base}.t`), quote: token(quote, `issuer${quote}.t`), base_short: names.split("/")[0], quote_short: names.split("/")[1] }); // prettier-ignore
+        const market = (id: number, base: number, quote: number, names: string) => ({ ...sample, id, share_token: 900 + id, base: token(base, `issuer${base}.t`), quote: token(quote, `issuer${quote}.t`), base_name: names.split("/")[0], quote_name: names.split("/")[1] }); // prettier-ignore
         const marked = (...list: ReturnType<typeof market>[]) => [...marketsAlike(list)].sort();
         // the same first name and another second, the same second and another first: neither reads as another does
         expect(marked(market(1, 31, 32, "X/Y"), market(2, 31, 33, "X/Z"), market(3, 34, 32, "W/Y"))).toEqual([]);
@@ -1690,25 +1690,21 @@ describe("the sheets: the button is off while the sheet knows the press would be
         // What is sent carries the two names, and the market made is called by them.
         expect([make.mock.calls.map((c) => [c[0], c[1], c[5]]), strip(doc), handles(doc), doc.querySelector("#feestat")?.textContent]).toEqual([[[2, 3, { base: "DOLLAR", quote: "BTC" }]], "DOLLAR/BTC", ["mybank.usd", "bridge-a.btc-main"], "0.77%"]);
     });
-    it("where the exchange keeps no short names the sheet asks for none and sends none, and its amounts are written with the tokens' own names", async () => {
-        (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("https://ex.test/?tick=off&sheet=new");
-        vi.resetModules();
-        const { hooks } = await import("#hooks");
-        hooks.features = (handler) => (handler({ stage2: false, short_names: false }), () => undefined);
-        const make = vi.spyOn(hooks, "create_market");
-        const { App } = await import("./app");
-        document.body.innerHTML = '<div id="root"></div>';
-        root = createRoot(document.getElementById("root")!);
-        await act(async () => root!.render(<App />));
-        const doc = document;
+    it("a new market is sent with its two names as they stand in the boxes, eight characters at most; a refusal the exchange names by its kind is worded by the kind whatever its text, any other from its text", async () => {
+        const doc = await page("sheet=new"), mock = mockOf(); // prettier-ignore
         await until(() => !!doc.querySelector("#dlg"));
-        expect([doc.querySelector("#m-base-name"), doc.querySelector("#m-quote-name"), doc.querySelector("#m-bmax")?.textContent]).toEqual([null, null, "107,000 US Dollar"]);
         await type(field(doc, "#m-b"), "500");
         await type(field(doc, "#m-q"), "0.25");
-        expect(sheetSays(doc)).toEqual(["Create", "", false]);
+        await type(field(doc, "#m-base-name"), "us dollar 2027");
+        const make = vi.spyOn(mock, "create_market").mockImplementationOnce(() => Promise.resolve({ state: "REFUSED", id: null, refused: "names are taken as they are", kind: "BAD_NAME" }));
         await press(doc, "#dlg #ok");
-        await until(() => !doc.querySelector("#dlg"));
-        expect(make.mock.calls).toEqual([[2, 11, 5_000_000n, 25_000_000n, 1000, undefined]]);
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
+        expect(sheetSays(doc)).toEqual(["Create", "Short name: A to Z and 0 to 9, 8 at most", false]);
+        expect(make.mock.calls).toEqual([[2, 11, 5_000_000n, 25_000_000n, 1000, { base: "USDOLLAR", quote: "BTCMAINS" }]]);
+        make.mockImplementationOnce(() => Promise.resolve({ state: "REFUSED", id: null, refused: "market closed", kind: "NOT_A_KIND_YET" }));
+        await press(doc, "#dlg #ok");
+        await until(() => doc.querySelector("#dlg #dmsg")?.textContent === "Market closed");
+        expect(sheetSays(doc)).toEqual(["Create", "Market closed", false]);
     });
 });
 

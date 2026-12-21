@@ -111,12 +111,9 @@ export type Market = {
     quote: TokenInfo;
     fee_ppm: Ppm;
     share_token: TokenId;
-    /**
-     * The short names its maker gave its two tokens (`ShortNames`). Null or absent: none were given. NOT IN THE SERVICE
-     * YET: the dummy hooks keep them; a market's row will need these two fields, set when the market is made.
-     */
-    base_short?: string | null;
-    quote_short?: string | null;
+    /** The short names its maker gave its two tokens (`ShortNames`), as the market's row keeps them. "": none was given. */
+    base_name: string;
+    quote_name: string;
     side_pool_of: MarketId | null;
     pool: Pool;
     best_bid: Price | null;
@@ -277,7 +274,7 @@ export type Permission = { read: boolean; deposit: boolean };
  * `more`: said after an applied `cancel_all` and by nothing else. One press cancels 32 orders at the most: whether
  * orders of the person's are still open in that market after it. Absent: not said.
  */
-export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean };
+export type Receipt = { state: ReceiptState; id: string | null; refused: string | null; more?: boolean; /** Of a refusal the plugin knows by kind (`view.ts` words it); absent: `refused` is all that is said. */ kind?: string };
 export type OrderInput = { market: MarketId; mode: Mode; side: Side; /** Base atoms. */ amount: Quantity; limit: RatioInput; kind: OrderKind;
     /** CLIENT side: not sent to the service. Null: until cancelled. A time already past is refused by the plugin, `expired`. */
     expires: Time | null;
@@ -359,7 +356,8 @@ export interface PluginIntents {
     /**
      * ONE transaction: the market, and before it what the exchange balance lacks of the two amounts, paid in from the
      * wallet (the person's own transfers, each approved in the wallet). Declined or refused: nothing has moved.
-     * `names`: the short names of the two tokens in this market; given only where `Features.short_names` is on.
+     * `names`: the short names of the two tokens in this market, each as `shortName` leaves what was typed (never a
+     * ninth character); absent: none. A name the exchange does not take is refused `bad name` (`kind` BAD_NAME).
      */
     create_market(base: TokenId, quote: TokenId, base_amount: Quantity, quote_amount: Quantity, fee_ppm: Ppm, names?: ShortNames): Promise<Receipt>;
     place_limit(order: OrderInput): Promise<Receipt>;
@@ -402,13 +400,12 @@ export type Settings = {
 };
 /**
  * What is switched on. `stage2`: margin and lending (built against dummy data; on no network yet); the page shows the
- * Stop order type with them. `short_names`: a market keeps the short names its maker gives its two tokens (dummy data
- * only until the service has the two fields): the New market sheet asks for them only then. `margin` (with `stage2`;
+ * Stop order type with them. `margin` (with `stage2`;
  * 2026-12-20, a mock-up over the dummy hooks): the margin order form, the Positions tab and their sheets of
  * components/margin.tsx, by the rules of lib/margin.ts. Without it `stage2` draws the margin screens of the design
  * before.
  */
-export type Features = { stage2: boolean; short_names: boolean; margin?: boolean };
+export type Features = { stage2: boolean; margin?: boolean };
 
 export interface PageHooks {
     /** Who is signed in: Home says. */

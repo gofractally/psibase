@@ -687,7 +687,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // today's candle (from 00:00 UTC), and the last price before it
         const day = days[0]?.start === today ? days[0] : null, before = day ? days[1] : days[0]; // prettier-ignore
         return {
-            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, base_short: m.names?.base ?? null, quote_short: m.names?.quote ?? null, side_pool_of: sidePoolOf(m),
+            id: m.id, base: tok(m.base), quote: tok(m.quote), fee_ppm: m.fee, share_token: m.share, base_name: m.names?.base ?? "", quote_name: m.names?.quote ?? "", side_pool_of: sidePoolOf(m),
             pool: { base: m.X, quote: m.Y, fee_base: m.FX, fee_quote: m.FY, shares: m.T }, best_bid: m.bids[0]?.price ?? null, best_ask: m.asks[0]?.price ?? null,
             last, prev_close: before?.close ?? null, day: day ? { ...day } : null,
         }; // prettier-ignore
@@ -1009,7 +1009,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }, "BALANCES"), // prettier-ignore
         create_market: (base, quote, baseAmount, quoteAmount, fee, names) => send(delay, () => {
             if (base === quote) return "same token";
-            if (names && !(isShortName(names.base) && isShortName(names.quote))) return "bad short name";
+            if (names && !(isShortName(names.base) && isShortName(names.quote))) return "bad name";
             if (!tokens.some((t) => t.id === base) || !tokens.some((t) => t.id === quote)) return "no token";
             if (fee > 100_000) return "bad fee";
             if (listedMarkets().some((m) => m.fee === fee && ((m.base === base && m.quote === quote) || (m.base === quote && m.quote === base)))) return "market exists";
@@ -1144,7 +1144,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // ------------------------------------------------------- the page's own
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
-        features: open<Features>([], () => ({ stage2, short_names: true, ...(marginShow ? { margin: true } : null) })),
+        features: open<Features>([], () => ({ stage2, ...(marginShow ? { margin: true } : null) })),
         now,
         sign_in() {
             // Home signs somebody in; here, the sample person.

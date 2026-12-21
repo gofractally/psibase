@@ -17,12 +17,12 @@ import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings
 import { accountKey } from "./lib/account";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { useLive, useNarrow } from "./lib/use";
-import { type Page, PageContext, type Pending, type Sheet, words } from "./view";
+import { type Page, PageContext, type Pending, type Sheet, refusedWords } from "./view";
 
 type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
-const NO_FEATURES: Features = { stage2: false, short_names: false };
+const NO_FEATURES: Features = { stage2: false };
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
@@ -137,7 +137,7 @@ export function App() {
             async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string)) {
                 const r = await intent.catch((e: unknown): Receipt => ({ state: "REFUSED", id: null, refused: e instanceof Error ? e.message : String(e) }));
                 if (r.state === "APPLIED") return say(typeof done === "string" ? done : done(r)), null;
-                const refused = words(r.refused ?? "refused");
+                const refused = refusedWords(r);
                 say(refused);
                 return refused;
             },

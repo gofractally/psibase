@@ -155,6 +155,18 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect(answered("markets", hooks.markets(100, null)).value[0].last).toEqual(market.last);
     });
 
+    it("a market's two short names are what its maker gave it, as the plugin says them: none is the empty text", () => {
+        const host = play();
+        const seen: string[][] = [];
+        hooks.markets(100, null)((list) => seen.push([list[0].base_name, list[0].quote_name]));
+        host.answer("markets-named");
+        host.answer("markets");
+        expect(seen).toEqual([["BTC", "USD2027"], ["", ""]]);
+        // (one market asked alone is told with its own)
+        const alone = answered("market", hooks.market(1)).value!;
+        expect([alone.base_name, alone.quote_name]).toEqual(["", ""]);
+    });
+
     it("the person's orders, balances and history: 64-bit keys and amounts are bigint, a state is its word", () => {
         const order = answered("orders", hooks.orders(null)).value[0];
         expect(order.id).toBe(big(cases.model.order));
@@ -354,7 +366,18 @@ describe("an intent", () => {
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
-        // (nor does the service keep a market's short names yet: the page asks a market's maker for none)
-        expect(features).toEqual({ stage2: false, short_names: false });
+        expect(features).toEqual({ stage2: false });
+    });
+
+    it("a new market is sent with its two names as plain texts, and without them where none are given; a refusal's kind is handed on, and nothing of it where the plugin names none", async () => {
+        const host = play();
+        host.answers.next = { state: "REFUSED", id: null, refused: "bad name", kind: "BAD_NAME" };
+        expect(await hooks.create_market(2, 11, 5_000_000n, 25_000_000n, 1000, { base: "USD", quote: "BTCMAINS" })).toStrictEqual({ state: "REFUSED", id: null, refused: "bad name", kind: "BAD_NAME" });
+        host.answers.next = { state: "REFUSED", id: null, refused: "market exists", kind: "" };
+        expect(await hooks.create_market(2, 11, 1n, 2n, 3000)).toStrictEqual({ state: "REFUSED", id: null, refused: "market exists" });
+        expect(host.calls).toEqual([
+            ["create_market", { base: 2, quote: 11, base_amount: "5000000", quote_amount: "25000000", fee_ppm: 1000, base_name: "USD", quote_name: "BTCMAINS" }],
+            ["create_market", { base: 2, quote: 11, base_amount: "1", quote_amount: "2", fee_ppm: 3000 }],
+        ]);
     });
 });

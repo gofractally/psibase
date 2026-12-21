@@ -447,15 +447,15 @@ describe("the pool", () => {
     it("a market keeps the short names its maker gave its two tokens, and one made with none has none; a name that is not one to eight capitals and digits is refused and nothing is made", async () => {
         const d = dummy(), before = await now(d.markets(100, null)); // prettier-ignore
         // (every sample market has its maker's two; the look-alike's maker called both USD)
-        expect(before.map((m) => [m.base_short, m.quote_short])).toEqual([["BTC", "USD"], ["ETH", "USD"], ["PSI", "USD"], ["BTCUSD", "USD"], ["BTCS", "USD27"], ["USD", "USD"]]);
+        expect(before.map((m) => [m.base_name, m.quote_name])).toEqual([["BTC", "USD"], ["ETH", "USD"], ["PSI", "USD"], ["BTCUSD", "USD"], ["BTCS", "USD27"], ["USD", "USD"]]);
         for (const bad of ["", "btc", "BT C", "BTC-1", "ABCDEFGHI"]) {
-            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: bad, quote: "PSI" })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad short name" })]);
-            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH", quote: bad })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad short name" })]);
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: bad, quote: "PSI" })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad name" })]);
+            expect([bad, await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH", quote: bad })]).toEqual([bad, expect.objectContaining({ state: "REFUSED", refused: "bad name" })]);
         }
         expect((await now(d.markets(100, null))).length).toBe(before.length);
         expect((await d.create_market(4, 1, 100n, 100n, 700, { base: "ETH2", quote: "ABCDEFGH" })).state).toBe("APPLIED");
         expect((await d.create_market(4, 1, 100n, 100n, 800)).state).toBe("APPLIED");
-        expect((await now(d.markets(100, null))).slice(before.length).map((m) => [m.fee_ppm, m.base_short, m.quote_short])).toEqual([[700, "ETH2", "ABCDEFGH"], [800, null, null]]);
+        expect((await now(d.markets(100, null))).slice(before.length).map((m) => [m.fee_ppm, m.base_name, m.quote_name])).toEqual([[700, "ETH2", "ABCDEFGH"], [800, "", ""]]);
     });
     it("on a network with no market the person has nothing at the exchange and the wallet lists their tokens; the first market is paid in from the wallet, and stands", async () => {
         const d = dummy({ markets: "none" });
@@ -606,7 +606,7 @@ describe("the contract's shape", () => {
     });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false, short_names: true });
+        expect(await now(d.features)).toEqual({ stage2: false });
         expect(await now(d.margin_market(1))).toBeNull();
         expect(await now(d.order_extras)).toEqual([]);
         expect(await now(d.margin_balances(1))).toEqual([]);

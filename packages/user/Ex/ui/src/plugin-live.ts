@@ -29,7 +29,7 @@ export type Methods = {
     request_read: { args: Record<string, never>; result: Receipt };
     deposit: { args: { token: number; amount: U64; target: string; market: number | null; standing: boolean }; result: Receipt };
     withdraw: { args: { token: number; amount: U64 }; result: Receipt };
-    create_market: { args: { base: number; quote: number; base_amount: U64; quote_amount: U64; fee_ppm: number }; result: Receipt };
+    create_market: { args: { base: number; quote: number; base_amount: U64; quote_amount: U64; fee_ppm: number; base_name?: string; quote_name?: string }; result: Receipt };
     place_limit: { args: { order: OrderArg }; result: Receipt };
     take: { args: { market: number; side: string; amount: U64; worst_price: RatioArg; at_least: U64 }; result: Receipt };
     cancel: { args: { order: U64 }; result: Receipt };
@@ -164,8 +164,8 @@ const text = (e: unknown) => (e instanceof Error ? e.message : typeof e === "obj
  */
 export const intent = <K extends keyof Methods & string>(method: K, args: Methods[K]["args"]): Promise<Receipt> =>
     (plugin().call as (method: K, args: Methods[K]["args"]) => Promise<Receipt>)(method, args).then(
-        // (`more`: only where the plugin said it, which is after an applied `cancel_all`.)
-        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}) }),
+        // (`more`: only where the plugin said it, which is after an applied `cancel_all`. `kind`: only of a refusal the plugin knows by kind.)
+        (r) => ({ state: r.state, id: r.id ?? null, refused: r.refused ?? null, ...(typeof r.more === "boolean" ? { more: r.more } : {}), ...(typeof r.kind === "string" && r.kind ? { kind: r.kind } : {}) }),
         (e) => ({ state: "REFUSED" as const, id: null, refused: text(e) }),
     );
 
