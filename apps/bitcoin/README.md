@@ -362,6 +362,21 @@ finished it and an index by that time:
 - a SETTLED batch (`BatchTable`, `settled`), with its revisions,
   signatures and signing links.
 
+**What the bridge owes an account is read by key**, and is never behind
+what the account finished. `RequestTable` has an index by owner, then the
+time the request finished, then its number (`by_owner_open`). That time is
+0 while a request is OPEN (status 0 queued, 1 in a batch, 4 set aside for
+its fee allowance, 5 waiting for the reserve) and is written where it
+becomes FINISHED (2 paid, in `complete`; 3 cancelled, in `cancel`) and
+nowhere else, so an account's open requests are one range of the index
+and its finished ones the rest. The query service's `mine` reads the open
+range from its end: the account's open requests, newest first, at most 50,
+one index entry and one row each. It looks at no finished request, however
+many the account has, and answers none: a paid or cancelled request leaves
+the list the page shows as in progress. (An account's finished requests
+follow in the same index by when they finished; no read answers them from
+it yet.)
+
 A history row is kept 548 days (`HISTORY_SECONDS`, the figure of the
 token ledger's transfer log) and then goes, passively, as that log does:
 
@@ -384,8 +399,9 @@ answers `null` for it or does not list it.
 
 **Never cleaned up**, whatever their age:
 
-- an OPEN request (queued, waiting for the reserve, or in a batch) and an
-  OUTSTANDING batch with its rows: they are obligations, not history;
+- an OPEN request (queued, set aside for its fee allowance, waiting for
+  the reserve, or in a batch) and an OUTSTANDING batch with its rows: they
+  are obligations, not history;
 - the `UtxoTable` row of a credited output. THIS IS THE GUARD against a
   second credit of the same Bitcoin output: a deposit whose receipt has
   gone is still refused ("Bitcoin output already processed");
@@ -399,8 +415,10 @@ A credited deposit therefore costs a receipt for 548 days and a guard row
 for good.
 
 There is NO UPGRADE IN PLACE: the shape of `RequestTable` and `BatchTable`
-changed, `DepositTable` has another index, and there is no migration
-action. A chain takes this service by a fresh boot.
+changed (`RequestTable` has two members and two indexes more, by the time
+finished and by owner and that time), `DepositTable` has another index,
+and there is no migration action. A chain takes this service by a fresh
+boot.
 
 ## What changed in bringing the bridge over (stage A)
 
@@ -445,9 +463,13 @@ action. A chain takes this service by a fresh boot.
   the bridge.
 - **`/explorer/retired?owner=` walks the account's requests** (newest
   first, at most 100 for a page; a page may be short and still name a
-  next one): there is no index of an account's cancelled requests.
-- **The plugin's lists are the newest 50 rows, not connections**, and it has
-  no terminal view and no card.
+  next one): there is no index of an account's cancelled requests alone.
+  (`by_owner_open` has an account's finished requests, paid and cancelled
+  together, by when they finished; this read, whose cursor is a request
+  number, is not moved onto it.)
+- **The plugin's lists are the newest 50 rows, not connections** (an
+  account's 50 newest addresses, and its 50 newest open withdrawals), and
+  it has no terminal view and no card.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.
