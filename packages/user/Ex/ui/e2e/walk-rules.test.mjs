@@ -1,6 +1,6 @@
 // The node walk's own rules (walk-rules.mjs): what it decides with no browser and no chain.
 import { describe, expect, test } from "vitest";
-import { comesBackTo, marksOf, shownOf } from "./walk-rules.mjs";
+import { atoms, comesBackTo, historyAgainst, marksOf, restingAgainst, shownOf } from "./walk-rules.mjs";
 
 describe("signed out: what is left of a person, and the way back", () => {
     test("a person's marks are the long figures of their own cells: a short one, a dash and words are nobody's", () => {
@@ -27,5 +27,160 @@ describe("signed out: what is left of a person, and the way back", () => {
         expect(comesBackTo("home", `/@tokens${place}`, place)).toBe(false);
         expect(comesBackTo("tokens", place, place)).toBe(false);
         expect(comesBackTo("", "", place)).toBe(false);
+    });
+});
+
+// THE LINES BELOW ARE IN THE WORDS OF A NODE'S PAGE: what the exchange's page wrote for two people on a chain (21 Dec
+// 2026), with the model's answers to the same steps of the same run (atoms: aurum has 4 places, argent 8). Word for
+// word from that run: the sale's line, the pool's lines, the resting bid. Written here from the model's figures,
+// because that run's log did not keep them: the payout's amount, and the buy's price and fee, which a window 390
+// wide has in the page and does not show (nor the market's name).
+const OF = { pair: "prod.aurum/prod.argent", base: ["prod.aurum", 4], quote: ["prod.argent", 8] };
+const line = (what, texts, hidden = []) => ({ what, cells: texts.map((text, at) => ({ text, shown: !hidden.includes(at) })) });
+const NARROW = [2, 4, 5];
+const oneDrew = () => [
+    line("FILL", ["Dec 21, 2:52 PM", "Sold", OF.pair, "1 prod.aurum", "4.172", "0.0024 prod.aurum"]),
+    line("PAYOUT", ["Dec 21, 2:51 PM", "Order paid out #9", OF.pair, "25.024 prod.argent", "—", "—"]),
+    line("ENTER", ["Dec 21, 2:49 PM", "Enter pool", OF.pair, "100 prod.aurum + 200 prod.argent", "—", "—"]),
+];
+const oneDid = () => [
+    { what: "FILL", says: "Sold", base: 10000n, quote: 417174441n, price: 417174441 / 10000 / 1e4, fee: [24n, "base"] },
+    { what: "PAYOUT", says: "Order paid out", order: "9", base: 0n, quote: 2502400000n },
+    { what: "ENTER", says: "Enter pool", base: 1000000n, quote: 20000000000n },
+];
+const twoDrew = () => [
+    line("EXIT", ["Dec 21, 2:52 PM", "Exit pool", OF.pair, "12.9874 prod.aurum + 53.5731366 prod.argent", "—", "—"], NARROW),
+    line("ENTER", ["Dec 21, 2:51 PM", "Enter pool", OF.pair, "12.83 prod.aurum + 54.22866185 prod.argent", "—", "—"], NARROW),
+    line("FILL", ["Dec 21, 2:50 PM", "Bought", OF.pair, "28.3503 prod.aurum", "2.468", "0.16130858 prod.argent"], NARROW),
+];
+const twoDid = () => [
+    { what: "EXIT", says: "Exit pool", base: 129874n, quote: 5357313660n },
+    { what: "ENTER", says: "Enter pool", base: 128300n, quote: 5422866185n },
+    { what: "FILL", says: "Bought", base: 283503n, quote: 6997284856n, price: 6997284856 / 283503 / 1e4, fee: [16130858n, "quote"] },
+];
+/** The page's lines with one cell of one line written otherwise. */
+const with1 = (drew, at, cell, text) => drew.map((l, n) => (n === at ? { ...l, cells: l.cells.map((c, k) => (k === cell ? { ...c, text } : c)) } : l));
+
+describe("a figure a page shows, as atoms", () => {
+    test("to the atom, beyond 2^53, with the thousands' commas, and with fewer places written than the token has", () => {
+        expect(atoms("1,000,000,000,000.0001", 4)).toBe(10000000000000001n);
+        expect(atoms("0.0024", 4)).toBe(24n);
+        expect(atoms("50", 8)).toBe(5000000000n);
+        expect(atoms("53.5731366", 8)).toBe(5357313660n);
+        expect(atoms("0", 8)).toBe(0n);
+    });
+});
+
+describe("the history's lines against what the person did", () => {
+    test("the lines a node's page wrote are what the model says the two did: nothing differs, wide and narrow", () => {
+        expect(historyAgainst(oneDrew(), oneDid(), OF)).toEqual({
+            wrong: [],
+            compared: 3,
+            others: 0,
+            said: ["Sold | prod.aurum/prod.argent | 1 prod.aurum | 4.172 | 0.0024 prod.aurum", "Order paid out #9 | prod.aurum/prod.argent | 25.024 prod.argent | — | —", "Enter pool | prod.aurum/prod.argent | 100 prod.aurum + 200 prod.argent | — | —"],
+        });
+        const two = historyAgainst(twoDrew(), twoDid(), OF);
+        expect(two.wrong).toEqual([]);
+        expect(two.compared).toBe(3);
+        expect(two.said).toEqual(["Exit pool | 12.9874 prod.aurum + 53.5731366 prod.argent", "Enter pool | 12.83 prod.aurum + 54.22866185 prod.argent", "Bought | 28.3503 prod.aurum"]);
+    });
+    test.each([
+        ["a sale written as a buy", 0, 1, "Bought", /^line 1 \(Sold\): the page says "Bought", not "Sold"$/],
+        ["a trade's amount an atom off", 0, 3, "1.0001 prod.aurum", /^line 1 \(Sold\): the amount is "1.0001 prod.aurum"; the trade was of 10000 atoms of prod.aurum$/],
+        ["a trade's amount in the other token", 0, 3, "4.17174441 prod.argent", /^line 1 \(Sold\): the amount is "4.17174441 prod.argent"/],
+        ["a trade's amount of both tokens", 0, 3, "1 prod.aurum + 4.17174441 prod.argent", /^line 1 \(Sold\): the amount is/],
+        ["a price beyond half of its last digit", 0, 4, "4.173", /^line 1 \(Sold\): the price is "4.173"; what was paid by what was got is 4.17174441$/],
+        ["no price where there was a trade", 0, 4, "—", /^line 1 \(Sold\): the price is "—"/],
+        ["a fee an atom off", 0, 5, "0.0025 prod.aurum", /^line 1 \(Sold\): the fee is "0.0025 prod.aurum"; it was 24 atoms of prod.aurum$/],
+        ["a fee in the other token", 0, 5, "0.0024 prod.argent", /^line 1 \(Sold\): the fee is "0.0024 prod.argent"/],
+        ["no fee where one was taken", 0, 5, "—", /^line 1 \(Sold\): the fee is "—"/],
+        ["a fee of the same count of atoms, in the other token", 0, 5, "0.00000024 prod.argent", /^line 1 \(Sold\): the fee is "0.00000024 prod.argent"; it was 24 atoms of prod.aurum$/],
+        ["another market's name", 0, 2, "prod.aurum/prod.cuprum", /^line 1 \(Sold\): the market is "prod.aurum\/prod.cuprum", not prod.aurum\/prod.argent$/],
+        ["a payout of another order", 1, 1, "Order paid out #8", /^line 2 \(Order paid out\): the page says "Order paid out #8", not "Order paid out #9"$/],
+        ["a payout that names no order", 1, 1, "Order paid out", /^line 2 \(Order paid out\): the page says "Order paid out", not "Order paid out #9"$/],
+        ["a payout an atom off", 1, 3, "25.02400001 prod.argent", /^line 2 \(Order paid out\): the amount is "25.02400001 prod.argent"; it was 0 atoms of prod.aurum and 2502400000 of prod.argent$/],
+        ["a payout with a token that was not paid", 1, 3, "10 prod.aurum + 25.024 prod.argent", /^line 2 \(Order paid out\): the amount is/],
+        ["a payout with a second amount, of a token of neither name", 1, 3, "25.024 prod.argent + 3 prod.cuprum", /^line 2 \(Order paid out\): the amount is/],
+        ["a pool's line with one token only", 2, 3, "100 prod.aurum", /^line 3 \(Enter pool\): the amount is "100 prod.aurum"; it was 1000000 atoms of prod.aurum and 20000000000 of prod.argent$/],
+        ["a pool's line with the second token an atom off", 2, 3, "100 prod.aurum + 200.00000001 prod.argent", /^line 3 \(Enter pool\): the amount is/],
+        ["a pool's line of a token of neither name", 2, 3, "100 prod.aurum + 200 prod.cuprum", /^line 3 \(Enter pool\): the amount is/],
+        ["an entry written as an exit", 2, 1, "Exit pool", /^line 3 \(Enter pool\): the page says "Exit pool", not "Enter pool"$/],
+    ])("%s is one difference, said with its line", (_name, at, cell, text, said) => {
+        const { wrong, compared } = historyAgainst(with1(oneDrew(), at, cell, text), oneDid(), OF);
+        expect(compared).toBe(3);
+        expect(wrong).toHaveLength(1);
+        expect(wrong[0]).toMatch(said);
+    });
+    test("a price is right to half of the last digit the page writes, however many it writes", () => {
+        for (const text of ["4.172", "4.17", "4.1717", "4.17174441", "4"]) expect(historyAgainst(with1(oneDrew(), 0, 4, text), oneDid(), OF).wrong, text).toEqual([]);
+        for (const text of ["4.171", "4.18", "4.1718", "5", "4.172 prod.argent", ""]) expect(historyAgainst(with1(oneDrew(), 0, 4, text), oneDid(), OF).wrong, text).toHaveLength(1);
+    });
+    test("the lines are compared in their order, newest first: two that changed places are two differences of kind", () => {
+        const [a, b, c] = oneDrew();
+        const { wrong } = historyAgainst([b, a, c], oneDid(), OF);
+        expect(wrong).toEqual([expect.stringMatching(/^line 1 \(Sold\): the page has a line of the kind PAYOUT there/), expect.stringMatching(/^line 2 \(Order paid out\): the page has a line of the kind FILL there/)]);
+    });
+    test("a line too few, a line too many, and none where the person did things: said with both counts, and nothing is called compared", () => {
+        const few = historyAgainst(oneDrew().slice(1), oneDid(), OF);
+        expect(few.compared).toBe(0);
+        expect(few.wrong).toEqual(["the page has 2 lines of the exchange's own (Order paid out #9; Enter pool), and the person did 3 things that are a line (Sold; Order paid out; Enter pool)"]);
+        expect(historyAgainst([...oneDrew(), oneDrew()[2]], oneDid(), OF).wrong).toHaveLength(1);
+        expect(historyAgainst([], oneDid(), OF)).toEqual({ wrong: ["the page has 0 lines of the exchange's own (none), and the person did 3 things that are a line (Sold; Order paid out; Enter pool)"], compared: 0, others: 0, said: [] });
+        expect(historyAgainst([], [], OF)).toEqual({ wrong: [], compared: 0, others: 0, said: [] });
+    });
+    test("a deposit and a withdrawal are the wallet's transfers: counted apart, not compared, and they do not shift the lines that are", () => {
+        const [a, b, c] = oneDrew();
+        const drew = [line("WITHDRAW", ["t", "Withdraw", "—", "50 prod.argent", "—", "—"]), a, b, line("DEPOSIT", ["t", "Deposit", "—", "2,000 prod.argent", "—", "—"]), c];
+        expect(historyAgainst(drew, oneDid(), OF)).toMatchObject({ wrong: [], compared: 3, others: 2 });
+    });
+    test("what the window's width hides is not compared; shown, the same words are", () => {
+        const off = with1(with1(twoDrew(), 2, 4, "9.999"), 2, 5, "9 prod.argent");
+        expect(historyAgainst(off, twoDid(), OF).wrong).toEqual([]);
+        const shown = off.map((l) => ({ ...l, cells: l.cells.map((c) => ({ ...c, shown: true })) }));
+        expect(historyAgainst(shown, twoDid(), OF).wrong).toEqual([expect.stringMatching(/^line 3 \(Bought\): the price is "9.999"/), expect.stringMatching(/^line 3 \(Bought\): the fee is "9 prod.argent"; it was 16130858 atoms of prod.argent$/)]);
+        // (the buy as a node's wide page would write it: its fee is of the quote token)
+        expect(historyAgainst(twoDrew().map((l) => ({ ...l, cells: l.cells.map((c) => ({ ...c, shown: true })) })), twoDid(), OF).wrong).toEqual([]);
+        // (a line whose words or amount the window does not show says nothing a person could read)
+        const blind = twoDrew().map((l, n) => (n === 0 ? { ...l, cells: l.cells.map((c, k) => (k === 3 ? { ...c, shown: false } : c)) } : l));
+        expect(historyAgainst(blind, twoDid(), OF).wrong).toEqual([expect.stringMatching(/^line 1 \(Exit pool\): what it is, or its amount, is not drawn/)]);
+    });
+    test("a payout names its order: the one known; any one, where the number is not known; and none, where several were paid at once", () => {
+        const paid = (words) => [line("PAYOUT", ["t", words, OF.pair, "25.024 prod.argent", "—", "—"])];
+        const did = (says, order) => [{ what: "PAYOUT", says, base: 0n, quote: 2502400000n, ...(order === undefined ? {} : { order }) }];
+        expect(historyAgainst(paid("Order paid out #9"), did("Order paid out", 9), OF).wrong).toEqual([]);
+        expect(historyAgainst(paid("Order paid out #19"), did("Order paid out", 9), OF).wrong).toHaveLength(1);
+        expect(historyAgainst(paid("Order paid out #412"), did("Order paid out"), OF).wrong).toEqual([]);
+        expect(historyAgainst(paid("Order paid out"), did("Order paid out"), OF).wrong).toHaveLength(1);
+        expect(historyAgainst(paid("Cancelled orders paid out"), did("Cancelled orders paid out", null), OF).wrong).toEqual([]);
+        expect(historyAgainst(paid("Cancelled orders paid out #9"), did("Cancelled orders paid out", null), OF).wrong).toHaveLength(1);
+    });
+    test("a line of another market is read by that market's names and places", () => {
+        const other = { pair: "BTC/USD", base: ["BTC", 8], quote: ["USD", 2] };
+        const drew = [line("FILL", ["t", "Bought", "BTC/USD", "0.5 BTC", "67,250.10", "33.63 USD"]), oneDrew()[2]];
+        const did = [{ what: "FILL", says: "Bought", base: 50000000n, quote: 3362505n, price: 67250.1, fee: [3363n, "quote"], of: other }, oneDid()[2]];
+        expect(historyAgainst(drew, did, OF).wrong).toEqual([]);
+        expect(historyAgainst(drew, [{ ...did[0], of: undefined }, did[1]], OF).wrong.length).toBeGreaterThan(0);
+    });
+});
+
+describe("the person's orders that rest, in the history", () => {
+    const wide = () => [{ cells: [{ text: "prod.aurum/prod.argent #12", shown: true }, { text: "Buy", shown: true }, { text: "1.400", shown: true }, { text: "10 prod.aurum", shown: true }, { text: "—", shown: true }] }];
+    const narrow = () => [{ cells: [{ text: "prod.aurum/prod.argent #12 Buy", shown: true }, { text: "Buy", shown: false }, { text: "1.400", shown: false }, { text: "10 prod.aurum", shown: true }, { text: "—", shown: true }] }];
+    const did = [{ side: "Buy", left: 100000n }];
+    const put = (rows, cell, text) => rows.map((r) => ({ cells: r.cells.map((c, k) => (k === cell ? { ...c, text } : c)) }));
+    test("a bid that rests, as a node's page wrote it wide and narrow: its side, what is left to the atom, nothing to collect", () => {
+        expect(restingAgainst(wide(), did, OF)).toEqual([]);
+        expect(restingAgainst(narrow(), did, OF)).toEqual([]);
+        expect(restingAgainst([], [], OF)).toEqual([]);
+    });
+    test("the other side, another amount left, something to collect, and an order too many or too few are each said", () => {
+        expect(restingAgainst(put(wide(), 1, "Sell"), did, OF)).toEqual([expect.stringMatching(/^resting order 1: the page does not say Buy/)]);
+        expect(restingAgainst(put(narrow(), 0, "prod.aurum/prod.argent #12 Sell"), did, OF)).toEqual([expect.stringMatching(/^resting order 1: the page does not say Buy/)]);
+        expect(restingAgainst(put(wide(), 3, "9.9999 prod.aurum"), did, OF)).toEqual([expect.stringMatching(/^resting order 1: what is left is "9.9999 prod.aurum"; 100000 atoms of prod.aurum rest/)]);
+        expect(restingAgainst(put(wide(), 3, "10 prod.argent"), did, OF)).toHaveLength(1);
+        expect(restingAgainst(put(wide(), 4, "3 prod.aurum"), did, OF)).toEqual([expect.stringMatching(/^resting order 1: "3 prod.aurum" is said to be ready to collect/)]);
+        expect(restingAgainst([], did, OF)).toEqual(["the page has 0 resting orders, and the person has 1 (Buy 100000)"]);
+        expect(restingAgainst([...wide(), ...wide()], did, OF)).toHaveLength(1);
+        expect(restingAgainst(wide(), [], OF)).toEqual(["the page has 1 resting orders, and the person has 0 (none)"]);
     });
 });

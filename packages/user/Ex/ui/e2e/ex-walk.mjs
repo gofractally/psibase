@@ -37,7 +37,7 @@ import {
     ENGINE, HOME, T, ZONE, askNode, check, choose, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
     reds, shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
-import { comesBackTo, marksOf, shownOf } from "./walk-rules.mjs";
+import { atoms, comesBackTo, historyAgainst, marksOf, readHistory, restingAgainst, shownOf } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -49,11 +49,7 @@ fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
 const PAIR = "prod.aurum/prod.argent"; // (a token's name is its issuer's: the token service's way of saying it)
 // THE TWO TOKENS DIFFER IN PLACES: aurum has 4, argent 8. (A price in atoms is 10,000 times the price a person reads.)
 const PB = 4, PQ = 8, SCALE = 10 ** (PQ - PB); // prettier-ignore
-/** A figure a page shows, as atoms of a token of so many places. */
-const atoms = (text, places) => {
-    const [whole, part = ""] = String(text).replace(/[,\s]/g, "").split(".");
-    return BigInt(whole || "0") * 10n ** BigInt(places) + BigInt((part + "0".repeat(places)).slice(0, places) || "0");
-};
+// (A figure a page shows, as atoms of a token of so many places: walk-rules.mjs, `atoms`.)
 const gold = (units) => atoms(units, PB), silver = (units) => atoms(units, PQ); // prettier-ignore
 /** The places of each token the walk reads a figure of (a pool's shares have its base token's). */
 const PLACES = new Map();
@@ -262,6 +258,8 @@ const ex = (p, page, scope) => {
             await x.atab("balances");
             return x.rows();
         },
+        /** The History tab AS IT IS DRAWN NOW, looked at and nothing pressed: its lines, its resting orders, its mark (walk-rules.mjs, `readHistory`). */
+        history: () => x.scope.locator("#acct").evaluate(readHistory),
         available: async (token) => {
             const row = (await x.balances()).find((r) => r.token === token);
             return row ? atoms(row.available, PLACES.get(token) ?? PB) : null;
@@ -484,6 +482,15 @@ try {
     const would = (sender, action, args) => model(accounts, funds, [...steps, { sender, action, args }]).steps.at(-1).expect;
     // (A withdrawal is the wallet's transfer and no step of the model's: what was taken out is taken off the model's figure.)
     const out = new Map();
+    // WHAT EACH DID THAT IS A LINE OF THEIR HISTORY, in the order it was done, as the model answered it; and their
+    // orders that rest when the history is looked at (B7 compares the page's lines with these: walk-rules.mjs,
+    // `historyAgainst`). A line: a trade made as the taker, proceeds paid, a pool entered or left. No line: an order
+    // that only rests, and a cancel of an order nothing of which was bought (it pays no proceeds).
+    const HIST = { one: [], two: [] }, REST = { one: [], two: [] }; // prettier-ignore
+    /** A trade as the taker, as the model answered the take: the price a person reads is the quote paid by the base got. */
+    const tookLine = (says, result, feeIn) => ({ what: "FILL", says, base: BigInt(result.base), quote: BigInt(result.quote), price: Number(result.quote) / Number(result.base) / SCALE, fee: [BigInt(result.fee), feeIn] });
+    const poolLine = (what, [base, quote]) => ({ what, says: what === "ENTER" ? "Enter pool" : "Exit pool", base, quote });
+    let oneOrder; // (the number the chain gave ONE's offer: its payout's line names it)
     /** The pools' share tokens the walk reads: [the chain's token, the model's, what it is]. */
     const pools = [];
     let M1 = 0, M2 = 0, MM = 0; // the market shown first; the people's own, on the chain and in the model
@@ -608,6 +615,7 @@ try {
             paidIn("one", 1, FIRST.gold);
             paidIn("one", 2, FIRST.silver);
             did("one", "createMarket", { base: 1, quote: 2, baseAmount: String(FIRST.gold), quoteAmount: String(FIRST.silver), feePpm: fee });
+            HIST.one.push(poolLine("ENTER", [FIRST.gold, FIRST.silver])); // (a market made is its maker's entry)
             // THE MARKET STANDS, and is the one shown, with no other press.
             await exOne.scope.locator("#strip #pair").waitFor({ timeout: T });
             await until(`the market's name, ${PAIR}`, async () => (await exOne.text("#pair")) === PAIR);
@@ -718,6 +726,7 @@ try {
         paidIn("one", 1, gold("100"));
         MM = pools.length + 1;
         did("one", "createMarket", { base: 1, quote: 2, baseAmount: String(gold("100")), quoteAmount: String(silver("200")), feePpm: FEE });
+        HIST.one.push(poolLine("ENTER", [gold("100"), silver("200")]));
         M2 = await until("the new market is shown", async () => ((await exOne.text("#feestat")) === `${feeText}%` ? exOne.shown() : 0));
         check(M2 > M1, `the market shown is ${M2}`);
         const share = await shareOf(exOne);
@@ -777,6 +786,7 @@ try {
         did("one", "placeLimit", order);
         await exOne.atab("orders");
         await until("one open order", async () => (await exOne.count("#acct tr[data-mark]")) === 1);
+        oneOrder = await exOne.scope.locator("#acct tr[data-mark]").first().getAttribute("data-mark");
         const row = await exOne.text("#acct tr[data-mark]");
         const { said } = await figures([["one", exOne]], "after the order is placed");
         return `typed 2.5, "Rests at ${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
@@ -877,6 +887,7 @@ try {
         const { vector, said } = await figures([["two", exTwo], ["one", exOne]], "after the take");
         tape = vector.steps[steps.length - 1].expect;
         check(tape.refused === null, `the model refuses the take: ${tape.refused}`);
+        HIST.two.push(tookLine("Bought", tape.result, "quote"));
         return `the form: ${preview}; the page: "${toast}"; the model: ${JSON.stringify(tape.result)}; ${said}; ${tally(two, pushes)}`;
     });
     if (stopHere("take")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
@@ -914,8 +925,11 @@ try {
         await exOne.send(collect, "Open orders: Collect");
         await exOne.toast("Collected");
         did("one", "claim", { order: "1" });
+        // (What the collect paid, of each token: the model's figure of ONE's balance after it, less the one before it.)
+        const prior = model(accounts, funds, steps.slice(0, -1));
         const { vector, said } = await figures([["one", exOne], ["two", exTwo]], "after the collect");
         check(vector.steps[steps.length - 1].expect.refused === null, `the model refuses the collect: ${vector.steps[steps.length - 1].expect.refused}`);
+        HIST.one.push({ what: "PAYOUT", says: "Order paid out", order: oneOrder, base: rowOf(vector, "one", 1) - rowOf(prior, "one", 1), quote: rowOf(vector, "one", 2) - rowOf(prior, "one", 2) });
         return `the row said "${row}"; the model: ${said}; ${tally(one, pushes)}`;
     });
 
@@ -1002,6 +1016,7 @@ try {
         shares = BigInt(vector.steps[steps.length - 1].expect.result.shares);
         const paidIn = vector.steps[steps.length - 1].expect.result.paidIn;
         pooled.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
+        HIST.two.push(poolLine("ENTER", pooled.in));
         check(shares > 0n && rowOf(vector, "two", MM + 2) === shares, `the model gives ${shares} shares`);
         await exTwo.atab("pool");
         await until("the pool tab says the shares", async () => atoms((await exTwo.text("#myshares")).split("·")[0], PB) === shares);
@@ -1027,6 +1042,7 @@ try {
         const { vector, said } = await figures([["one", exOne], ["two", exTwo]], "after the sale");
         const answer = vector.steps[steps.length - 1].expect;
         check(answer.refused === null && answer.result.levels === 0, `the model's sale: ${JSON.stringify(answer.result ?? answer.refused)}`);
+        HIST.one.push(tookLine("Sold", answer.result, "base"));
         return `the model: ${JSON.stringify(answer.result)}; ${said}; ${tally(one, pushes)}`;
     });
     await step(two, "B6 TWO leaves the pool with all the shares", async () => {
@@ -1050,6 +1066,7 @@ try {
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
         if (!back || atoms(back[1], PB) !== came[0] || atoms(back[2], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK; what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
         pooled.out = came;
+        HIST.two.push(poolLine("EXIT", came));
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
@@ -1072,29 +1089,53 @@ try {
         const answer = vector.steps[steps.length - 1].expect;
         const after = await exTwo.available(SILVER);
         check(answer.refused === null && two.pushes.length - pushes === 1 && after < before, `the model: ${JSON.stringify(answer.result ?? answer.refused)}; ${two.pushes.length - pushes} transactions; Available ${before} then ${after}`);
+        REST.two.push({ side: "Buy", left: BigInt(answer.result.rested) });
         await exTwo.atab("orders");
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
         return `"Rests at" was ${rested ? "on the form already" : "not on the form yet"} when the button ("${label}") was pressed; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
-    // ---------------------------------------------------------------- B7: the history, which the token service does not let be read
-    for (const [p, x] of [[one, exOne], [two, exTwo]]) {
-        await step(p, "B7 History: not read is not none (Not available, with Refresh); what the node said is behind Details", async () => {
+    // ---------------------------------------------------------------- B7: the history
+    // ONE OF TWO THINGS IS WALKED, and the step's line says which. WHERE THE NODE ANSWERS THE HISTORY: the page's lines
+    // are what the person did, each compared with the model's answer to that step (`HIST`, `REST`, above; walk-rules.mjs
+    // `historyAgainst`, `restingAgainst`): what it is, the amount to the atom, and, where the window shows them, the
+    // market, a trade's price and its fee. WHERE IT DOES NOT (a node whose token service does not let it be read): not
+    // read is not none, the page says so with its one button, and what the node said is behind Details.
+    const OF = { pair: PAIR, base: ["prod.aurum", PB], quote: ["prod.argent", PQ] };
+    for (const [p, x, who] of [[one, exOne, "one"], [two, exTwo, "two"]]) {
+        await step(p, "B7 History: where the node answers it, its lines are what the person did, each compared with the model, and so are the orders that rest; where it does not, not read is not none (Not available, with Refresh), and what the node said is behind Details", async () => {
             await x.atab("history");
             // (Read, it shows the person's resting orders and their lines; with neither, that there is none yet.)
             await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]")) + (await x.count("#acct .empty")) > 0);
+            if ((await x.count("#acct #unread")) === 0) {
+                // ANSWERED. Newest first on the page. (The line of the person's last action comes with its block: looked at until it is there.)
+                const wanted = [...HIST[who]].reverse(), rests = [...REST[who]].reverse(); // prettier-ignore
+                const compared = async () => {
+                    const drawn = await x.history();
+                    const against = historyAgainst(drawn.lines, wanted, OF);
+                    return { drawn, against, wrong: [...against.wrong, ...restingAgainst(drawn.resting, rests, OF)] };
+                };
+                const got = await until("the history says what the person did", async () => {
+                    const now = await compared();
+                    return now.wrong.length ? undefined : now;
+                }, 30000).catch(compared); // prettier-ignore
+                await shot(p, x.page, "b7-history");
+                check(got.wrong.length === 0, `THE HISTORY IS NOT WHAT ${who.toUpperCase()} DID: ${got.wrong.join("; ")} (the page's lines: ${got.against.said.map((said) => `"${said}"`).join("; ") || "none"})`);
+                return `answered: ${got.against.compared} lines compared with the model, ${got.drawn.resting.length} resting orders${got.against.others ? `; ${got.against.others} more lines are the wallet's transfers, not compared` : ""}${got.drawn.mark ? `; the page marks the list "${got.drawn.mark}"` : ""} — ${got.against.said.map((said) => `"${said}"`).join("; ") || "no line"}`;
+            }
+            // NOT AVAILABLE.
             const panel = await x.text("#acct");
-            if ((await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]"))) return `the history is read: ${await x.count("#acct tr[data-resting]")} resting orders, ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
             check((await x.text("#acct #unread .badge")) === "Not available" && (await x.count("#acct #reread")) === 1, `the panel says "${panel}"`);
             check(!/No history/.test(panel), `the panel says "${panel}"`);
             await inView(x.page, x.scope.locator("#acct #unread"), "Not available");
+            await inView(x.page, x.scope.locator("#acct #reread"), "Refresh");
             await x.press("#details summary", "Details");
             const why = ((await x.scope.locator("#detailtext").textContent()) ?? "").split("\n").find((line) => line.startsWith("history could not be read")) ?? "";
             check(why.length > "history could not be read: ".length, `Details says "${why}"`);
             check(!panel.includes(why.slice(27, 60)), "the node's words are on the panel");
             await shot(p, x.page, "b7-history");
             await x.press("#details summary", "Details, closed again");
-            return `the panel: "${panel}"; Details: "${why}"`;
-        });
+            return `not available: Refresh shown; the panel: "${panel}"; Details: "${why}"`;
+        }, { fatal: false }); // prettier-ignore
     }
 
     // ---------------------------------------------------------------- B7: a pool entered or left is a line of the person's own history

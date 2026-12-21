@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { historyAgainst, readHistory } from "./walk-rules.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 /** A place of this machine: told, there, or the walk ends saying which is missing. */
@@ -370,6 +371,36 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.count("#hresting tr[data-resting]")) >= 1, "the history does not begin with the resting orders");
     ok(await page.evaluate(() => document.querySelector("#hresting").getBoundingClientRect().bottom <= document.querySelector("#hlines").getBoundingClientRect().top), "the resting orders are not above the lines");
     ok(/^#\d+$/.test(await w.text('#hlines tr[data-what="PAYOUT"] [data-order]')), "a payout's line does not name its order");
+    // THE NODE WALK'S READER AND RULE (walk-rules.mjs `readHistory`, `historyAgainst`: ex-walk.mjs compares a node's
+    // lines with the model by them) ARE HELD TO THIS PAGE: every line the page has drawn, read by that reader, is the
+    // line the page was given, by that rule: what it is, its order, its amount to the atom, and, where this window
+    // shows them, its market, a trade's price and its fee (narrow, those three are in the page and not shown).
+    const drawn = await page.locator("#acct").evaluate(readHistory);
+    const given = await page.evaluate((count) => {
+        const now = (live) => {
+            let got;
+            live((answer) => (got = answer))();
+            return got;
+        };
+        const markets = new Map(now(exMock.markets(100, null)).map((m) => [m.id, m]));
+        return now(exMock.history(null, null, null, 100, null)).slice(0, count).map((e) => {
+            const m = e.market === null ? null : markets.get(e.market);
+            return { what: e.what, side: e.side, order: e.order === null ? null : String(e.order), base: String(e.base ?? 0n), quote: String(e.quote ?? 0n), fee: String(e.fee ?? 0n), of: m ? { pair: `${m.base.name}/${m.quote.name}`, base: [m.base.name, m.base.precision], quote: [m.quote.name, m.quote.precision] } : null };
+        });
+    }, drawn.lines.length);
+    ok(drawn.lines.length === (await hist()) && given.length === drawn.lines.length, `the reader found ${drawn.lines.length} lines of the ${await hist()} drawn; the page was given ${given.length} or more`);
+    ok(drawn.lines.every((l) => l.cells.length === 6 && l.cells[1].shown && l.cells[3].shown && [2, 4, 5].every((k) => l.cells[k].shown === !narrow)), "a line's words or amount are not shown, or its market, price and fee are shown narrow (or not shown wide)");
+    const wanted = given.filter((e) => ["FILL", "PAYOUT", "ENTER", "EXIT"].includes(e.what)).map((e) => {
+        const base = BigInt(e.base), quote = BigInt(e.quote); // prettier-ignore
+        if (e.what === "FILL") return { what: "FILL", says: e.side === "SELL" ? "Sold" : "Bought", base, quote, price: Number(quote) / 10 ** e.of.quote[1] / (Number(base) / 10 ** e.of.base[1]), fee: [BigInt(e.fee), e.side === "SELL" ? "base" : "quote"], of: e.of };
+        if (e.what === "PAYOUT") return { what: "PAYOUT", says: e.order === null ? "Cancelled orders paid out" : "Order paid out", order: e.order, base, quote, of: e.of };
+        return { what: e.what, says: e.what === "ENTER" ? "Enter pool" : "Exit pool", base, quote, of: e.of };
+    });
+    const against = historyAgainst(drawn.lines, wanted, null);
+    ok(against.wrong.length === 0 && against.compared === wanted.length && against.compared >= 20 && against.others === given.length - wanted.length, `the history the page drew is not what it was given, by the node walk's rule (${against.compared} of ${wanted.length} lines compared): ${against.wrong.slice(0, 3).join("; ")}`);
+    ok(["FILL", "PAYOUT"].every((kind) => wanted.some((e) => e.what === kind)) && given.some((e) => e.what === "DEPOSIT" || e.what === "WITHDRAW"), `the lines compared lack a trade, a payout or a transfer of the wallet's: ${[...new Set(given.map((e) => e.what))].join(", ")}`);
+    // (The orders that rest, as that reader finds them: each with its side and what is left where this window shows them.)
+    ok(drawn.resting.length === (await w.count("#hresting tr[data-resting]")) && drawn.resting.every((r) => r.cells.length === 5 && r.cells[3].shown && /^[\d,.]+ \S+$/.test(r.cells[3].text) && r.cells[4].shown && r.cells[1].shown === !narrow && [r.cells[0], r.cells[1]].some((c) => c.shown && /(^| )(Buy|Sell)$/.test(c.text))), `the resting orders as the reader finds them: ${JSON.stringify(drawn.resting.slice(0, 2))}`);
     ok((await w.mock("exMock.asked.history.length")) === 0, "an older page was asked for before More");
     const shown = await hist();
     await w.press("#morehistory");
