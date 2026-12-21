@@ -1489,11 +1489,17 @@ impl Driver {
 
     /// WHOSE a host call is: the terminal whose view made the request at
     /// the root of it. In a broker process that is what [`Views`] kept for
-    /// the broker's number of that request; with a broker of its own the
-    /// one terminal, 0. None: nobody's (a plugin acted of its own accord,
-    /// on an event or a timer; or the terminal has left). What is nobody's
-    /// is never another terminal's: a question is declined, a view is not
-    /// brought to anybody's front, a locked key stays locked.
+    /// the broker's number of that request, and none where there is none
+    /// (a plugin acted of its own accord, on an event or a timer; or the
+    /// terminal has left). WITH A BROKER OF ITS OWN IT IS THE ONE TERMINAL,
+    /// 0, WHATEVER THE ROOT: there is no second record of the views'
+    /// requests, and `root` 0 is answered like any other. That is right
+    /// for the block a read is answered at (`floor`, `at_least_of`: one
+    /// person's `--at-least-block`, whichever plugin reads and why). WHO
+    /// ASKED is another matter, and what is put before a person or taken
+    /// from what a person gave goes by that: [`Driver::terminal_that_asked`]
+    /// (`view_that_asked`, `own_view_asking` and `outside` look at the
+    /// root themselves, first).
     fn whose(&self, root: u64) -> Option<SeatId> {
         match &self.views {
             Some(views) => views
@@ -1501,6 +1507,23 @@ impl Driver {
                 .filter(|seat| self.terminals.contains_key(seat)),
             None => self.terminals.contains_key(&0).then_some(0),
         }
+    }
+
+    /// THE TERMINAL THAT ASKED: the one whose view made the request, still
+    /// open, that a plugin's host call serves. NONE WHERE NO REQUEST IS
+    /// SERVED (`root` 0: the plugin acts of its own accord, on an event or
+    /// a timer, or answers another plugin that does), in a broker process
+    /// and with a broker of its own alike. What is nobody's is never put
+    /// before whoever happens to sit there: an app's view is not brought
+    /// to the front; a plugin's question is refused as the host's own
+    /// ([`no_terminal`]) and not answered by `--yes`, which is a person's
+    /// word for what THEY ask for; no chooser of files comes up, and the
+    /// files a person named on the command line are not handed over.
+    fn terminal_that_asked(&self, root: u64) -> Option<SeatId> {
+        if root == 0 {
+            return None;
+        }
+        self.whose(root)
     }
 
     /// THE VIEW A TRANSACTION IS SIGNED FOR: the terminal whose view's own
@@ -3221,8 +3244,10 @@ impl Driver {
                 let presentation: Presentation = psio::from_pssz(&call.body).map_err(bad)?;
                 // On the terminal whose view's request needs the decision,
                 // and on no other: the person at another terminal did not
-                // ask for anything.
-                let seat = self.whose(call.root).filter(|seat| {
+                // ask for anything. Nobody's (the plugin serves no request)
+                // is brought to nobody's front, with a broker of its own
+                // too: the request is on the plugin's record all the same.
+                let seat = self.terminal_that_asked(call.root).filter(|seat| {
                     self.terminals
                         .get(seat)
                         .map_or(false, |terminal| terminal.can_present)
@@ -3393,7 +3418,11 @@ impl Driver {
                 if a.question.choices.is_empty() {
                     return Err(anyhow!("a question has choices"));
                 }
-                let seat = self.whose(call.root);
+                // The person whose view's open request led to the question.
+                // Nobody's (the plugin serves no request) is asked of
+                // nobody, with a broker of its own too, and `--yes` is not
+                // an answer to it.
+                let seat = self.terminal_that_asked(call.root);
                 match &self.unattended_of(seat) {
                     // `--yes` is the user's word given beforehand: the
                     // first choice of a question is the one that agrees.
@@ -3618,7 +3647,11 @@ impl Driver {
                         "a chooser of files is shown only for a request the app's own view started"
                     ));
                 }
-                let seat = self.whose(call.root);
+                // (A plugin that serves no request has `origin` its own app
+                // all the same: the request is looked for here. Without one
+                // nobody is shown a chooser, and what a person named on the
+                // command line stays for the request they made.)
+                let seat = self.terminal_that_asked(call.root);
                 let pick = call.method == "pick_files";
                 let (kind, title) = if pick {
                     let a: args::pick_files = psio::from_pssz(&call.body).map_err(bad)?;
@@ -5509,6 +5542,28 @@ pub(crate) mod tests {
         assert!(
             as_error(why.clone()).is_no_terminal() && why.contains("nobody is here"),
             "{why}"
+        );
+    }
+
+    #[test]
+    fn a_view_no_terminals_view_asked_for_is_brought_to_nobodys_front() {
+        // A broker process, both terminals with a screen. The plugin of its own accord has its view presented:
+        // neither terminal is shown it, and the plugin is told that no view can be shown.
+        let (mut driver, plugin, one, _two, _home) = two_terminals("present-nobody");
+        driver.terminal(1).can_present = true;
+        driver.terminal(2).can_present = true;
+        let shown = |driver: &Driver| [1, 2].map(|seat| driver.term(seat).presentations.len());
+        the_plugin_presents(&mut driver, &plugin, None, "r1", 41);
+        assert_eq!(
+            (shown(&driver), answered(&plugin, 41)),
+            ([0, 0], not_shown("r1"))
+        );
+        // The same inside terminal 1's view's open request: shown there, and on no other.
+        let serving = the_view_asks(&mut driver, &plugin, &one, 1);
+        the_plugin_presents(&mut driver, &plugin, Some(serving), "r2", 42);
+        assert_eq!(
+            (shown(&driver), answered(&plugin, 42)),
+            ([1, 0], vec!["ok: []".to_string()])
         );
     }
 
@@ -7973,15 +8028,249 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_clpsi_with_a_broker_of_its_own_has_one_terminal_and_everything_is_its() {
+    fn a_clpsi_with_a_broker_of_its_own_has_one_terminal_and_what_its_views_ask_for_is_its() {
         let (mut driver, plugin, _home) = a_driver("own", false);
         assert_eq!(driver.seats(), [0]);
-        // Whatever the root (a member view's request, or none): terminal 0.
-        assert_eq!((driver.whose(0), driver.whose(17)), (Some(0), Some(0)));
+        // The block a read is answered at is the one terminal's whatever the root (`whose`). WHO ASKED is
+        // the terminal for a member view's request (the broker's word for it), and nobody where no request
+        // is served.
+        let asked = |root| driver.terminal_that_asked(root);
+        assert_eq!(
+            ((driver.whose(0), driver.whose(17)), (asked(0), asked(17))),
+            ((Some(0), Some(0)), (None, Some(0)))
+        );
+        // A plugin's question of its own accord is nobody's: its one terminal is not asked.
         the_plugin_asks(&mut driver, &plugin, None, 81);
-        assert!(
-            driver.question(0).is_some(),
-            "asked on its one terminal, as before"
+        assert_eq!(
+            came_of(&mut driver, &plugin, 81),
+            (Vec::new(), nobody_is_here_to("be asked: Really?"))
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // With a broker of its own: what nobody asked for is shown to nobody
+
+    /// A clpsi with a broker of its own that a person sits at (a guest's, `clpsi open --private`): its one
+    /// terminal, 0, has a screen; `shop`'s plugin runs, and `shop`'s view is the broker's member.
+    fn at_its_own_screen(name: &str) -> (Driver, Fake, Fake, OwnHome) {
+        let (mut driver, plugin, home) = a_driver(name, false);
+        driver.terminal(0).can_present = true;
+        let view = Fake::default();
+        driver.open_view(0, "shop", Box::new(view.clone()));
+        driver.settle();
+        (driver, plugin, view, home)
+    }
+
+    /// Shop's plugin has its app's view presented for the decision `request` while it serves `serving` (None:
+    /// of its own accord), as its request `number`.
+    fn the_plugin_presents(
+        driver: &mut Driver,
+        plugin: &Fake,
+        serving: Option<u64>,
+        request: &str,
+        number: u64,
+    ) {
+        let arguments = ("request".to_string(), request.to_string());
+        asks_host(
+            driver, plugin, "shop", serving, number, "present", &arguments,
+        );
+    }
+
+    /// What came of the plugin's host call `number`, in words: WHAT IS BEFORE THE PERSON at terminal 0 (the
+    /// views brought to the front, the questions drawn), and what the plugin was answered at once. What is
+    /// before the person is taken down as it is read: the next call is judged alone.
+    fn came_of(driver: &mut Driver, plugin: &Fake, number: u64) -> (Vec<String>, Vec<String>) {
+        let terminal = driver.terminal(0);
+        let mut before: Vec<String> = terminal
+            .presentations
+            .drain(..)
+            .map(|shown| format!("{}'s view, for {}", shown.app, shown.request))
+            .collect();
+        before.extend(
+            terminal
+                .questions
+                .drain(..)
+                .map(|question| format!("the question {:?}", question.title)),
+        );
+        (before, answered(plugin, number))
+    }
+
+    /// What the plugin was answered to its request `number`, in words.
+    fn answered(plugin: &Fake, number: u64) -> Vec<String> {
+        plugin
+            .replies(number)
+            .into_iter()
+            .map(|(method, body)| match method == ERROR {
+                true => format!("refused: {}", psio::from_pssz::<String>(&body).unwrap()),
+                false => format!("{method}: {body:?}"),
+            })
+            .collect()
+    }
+
+    /// The host's own refusal, as [`came_of`] words it: nobody is there (`no_terminal`).
+    fn nobody_is_here_to(what: &str) -> Vec<String> {
+        vec![format!(
+            "refused: {}",
+            no_terminal(format!("nobody is here to {what}"))
+        )]
+    }
+
+    /// The same for shop's view that is not brought to the front for `request`.
+    fn not_shown(request: &str) -> Vec<String> {
+        let refusal =
+            psibase_client_plugin::Error::needs_user("shop", request, "no view can be shown now");
+        vec![format!("refused: {refusal}")]
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_what_no_view_asked_for_is_put_before_nobody() {
+        let (mut driver, plugin, _view, _home) = at_its_own_screen("own-nobody");
+        // Shop's plugin MERELY RUNS: it serves no request of the person's (an event, a timer, a task of its
+        // own). It has its view brought to the front, asks a question of its own wording, and asks for the
+        // chooser of files, to open and to keep.
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, None, "r1", 41);
+        came.push(("present", came_of(&mut driver, &plugin, 41)));
+        the_plugin_asks(&mut driver, &plugin, None, 42);
+        came.push(("ask", came_of(&mut driver, &plugin, 42)));
+        let (pick, save) = ((options(true),), ("report.pdf".to_string(),));
+        asks_host(&mut driver, &plugin, "shop", None, 43, "pick_files", &pick);
+        came.push(("pick_files", came_of(&mut driver, &plugin, 43)));
+        asks_host(&mut driver, &plugin, "shop", None, 44, "save_file", &save);
+        came.push(("save_file", came_of(&mut driver, &plugin, 44)));
+        // NOTHING IS PUT BEFORE THE PERSON, and each is answered the host's own refusal: exactly what a broker
+        // process answers (`what_no_terminals_view_asked_for_is_refused_and_put_before_nobody`).
+        let nothing = Vec::<String>::new;
+        assert_eq!(
+            came,
+            [
+                ("present", (nothing(), not_shown("r1"))),
+                ("ask", (nothing(), nobody_is_here_to("be asked: Really?"))),
+                (
+                    "pick_files",
+                    (
+                        nothing(),
+                        nobody_is_here_to("choose a file: name it on the command line")
+                    )
+                ),
+                (
+                    "save_file",
+                    (
+                        nothing(),
+                        nobody_is_here_to("say where to keep the file: name the place with -o")
+                    )
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_a_plugin_asked_by_another_of_its_own_accord_puts_nothing_before_anybody(
+    ) {
+        // HOW IT IS REACHED WITHOUT THE PERSON OPENING THE APP: another app's plugin, in a task of its own (no
+        // view's request is behind it), asks shop's plugin something, as the landing page's plugin asks every
+        // listed app's for its card; shop's plugin, serving THAT, presents its view and asks its question.
+        let (mut driver, plugin, _view, _home) = at_its_own_screen("own-nobody-via");
+        let mall = a_mall(&mut driver);
+        mall.will_say(Envelope {
+            instance: mall.instance(),
+            request: 5,
+            to: "shop".to_string(),
+            method: "card".to_string(),
+            ..Envelope::default()
+        });
+        driver.broker.notify("mall", "poke", vec![]);
+        driver.settle();
+        let asked = plugin.got().last().unwrap().clone();
+        assert_eq!(
+            (asked.method.as_str(), asked.from.as_str()),
+            ("card", "mall")
+        );
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, Some(asked.request), "r1", 41);
+        came.push(("present", came_of(&mut driver, &plugin, 41)));
+        the_plugin_asks(&mut driver, &plugin, Some(asked.request), 42);
+        came.push(("ask", came_of(&mut driver, &plugin, 42)));
+        let nothing = Vec::<String>::new;
+        assert_eq!(
+            came,
+            [
+                ("present", (nothing(), not_shown("r1"))),
+                ("ask", (nothing(), nobody_is_here_to("be asked: Really?"))),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_what_its_view_asked_for_is_put_before_its_person() {
+        // THE CONTROL: the same four, made while the plugin serves a request the person's own view made and
+        // that is still open. Each is put before the person at the one terminal, as it always was.
+        let (mut driver, plugin, view, _home) = at_its_own_screen("own-asked");
+        let serving = Some(the_view_asks(&mut driver, &plugin, &view, 0));
+        let mut came = Vec::new();
+        the_plugin_presents(&mut driver, &plugin, serving, "r1", 51);
+        came.push(("present", came_of(&mut driver, &plugin, 51)));
+        the_plugin_asks(&mut driver, &plugin, serving, 52);
+        came.push(("ask", came_of(&mut driver, &plugin, 52)));
+        let (pick, save) = ((options(true),), ("report.pdf".to_string(),));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            53,
+            "pick_files",
+            &pick,
+        );
+        came.push(("pick_files", came_of(&mut driver, &plugin, 53)));
+        asks_host(
+            &mut driver,
+            &plugin,
+            "shop",
+            serving,
+            54,
+            "save_file",
+            &save,
+        );
+        came.push(("save_file", came_of(&mut driver, &plugin, 54)));
+        // (The view is shown: the plugin is told. A question's answer is the person's: the plugin waits for it.)
+        let waits = Vec::<String>::new;
+        let before = |what: &str| vec![what.to_string()];
+        assert_eq!(
+            came,
+            [
+                ("present", (before("shop's view, for r1"), before("ok: []"))),
+                ("ask", (before("the question \"Really?\""), waits())),
+                (
+                    "pick_files",
+                    (before("the question \"add to @alice\""), waits())
+                ),
+                (
+                    "save_file",
+                    (before("the question \"where to keep a file\""), waits())
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_a_broker_of_its_own_yes_given_beforehand_answers_no_question_that_no_view_asked_for() {
+        // `clpsi open --yes --private`: the person's word, given beforehand, for what THEY ask for.
+        let (mut driver, plugin, view, _home) = at_its_own_screen("own-yes");
+        driver.terminal(0).unattended = Some(Unattended { approve: true });
+        // A plugin that merely runs asks a question of its own wording: `--yes` does not answer it.
+        the_plugin_asks(&mut driver, &plugin, None, 61);
+        assert_eq!(
+            came_of(&mut driver, &plugin, 61),
+            (Vec::new(), nobody_is_here_to("be asked: Really?")),
+            "nobody's question is not answered with the first choice"
+        );
+        // The same question inside the view's own open request: answered by `--yes`, as it always was.
+        let serving = the_view_asks(&mut driver, &plugin, &view, 0);
+        the_plugin_asks(&mut driver, &plugin, Some(serving), 62);
+        assert_eq!(
+            came_of(&mut driver, &plugin, 62),
+            (Vec::new(), vec!["ok: [0, 0, 0, 0]".to_string()])
         );
     }
 
@@ -9262,11 +9551,38 @@ pub(crate) mod tests {
         // `clpsi shop upload a.txt b.txt -o out/`
         driver.terminal(0).given_files = Some(vec![dir.join("a.txt"), dir.join("b.txt")]);
         driver.terminal(0).given_save = Some(dir.clone());
+        // THEY ARE NAMED FOR THE REQUEST THE COMMAND MAKES. A plugin that serves no request (a task of its
+        // own, while the command runs) and asks first is handed neither: both stay for the command's.
+        let (pick, save) = ((options(true),), ("x.pdf".to_string(),));
+        asks_host(&mut driver, &plugin, "shop", None, 18, "pick_files", &pick);
+        asks_host(&mut driver, &plugin, "shop", None, 19, "save_file", &save);
+        assert_eq!(
+            (
+                came_of(&mut driver, &plugin, 18).1,
+                came_of(&mut driver, &plugin, 19).1,
+                driver.term(0).given_files.is_some() && driver.term(0).given_save.is_some()
+            ),
+            (
+                nobody_is_here_to("choose a file: name it on the command line"),
+                nobody_is_here_to("say where to keep the file: name the place with -o"),
+                true
+            )
+        );
+        // The command's request, made as the app's view would (`crate::reflect::Plugin::call`).
+        driver.stand_in("shop");
+        driver.broker.request_as(
+            &psibase_client_plugin::envelope::view_address("shop"),
+            "shop",
+            "cmd_upload",
+            vec![],
+        );
+        driver.settle();
+        let serving = Some(plugin.got().last().unwrap().request);
         asks_host(
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             20,
             "pick_files",
             &(options(true),),
@@ -9296,7 +9612,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             22,
             "pick_files",
             &(options(true),),
@@ -9307,7 +9623,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             23,
             "save_file",
             &("../../x/report.pdf".to_string(),),
@@ -9338,7 +9654,7 @@ pub(crate) mod tests {
             &mut driver,
             &plugin,
             "shop",
-            None,
+            serving,
             26,
             "pick_files",
             &(options(false),),
