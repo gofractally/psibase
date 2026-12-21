@@ -1726,3 +1726,403 @@ fn mine_answers_the_50_newest_open_requests_newest_first(chain: Chain) -> Result
     assert_eq!(mine_withdrawals(&chain, alice), newest);
     Ok(())
 }
+
+// ---- what the worst `complete` costs ----------------------------------------
+
+use psibase::services::token_types::{Precision, Quantity, TID};
+use psibase::services::tokens::{self, Address};
+use psibase::services::virtual_server::{self, fuel_address, Billed, UI_EVENT_BILLED};
+use psibase::tester::PRODUCER_ACCOUNT;
+
+type Billing = virtual_server::Wrapper;
+
+const ISSUER: AccountNumber = account!("issuer");
+const FEES: AccountNumber = account!("fees");
+/// The fuel bought for the account whose `complete` is measured, in the
+/// billing token's smallest unit.
+const FUEL: u64 = 1000_0000;
+/// How many times each of the two is run, each on a copy of the same chain.
+const SAMPLES: usize = 7;
+
+fn pay(chain: &Chain, token: TID, from: AccountNumber, to: Address, amount: u64) {
+    Tokens::push_from(chain, from)
+        .transfer(
+            token,
+            Address::own(from),
+            to,
+            amount.into(),
+            "".into(),
+            vec![],
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
+        )
+        .get()
+        .unwrap();
+}
+
+/// BILLING ON, as the resource service's own tests turn it on (and
+/// MultiAuth's `billing_on`): a billing token of an issuer made here, the
+/// producer's buffer bought, billing enabled, and `FUEL` bought for
+/// `payer`. FROM HERE ON EVERY TRANSACTION IS BILLED TO ITS SENDER, and a
+/// sender without fuel is refused: only `payer` (and the issuer) can push.
+fn billing_on(chain: &Chain, payer: AccountNumber) -> TID {
+    for name in [ISSUER, FEES] {
+        chain.new_account(name).unwrap();
+    }
+    let supply: u64 = 21_000_000_000_0000;
+    let token = Tokens::push_from(chain, ISSUER)
+        .create(Precision::new(4).unwrap(), Quantity::from(supply))
+        .get()
+        .unwrap();
+    Tokens::push_from(chain, ISSUER)
+        .mint(token, Quantity::from(supply), "".into())
+        .get()
+        .unwrap();
+    for setting in [
+        tokens::TokenSettings::UNRECALLABLE,
+        tokens::TokenSettings::UNFREEZABLE,
+        tokens::TokenSettings::UNCANCELLABLE,
+    ] {
+        Tokens::push_from(chain, ISSUER)
+            .setTokenConf(token, setting)
+            .get()
+            .unwrap();
+    }
+    for account in [FEES, PRODUCER_ACCOUNT] {
+        Tokens::push_from(chain, account)
+            .accept(token)
+            .get()
+            .unwrap();
+        Tokens::push_from(chain, account)
+            .setState(token, tokens::STATE_ACCEPT)
+            .get()
+            .unwrap();
+    }
+    chain.finish_block();
+
+    Billing::push(chain).init().get().unwrap();
+    let session = chain.login(PRODUCER_ACCOUNT, Billing::SERVICE).unwrap();
+    chain.finish_block();
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .init_billing(FEES, token)
+        .get()
+        .unwrap();
+    let reply: Value = chain
+        .graphql_auth(
+            Billing::SERVICE,
+            &format!(
+                r#"query {{ userResources(account: "{PRODUCER_ACCOUNT}") {{ bufferCapacityUnits }} }}"#
+            ),
+            &session,
+        )
+        .unwrap();
+    let buffer: u64 = reply["data"]["userResources"]["bufferCapacityUnits"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .parse()
+        .unwrap();
+    pay(
+        chain,
+        token,
+        ISSUER,
+        Address::own(PRODUCER_ACCOUNT),
+        buffer + 50_000_0000,
+    );
+    pay(
+        chain,
+        token,
+        PRODUCER_ACCOUNT,
+        fuel_address(PRODUCER_ACCOUNT, None),
+        buffer,
+    );
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .enable_billing()
+        .get()
+        .unwrap();
+    pay(
+        chain,
+        token,
+        PRODUCER_ACCOUNT,
+        fuel_address(ISSUER, None),
+        1000_0000,
+    );
+    pay(chain, token, ISSUER, fuel_address(payer, None), FUEL);
+    token
+}
+
+/// What the billing service told `payer` its transactions cost, of the
+/// blocks finished since last asked (the block being built is finished).
+fn billed(chain: &Chain, payer: AccountNumber) -> Vec<Billed> {
+    chain.finish_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == Billing::SERVICE && e.kind == 0)
+        .filter_map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (event.r#type & ((1 << 56) - 1) == UI_EVENT_BILLED)
+                .then(|| Billed::unpack(&event.data).expect("a billing event"))
+        })
+        .filter(|b| b.account == payer)
+        .collect()
+}
+
+/// The time the node measured for the bridge's action `method` in a trace,
+/// in nanoseconds: the action's own, with everything it called.
+fn action_ns(trace: &TransactionTrace, method: MethodNumber) -> i64 {
+    fn walk(a: &ActionTrace, method: MethodNumber) -> Option<i64> {
+        if a.action.service == APP && a.action.method == method {
+            return Some(a.total_time.ticks());
+        }
+        a.inner_traces.iter().find_map(|inner| match &inner.inner {
+            InnerTraceEnum::ActionTrace(child) => walk(child, method),
+            _ => None,
+        })
+    }
+    trace
+        .action_traces
+        .iter()
+        .find_map(|a| walk(a, method))
+        .expect("the action is in the trace")
+}
+
+/// Every row of every batch: signing links, signatures, revisions, and the
+/// batches' own.
+fn all_batch_rows(chain: &Chain) -> usize {
+    chain
+        .open::<_, SigningLinkTable>()
+        .get_index_pk()
+        .iter()
+        .count()
+        + chain
+            .open::<_, SignatureTable>()
+            .get_index_pk()
+            .iter()
+            .count()
+        + chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .iter()
+            .count()
+        + batch_ids(chain).len()
+}
+
+/// One `complete`, measured.
+#[derive(Debug)]
+struct Sample {
+    /// The `complete` action's time as the node measured it (the trace's
+    /// `total_time` of that action), in nanoseconds.
+    action_ns: i64,
+    /// The time the billing service was told the transaction ran, and
+    /// billed (`Billed::cpu_ns`).
+    billed_ns: u64,
+    /// The push as this test's clock saw it, in microseconds.
+    wall_us: u128,
+    /// The transaction's size, as billed.
+    net_bytes: u64,
+    /// The billed bytes its writes added to state, and removed; of those
+    /// added, how many were bought at the market's price; of those removed,
+    /// how many were the sender's own, paid for by it (they become its
+    /// reserved disk), and how many were not (they go to the pool of freed
+    /// bytes, and pay the sender nothing).
+    disk_added: u64,
+    disk_removed: u64,
+    disk_from_market: u64,
+    disk_freed: u64,
+    disk_pooled: u64,
+    /// What it cost its sender: for the time, for the size, for the disk,
+    /// and in all; in the billing token's smallest unit.
+    cpu_cost: u64,
+    net_cost: u64,
+    disk_cost: i64,
+    cost: i64,
+    /// How many request rows went, and how many batch rows.
+    requests_gone: usize,
+    batch_rows_gone: usize,
+}
+
+/// On a copy of `base`: the chain's clock goes to `when`, Bitcoin with it,
+/// and the publisher proves `proof` (`complete`), measured.
+fn complete_measured(
+    base: &Chain,
+    world: &World,
+    proof: &Proven,
+    when: u64,
+) -> Result<Sample, Error> {
+    let chain = base.fork();
+    let mut world = World {
+        bitcoin: Bitcoin {
+            tip: world.bitcoin.tip,
+            time: world.bitcoin.time,
+        },
+        alice: world.alice,
+        treasury: world.treasury,
+        publisher: world.publisher,
+        providers: world.providers.clone(),
+        policy: world.policy.clone(),
+    };
+    at(&chain, when - 600);
+    // (The publisher's transaction: with it the fuel bought for it is its
+    // own, and from here on only goes down by what it is billed.)
+    bitcoin_goes_on(&chain, &mut world, when - 600)?;
+    billed(&chain, world.publisher);
+    let before = (requests(&chain).len(), all_batch_rows(&chain));
+
+    at(&chain, when);
+    let started = std::time::Instant::now();
+    let done = Wrapper::push_from(&chain, world.publisher).complete(
+        proof.raw.clone(),
+        proof.block.clone(),
+        proof.siblings.clone(),
+        1,
+    );
+    let wall_us = started.elapsed().as_micros();
+    done.get()?;
+    let bills = billed(&chain, world.publisher);
+    assert_eq!(bills.len(), 1, "one transaction, billed to the publisher");
+    let bill = bills[0];
+    Ok(Sample {
+        action_ns: action_ns(&done.trace, method!("complete")),
+        billed_ns: bill.cpu_ns,
+        wall_us,
+        net_bytes: bill.net_bytes,
+        disk_added: bill.disk_added,
+        disk_removed: bill.disk_removed,
+        disk_from_market: bill.disk_from_market,
+        disk_freed: bill.disk_freed,
+        disk_pooled: bill.disk_pooled,
+        cpu_cost: bill.cpu_cost,
+        net_cost: bill.net_cost,
+        disk_cost: bill.disk_cost,
+        cost: bill.cost,
+        requests_gone: before.0 - requests(&chain).len(),
+        batch_rows_gone: before.1 - all_batch_rows(&chain),
+    })
+}
+
+/// THE WORST `complete`, MEASURED: one that pays a batch of 32 requests
+/// while 64 expired requests and 32 rows of expired batches are there for it
+/// to remove (2 for each paid request, `PRUNE_PER_RECORD`; 32 rows,
+/// `PRUNE_BATCH_ROWS`), beside the same `complete` of the same batch on the
+/// same chain where nothing is expired yet. Each is run `SAMPLES` times,
+/// every run on a copy of the one chain (`Chain::fork`), in turn.
+///
+/// ITS FIGURES ARE PRINTED, in lines that begin `MEASURED`
+/// (`cargo psibase test -p btcbridge the_worst_complete`): the time the
+/// node measured for the action (the trace), and what the billing service
+/// billed its sender (time, size, disk, and their cost in the billing
+/// token's smallest unit, at a new chain's prices). They are the tester's,
+/// on the machine it runs on, and the times are not the same from run to
+/// run. Billing is turned on once the rows are there (a chain test does not
+/// bill unless it is), so nobody had paid for the rows that go: whoever
+/// completes is a stranger to them, which is the dearest case (rows the
+/// sender had paid for itself would become its reserved disk again).
+///
+/// What is held is that the first removes 96 rows and the second none, and
+/// that each is one transaction billed to whoever completes.
+///
+/// The faults this catches: a `complete` that removes more rows than its
+/// bounds say (it is paid by whoever completes), or fewer while more are
+/// expired.
+#[psibase::test_case(packages(
+    "BtcBridge",
+    "BtcRelay",
+    "Signing",
+    "VirtualServer",
+    "StagedTx",
+    "Tokens"
+))]
+fn the_worst_complete_removes_96_rows_and_its_cost_is_measured(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    // (The policy's batch size as it is on a network: 32.)
+    world.policy.batch_size = 32;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    // Eight small outputs, for two batches of four inputs each, and one
+    // large one, which alone pays everything after them.
+    let mut values = vec![100_000; 8];
+    values.push(3_000_000);
+    let coin = paid(&chain, &mut world, alice, &values)?;
+    for vout in 0..9 {
+        coin.deposit(&chain, &world, vout)?;
+    }
+    // TWO SETTLED BATCHES OF 17 ROWS EACH (four inputs signed by all three:
+    // twelve signing links, three signatures, one revision, its own): 34
+    // rows, of which one step removes 32. (A batch of one request is due
+    // 300 seconds after the request.)
+    for _ in 0..2 {
+        let asked = withdraw(&chain, &world, alice, 350_000)?;
+        at(&chain, request(&chain, asked).unwrap().created + 300);
+        let made = batch(&chain, &world)?;
+        let payment = signed(&chain, &world, made, &[0, 1, 2])?;
+        assert_eq!(payment.input.len(), 4);
+        let proof = confirmed(&chain, &mut world, &payment)?;
+        proof.complete(&chain, &world)?;
+        assert_eq!(batch_rows(&chain, made), (12, 3, 1, 1));
+    }
+    // 64 CANCELLED REQUESTS: with the two paid ones, 66 finished.
+    for n in 0..64 {
+        cancelled(&chain, &world, alice, 20_000 + n)?;
+    }
+    // THE BATCH OF 32 REQUESTS, signed and paid on Bitcoin, and not proven
+    // to the bridge yet.
+    let mut asked = vec![];
+    for n in 0..32 {
+        asked.push(withdraw(&chain, &world, alice, 50_000 + n)?);
+    }
+    let made = batch(&chain, &world)?;
+    assert_eq!(batch_row(&chain, made).unwrap().requests, asked);
+    let payment = signed(&chain, &world, made, &[0, 1])?;
+    assert_eq!((payment.input.len(), payment.output.len()), (1, 33));
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    assert_eq!((requests(&chain).len(), all_batch_rows(&chain)), (98, 40));
+    audit_holds(&chain);
+    let last_finished = requests(&chain).iter().map(|r| r.finished).max().unwrap();
+
+    billing_on(&chain, world.publisher);
+
+    // 548 days after everything that is finished here: all of it expired.
+    let expired = last_finished + HISTORY_SECONDS + 100_000;
+    // 548 days less a day after the first of it: nothing expired.
+    let not_yet = NOW as u64 + HISTORY_SECONDS - 86_400;
+    let (mut worst, mut plain) = (vec![], vec![]);
+    for _ in 0..SAMPLES {
+        worst.push(complete_measured(&chain, &world, &proof, expired)?);
+        plain.push(complete_measured(&chain, &world, &proof, not_yet)?);
+    }
+    for (name, samples) in [
+        ("with 96 rows to remove", &worst),
+        ("with nothing to remove", &plain),
+    ] {
+        for s in samples.iter() {
+            println!("MEASURED complete of 32 requests {name}: {s:?}");
+        }
+        let least = |f: fn(&Sample) -> i64| samples.iter().map(f).min().unwrap();
+        let median = |f: fn(&Sample) -> i64| {
+            let mut all: Vec<i64> = samples.iter().map(f).collect();
+            all.sort();
+            all[all.len() / 2]
+        };
+        println!(
+            "MEASURED complete of 32 requests {name}, {SAMPLES} runs: the action's time ns least {} median {}; billed time ns least {} median {}; cost least {} median {}",
+            least(|s| s.action_ns),
+            median(|s| s.action_ns),
+            least(|s| s.billed_ns as i64),
+            median(|s| s.billed_ns as i64),
+            least(|s| s.cost),
+            median(|s| s.cost),
+        );
+    }
+    // WHAT IS HELD: the worst removes 64 requests (2 for each of the 32
+    // paid) and 32 batch rows, and no more; the other removes nothing.
+    assert_eq!(PRUNE_PER_RECORD * 32 + PRUNE_BATCH_ROWS, 96);
+    for s in &worst {
+        assert_eq!((s.requests_gone, s.batch_rows_gone), (64, 32));
+    }
+    for s in &plain {
+        assert_eq!((s.requests_gone, s.batch_rows_gone), (0, 0));
+    }
+    Ok(())
+}
