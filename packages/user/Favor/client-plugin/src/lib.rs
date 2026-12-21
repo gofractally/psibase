@@ -324,11 +324,13 @@ fn new_reference() -> Result<favor::Reference> {
     random_bytes::<{ favor::crypto::REFERENCE }>()
 }
 
-/// A query of the favor service: the data, and the block it was read at.
-async fn ask(fields: String) -> Result<(Value, u32)> {
+/// A query of the favor service whose answer nobody is told the block
+/// of, and of which nothing is held: the data. (What is held, or handed
+/// on with its block, is asked with `picture::ask`, which fails where the
+/// host did not say the block.)
+async fn ask(fields: String) -> Result<Value> {
     let read = host::read(answers::query(&fields)).await?;
-    let block = read.block.as_ref().map_or(0, |block| block.number);
-    Ok((answers::data(&read.body)?, block))
+    answers::data(&read.body)
 }
 
 /// One action of the favor service, as a transaction: shown, signed, pushed.
@@ -535,13 +537,13 @@ impl ApiHandler for Plugin {
 
     async fn people(&self, page: Page) -> Result<Connection<Tie>> {
         mine()?;
-        let (data, block) = ask(answers::people(&page)).await?;
+        let (data, block) = picture::ask(answers::people(&page)).await?;
         answers::people_of(&data, block)
     }
 
     async fn tie(&self, peer: String, unit: u16) -> Result<Option<Tie>> {
         mine()?;
-        let (data, _) = ask(answers::tie(
+        let data = ask(answers::tie(
             &account(&peer)?.to_string(),
             self::unit(unit)?.unit.0,
         ))
@@ -559,7 +561,7 @@ impl ApiHandler for Plugin {
 
     async fn settings(&self) -> Result<Settings> {
         mine()?;
-        answers::the_settings(&ask(answers::settings()).await?.0)
+        answers::the_settings(&ask(answers::settings()).await?)
     }
 
     async fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Person>> {
@@ -594,7 +596,7 @@ impl ApiHandler for Plugin {
 
     async fn history(&self, page: Page) -> Result<Connection<Entry>> {
         mine()?;
-        let (data, block) = ask(answers::history(&page)).await?;
+        let (data, block) = picture::ask(answers::history(&page)).await?;
         answers::history_of(&data, block)
     }
 
@@ -602,7 +604,7 @@ impl ApiHandler for Plugin {
         mine()?;
         // The list and, in the same answer, the chain's own time at the
         // block it was read at.
-        let (data, block) = ask(answers::requests_at_the_chains_time(&page)).await?;
+        let (data, block) = picture::ask(answers::requests_at_the_chains_time(&page)).await?;
         let mut page = answers::requests_of(&data, block)?;
         // A secret that opens nothing any more is not kept: by the
         // chain's time and by nothing else (see [`Kept`]).
@@ -645,7 +647,7 @@ impl ApiHandler for Plugin {
         .await
         {
             // The service answers under the reference it was asked for.
-            Ok((data, _)) => answers::the_quote(&data).and_then(|quote| {
+            Ok(data) => answers::the_quote(&data).and_then(|quote| {
                 if quote.reference == reference {
                     Ok(quote)
                 } else {
@@ -658,7 +660,7 @@ impl ApiHandler for Plugin {
                 // set up at all is not a secret.
                 match ask(answers::settings())
                     .await
-                    .and_then(|(data, _)| answers::the_settings(&data))
+                    .and_then(|data| answers::the_settings(&data))
                 {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
                     Ok(_) => Err(Error::new(words::no_way(payee, request_secret.is_some()))),
@@ -810,7 +812,7 @@ impl ApiHandler for Plugin {
             return Err(Error::new("A request is good for at most 30 days."));
         }
         // The chain's own time: a device's clock may be off.
-        let now = answers::the_settings(&ask(answers::settings()).await?.0)?.server_time;
+        let now = answers::the_settings(&ask(answers::settings()).await?)?.server_time;
         let expires_at = now.saturating_add(valid_seconds);
         // The secret: 32 bytes of the host's randomness. Its name is what the chain is given.
         let secret = random_bytes::<32>()?;

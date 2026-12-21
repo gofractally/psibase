@@ -758,3 +758,136 @@ fn a_row_that_names_no_account_fails_the_read_that_brought_it() {
         "{read}"
     );
 }
+
+/// Fault caught: an answer of the node that the host did not stamp with
+/// its block is held all the same, as of no block, and the events of
+/// blocks it already had are added on top of it (a favor counted twice).
+/// Such an answer is a failure that says so, and NOTHING OF IT IS HELD.
+#[test]
+fn an_answer_the_host_did_not_stamp_fails_and_nothing_of_it_is_held() {
+    let mut host = Host::start();
+    // Block 41: bob recorded a favor of 20 that alice showed him. The
+    // node has it: alice has shown bob 50.
+    host.node.block = 41;
+    host.node.ties.push(tie_row("bob", USD, 50, 500, 200));
+    host.unstamped = true;
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    let read = ties.read(&host.item(page).answer);
+    assert!(read["data"]["ties"].is_null(), "{read}");
+    assert_eq!(refusal(&read), favor_client_plugin::picture::UNSTAMPED);
+    // (Asked twice: when the query was opened, and once more when the
+    // service's events began to be followed, which is a change the query
+    // that failed is evaluated again at. The host said no block either
+    // time: the same failure, said once.)
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    // The event of that favor comes after the answer that already had
+    // it. Nothing is held for it to be added to: nothing is said, and
+    // nothing is read.
+    host.block(41, vec![said(recorded(7, "bob", 20, None))]);
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+    // The host says the block again: a query that is opened reads, and
+    // the one that failed is answered with it. Once: 50, not 70.
+    host.unstamped = false;
+    let second = host.open(ties.request("{}"));
+    for query in [page, second] {
+        let row = &rows(&ties, &host.item(query).answer, "ties")[0];
+        assert_eq!(whole(&row["shownByYou"]), 50);
+    }
+    // That block's event again, late: the answer of block 41 has it.
+    host.block(41, vec![said(recorded(7, "bob", 20, None))]);
+    assert!(host.items(page).is_empty() && host.items(second).is_empty());
+    // The next block's is added, once.
+    host.block(42, vec![said(recorded(8, "bob", 1, None))]);
+    let row = &rows(&ties, &host.item(page).answer, "ties")[0];
+    assert_eq!(whole(&row["shownByYou"]), 51);
+    // One more read in all: the one whose answer is held.
+    assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
+    // The calls that give a page with its block fail the same way.
+    host.unstamped = true;
+    let call = host.view(
+        "people",
+        psio::to_pssz(&(psibase_client_plugin::Page::first(5),)),
+    );
+    assert_eq!(
+        host.reply(call).unwrap().unwrap_err(),
+        favor_client_plugin::picture::UNSTAMPED
+    );
+}
+
+/// Fault caught: where the host does not say which block a transaction
+/// was applied in, a block is guessed (the last there can be while events
+/// are followed, the first while they are not). None is guessed: the
+/// change is done with, and what it shows in is read, once, by the
+/// queries that select it.
+#[test]
+fn a_change_applied_in_a_block_the_host_did_not_say_is_read_and_no_block_is_guessed() {
+    let mut host = Host::start();
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.unstamped_applied = true;
+    host.hold_transactions = true;
+    let call = host.view(
+        "extend",
+        psio::to_pssz(&("bob".to_string(), USD, 700u64, 0u32, true)),
+    );
+    assert!(host.item(page).pending);
+    // The chain applies it (block 41), and the host says no block.
+    host.node.ties[0] = tie_row("bob", USD, 30, 700, 200);
+    host.applied();
+    assert!(host.reply(call).unwrap().is_ok());
+    let item = host.item(page);
+    let row = &rows(&ties, &item.answer, "ties")[0];
+    assert!(!item.pending && row["pending"] == json!(false));
+    assert_eq!(whole(&row["youExtend"]), 700);
+    assert_eq!((item.block, host.reads.len()), (41, 2));
+    // Its event comes: of a block the read had. Nothing changes by it,
+    // and nothing is read.
+    host.block(41, vec![said(extended("alice", "bob", 700, 200, 30))]);
+    assert!(host.items(page).is_empty());
+    assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
+}
+
+/// The same while a read of the part is on its way: what that read
+/// brings may be from before the change. It is not taken for the chain's
+/// word of the change: the part is read once more.
+#[test]
+fn a_change_applied_while_its_part_is_being_read_is_read_once_more() {
+    let mut host = Host::start();
+    host.hold_subscriptions = true;
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let page = host.open(ties.request("{}"));
+    host.item(page);
+    host.unstamped_applied = true;
+    host.hold_transactions = true;
+    host.view(
+        "extend",
+        psio::to_pssz(&("bob".to_string(), USD, 700u64, 0u32, true)),
+    );
+    assert!(host.item(page).pending);
+    // A second query is opened while events are not followed: it reads
+    // what it selects, and the node's answer (of block 40) is on its way.
+    host.hold_reads = true;
+    let second = host.open(ties.request("{}"));
+    assert_eq!(host.reads.len(), 2);
+    // Meanwhile the chain applies the change, in a block nobody says.
+    host.node.ties[0] = tie_row("bob", USD, 30, 700, 200);
+    host.applied();
+    // The answer from before arrives: it is not what is said. The part
+    // is read once more, and both queries say the chain's word.
+    host.answer_reads();
+    assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
+    assert!(host.items(page).is_empty() && host.items(second).is_empty());
+    host.answer_reads();
+    for query in [page, second] {
+        let item = host.items(query).pop().expect("an answer");
+        let row = &rows(&ties, &item.answer, "ties")[0];
+        assert!(!item.pending, "{row}");
+        assert_eq!((whole(&row["youExtend"]), item.block), (700, 41));
+    }
+    assert_eq!(host.reads.len(), 3, "{:?}", host.reads);
+}

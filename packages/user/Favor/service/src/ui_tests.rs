@@ -786,7 +786,7 @@ mod replay {
                     rows: ties
                         .edges
                         .iter()
-                        .map(|edge| held::tie_held(&edge.node, Some(block), &mut names))
+                        .map(|edge| held::tie_held(&edge.node, block, &mut names))
                         .collect::<Result<_, _>>()
                         .expect("ties with accounts"),
                     more: ties.page_info.has_next_page,
@@ -815,7 +815,7 @@ mod replay {
                     before: history.page_info.end_cursor.clone(),
                 },
             ],
-            Some((block, block)),
+            (block, block),
         );
         state
     }

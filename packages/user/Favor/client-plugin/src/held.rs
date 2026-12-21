@@ -274,6 +274,9 @@ pub struct State {
     pub readers: BTreeSet<u64>,
     /// The parts being read whole now.
     pub reading: BTreeSet<Part>,
+    /// The parts that were marked as to be read while they were being
+    /// read ([`State::mark`]): what that read brings is read once more.
+    pub missed: BTreeSet<Part>,
     /// Older history is being read now.
     pub deepening: bool,
     /// The events about a part that is being read, in the order heard.
@@ -353,11 +356,11 @@ pub(crate) fn named_if_any(
     named(names, text, what).map(Some)
 }
 
-/// A tie of an answer, as it is held. One whose peer is no account's name
-/// is the failure of the read that brought it.
+/// A tie of an answer of `block`, as it is held. One whose peer is no
+/// account's name is the failure of the read that brought it.
 pub(crate) fn tie_held(
     row: &api::Tie,
-    block: Option<u32>,
+    block: u32,
     names: &mut Vec<(u64, String)>,
 ) -> Result<(TieKey, Tie), String> {
     let peer = named(names, &row.peer, "a tie's peer")?;
@@ -372,7 +375,7 @@ pub(crate) fn tie_held(
             their_forwarding: row.their_forwarding,
             // (Of the two at most one is not zero.)
             standing: amount(row.shown_by_you) - amount(row.shown_to_you),
-            events_from: block.map_or(0, |block| block + 1),
+            events_from: block + 1,
         },
     ))
 }
@@ -418,6 +421,16 @@ pub(crate) fn entry_held(
 }
 
 impl State {
+    /// `part` may have missed a change: it is read before it is next
+    /// answered from. Marked while it is being read, what that read brings
+    /// may be from before the change: it is taken, and read once more.
+    pub fn mark(&mut self, part: Part) {
+        self.meta[part as usize].stale = true;
+        if self.reading.contains(&part) {
+            self.missed.insert(part);
+        }
+    }
+
     pub fn needs_whole(&self, part: Part) -> bool {
         let meta = &self.meta[part as usize];
         !meta.held || meta.stale
@@ -448,11 +461,12 @@ impl State {
     }
 
     /// Puts what a read brought into what is held, as of `blocks` (the
-    /// least and the latest block read; none: the host said no block), and
-    /// then the events that waited for it. Whether anything held changed.
-    /// An answer of an earlier block than an event already folded into a
-    /// part is not taken: the part stays to be read.
-    pub fn take(&mut self, brought: Vec<Brought>, blocks: Option<(u32, u32)>) -> bool {
+    /// least and the latest block read: every answer that is held says
+    /// its block), and then the events that waited for it. Whether
+    /// anything held changed. An answer of an earlier block than an event
+    /// already folded into a part is not taken: the part stays to be read.
+    pub fn take(&mut self, brought: Vec<Brought>, blocks: (u32, u32)) -> bool {
+        let (least, latest) = blocks;
         let mut changed = false;
         for brought in brought {
             let part = match &brought {
@@ -471,8 +485,11 @@ impl State {
                 });
                 waited
             };
+            // (Marked as to be read while this read was on its way: what
+            // it brought is held, and the part is read once more.)
+            let again = self.missed.remove(&part);
             let meta = &mut self.meta[part as usize];
-            if blocks.is_some_and(|(least, _)| least < meta.heard) {
+            if least < meta.heard {
                 // (What waited is in nothing held either.)
                 meta.heard = waited
                     .iter()
@@ -480,13 +497,12 @@ impl State {
                 meta.stale = true;
                 continue;
             }
-            let (least, latest) = blocks.unwrap_or((0, 0));
             *meta = Meta {
                 held: true,
                 read_at: least,
                 block: latest,
-                events_from: if blocks.is_some() { least + 1 } else { 0 },
-                stale: false,
+                events_from: least + 1,
+                stale: again,
                 heard: 0,
             };
             match brought {
@@ -1103,7 +1119,7 @@ mod tests {
                 rows: vec![],
                 more: false,
             }],
-            Some((11, 11)),
+            (11, 11),
         );
         assert!(!taken && !s.meta[Part::Ties as usize].held);
         s.take(
@@ -1111,7 +1127,7 @@ mod tests {
                 rows: vec![],
                 more: false,
             }],
-            Some((12, 12)),
+            (12, 12),
         );
         assert!(s.meta[Part::Ties as usize].held);
         // Somebody else's part of a favor is not this account's.
@@ -1150,7 +1166,7 @@ mod tests {
                 rows: vec![((USD, BOB.value), row)],
                 more: false,
             }],
-            Some((13, 13)),
+            (13, 13),
         ));
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 15);
         assert!(s.waiting.is_empty());
@@ -1224,7 +1240,7 @@ mod tests {
                 rows: vec![],
                 more: false,
             }],
-            Some((20, 20)),
+            (20, 20),
         );
         assert!(!s.shows(&s.pending[0], Part::Ties) && s.shows(&s.pending[0], Part::History));
         s.take(
@@ -1233,7 +1249,7 @@ mod tests {
                 more: false,
                 before: String::new(),
             }],
-            Some((21, 21)),
+            (21, 21),
         );
         assert!(s.pending.is_empty());
     }

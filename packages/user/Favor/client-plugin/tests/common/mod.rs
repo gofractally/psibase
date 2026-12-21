@@ -164,6 +164,14 @@ pub struct Host {
     /// The requests the plugin let go of before they ended (a
     /// subscription it dropped), in order.
     pub let_go: Vec<u64>,
+    /// The host does not say which block an answer of the node is of.
+    pub unstamped: bool,
+    /// The host does not say which block a transaction was applied in.
+    pub unstamped_applied: bool,
+    /// A read is not answered when it is made: what the node has then is
+    /// its answer, and `answer_reads` delivers it.
+    pub hold_reads: bool,
+    held_reads: Vec<(u64, Vec<u8>)>,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     replies: BTreeMap<u64, Envelope>,
@@ -197,6 +205,15 @@ impl Host {
         Some(Stamp {
             number: self.node.block,
             id: "ab".repeat(32),
+        })
+    }
+
+    /// What the host says a transaction applied in the node's block now
+    /// became.
+    fn applied_now(&self) -> Vec<u8> {
+        psio::to_pssz(&Applied {
+            id: "cd".repeat(32),
+            block: self.stamp().filter(|_| !self.unstamped_applied),
         })
     }
 
@@ -276,10 +293,15 @@ impl Host {
                         }
                         let answer = self.answer(&query);
                         self.reads.push(query);
-                        psio::to_pssz(&Stamped {
+                        let answer = psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
-                            block: self.stamp(),
-                        })
+                            block: self.stamp().filter(|_| !self.unstamped),
+                        });
+                        if self.hold_reads {
+                            self.held_reads.push((envelope.request, answer));
+                            continue;
+                        }
+                        answer
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
@@ -289,10 +311,7 @@ impl Host {
                             continue;
                         }
                         self.node.block += 1;
-                        psio::to_pssz(&Applied {
-                            id: "cd".repeat(32),
-                            block: self.stamp(),
-                        })
+                        self.applied_now()
                     }
                     "account_names" => {
                         let a: args::account_names = psio::from_pssz(&envelope.body).unwrap();
@@ -375,11 +394,17 @@ impl Host {
     pub fn applied(&mut self) {
         for request in std::mem::take(&mut self.held) {
             self.node.block += 1;
-            let body = psio::to_pssz(&Applied {
-                id: "cd".repeat(32),
-                block: self.stamp(),
-            });
+            let body = self.applied_now();
             broker::reply(plugin, request, OK, body);
+        }
+        self.serve();
+    }
+
+    /// The reads that were held are answered, each with what the node
+    /// had when it was made.
+    pub fn answer_reads(&mut self) {
+        for (request, answer) in std::mem::take(&mut self.held_reads) {
+            broker::reply(plugin, request, OK, answer);
         }
         self.serve();
     }

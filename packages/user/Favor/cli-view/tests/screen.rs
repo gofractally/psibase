@@ -229,7 +229,7 @@ impl World {
                         before: String::new(),
                     },
                 ],
-                Some((block, block)),
+                (block, block),
             )
         });
     }

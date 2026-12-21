@@ -47,7 +47,9 @@
 //! WHAT MOVED IS ADDED ONCE. `Recorded` and `Returned` carry what moved,
 //! not how a tie stands, so each is put into a tie exactly once:
 //! - a tie that was read is as of the block it was read at, and takes the
-//!   events of later blocks only ([`Tie::events_from`]);
+//!   events of later blocks only ([`Tie::events_from`]). An answer the
+//!   host did not stamp with its block is as of none: it is a failure,
+//!   and nothing of it is held ([`UNSTAMPED`]);
 //! - while a part is being read, the events about it wait
 //!   ([`State::waiting`]) and are folded into what the read brought, those
 //!   of later blocks than the read's;
@@ -246,7 +248,8 @@ pub fn to_read(wanted: &Reads) -> Reads {
     with(|s| s.to_read(wanted))
 }
 
-/// What is held of `wanted` is read before it is next answered from.
+/// What is held of `wanted` is read before it is next answered from. (A
+/// read of it that is on its way now is that read.)
 pub fn stale(wanted: &Reads) {
     with(|s| {
         for part in &wanted.parts {
@@ -301,20 +304,34 @@ pub fn drop_change(id: u64) {
 /// parts it shows in are then marked as to be read, and each open query
 /// that selects one reads it when it is evaluated now, once (the others
 /// when they are next selected).
+///
+/// `block` is none where THE HOST DID NOT SAY THE BLOCK (the browser's
+/// host, where the node's reply named none; the terminal's always says
+/// it). No block is guessed: there is none to hold the change against, so
+/// the change is done with here, and every part it shows in is marked as
+/// to be read. The host reads at or after what it said was applied, so
+/// that read is the chain's word of the change; one that was already on
+/// its way is not taken for it ([`State::mark`]).
 pub fn confirm(id: u64, block: Option<u32>) {
     with(|s| {
         let Some(at) = s.pending.iter().position(|p| p.id == id) else {
             return;
         };
-        let following = s.status == Status::Following;
-        // (A host that does not say the block: followed, the event takes
-        // the change off; not followed, the read that is made now does.)
-        s.pending[at].applied_in = Some(block.unwrap_or(if following { u32::MAX } else { 0 }));
-        if following {
-            return;
+        let parts = s.pending[at].change.parts();
+        match block {
+            Some(block) => {
+                s.pending[at].applied_in = Some(block);
+                // (Followed: its event takes the change off.)
+                if s.status == Status::Following {
+                    return;
+                }
+            }
+            None => {
+                s.pending.remove(at);
+            }
         }
-        for part in s.pending[at].change.parts() {
-            s.meta[*part as usize].stale = true;
+        for part in parts {
+            s.mark(*part);
         }
     });
     announce();
@@ -322,12 +339,20 @@ pub fn confirm(id: u64, block: Option<u32>) {
 
 // ------------------------------------------------------- reading the node
 
-/// One request of the node: the data, and the block it is of (none: the
-/// host did not say).
-async fn ask(fields: String) -> Result<(serde_json::Value, Option<u32>)> {
+/// What a read fails with where the host did not say which block the
+/// node's answer is of. What is held is held as of a block, so that the
+/// events of later blocks, and only those, are put into it.
+pub const UNSTAMPED: &str =
+    "the host did not say which block the node's answer is of: nothing of it is held";
+
+/// One request of the node: the data, and the block it is of. An answer
+/// the host did not stamp with its block fails ([`UNSTAMPED`]): nothing
+/// of it is held or handed on.
+pub(crate) async fn ask(fields: String) -> Result<(serde_json::Value, u32)> {
     let read = host::read(answers::query(&fields)).await?;
-    let block = read.block.as_ref().map(|block| block.number);
-    Ok((answers::data(&read.body)?, block))
+    let data = answers::data(&read.body)?;
+    let stamp = read.block.as_ref().ok_or_else(|| Error::new(UNSTAMPED))?;
+    Ok((data, stamp.number))
 }
 
 /// The rows of a page of the list `list`, as they are held: all of them.
@@ -360,17 +385,13 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
     let epoch = with(|s| s.epoch);
     let mut names = Vec::new();
     let mut brought = Vec::new();
-    // The least and the latest block of what was read (none: the host
-    // said none).
+    // The least and the latest block of what was read (none: nothing
+    // was read whole).
     let mut blocks: Option<(u32, u32)> = None;
-    let mut stamped = true;
-    let mut note = |block: Option<u32>| match block {
-        Some(block) => {
-            blocks = Some(blocks.map_or((block, block), |(low, high): (u32, u32)| {
-                (low.min(block), high.max(block))
-            }))
-        }
-        None => stamped = false,
+    let mut note = |block: u32| {
+        blocks = Some(blocks.map_or((block, block), |(low, high): (u32, u32)| {
+            (low.min(block), high.max(block))
+        }))
     };
     let page = |first: usize| pcp::Page::first(first as u32);
     if !parts.is_empty() {
@@ -475,7 +496,7 @@ async fn read_node(parts: &BTreeSet<Part>, deeper: bool, depth: usize) -> Result
             return false;
         }
         s.names.extend(names.drain(..));
-        s.take(brought, blocks.filter(|_| stamped))
+        blocks.is_some_and(|blocks| s.take(brought, blocks))
     });
     // Older history, a page at a time: what is older than what is held
     // never changes, so each page is added as it comes.
@@ -529,6 +550,7 @@ impl Drop for Asking {
             if let Ok(mut s) = s.try_borrow_mut() {
                 for part in &self.parts {
                     s.reading.remove(part);
+                    s.missed.remove(part);
                 }
                 if self.deeper {
                     s.deepening = false;
@@ -694,8 +716,11 @@ fn begin_following(answered: u32) {
         s.status = Status::Following;
         s.ended = None;
         s.follow_from = answered;
-        for meta in &mut s.meta {
-            meta.stale |= meta.events_from <= answered || meta.heard != 0;
+        for part in crate::held::PARTS {
+            let meta = &mut s.meta[part as usize];
+            if meta.events_from <= answered || meta.heard != 0 {
+                meta.stale = true;
+            }
         }
     });
 }
