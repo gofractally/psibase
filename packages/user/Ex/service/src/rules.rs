@@ -2332,7 +2332,7 @@ mod tests {
         fn put_config2(&mut self, _: &Config2Row) { unimplemented!() }
         fn params(&mut self, _: u32) -> Option<crate::MarginParams> { unimplemented!() }
         fn put_params(&mut self, _: u32, _: &crate::MarginParams) { unimplemented!() }
-        fn clock(&mut self, _: u32) -> Option<ClockRow> { unimplemented!() }
+        fn clock(&mut self, _: u32) -> Option<ClockRow> { None }
         fn put_clock(&mut self, _: &ClockRow) { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
         fn put_head(&mut self, _: &LevelRow) { unimplemented!() }
@@ -2400,6 +2400,23 @@ mod tests {
         };
         assert_eq!(cancel_all(&mut w, 1), Err(NOTHING));
         assert_eq!(w.asked, vec![(alice, 1, 65)]);
+    }
+
+    /// A MARKET WITHOUT ITS CLOCK ROW is not repaired: the action that
+    /// would step its clock fails by name and writes nothing. (No action
+    /// makes such a market: `createMarket` writes the row. This world has
+    /// market 1 and answers no clock row; a write of one would stop it.)
+    #[test]
+    fn a_market_without_its_clock_row_fails_by_name() {
+        let mut w = Sender {
+            sender: account("alice"),
+            ..Default::default()
+        };
+        assert_eq!(crate::two::poke(&mut w, 1), Err("fault: clock"));
+        assert_eq!(
+            take(&mut w, 1, 0, 0, 5, Ratio { quote: 1, base: 1 }, 0).map(|_| ()),
+            Err("fault: clock")
+        );
     }
 
     /// E5 since point 6, 3: nothing of a generation's `due` is swept. A

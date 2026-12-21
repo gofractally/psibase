@@ -104,6 +104,7 @@ pub(super) const TEXTS: &[&str] = &[
     "bad number",
     "fault: paid",
     "fault: due",
+    "fault: clock",
     "not this market's token",
     "too much",
 ];

@@ -102,11 +102,14 @@ pub fn one_deviation(c: &ClockRow, p: &MarginParams) -> u64 {
     deviation(c).one(p.deviationFloorPpm)
 }
 
-/// A market's clock starts: its figures are the defaults, its average the
-/// pool's own price, no variance. At `createMarket`; and at the first
-/// clock step of a market made by a build that had no clock. Sends event
-/// 16 where `say_params` (a new market's figures), then event 8.
-fn start<W: World>(w: &mut W, p: &PoolRow, now: u32, say_params: bool) -> R<ClockRow> {
+/// A market without its clock row: `createMarket` writes one, so no
+/// market is without. Met, the action fails by this name; nothing is
+/// repaired.
+pub const NO_CLOCK: &str = "fault: clock";
+
+/// Rule 3's part: the new market's figures are the defaults, its average
+/// the pool's own price, no variance. Events 16 and 8.
+pub fn created<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<()> {
     if p.x == 0 || p.y == 0 {
         return Err(OVERFLOW);
     }
@@ -122,24 +125,14 @@ fn start<W: World>(w: &mut W, p: &PoolRow, now: u32, say_params: bool) -> R<Cloc
         sum: d.sum,
     };
     w.put_clock(&c);
-    if say_params {
-        w.emit(Event::ParamsChanged(p.id, params));
-    }
-    Ok(c)
-}
-
-/// Rule 3's part: the new market's figures and clock. Events 16 and 8.
-pub fn created<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<()> {
-    let c = start(w, p, now, true)?;
+    w.emit(Event::ParamsChanged(p.id, params));
     w.emit(Event::ClockChanged(c));
     Ok(())
 }
 
 /// C1, without its event: the row as the step left it, where it moved.
 fn step<W: World>(w: &mut W, p: &PoolRow, now: u32) -> R<Option<ClockRow>> {
-    let Some(mut c) = w.clock(p.id) else {
-        return start(w, p, now, false).map(Some);
-    };
+    let mut c = w.clock(p.id).ok_or(NO_CLOCK)?;
     // ONCE per market and block time.
     if now <= c.time {
         return Ok(None);
