@@ -75,6 +75,15 @@ fn calling_app() -> Result<String> {
     Ok(app)
 }
 
+/// An app the Files page names, as its number. The null account (an
+/// empty text reads as it) is no app: nothing is granted to it or ended.
+fn app_named(app: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(app)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{app:?} is not an app")))
+}
+
 fn own_view() -> Result<()> {
     if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
         return Err(Error::new("this is for the Files app's own view"));
@@ -435,10 +444,8 @@ impl ApiHandler for Apps {
         if names.is_empty() {
             return Err(Error::new("name a file"));
         }
-        let account = AccountNumber::from_exact(&account)
-            .map_err(|_| Error::new(format!("{account} is not an account")))?
-            .to_string();
-        read_at(&account, &full(&app, &names)).await
+        let (account, at) = place_of(&app, &account, &names.join("/"))?;
+        read_at(&account, &at).await
     }
 
     async fn app_list_of(&self, account: String, path: String) -> Result<Option<Vec<AppEntry>>> {
@@ -470,8 +477,7 @@ impl ApiHandler for Apps {
     async fn app_set_quota(&self, app: String, quota: u64) -> Result<String> {
         own_view()?;
         user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let mut transaction = host::transaction();
         transaction.add("grant", psio::to_pssz(&(number, quota)));
         let applied = transaction.submit().await?;
@@ -483,8 +489,7 @@ impl ApiHandler for Apps {
     async fn app_end(&self, app: String, delete: bool) -> Result<String> {
         own_view()?;
         let user = user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let folder = node::app_folder(&user, &app).await?;
         let mut transaction = host::transaction();
         transaction.add("revoke", psio::to_pssz(&(number,)));

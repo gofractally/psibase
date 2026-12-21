@@ -58,6 +58,22 @@ pub const MAX_FILE: usize = 1_048_576;
 /// the user put there by hand), sha2-256 (0x12), 32, the digest. Fixed.
 pub const ID_BYTES: usize = 36;
 
+/// The content id of an app's file as Files stores it: ONE chunk, at most `MAX_FILE` bytes
+/// (version 1, codec 0x55, sha2-256, 32, the SHA-256 of the bytes). A file stored by hand in
+/// several chunks has another codec (0x70) and is not this id.
+///
+/// It is what `app_write_into` answers for these bytes and what an entry
+/// of `app_list` or an answer of `app_ids_of` holds while the file stored
+/// is these bytes: a caller that kept a file compares `id_of(kept)` with
+/// the id asked for now.
+pub fn id_of(bytes: &[u8]) -> [u8; ID_BYTES] {
+    use sha2::{Digest, Sha256};
+    let mut id = [0u8; ID_BYTES];
+    id[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+    id[4..].copy_from_slice(&Sha256::digest(bytes));
+    id
+}
+
 /// The most places one `app_ids_of` asks about. More is refused, never cut.
 pub const MAX_PLACES: usize = 64;
 

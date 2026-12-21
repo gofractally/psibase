@@ -1128,7 +1128,9 @@ fn a_joined_write_or_remove_names_only_the_calling_apps_own_folder_whatever_path
 
 // ---- content ids (gofractally/psibase#2914) ----
 
-/// The id the store has for a file of these bytes, in binary.
+/// The id the store has for a file of these bytes, in binary: BY THE
+/// STORE'S OWN FUNCTION (`ipfs_core`), never by the interface's `id_of`,
+/// which is what is tested against it.
 fn id_of_bytes(bytes: &[u8]) -> [u8; 36] {
     Cid::of_chunk(bytes).to_bytes()
 }
@@ -1599,4 +1601,105 @@ fn what_the_node_answers_about_ids_is_checked_and_a_bad_answer_is_a_fault_not_a_
         host.ids_of("mail", &places).unwrap(),
         vec![Some(id_of_bytes(b"letter a")), None]
     );
+}
+
+/// The null account (an empty text reads as number 0) is nobody's: a read
+/// of "its" files, and a grant or its end for "it", are refused before
+/// the node is asked or sent anything.
+#[test]
+fn an_empty_account_or_app_is_refused_with_nothing_asked_of_the_node_and_nothing_submitted() {
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 10_000);
+    host.write("mail", "out/a", b"letter a").unwrap();
+    let (asked, submitted) = (host.asked.len(), host.submitted.len());
+    // A file of the same app's folder in "no account's" files.
+    let refusal = host
+        .app(
+            "mail",
+            "app_read_of",
+            psio::to_pssz(&(String::new(), "out/a".to_string())),
+        )
+        .unwrap_err();
+    assert!(refusal.contains(r#""" is not an account"#), "{refusal}");
+    // The Files page's own two that name an app: no grant to nobody, none ended.
+    let refusal = host
+        .view("app_set_quota", psio::to_pssz(&(String::new(), 500u64)))
+        .unwrap_err();
+    assert!(refusal.contains(r#""" is not an app"#), "{refusal}");
+    for delete in [false, true] {
+        let refusal = host
+            .view("app_end", psio::to_pssz(&(String::new(), delete)))
+            .unwrap_err();
+        assert!(refusal.contains(r#""" is not an app"#), "{refusal}");
+    }
+    assert_eq!(
+        host.asked.len(),
+        asked,
+        "the node was asked: {:?}",
+        &host.asked[asked..]
+    );
+    assert_eq!(host.submitted.len(), submitted, "{:?}", host.submitted);
+    // (An account that is one: answered as before.)
+    let read: Option<Vec<u8>> = psio::from_pssz(
+        &host
+            .app(
+                "mail",
+                "app_read_of",
+                psio::to_pssz(&("alice".to_string(), "out/a".to_string())),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(read.as_deref(), Some(&b"letter a"[..]));
+}
+
+/// The interface's `id_of` is the store's own id of a file of one chunk:
+/// what `ipfs_core` makes for the bytes, what `app_write_into` answers
+/// for them, and what `app_ids_of` and a list then answer for the file.
+/// So "what I kept is still what is stored" is asked in the store's id.
+#[test]
+fn the_interfaces_id_of_some_bytes_is_the_id_the_store_gives_the_file_written_from_them() {
+    use ipfs_client_plugin::api::apps::{id_of, ID_BYTES, MAX_FILE};
+    let mut host = Host::start();
+    host.grants.insert("mail".into(), 4_000_000);
+    let largest = core::pattern(MAX_FILE);
+    let cases: [(&str, &[u8]); 4] = [
+        ("out/empty", b""),
+        ("out/a", b"letter a"),
+        ("out/b", &[0u8; 1000]),
+        // The largest file an app's folder takes: still one chunk.
+        ("out/largest", &largest),
+    ];
+    for (at, (path, bytes)) in cases.into_iter().enumerate() {
+        let id: [u8; ID_BYTES] = id_of(bytes);
+        // The store's own function.
+        assert_eq!(id, Cid::of_chunk(bytes).to_bytes(), "{path}");
+        assert_eq!(id[..4], [1, 0x55, 0x12, 0x20], "{path}");
+        // What the write answers for the same bytes.
+        let tx = 100 + at as u64;
+        assert_eq!(
+            host.write_into("mail", tx, path, bytes).unwrap(),
+            id,
+            "{path}"
+        );
+        host.submit_joined(tx).unwrap();
+        // What the node then says is stored there, by place and in the list.
+        assert_eq!(
+            host.ids_of("mail", &[("alice", path)]).unwrap(),
+            vec![Some(id)],
+            "{path}"
+        );
+        let name = path.strip_prefix("out/").unwrap();
+        let listed = host.list("mail", "out").unwrap();
+        assert_eq!(
+            listed.iter().find(|e| e.name == name).map(|e| e.id),
+            Some(id),
+            "{path}"
+        );
+    }
+    // Other bytes at the same place: the kept copy's id is no longer the stored one.
+    host.write("mail", "out/a", b"letter a, again").unwrap();
+    let now = host.ids_of("mail", &[("alice", "out/a")]).unwrap()[0].unwrap();
+    assert_ne!(now, id_of(b"letter a"));
+    assert_eq!(now, id_of(b"letter a, again"));
 }
