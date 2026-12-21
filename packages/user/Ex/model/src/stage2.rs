@@ -680,7 +680,8 @@ impl Run {
         self.x2.stopped = if l.left == 0 {
             0
         } else if l.capped {
-            1
+            // PLANTED (LevelLimitNotSaid): a take the level limit ended says nothing.
+            !self.f().has(Fault::LevelLimitNotSaid) as u8
         } else if l.band_cut && !self.f().has(Fault::StoppedNotSaid) {
             3
         } else {
