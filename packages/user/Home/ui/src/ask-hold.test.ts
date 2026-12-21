@@ -1,0 +1,117 @@
+import { describe, expect, it } from "vitest";
+
+import { sheetGone, sheetGreeted, sheetLoaded, sheetOpened, sheetSaid, sheetStands } from "./ask-hold";
+import { ASK_SHEET } from "./ask-sheet";
+
+// (Each of these is held against faults planted in ask-hold.ts: src/ask-hold.faults.mjs.)
+const HOLD = 1200;
+/** What is not a height (ask-sheet.ts). */
+const NOT_A_HEIGHT = [undefined, null, "400", Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -40, { height: 400 }];
+/** A sheet whose frame loaded at 100, whose page said hello at 150 and that it is 300 tall at 200: it has stood still since 200. */
+const up = () => sheetSaid(sheetGreeted(sheetLoaded(sheetOpened(HOLD), 100), 150), 300, 200);
+
+describe("when the page of another app's question is drawn in the sheet", () => {
+    it("is not drawn at its hello while it has said no height, however long that lasts", () => {
+        const greeted = sheetGreeted(sheetLoaded(sheetOpened(HOLD), 100), 150);
+        for (const now of [150, 151, 150 + HOLD, 1e9]) expect(sheetStands(greeted, now)).toEqual({ shown: false, held: true, height: undefined, again: undefined });
+    });
+    it("is not drawn for a height while its hello has not been taken; the sheet has the height meanwhile", () => {
+        const said = sheetSaid(sheetLoaded(sheetOpened(HOLD), 100), 300, 120);
+        for (const now of [120, 120 + HOLD, 1e9]) expect(sheetStands(said, now)).toEqual({ shown: false, held: true, height: 300, again: undefined });
+    });
+    it("is drawn once its hello and a height are both in, whichever came first", () => {
+        const helloFirst = sheetSaid(sheetGreeted(sheetLoaded(sheetOpened(HOLD), 100), 150), 300, 200);
+        const heightFirst = sheetGreeted(sheetSaid(sheetLoaded(sheetOpened(HOLD), 100), 300, 150), 200);
+        for (const sheet of [helloFirst, heightFirst]) expect(sheetStands(sheet, 200)).toMatchObject({ shown: true, height: 300 });
+    });
+    it("is drawn before its frame's load is heard, and takes nothing until it is", () => {
+        const early = sheetSaid(sheetGreeted(sheetOpened(HOLD), 150), 300, 200);
+        for (const now of [200, 200 + HOLD, 1e9]) expect(sheetStands(early, now)).toEqual({ shown: true, held: true, height: 300, again: undefined });
+        expect(sheetStands(sheetLoaded(early, 5000), 5000 + HOLD)).toMatchObject({ shown: true, held: false });
+    });
+    it("is given the height the page said, to the whole pixel above and within the sheet's bounds", () => {
+        const said = (height: unknown) => sheetStands(sheetSaid(sheetOpened(HOLD), height, 10), 10).height;
+        expect(said(411.2)).toBe(412);
+        expect(said(1)).toBe(ASK_SHEET.least);
+        expect(said(1e12)).toBe(ASK_SHEET.most);
+    });
+    it("is not drawn for what is not a height: nothing is taken of it", () => {
+        const greeted = sheetGreeted(sheetLoaded(sheetOpened(HOLD), 100), 150);
+        for (const said of NOT_A_HEIGHT) {
+            const after = sheetSaid(greeted, said, 200);
+            expect(after).toBe(greeted);
+            expect(sheetStands(after, 1e9)).toEqual({ shown: false, held: true, height: undefined, again: undefined });
+        }
+    });
+});
+
+describe("when the page in the sheet takes a press or a key", () => {
+    it("takes none until the sheet has stood still for the hold's whole time, and says when that is", () => {
+        expect(sheetStands(up(), 200)).toEqual({ shown: true, held: true, height: 300, again: 200 + HOLD });
+        expect(sheetStands(up(), 200 + HOLD - 1)).toEqual({ shown: true, held: true, height: 300, again: 200 + HOLD });
+        expect(sheetStands(up(), 200 + HOLD)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+        expect(sheetStands(up(), 1e9)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+    });
+    it("counts the time from the last of the load, the hello and the height", () => {
+        const loadLast = sheetLoaded(sheetGreeted(sheetSaid(sheetOpened(HOLD), 300, 120), 150), 900);
+        const helloLast = sheetGreeted(sheetLoaded(sheetSaid(sheetOpened(HOLD), 300, 120), 130), 700);
+        for (const [sheet, last] of [[loadLast, 900], [helloLast, 700], [up(), 200]] as const) {
+            expect(sheetStands(sheet, last + HOLD - 1)).toMatchObject({ held: true, again: last + HOLD });
+            expect(sheetStands(sheet, last + HOLD)).toMatchObject({ held: false, again: undefined });
+        }
+    });
+    it("takes none again for the hold's whole time when the page says another height, long after the first hold ended", () => {
+        expect(sheetStands(up(), 5000).held).toBe(false);
+        const grown = sheetSaid(up(), 352, 5000);
+        expect(sheetStands(grown, 5000)).toEqual({ shown: true, held: true, height: 352, again: 5000 + HOLD });
+        expect(sheetStands(grown, 5000 + HOLD - 1)).toEqual({ shown: true, held: true, height: 352, again: 5000 + HOLD });
+        expect(sheetStands(grown, 5000 + HOLD)).toEqual({ shown: true, held: false, height: 352, again: undefined });
+        // (A sheet that is made lower moved as much as one that is made taller.)
+        const lower = sheetSaid(up(), 240, 5000);
+        expect(sheetStands(lower, 5000 + HOLD - 1)).toMatchObject({ held: true, height: 240 });
+    });
+    it("counts from the LAST change where the height changes again while the page is held", () => {
+        const twice = sheetSaid(sheetSaid(up(), 352, 5000), 400, 5000 + HOLD - 200);
+        // (Where the hold of the first change would have ended, it has not.)
+        expect(sheetStands(twice, 5000 + HOLD)).toEqual({ shown: true, held: true, height: 400, again: 5000 + 2 * HOLD - 200 });
+        expect(sheetStands(twice, 5000 + 2 * HOLD - 201)).toMatchObject({ held: true });
+        expect(sheetStands(twice, 5000 + 2 * HOLD - 200)).toMatchObject({ held: false, again: undefined });
+        // (And within the first hold of all: the sheet came up at 200, and moved at 1000.)
+        const early = sheetSaid(up(), 352, 1000);
+        expect(sheetStands(early, 200 + HOLD)).toMatchObject({ held: true, again: 1000 + HOLD });
+        expect(sheetStands(early, 1000 + HOLD)).toMatchObject({ held: false });
+    });
+    it("is not held again by the height the sheet already has, said again", () => {
+        for (const same of [300, 299.2]) {
+            const again = sheetSaid(up(), same, 5000);
+            expect(again).toEqual(up());
+            expect(sheetStands(again, 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+        }
+        // (Two heights under the least are the one height the sheet has for either.)
+        const least = sheetSaid(sheetGreeted(sheetLoaded(sheetOpened(HOLD), 100), 150), 90, 200);
+        expect(sheetStands(sheetSaid(least, 120, 5000), 5000)).toEqual({ shown: true, held: false, height: ASK_SHEET.least, again: undefined });
+    });
+    it("is not held again, and keeps its height, for what is not a height", () => {
+        for (const said of NOT_A_HEIGHT) {
+            const after = sheetSaid(up(), said, 5000);
+            expect(after).toEqual(up());
+            expect(sheetStands(after, 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+        }
+    });
+    it("is not held again by a hello or a load heard a second time", () => {
+        expect(sheetStands(sheetGreeted(up(), 5000), 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+        expect(sheetStands(sheetLoaded(up(), 5000), 5000)).toEqual({ shown: true, held: false, height: 300, again: undefined });
+    });
+});
+
+describe("a page that went elsewhere in the sheet's frame", () => {
+    it("is not drawn and takes nothing from then on, whatever it says after", () => {
+        const gone = sheetGone(up());
+        expect(sheetStands(gone, 1e9)).toEqual({ shown: false, held: true, height: 300, again: undefined });
+        const says = sheetSaid(sheetGreeted(sheetLoaded(gone, 6000), 6001), 500, 6002);
+        expect(sheetStands(says, 1e9)).toEqual({ shown: false, held: true, height: 300, again: undefined });
+        // (Gone before it ever greeted: the same.)
+        const never = sheetSaid(sheetGreeted(sheetLoaded(sheetGone(sheetOpened(HOLD)), 100), 150), 300, 200);
+        expect(sheetStands(never, 1e9)).toEqual({ shown: false, held: true, height: undefined, again: undefined });
+    });
+});
