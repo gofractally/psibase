@@ -27,11 +27,13 @@ apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
   service/            btc: addresses, deposits, withdrawals, batches       -> server/service.wasm
     src/lib.rs          `ui`: what it says as it changes (UI events), to whom it concerns
+    src/tables.rs       its rows; each says whether it is history (cleaned up) or is never removed
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
+    src/tests/history.rs  history as rows: what is kept, what is cleaned up, the three reads of it
   query/              btc+1                                                -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account;
                         one schema, served as pql only (`/pql`, `/pql-schema`)
-    src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
+    src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups, all read from the service's tables
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live queries (schema.bin, schema.graphql)
     src/live.rs         what it keeps of the bridge, how the service's events change it, and its answers
@@ -344,6 +346,62 @@ fee limit + service fee; on proof of payment the amount and the miner's
 fee actually paid are retired, the rest of the limit goes back to what is
 held for the owner, and the service fee to what is held for the treasury.
 
+## History, and how it is cleaned up
+
+The bridge stores no event. What happened is a row in its own state, and
+the query service's reads (`/explorer/deposit`, `/explorer/deposits`,
+`/explorer/retired`, and the rest) answer from those rows.
+
+**History** is three kinds of row, each with the time of the block that
+finished it and an index by that time:
+
+- a credited deposit's receipt (`DepositTable`, `credited_at`);
+- a FINISHED request (`RequestTable`, `finished`): paid, or cancelled. A
+  cancelled request stays a row, with status 3 and the state it was
+  cancelled from (`cancelled_from`);
+- a SETTLED batch (`BatchTable`, `settled`), with its revisions,
+  signatures and signing links.
+
+A history row is kept 548 days (`HISTORY_SECONDS`, the figure of the
+token ledger's transfer log) and then goes, passively, as that log does:
+
+- each new record removes up to 2 expired records OF ITS KIND, oldest
+  first, in the action that makes it: a credited deposit two receipts, a
+  cancelled or paid request two requests, a settled batch the rows of up
+  to two batches and at most 32 rows (`PRUNE_BATCH_ROWS`: its signing
+  links, signatures and revisions first, the batch's own row last, so a
+  large batch goes over several steps and is never half-listed without
+  its own row);
+- `clean(n)`, for anyone, removes up to 64 more rows of any kind
+  (deposits, then requests, then batches' rows) and answers how many. It
+  moves no funds, emits nothing and is never refused; with nothing
+  expired it answers 0.
+
+So the most rows one action removes is 96 (`complete` of a batch of 32
+payments: two requests for each, and 32 rows of settled batches), and no
+loop walks a table. A row that was cleaned up is simply not there: a read
+answers `null` for it or does not list it.
+
+**Never cleaned up**, whatever their age:
+
+- an OPEN request (queued, waiting for the reserve, or in a batch) and an
+  OUTSTANDING batch with its rows: they are obligations, not history;
+- the `UtxoTable` row of a credited output. THIS IS THE GUARD against a
+  second credit of the same Bitcoin output: a deposit whose receipt has
+  gone is still refused ("Bitcoin output already processed");
+- the `TxTable` row of a transaction the bridge made (how a payment's
+  proof finds its batch, and how the bridge's own change is told from a
+  deposit);
+- addresses and their scripts, the custody keys, the configuration, the
+  deposit fees held and the reporting window.
+
+A credited deposit therefore costs a receipt for 548 days and a guard row
+for good.
+
+There is NO UPGRADE IN PLACE: the shape of `RequestTable` and `BatchTable`
+changed, `DepositTable` has another index, and there is no migration
+action. A chain takes this service by a fresh boot.
+
 ## What changed in bringing the bridge over (stage A)
 
 - The old ledger's `mint` to the bridge then `credit` to the user, `debit`
@@ -379,10 +437,15 @@ held for the owner, and the service fee to what is held for the treasury.
   withdrawal asked for appears when its transaction is in a block.
 - **The plugin still sends the query service text** (`host::read`), which
   its host compiles against the schema `btc+1` publishes (`/pql-schema`;
-  the service parses no text and links no async-graphql). The service's
-  tables still derive async-graphql's object for their history events.
-- **The service's history events** (`Deposited`, `Requested`, ...) are
-  still the node's history events; nothing of the page reads them.
+  the service parses no text and links no async-graphql).
+- **The explorer's reads still answer text members for bytes** (a
+  transaction's id, a script, a block's hash are hex `String`s in the
+  rows, as they were), and nothing of the page reads the history rows:
+  the page shows no list of past deposits or cancelled withdrawals from
+  the bridge.
+- **`/explorer/retired?owner=` walks the account's requests** (newest
+  first, at most 100 for a page; a page may be short and still name a
+  next one): there is no index of an account's cancelled requests.
 - **The plugin's lists are the newest 50 rows, not connections**, and it has
   no terminal view and no card.
 - **Moving out takes only from what the bridge holds for the account.**
