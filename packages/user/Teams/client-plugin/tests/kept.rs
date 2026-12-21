@@ -18,14 +18,16 @@ use common::*;
 use psibase_client_plugin::envelope::HOST;
 use psibase_client_plugin::names::AccountNumber;
 use std::collections::BTreeSet;
-use teams_client_plugin::api::{NewMessage, NewPicture, MAX_TEXT};
+use teams_client_plugin::api::{Found, NewMessage, NewPicture, MAX_TEXT};
 use teams_client_plugin::fold::{Entry, CLOSED, DAY_MS, TEXT};
 
-/// Who plays: the person whose page it is, and two teammates.
+/// Who plays: the person whose page it is, two teammates, and one who is
+/// on no team.
 struct Cast {
     me: &'static str,
     bobby: &'static str,
     carol: &'static str,
+    dana: &'static str,
 }
 
 /// EVERY TEST IS PLAYED TWICE. An account is compared by its NUMBER, never
@@ -37,11 +39,13 @@ const CASTS: [Cast; 2] = [
         me: "alice-4821",
         bobby: "bobby-7302",
         carol: "carol-5503",
+        dana: "dana-6614",
     },
     Cast {
         me: "alexandra-whitfield-4821",
         bobby: "bartholomew-quince-7302",
         carol: "carol-5503",
+        dana: "danielle-okonkwo-6614",
     },
 ];
 
@@ -3749,5 +3753,193 @@ fn a_storing_whose_call_was_let_go_of_leaves_the_file_to_the_next() {
             went_well(host, sent)
         });
         assert!(sent);
+    });
+}
+
+// --- every file that is read, changed and written has its turn: the person's own record, and the
+// --- invitations to one account
+
+/// The ids of the messages the person saved in the team.
+fn saved_ids(me: &Peer, team: &str) -> BTreeSet<String> {
+    me.call::<_, Vec<Found>>("saved", (team.to_string(),))
+        .into_iter()
+        .map(|found| found.line.id)
+        .collect()
+}
+
+/// The names of the teams the person is on.
+fn team_names(peer: &Peer) -> BTreeSet<String> {
+    peer.teams().into_iter().map(|team| team.name).collect()
+}
+
+#[test]
+fn two_messages_saved_while_the_first_is_being_stored_are_both_saved() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let first = bobby.write(minute(1), &team, "general", says("First"));
+        let second = bobby.write(minute(2), &team, "general", says("Second"));
+        me.refresh(&team);
+
+        // THE PERSON SAVES A MESSAGE, and the storing of their record is under way: Files does not have it
+        // yet. THEY SAVE ANOTHER before that write is answered. Then it is answered.
+        let save = |line: &str| psio::to_pssz(&(team.clone(), line.to_string(), true));
+        let saves = [save(&first.id), save(&second.id)];
+        let saved = me.on(move |host| {
+            host.hold_store = true;
+            let saved = saves.map(|save| host.begin("save", save));
+            host.store_held();
+            saved.map(|saved| went_well(host, saved))
+        });
+        assert_eq!(saved, [true; 2]);
+        // BOTH ARE IN THE RECORD THAT IS STORED: the plugin started again reads both. (Begun at once, each
+        // would have changed the record as it was before the first, and the write that came last would
+        // have left only its own.)
+        let me = again(&world, me);
+        assert_eq!(saved_ids(&me, &team), [first.id, second.id].into());
+    });
+}
+
+#[test]
+fn a_team_made_while_the_persons_record_is_being_stored_is_theirs_and_what_was_stored_is_too() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let first = bobby.write(minute(1), &team, "general", says("First"));
+        me.refresh(&team);
+
+        // THE PERSON SAVES A MESSAGE, and the storing of their record is under way. THEY MAKE A TEAM before
+        // that write is answered. Then it is answered.
+        let save = psio::to_pssz(&(team.clone(), first.id.clone(), true));
+        let make = psio::to_pssz(&("Orchard".to_string(),));
+        let (saved, made) = me.on(move |host| {
+            host.hold_store = true;
+            let saved = host.begin("save", save);
+            let made = host.begin("create_team", make);
+            host.store_held();
+            (went_well(host, saved), went_well(host, made))
+        });
+        assert_eq!((saved, made), (true, true));
+        // THE RECORD THAT IS STORED HAS BOTH: the team is the person's, and the message is saved.
+        let me = again(&world, me);
+        assert_eq!(
+            (team_names(&me), saved_ids(&me, &team)),
+            (all(&["Garden", "Orchard"]), [first.id].into())
+        );
+    });
+}
+
+#[test]
+fn a_team_joined_while_the_persons_record_is_being_stored_is_theirs_and_what_was_stored_is_too() {
+    each(|cast| {
+        let Scene {
+            world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let first = bobby.write(minute(1), &team, "general", says("First"));
+        me.refresh(&team);
+        let orchard = bobby.create_team("Orchard");
+        bobby.invite(&orchard, cast.me);
+
+        // THE PERSON SAVES A MESSAGE, and the storing of their record is under way. THEY JOIN THE TEAM
+        // bobby invited them to before that write is answered. Then it is answered.
+        let save = psio::to_pssz(&(team.clone(), first.id.clone(), true));
+        let join = psio::to_pssz(&(cast.bobby.to_string(),));
+        let (saved, joined) = me.on(move |host| {
+            host.hold_store = true;
+            let saved = host.begin("save", save);
+            let joined = host.begin("join", join);
+            host.store_held();
+            (went_well(host, saved), went_well(host, joined))
+        });
+        assert_eq!((saved, joined), (true, true));
+        // THE RECORD THAT IS STORED HAS BOTH.
+        let me = again(&world, me);
+        assert_eq!(
+            (team_names(&me), saved_ids(&me, &team)),
+            (all(&["Garden", "Orchard"]), [first.id].into())
+        );
+    });
+}
+
+#[test]
+fn two_invitations_to_one_account_while_the_first_is_being_stored_are_both_found() {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let orchard = me.create_team("Orchard");
+
+        // THE PERSON INVITES DANA TO ONE TEAM, and the storing of the invitations to her is under way: Files
+        // does not have it yet. THEY INVITE HER TO THEIR OTHER TEAM before that write is answered. Then it
+        // is answered.
+        let invite = |team: &str| psio::to_pssz(&(team.to_string(), cast.dana.to_string()));
+        let invites = [invite(&team), invite(&orchard)];
+        let invited = me.on(move |host| {
+            host.hold_store = true;
+            let invited = invites.map(|invite| host.begin("invite", invite));
+            host.store_held();
+            invited.map(|invited| went_well(host, invited))
+        });
+        assert_eq!(invited, [true; 2]);
+        // BOTH INVITATIONS ARE IN THE ONE FILE: she joins, and is on both teams. (Begun at once, each would
+        // have added to the file as it was before the first, and the write that came last would have left
+        // only its own invitation.)
+        let dana = world.device(cast.dana);
+        dana.join(cast.me);
+        assert_eq!(team_names(&dana), all(&["Garden", "Orchard"]));
+    });
+}
+
+#[test]
+fn a_storing_of_the_persons_record_or_of_an_invitation_waits_for_no_storing_of_another_file() {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        let first = bobby.write(minute(1), &team, "general", says("First"));
+        me.refresh(&team);
+
+        // THE PERSON WRITES IN A CHANNEL, and the storing is under way. A message they save meanwhile is
+        // kept in their record, another file: it is stored and answered while that storing is under way
+        // still.
+        me.clock(minute(2));
+        let held = psio::to_pssz(&(team.clone(), "general".to_string(), says("Held")));
+        let save = psio::to_pssz(&(team.clone(), first.id.clone(), true));
+        let saved = me.on(move |host| {
+            host.hold_store = true;
+            host.begin("send", held);
+            let saved = host.begin("save", save);
+            let saved = went_well(host, saved);
+            host.store_held();
+            saved
+        });
+        assert!(saved);
+        // THE PERSON SAVES IT NO LONGER, and the storing of their record is under way. An invitation they
+        // send meanwhile is kept in the invitations to that account, another file again.
+        let save = psio::to_pssz(&(team.clone(), first.id.clone(), false));
+        let invite = psio::to_pssz(&(team.clone(), cast.dana.to_string()));
+        let invited = me.on(move |host| {
+            host.hold_store = true;
+            host.begin("save", save);
+            let invited = host.begin("invite", invite);
+            let invited = went_well(host, invited);
+            host.store_held();
+            invited
+        });
+        assert!(invited);
     });
 }

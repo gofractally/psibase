@@ -344,9 +344,10 @@ where
 
 // ---- the storings of one file run one after another ----
 
-/// A file of the person's that is stored in parts: whose it is, the team,
-/// and the teammate it is for (none: their own file of the team).
-type FileOf = (String, String, Option<String>);
+/// A file of the person's own that a storing reads, changes and writes:
+/// whose it is, and its path in their files (of a file that is stored in
+/// parts: the folder of its parts).
+type FileOf = (String, String);
 
 thread_local! {
     /// The files that are being stored.
@@ -369,27 +370,36 @@ impl Drop for Turn {
     }
 }
 
-/// THE STORINGS OF ONE FILE RUN ONE AFTER ANOTHER. A storing reads the
-/// part it changes and stores the whole part in place of what is there
-/// (Files is told nothing of what that was). Two at once would each read
-/// the part as it was, and the one whose write came last would write
-/// over what the other added: two messages sent one right after the
-/// other, or a message sent while space is freed. So a storing takes the
-/// file's turn BEFORE it looks at what is held or stored of the file,
-/// and keeps it until what it stored is held; one that comes meanwhile
-/// waits for that, and so reads the part as the one before it left it.
+/// THE STORINGS OF ONE FILE RUN ONE AFTER ANOTHER. THE RULE: every storing
+/// that reads a file, changes it and writes it takes that file's turn
+/// first. It stores the whole file (of a file in parts: the whole part)
+/// in place of what is there, and Files is told nothing of what that was.
+/// Two at once would each read the file as it was, and the one whose
+/// write came last would write over what the other added: two messages
+/// sent one right after the other, a message sent while space is freed,
+/// two teams made at once, two invitations to one account. So a storing
+/// takes the file's turn BEFORE it looks at what is held or stored of
+/// the file, and keeps it until what it stored is held; one that comes
+/// meanwhile waits for that, and so reads the file as the one before it
+/// left it.
 ///
-/// ONLY THE STORINGS OF THIS INSTANCE: another device of the person's is
-/// not held back by this. Nothing here waits for a time of its own: a
-/// storing whose write is not answered keeps the turn until that call
-/// ends (the runtime fails a call that is not answered in its time) or
-/// is let go of.
-async fn turn(account: &str, team: &str, peer: Option<&str>) -> Turn {
-    let file: FileOf = (
-        account.to_string(),
-        team.to_string(),
-        peer.map(str::to_string),
-    );
+/// THE FILES: the person's own record ([`OWN_FILE`]), their file of a
+/// team (`t/<team>`), their file for one teammate (`d/<team>/<teammate>`)
+/// and the invitations to one account (`i/<account>`). (A picture's file
+/// is written once, under an id of its own, and is never read to be
+/// changed: it has no turn.)
+///
+/// WHAT A TURN DOES NOT STOP. ANOTHER DEVICE of the person's: only the
+/// storings of this instance take turns, and two devices that store one
+/// file at once still lose what one of them added. And A STORING THAT WAS
+/// LET GO OF (or whose call the runtime failed unanswered) while its
+/// write was on its way: its turn is over, and where that write lands
+/// later it lies over what was stored since. Nothing here waits for a
+/// time of its own: a storing whose write is not answered keeps the turn
+/// until that call ends (the runtime fails a call that is not answered
+/// in its time) or is let go of.
+async fn turn(account: &str, file: String) -> Turn {
+    let file: FileOf = (account.to_string(), file);
     while STORING.with(|storing| storing.borrow().contains(&file)) {
         STORED.with(pcp::Signal::clone).wait().await;
     }
@@ -1338,7 +1348,7 @@ async fn change(team: &Joined, f: impl FnOnce(&mut Stored) -> Result<()>) -> Res
     let user = host::user();
     room().await?;
     let device = store().await;
-    let _turn = turn(&user, &team.id, None).await;
+    let _turn = turn(&user, format!("t/{}", team.id)).await;
     let store = TeamFile {
         team,
         account: &user,
@@ -2096,7 +2106,7 @@ async fn change_direct(
     room().await?;
     let device = store().await;
     // (In the file's turn, as the person's own file of the team: `change`.)
-    let _turn = turn(&user, &team.id, Some(peer)).await;
+    let _turn = turn(&user, format!("d/{}/{peer}", team.id)).await;
     let file = DirectFileOf::new(team, &user, peer, None, device.as_ref());
     // (Of what is held only the one part that is added to is looked at: its id is asked for, and it is fetched
     // only where that is another.)
@@ -2915,7 +2925,7 @@ impl ApiHandler for Teams {
             Some(peer) => {
                 // (In the file's turn, from before the limit is looked up until what was stored is held: a
                 // message that is being sent is neither written over nor writes over this, `turn`.)
-                let _turn = turn(&user, &team, Some(peer)).await;
+                let _turn = turn(&user, format!("d/{team}/{peer}")).await;
                 let line = with_held(&team, |held| line_of(held, &user, &conversation));
                 let store = DirectFileOf::new(&joined, &user, peer, None, device.as_ref());
                 let (held, _) = held_direct(&joined, &user, peer).await;
@@ -2944,7 +2954,7 @@ impl ApiHandler for Teams {
             }
             None => {
                 // (In the file's turn: as for one teammate, above.)
-                let _turn = turn(&user, &team, None).await;
+                let _turn = turn(&user, format!("t/{team}")).await;
                 let lines = lines_of(&joined);
                 let store = TeamFile {
                     team: &joined,
@@ -3170,11 +3180,13 @@ impl ApiHandler for Teams {
     }
 
     async fn save(&self, team: String, line: String, on: bool) -> Result<String> {
-        me()?;
+        let user = me()?;
         joined(&team).await?;
         if !is_id(&line) {
             return Err(Error::new("that is not a message"));
         }
+        // (In the record's turn, from before it is read until what was stored is held: `turn`.)
+        let _turn = turn(&user, OWN_FILE.to_string()).await;
         let mut own = own().await?;
         own.saved.retain(|id| *id != line);
         if on {
@@ -3203,9 +3215,13 @@ impl ApiHandler for Teams {
             secret: random::<32>()?.to_vec(),
             members: Vec::new(),
         };
-        let mut own = own().await?;
-        own.teams.push(joined.clone());
-        own_store(own).await?;
+        {
+            // (In the record's turn, from before it is read until what was stored is held: `turn`.)
+            let _turn = turn(&user, OWN_FILE.to_string()).await;
+            let mut own = own().await?;
+            own.teams.push(joined.clone());
+            own_store(own).await?;
+        }
         let at_ms = psibase_client_plugin::rt::now_ms();
         change(&joined, |mine| {
             Ok(mine.channels.push(StoredChannel {
@@ -3310,16 +3326,20 @@ impl ApiHandler for Teams {
         let boxed = box_for(&account, INVITE_CONTEXT, &psio::to_pssz(&invite)).await?;
         // The invitations to one account are one file: this one beside those to other teams.
         let path = format!("i/{account}");
-        let mut all: Vec<Boxed> = files()
-            .app_read(path.clone())
-            .await?
-            .and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok())
-            .unwrap_or_default();
-        all.push(boxed);
-        if all.len() > 16 {
-            all.remove(0);
+        {
+            // (In the file's turn, from before it is read until it is stored: `turn`.)
+            let _turn = turn(&user, path.clone()).await;
+            let mut all: Vec<Boxed> = files()
+                .app_read(path.clone())
+                .await?
+                .and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok())
+                .unwrap_or_default();
+            all.push(boxed);
+            if all.len() > 16 {
+                all.remove(0);
+            }
+            files().app_write(path, psio::to_pssz(&all)).await?;
         }
-        files().app_write(path, psio::to_pssz(&all)).await?;
         change(&joined, |mine| {
             if !mine.members.contains(&account) {
                 mine.members.push(account.clone());
@@ -3343,6 +3363,8 @@ impl ApiHandler for Teams {
             .await?
             .and_then(|bytes| psio::from_pssz::<Vec<Boxed>>(&bytes).ok())
             .unwrap_or_default();
+        // (In the record's turn, from before it is read until what was stored is held: `turn`.)
+        let _turn = turn(&user, OWN_FILE.to_string()).await;
         let mut own = own().await?;
         let mut newest = None;
         for boxed in boxes.iter().rev().take(16) {
