@@ -3273,3 +3273,88 @@ fn a_look_that_ended_while_the_person_was_storing_leaves_no_id_of_their_folder_t
         assert_eq!(said(&me, &team), ["Hello".to_string()].into());
     });
 }
+
+// --- what the person wrote to one teammate is stored while a look is under way
+
+#[test]
+fn a_look_that_was_under_way_when_the_persons_storing_for_a_teammate_ended_does_not_put_back_what_was_held_before(
+) {
+    each(|cast| {
+        let Scene {
+            world: _world,
+            me,
+            bobby,
+            team,
+        } = garden(cast);
+        bobby.write(minute(1), &team, &alone(cast.me), says("Hello"));
+        me.write(minute(2), &team, &alone(cast.bobby), says("First"));
+        me.refresh(&team);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["Hello", "First"]);
+        bobby.write(minute(3), &team, &alone(cast.me), says("More"));
+
+        // THE PERSON WRITES TO BOBBY, and the storing is under way: Files does not have it yet. A LOOK
+        // BEGINS MEANWHILE. It is told the id the person's folder for bobby has BEFORE the storing, and is
+        // held back at the list of bobby's folder for the person. THE STORING ENDS; then the look goes on.
+        me.clock(minute(4));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
+        let (look, sent) = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            host.park = Some(("ipfs", "app_folder_of"));
+            let look = host.begin("refresh", refresh);
+            host.store_held();
+            let sent = host.answered(sent).is_some_and(|sent| sent.is_ok());
+            host.release();
+            (host.answered(look), sent)
+        });
+        assert!(sent);
+        // WHAT THE LOOK WAS TOLD IS NOT APPLIED: the person's file was stored while it read (a storing
+        // counts where it ENDS), and what the look holds of that file is what it held before. It reads the
+        // conversation again: the person's line is shown, and what bobby wrote.
+        assert_eq!(look, Some(Ok(psio::to_pssz(&true))));
+        assert_eq!(
+            said_alone(&me, &team, cast.bobby),
+            ["Hello", "First", "More", "Second"]
+        );
+        assert!(!me.refresh(&team));
+    });
+}
+
+#[test]
+fn a_look_that_ended_while_the_person_was_storing_for_a_teammate_leaves_no_id_of_that_folder_that_is_older_than_the_storing(
+) {
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        let under = format!("d/{team}/{}/", cast.bobby);
+        me.write(minute(1), &team, &alone(cast.bobby), says("First"));
+        me.refresh(&team);
+        let before = stored_under(&world, cast.me, &under);
+
+        // THE PERSON WRITES TO BOBBY AGAIN, and the storing is under way. A LOOK BEGINS AND ENDS MEANWHILE:
+        // the person's folder for bobby has the id still that it had BEFORE the storing, and is held under
+        // it. Then the storing ends.
+        me.clock(minute(2));
+        let refresh = psio::to_pssz(&(team.clone(),));
+        let send = psio::to_pssz(&(team.clone(), alone(cast.bobby), says("Second")));
+        let sent = me.on(move |host| {
+            host.hold_store = true;
+            let sent = host.begin("send", send);
+            let look = host.begin("refresh", refresh);
+            assert!(host.answered(look).is_some_and(|look| look.is_ok()));
+            host.store_held();
+            host.answered(sent).is_some_and(|sent| sent.is_ok())
+        });
+        assert!(sent);
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First", "Second"]);
+
+        // THE NETWORK UNDID THE STORING: the folder has the id again that the look held it under.
+        put_back(&world, cast.me, &under, &before);
+        // Looked at again, what was undone is shown no more: the id of the folder is NOT KNOWN from the end
+        // of a storing on, whatever a look held of it meanwhile, so the folder is listed.
+        assert!(me.refresh(&team));
+        assert_eq!(said_alone(&me, &team, cast.bobby), ["First"]);
+    });
+}

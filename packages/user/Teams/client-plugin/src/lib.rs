@@ -176,9 +176,9 @@ struct Held {
     behind: BTreeMap<u64, String>,
     /// HOW OFTEN WHAT IS HELD OF THE CONVERSATION WITH EACH TEAMMATE WAS
     /// CHANGED: by a read of it that ended, and by a storing of the
-    /// person's own (counted before it). A read's answer is applied only
-    /// where this is what it was when the read's question was asked
-    /// ([`read_conversation_direct_now`]).
+    /// person's own (counted where it ends: [`stored_direct`]). A read's
+    /// answer is applied only where this is what it was when the read's
+    /// question was asked ([`read_conversation_direct_now`]).
     direct_changes: BTreeMap<String, u64>,
     /// HOW OFTEN THE PERSON'S OWN FILE OF THE TEAM WAS STORED FROM HERE
     /// (counted when a storing ends: [`stored_own`]). A read of the team
@@ -1664,14 +1664,18 @@ fn direct_changes(team: &str, peer: &str) -> u64 {
     })
 }
 
-/// THE PERSON IS ABOUT TO STORE A PART OF WHAT THEY WROTE TO `peer`. From
-/// here on the id of that file's folder is not known (a storing answers
-/// none), as of the person's own file of the team; and what is held of
-/// the conversation counts as changed, so that a read of it that is under
-/// way does not put back what was held before the storing.
-fn storing_direct(user: &str, team: &str, peer: &str) {
+/// THE PERSON STORED PARTS OF WHAT THEY WROTE TO `peer`: what was stored
+/// is held from here on. The id of that file's folder is not known from
+/// here on, and the storing counts, where it ENDS: as of the person's own
+/// file of the team ([`stored_own`]). A read of the conversation that was
+/// under way was told what the file held before the storing, and does not
+/// put that back; one that ended while the parts were being stored holds
+/// the folder under the id it had before, which is dropped here.
+fn stored_direct(user: &str, team: &str, peer: &str, mine: Vec<Part<DirectPart, Id>>) {
     let pair = (user.to_string(), peer.to_string());
     held_mut(user, team, |held| {
+        held.direct.insert(pair.clone(), said(&mine));
+        held.direct_parts.insert(pair.clone(), mine);
         held.direct_folders.remove(&pair);
         *held.direct_changes.entry(peer.to_string()).or_default() += 1;
     });
@@ -2064,9 +2068,6 @@ async fn change_direct(
         }
     };
     let line = with_held(&team.id, |held| line_of(held, &user, &format!("@{peer}")));
-    // THE FOLDER'S ID IS NOT KNOWN FROM HERE ON, as of the person's own file of the team (`change`): what is
-    // held of it is dropped BEFORE the storing, and what is held of the conversation counts as changed.
-    storing_direct(&user, &team.id, peer);
     let mine = parts::write(&file, mine, fresh, |part| {
         part.entries
             .retain(|e| !(e.pictures.is_empty() && fold::past(e, line)));
@@ -2078,12 +2079,9 @@ async fn change_direct(
     if mine.len() != before {
         file.keep_file(None, &mine).await;
     }
-    held_mut(&user, &team.id, |held| {
-        held.direct
-            .insert((user.clone(), peer.to_string()), said(&mine));
-        held.direct_parts
-            .insert((user.clone(), peer.to_string()), mine);
-    });
+    // (The folder's id is not known from here on, and the storing counts: as of the person's own file of the
+    // team, `change`.)
+    stored_direct(&user, &team.id, peer, mine);
     live::say();
     emit().changed(team.id.clone());
     tell(vec![peer.to_string()]);
@@ -2865,8 +2863,6 @@ impl ApiHandler for Teams {
                 let (held, _) = held_direct(&joined, &user, peer).await;
                 store.knows(held.first());
                 let mut mine = parts::read(&store, &held).await?;
-                // (The folder's id is not known from here on: as in `change_direct`.)
-                storing_direct(&user, &team, peer);
                 for n in 0..mine.len() {
                     let (stay, gone) = fold::sweep(&mine[n].what.entries, &|_| line);
                     if gone.is_empty() {
@@ -2885,12 +2881,8 @@ impl ApiHandler for Teams {
                         full,
                     };
                 }
-                held_mut(&user, &team, |held| {
-                    held.direct
-                        .insert((user.clone(), peer.to_string()), said(&mine));
-                    held.direct_parts
-                        .insert((user.clone(), peer.to_string()), mine);
-                });
+                // (The folder's id is not known from here on, and the storing counts: as in `change_direct`.)
+                stored_direct(&user, &team, peer, mine);
             }
             None => {
                 let lines = lines_of(&joined);
