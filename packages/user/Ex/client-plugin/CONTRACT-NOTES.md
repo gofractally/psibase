@@ -3067,3 +3067,140 @@ Ordered by the coordinator, on issue 2995 (found by the join).
   margin quote is still answered as nobody's, asked alone or not;
   `Quote.margin` names the case ("the wallet has not said it"). Both
   said to the coordinator.
+
+### 22.11 A spot order's quote and a pool entry want the person's own too (21 Dec)
+
+Ordered by the coordinator: the sibling found under 22.10, (i).
+
+- WHAT. `quote(mode: SPOT)` of somebody signed in was answered with
+  the person left out where nothing else of theirs was asked: a sale
+  of more than they have said no refusal alone and "insufficient
+  funds" beside their balances. NOW A QUOTE OF SOMEBODY SIGNED IN
+  WANTS THE PERSON'S PART WHATEVER ITS MODE, and with it the wallet's
+  rows of the market's two tokens; it is not answered before they are
+  held. `poolEntry` read the same funds behind the same condition (the
+  person's part being pictured) and was not refused alone either: it
+  now wants the funds, whatever else is pictured (`Root::funds`), and
+  no part of the person, of which it reads nothing.
+- WHY THE PART, FOR AN ORDER FROM THE EXCHANGE BALANCE. Where the part
+  is pictured the spot run is made with the person's loan in the book
+  (`preview::model`), and the model makes the cover an action's own
+  effect makes due BEFORE the action, a spot order's too
+  (`Run::act`): the refusal said is that run's. So the part is what
+  the run reads, and what is answered where it is held already (the
+  page, the join) is the answer it was. READ IN THE CODE: no scene was
+  built in which the loan changes a spot order's refusal. The other
+  way (the funds alone, and the spot run made without the loan
+  everywhere) was put to the coordinator.
+- NOBODY SIGNED IN: as before. The trade itself and no refusal of
+  anybody's funds; a pool entry is the entry itself; and nothing is
+  asked for either but the market (no list, no wallet).
+- WHAT IS HELD THAT WAS NOT. A view that asks no quote and no pool
+  entry: nothing (tested). A view that asks ONLY a spot quote holds,
+  for as long as it asks it: the person's part of the exchange's
+  subscription (their orders and what they owe), the list part (the
+  configuration and the first page of markets) and the wallet's one
+  live query of the person's rows (`heldBy`, of the tokens of the
+  markets known: here the market's two and its share token). A view
+  that asks only a pool entry: the list part and the wallet's query.
+  The exchange's parts say again by the exchange's events, the
+  wallet's query when the wallet's plugin says so; nothing here asks
+  by the block or on a clock. The page holds all three already: for
+  it nothing changes. COST: nothing kept, no index, nothing scanned.
+- WHERE. `query.rs`: `quote` (its want no longer asks the mode) and
+  `funds` (somebody signed in; no longer "their part pictured").
+- TESTS (`client-plugin/tests/margin.rs`, the seven whose names begin
+  `a_spot_quote_`, `a_pool_entry_asked_alone`, `nobody_signed_in_a_spot`
+  and `nobody_signed_in_an_entry`; the join's loan world on the mock;
+  a person under a name the coding holds and under one it does not):
+  asked alone, asked with only the market on show, and asked beside
+  the person's balances are one answer; a sale of more than the person
+  has is refused in the chain's words for that order, and one they can
+  make says the chain's trade and no refusal; a pool entry of more
+  than they have says "insufficient funds"; what the wallet is asked
+  and how many parts of the person the subscription holds, for a view
+  with no dry run, with a spot quote and with a pool entry; nobody
+  signed in, both, and what is asked for the entry.
+- NOT CHANGED. Where the wallet could not say the person's rows a
+  quote of either mode is still answered with the person left out
+  (22.10, (ii)): the coordinator decides.
+
+### 22.12 `poolEntry` has no refusal of the plugin's own wording (21 Dec)
+
+Ordered by the coordinator.
+
+- `preview::pool_entry` said "nothing done", in the plugin's own
+  words, where the model accepted the entry and its answer was not an
+  entry. THAT CANNOT BE REACHED, and the branch is gone (it is marked
+  as what cannot happen). HOW IT IS KNOWN, read in the model: `step`
+  hands the action to `Run::act` and the answer on unchanged
+  (`step_by`); `act` answers with `act_plain`'s answer, through the
+  covers or not; `act_plain` asks `before2`, which for `EnterPool`
+  says a refusal of the clock's step or nothing, and then `act1`,
+  whose arm for `EnterPool` is `enter(..).map(Answer::Enter)`. An
+  accepted `EnterPool` is answered `Answer::Enter` and nothing else.
+- Every refusal `poolEntry` says is now the model's own text, or
+  "insufficient funds" for what the person lacks, or "no market".
+- No test: no fault planted in the plugin reaches a line that cannot be
+  reached.
+
+### 22.13 Rows the wallet could not say are not "nothing there" (21 Dec)
+
+Ordered by the coordinator, on issue 3015 (22.10, (ii), then run).
+
+- THE STATE. The wallet's live answer of the person's rows at the
+  exchange (`heldBy`: the exchange balance and the margin accounts)
+  never said a token and says it could not: its field failed, its
+  query ended, its answer could not be read. (Rows it HAS said stand
+  when a later answer fails, marked not followed: that is "not live",
+  not this.)
+- THE RULE: "could not be read" is never answered as "nothing there",
+  and never as nobody's.
+- WHAT FAILED TO KEEP IT, each met by a run:
+  `positions(market:)` answered an EMPTY list; `quote` of either mode
+  was answered with the person left out (the trade, no refusal of
+  theirs, `margin` null); `poolEntry` with the funds left out;
+  `marginMove` null, "not held yet", without end. EACH NOW FAILS IN
+  THE WALLET'S WORDS, as `balances` does: the field is null and the
+  answer's `errors` has one entry of that field (`path`) whose
+  `message` is the text the wallet gave. Nobody signed in: unchanged
+  (nobody's rows are not asked for).
+- WHAT KEPT IT ALREADY (run): `balances` (both forms), `walletTokens`,
+  and `positions` of all markets where the wallet never said anything.
+- WHAT DOES NOT REST ON THOSE ROWS, AND IS SAID AS BEFORE (run):
+  `orders` (the exchange's rows; of a margin order `cancelRepays` and
+  `claimRepays`, which are worked out of the margin account, are NULL
+  there, not said, as before the wallet has said the account: never a
+  nought), `stops` (this device's records), `history` and
+  `historyState` (the exchange's lines), `hasPermission` and a
+  balance's `wallet` (the wallet's other query, of what is in the
+  wallet). The public fields ask nothing of the person.
+- NOT A QUERY, NOT CHANGED: `create_market` takes an exchange balance
+  the wallet cannot say as nothing and pays the whole first liquidity
+  from the wallet (its own comment says so). Said to the coordinator.
+- ONCE THE WALLET SAYS THE ROWS (its own next answer of the query that
+  stands; or, where the query ended, the next navigation, Refresh or
+  action of the person's own, which ask again) the same open query
+  says the true answer: nothing is started again. Nothing asks on a
+  clock or by the block.
+- EVERY ANSWER IN THAT STATE SAYS `followed: false` (as before): the
+  page's "not live".
+- WHERE. `query.rs`: `funds` and `me_in` fail where `spot` does
+  (they took a failed answer as none); `position_of`, `quote`,
+  `pool_entry`, `margin_move` hand the failure on; `orders` does not.
+- TESTS (`client-plugin/tests/margin.rs`, the twelve whose names have
+  `whose_rows_the_wallet_could_not_say` and
+  `an_order_is_said_where_the_wallet_could_not_say`; the join's loan
+  world on the mock, the mock wallet failing for the person; each
+  under a name the coding holds and one it does not): each of the five
+  fails in the wallet's words and says nothing; the wallet recovers
+  and says so with the next block, and the SAME query then says what a
+  module started anew reads; the orders are said throughout, the two
+  figures null and then said.
+- FOR THE PAGE (its half is its builder's). A failed field reaches a
+  view as `data.<field>: null` and `errors[].message`. The page's
+  `watch` hands that on only to a hook that takes failures: of the
+  hooks concerned `quote` does (`unreadQuote`); `positions` and
+  `balances` hand on an empty list, `marginMove` and `walletTokens`
+  null, and `poolEntry` NOTHING AT ALL, so a press of "Enter" that
+  waits for its first answer would wait without end in this state.
