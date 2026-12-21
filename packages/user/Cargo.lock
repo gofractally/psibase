@@ -2832,6 +2832,7 @@ name = "ipfs-cli-view"
 version = "0.29.0"
 dependencies = [
  "ipfs-client-api",
+ "ipfs-core",
  "psibase_client_plugin",
  "psio",
  "ratatui",
@@ -2843,6 +2844,7 @@ version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
  "psio",
+ "sha2",
  "xfiles-client-api",
 ]
 
@@ -3695,6 +3697,19 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "serde_json",
+]
+
+[[package]]
+name = "ntf-app"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
 ]
 
 [[package]]
@@ -7590,6 +7605,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-notify"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "p256",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "xnotify-test-pkg",
+ "xnotify-wire",
+]
+
+[[package]]
 name = "xfiles-client"
 version = "0.29.0"
 dependencies = [
@@ -7623,6 +7655,24 @@ dependencies = [
  "psibase_names",
  "psio",
  "sha1",
+ "sha2",
+]
+
+[[package]]
+name = "xnotify-test-pkg"
+version = "0.29.0"
+dependencies = [
+ "ntf-app",
+ "psibase-user-workspace-hack",
+]
+
+[[package]]
+name = "xnotify-wire"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "p256",
+ "psio",
  "sha2",
 ]
 
