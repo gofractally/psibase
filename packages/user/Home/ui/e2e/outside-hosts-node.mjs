@@ -55,7 +55,7 @@
 //   11  Settings again, as the tab is: the two lines, and the three hosts asked and not allowed
 //   12  the same after the tab is loaded anew
 //   13  NOBODY SIGNED IN: a visitor, at the app's address in Home: "Ask Home" is refused in Home's words, no
-//       question; the plugin's request gets no answer of the server's, which hears nothing
+//       question; the plugin's request is refused by the host ("not-signed-in"), and the server hears nothing
 //   14  every passkey prompt and every question of Home the person met, counted: the sign-up's prompts and no other;
 //       the three questions in the bar and the one sheet and no other; every press where the thing is drawn; no
 //       request for a name that is neither the chain's nor an allowed host's
@@ -86,11 +86,17 @@
 //     "Don't allow" is not kept                                                9 (the question came again) and 14
 //     the hold after an answer is not kept                                     10 (the question came) and 14
 //     the sheet's "Allow" writes a line for every row, ticked or not           10 (answered yes, yes, yes)
+//     Home keeps nothing of a line it had written: Settings shows what it      11 (no line of the two: "may contact"
+//     read before                                                              is not there)
 //     an ask is taken with nobody signed in                                    13 (answered no, not refused)
+//     the app's own page policy lets it frame nothing (walk's text)            13 (the plugin's request: no answer)
+// and one that only Playwright's WebKit shows (1280 by 800; Chromium walks it green):
+//     the supervisor's frame for outside requests answers its parent from      5 and 10 (the server heard the request;
+//     window to window, not on a port of its own                               the page: "did not answer in time")
 // NOT TURNED RED BY A PLANT OF ITS OWN: step 5's "no Authorization" (no page of the network's sets one; held with
 // the cookie's check), and the ORIGIN the server reads, which is said in step 5's line and held to the
-// supervisor's: it is the browser's own writing, and no fault of a page can change it. Steps 11 and 12 hold what 8,
-// 9 and 10 wrote, read again: no plant of their own.
+// supervisor's: it is the browser's own writing, and no fault of a page can change it. Step 12 holds what 8, 9 and
+// 10 wrote, read again after a load: no plant of its own.
 //
 // THE CHAIN MUST HAVE THE HOSTS PACKAGE: Home reads the registry of hosts through that app's plugin before any
 // question, and refuses every ask where it cannot ("failed: the list of hosts could not be read").
@@ -101,16 +107,17 @@
 //     show what Home draws for each on sample data
 //   - a POST with a body, a redirect, an answer too large, a request that takes too long: the host's own tests
 //   - a second device: the list is this device's and this browser's
+//   - a line written or taken back in ANOTHER TAB of the same person: the supervisor's store tells no other tab of
+//     it, and Settings shows it at its next read (../src/hosts-lines.ts)
 //   - the sixteen-line limit; the sheet closed by its × or by Escape; two apps asking at once
 //   - a real finger, real Safari (Playwright's WebKit is not Safari), the terminal's side (clpsi)
-//   - the plugin's request with nobody signed in: a visitor's page is given no host to ask (step 13 says what it saw)
 //
 //   [ENGINE=webkit] [VIEW=390x844] [NAME_KIND=hashed] [STOP=<step>] [ONLY=<step>,<step>] [GO_ON=1] [APP_INSTALL=0] node outside-hosts-node.mjs
 //   [OUTSIDE_NAME=<name>] [OUTSIDE_PORTS=<port>,<port>] [WALK_PROXY_PORT=<port>] [WALK_RUN=<a folder to make the run folder in>]
 //
 // ENGINE: chromium unless webkit (run the press probe first there). VIEW: 1280x800 unless given. NAME_KIND: the
 // person's name is readable, or one that is stored hashed (Tokens ui/e2e/names.mjs). ONLY: those steps and step 1
-// (for a fault's run: 2 opens the app, 8 needs 5, 11 and 12 need 9 and 10). It makes one account on the
+// (for a fault's run: 2 opens the app, 8 needs 5, 10 needs 8, 11 and 12 need 9 and 10). It makes one account on the
 // chain and installs the app; it changes nothing else there. ITS RUN FOLDER (the server's key and certificate, the
 // packed app) is made under the system's temporary folder, or WALK_RUN, and REMOVED WHEN THE WALK ENDS, however it
 // ends; its server and its proxy are this process's and end with it. A failure's pictures go to the keeper's run
@@ -134,7 +141,7 @@ const STORE = "appstore";
 const LISTED = "Outside Walk";
 const NAMED = `@${APP} ("${LISTED}")`;
 const NAME = process.env.OUTSIDE_NAME ?? "outside-walk.lvh.me";
-const PORTS = (process.env.OUTSIDE_PORTS ?? "8653,8654").split(",").map(Number);
+const PORTS = (process.env.OUTSIDE_PORTS ?? "8653,8655").split(",").map(Number);
 const PROXY_PORT = Number(process.env.WALK_PROXY_PORT ?? 8611);
 const [WIDE, HIGH] = (process.env.VIEW ?? "1280x800").split("x").map(Number);
 const HASHED = process.env.NAME_KIND === "hashed";
@@ -230,11 +237,11 @@ const tellBrowser = (server, proxy) => {
 };
 
 // ------------------------------------------------------------------ what a page shows, read as a person reads it
-/** The app's page: its last answer and what was asked, the browser's word on a request its policy stopped, what answered its own "add", and what the dock said to it about hosts, as it came. */
+/** The app's page: its last answer and what was asked, what it was pressed for and has no answer to yet (`busy`), the browser's word on a request its policy stopped, what answered its own "add", and what the dock said to it about hosts, as it came. */
 const outNow = (frame) =>
     frame.evaluate(() => {
         const out = document.getElementById("out"), under = document.getElementById("out-words"), root = document.documentElement; // prettier-ignore
-        return { n: Number(out.dataset.n), what: out.dataset.what, state: out.dataset.state, text: out.textContent, words: under.hidden ? "" : under.textContent, host: out.dataset.host ?? "", path: out.dataset.path ?? "", status: out.dataset.status ?? "", kind: out.dataset.kind ?? "", sent: out.dataset.sent ?? "", blocked: root.dataset.blocked ?? "", blocks: Number(root.dataset.blocks ?? 0), replies: root.dataset.replies ?? "", said: [...(window.__hostSaid ?? [])] };
+        return { n: Number(out.dataset.n), what: out.dataset.what, state: out.dataset.state, busy: out.dataset.busy ?? "", text: out.textContent, words: under.hidden ? "" : under.textContent, host: out.dataset.host ?? "", path: out.dataset.path ?? "", status: out.dataset.status ?? "", kind: out.dataset.kind ?? "", sent: out.dataset.sent ?? "", blocked: root.dataset.blocked ?? "", blocks: Number(root.dataset.blocks ?? 0), replies: root.dataset.replies ?? "", said: [...(window.__hostSaid ?? [])] };
     });
 /** Home's question about one host, if it is in the bar: its sentence, what it sets in bold (the app, the host), what allowing means, its answers. */
 const barNow = (page) =>
@@ -380,6 +387,11 @@ try {
         await press(p, p.page, frame, button, what);
         return n;
     };
+    /** NO ANSWER CAME: whether the app's page took the press at all (it says what it was pressed for until it has an answer), so that the failure says on which side of the page it stopped. */
+    const unanswered = (p) => async (e) => {
+        const busy = await outNow(appFrame(p)).then((now) => now.busy, () => undefined);
+        throw new Error(`${e.message}; the app's page ${busy === undefined ? "could not be read" : busy ? `TOOK THE PRESS (it waits for "${busy}")` : "TOOK NO PRESS (it waits for nothing)"}`);
+    };
     /** The page's next answer after its `n`th. */
     const answered = (p, n, what = "the answer on the app's page", ms = SOON) =>
         until(
@@ -389,7 +401,7 @@ try {
                 return now.n > n ? now : undefined;
             },
             ms,
-        );
+        ).catch(unanswered(p));
     /** After a press on "Ask Home": Home's question is in the bar, or the page has its answer (whichever comes). */
     const askedOrAnswered = (p, n) =>
         until(
@@ -400,7 +412,7 @@ try {
                 return now.n > n ? { bar: false, ...now } : undefined;
             },
             SOON,
-        );
+        ).catch(unanswered(p));
     /** "Ask Home" for `host`, on a press. */
     const ask = async (p, host) => {
         await fill(p, "#host", host, "the app's page: the server's field");
@@ -773,7 +785,7 @@ try {
         visitor = await someone("visitor");
         await step(
             visitor,
-            `13. NOBODY SIGNED IN: a visitor at the app's address in Home: "Ask Home" for ${S} is refused in Home's words, no question; the server hears nothing`,
+            `13. NOBODY SIGNED IN: a visitor at the app's address in Home: "Ask Home" for ${S} is refused in Home's words, no question; the plugin's request is refused by the host; the server hears nothing`,
             async () => {
                 const { page } = visitor;
                 await page.goto(`${WWW}/`, { waitUntil: "domcontentloaded" });
@@ -785,11 +797,11 @@ try {
                 const mark = server.record.length;
                 const asked = await ask(visitor, S);
                 check(!asked.bar && asked.state === "refused" && asked.words === "refused: nobody is signed in" && visitor.met.length === 0, asked.bar ? `with nobody signed in, HOME PUT ITS QUESTION for ${S}` : `with nobody signed in the ask should be refused as "nobody is signed in", with no question: the page says ${JSON.stringify([asked.state, asked.words])}, questions drawn: ${JSON.stringify(visitor.met)}`);
-                // (The plugin's request: whatever the page is told, and where it is told nothing, no longer than a moment is waited.)
+                // (The plugin's request. Home gives a visitor's page no host, so the page asks a frame of the supervisor's that it makes itself: its own policy has to let it.)
                 const now = await answered(visitor, await pressApp(visitor, "#request", `the app's page: "Contact it" (${S})`), "what became of the plugin's request", 8000).catch(() => undefined);
-                check((!now || now.state !== "answered") && heard(mark).length === 0, `with nobody signed in the plugin's request should get no answer of the server's, and the server hear nothing: the page says ${now ? requestSaid(now) : "nothing"}; the server heard ${heardSaid(heard(mark))}`);
                 const framing = visitor.all.find((line) => line.includes("frame-src"));
-                return `"Ask Home": "${asked.words}", no question; the plugin's request: ${now ? `${now.state}${now.kind ? ` (${now.kind})` : ""}, "${now.words}"` : `NOT ANSWERED in 8 s${framing ? ` (the console: ${framing.slice(0, 220)})` : ""}`}; the server heard nothing`;
+                check(now?.what === "request" && now.state === "refused" && now.kind === "not-signed-in" && heard(mark).length === 0, `with nobody signed in the plugin's request should be refused by the host as "not-signed-in", and the server hear nothing: the page says ${now ? requestSaid(now) : `NOTHING in 8 s${framing ? ` (the console: ${framing.slice(0, 220)})` : ""}`}; the server heard ${heardSaid(heard(mark))}`);
+                return `"Ask Home": "${asked.words}", no question; the plugin's request: ${now.state} (${now.kind}), "${now.words}"; the server heard nothing`;
             },
             { fatal: false },
         );
