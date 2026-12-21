@@ -1076,7 +1076,6 @@ fn twin(
         dev: ex_model::clock::Deviation::at(pool.x, pool.y, 0),
         exit_due: [0, 0],
         queue: Default::default(),
-        surcharge: [0, 0],
     };
     model.s2.markets.insert(market.id, figures);
     model.next_market = market.id + 1;
