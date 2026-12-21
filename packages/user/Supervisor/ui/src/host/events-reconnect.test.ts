@@ -1,8 +1,15 @@
 // The event socket made again for a NEW TOKEN (`reconnect`): that is not a
 // failure of the connection, and nobody is told that something was lost.
+// And WHEN IT SAYS `live`: when the node says the socket is subscribed, and
+// not when the node merely answers (it answers a socket it will not keep too).
+// And AT A NODE THAT HAS NO PLACE (1013): the state stays `not live`; the
+// one thing scheduled is a PROBE, a bare connection that asks no query
+// until the node says it is subscribed; and the node is asked its queries
+// again at a person's moment only (`moment`), not sooner than the floor
+// after it last said so.
 import { describe, expect, it } from "vitest";
 
-import { type SocketLike, type SocketState, createEventSocket } from "./events";
+import { NO_PLACE_FLOOR_MS, type SocketLike, type SocketState, createEventSocket } from "./events";
 
 type Fake = SocketLike & { sent: any[]; closed: boolean };
 
@@ -11,15 +18,25 @@ const setup = () => {
     const timers: { run: () => void; ms: number }[] = [];
     const states: SocketState[] = [];
     const ended: string[] = [];
+    const answers: string[] = [];
     let token = "first";
+    /** The host's clock: it moves only where a test moves it, and nothing runs because it moved. */
+    const clock = { now: 1_000_000 };
+    /** How the probes of a node that has no place are spread (`random`): half way, 45 s. */
+    const spread = { value: 0.5 };
+    /** Whether a connection can be made at all. */
+    const network = { down: false };
     /** What whoever is told of an ended subscription does in the same turn. */
     const then: { onEnded?: (sub: number) => void } = {};
+    /** What the played bytes of a message stand for; bytes that stand for nothing are the node's word that the socket is subscribed. */
+    const messages = new WeakMap<object, unknown>();
     const socket = createEventSocket(
         {
             // What is sent is kept as it was given: the packing is the codec's own test.
-            codec: { pack: (request: unknown) => request, unpack: () => ({ type: "subscribed" }), blockEvent: () => undefined } as never,
+            codec: { pack: (request: unknown) => request, unpack: (data: ArrayBuffer) => messages.get(data) ?? { type: "subscribed", block: 0 }, blockEvent: () => undefined } as never,
             accountNumber: () => 1n,
             connect: () => {
+                if (network.down) throw new Error("no network");
                 const fake: Fake = {
                     binaryType: "",
                     onopen: null,
@@ -36,12 +53,13 @@ const setup = () => {
             },
             token: () => token,
             setTimeout: (run, ms) => timers.push({ run, ms }),
-            random: () => 0,
+            now: () => clock.now,
+            random: () => spread.value,
         },
         {
             state: (s) => states.push(s),
             head: () => undefined,
-            answer: () => undefined,
+            answer: (sub, block) => void answers.push(`${sub} at ${block}`),
             events: () => undefined,
             ended: (sub, reason) => {
                 ended.push(`${sub} ${reason}`);
@@ -49,13 +67,38 @@ const setup = () => {
             },
         },
     );
-    /** A connection that is open and has spoken: the socket is live. */
+    /** A connection that is open and that the node said is subscribed: the socket is live. */
     const live = (fake: Fake) => {
         fake.onopen!({});
         fake.onmessage!({ data: new ArrayBuffer(1) });
     };
-    return { socket, made, timers, states, ended, then, setToken: (t: string) => (token = t), live };
+    /** The node says `message` on `fake`. */
+    const say = (fake: Fake, message: unknown) => {
+        const data = new ArrayBuffer(1);
+        messages.set(data, message);
+        fake.onmessage!({ data });
+    };
+    /** The node's answer to the query of `sub`, as of `block`. */
+    const answer = (fake: Fake, sub: number, block: number) => say(fake, { type: "result", sub, block, status: 200, body: new Uint8Array([1]) });
+    /** A node at its limit: the query of `sub` is asked on the first connection, answered, and the connection closed with 1013. */
+    const turnedAway = (sub = 1) => {
+        socket.subscribe(sub, "tokens", "{ q }");
+        made[0].onopen!({});
+        answer(made[0], sub, 7);
+        made[0].onclose!(FULL);
+    };
+    /** The queries asked on `fake`, by their numbers. */
+    const asked = (fake: Fake) => fake.sent.map((m) => m.query?.sub).filter(Boolean);
+    /** The pauses of the timers set so far, in ms. */
+    const pauses = () => timers.map((t) => t.ms);
+    return { socket, made, timers, pauses, states, ended, answers, then, clock, spread, network, setToken: (t: string) => (token = t), live, say, answer, turnedAway, asked };
 };
+
+/** What a node at its limit of subscribers closes a socket with, and what the host says of it. */
+const FULL = { code: 1013, reason: "too many subscribers" };
+const NO_PLACE = "no-place: the node is busy (too many subscribers): what is shown is not live";
+/** The probe's pause as `setup` spreads it. */
+const PROBE = 45_000;
 
 describe("the event socket made again for a new token", () => {
     it("closes the connection that was told the old token and makes another AT ONCE, which says the new one: no pause, and the state told is `connecting`, never `stale`", () => {
@@ -122,5 +165,626 @@ describe("the event socket made again for a new token", () => {
         s.timers[0].run();
         s.made[1].onopen!({});
         expect(s.made[1].sent.map((m) => m.query?.sub).filter(Boolean)).toEqual([2]);
+    });
+});
+
+describe("when the event socket says `live`", () => {
+    it("an answer does not say it (the node answers a socket it will not keep too); the node's word that the socket is subscribed does, once", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        // The answer is passed on as ever: it stands, whatever becomes of the connection.
+        expect(s.answers).toEqual(["1 at 7"]);
+        expect(s.states).toEqual([{ status: "connecting" }]);
+        s.say(s.made[0], { type: "subscribed", block: 7 });
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+        // (Said when it becomes true, not with each message after.)
+        s.say(s.made[0], { type: "subscribed", block: 8 });
+        s.answer(s.made[0], 1, 8);
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+    });
+
+    it("a node at its limit answers and then closes with 1013: `live` is never said, the state goes from `connecting` to `not live`", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        s.made[0].onclose!(FULL);
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "not live", reason: NO_PLACE }]);
+        // What was subscribed ends with that reason: its answer stands as a snapshot.
+        expect(s.answers).toEqual(["1 at 7"]);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+    });
+
+    it("a connection on which no query was asked (the head alone) is `live` when the node says it is subscribed: the block's subscription is one", () => {
+        const s = setup();
+        s.socket.start();
+        s.made[0].onopen!({});
+        expect(s.states).toEqual([{ status: "connecting" }]);
+        s.say(s.made[0], { type: "subscribed", block: 3 });
+        expect(s.states).toEqual([{ status: "connecting" }, { status: "live" }]);
+    });
+
+    it("the node's close for having no place is not a failure of the connection: the pause after a drop that follows is the first one's (1 s)", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.answer(s.made[0], 1, 7);
+        s.made[0].onclose!(FULL);
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.pauses()).toEqual([PROBE, 1000]);
+    });
+
+    it("a connection the node said is subscribed ends the count of failures: the pause after its drop is the first one's again", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onclose!({ code: 1006 });
+        s.timers.at(-1)!.run();
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.timers.map((t) => t.ms)).toEqual([1000, 2000]);
+        s.timers.at(-1)!.run();
+        s.live(s.made[2]);
+        s.made[2].onclose!({ code: 1006 });
+        expect(s.timers.map((t) => t.ms)).toEqual([1000, 2000, 1000]);
+    });
+});
+
+describe("the event socket at a node that has no place (it answers, then closes with 1013)", () => {
+    const NOT_LIVE = [{ status: "connecting" }, { status: "not live", reason: NO_PLACE }];
+    const PQL = { target: "/pql", contentType: "application/octet-stream" };
+
+    it("after the close ONE thing is scheduled, the probe, and no connection is made meanwhile: not as time passes, and not when a plugin subscribes again to what that close ended (which schedules nothing either)", () => {
+        const s = setup();
+        s.turnedAway();
+        expect(s.pauses()).toEqual([PROBE]);
+        expect(s.made.length).toBe(1);
+        // A plugin asks again at once (it may): held for the next connection that asks, and that is all.
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += 60 * 60_000;
+        s.socket.subscribe(3, "tokens", "{ q }");
+        s.socket.unsubscribe(3);
+        s.socket.subscribe(4, "tokens", "{ q }");
+        expect(s.pauses()).toEqual([PROBE]);
+        expect(s.made.length).toBe(1);
+        expect(s.states).toEqual(NOT_LIVE);
+    });
+
+    it("the probe's pause is spread from 30 s to under 60 s", () => {
+        const [soonest, latest] = [setup(), setup()];
+        soonest.spread.value = 0;
+        soonest.turnedAway();
+        expect(soonest.pauses()).toEqual([30_000]);
+        latest.spread.value = 0.999;
+        latest.turnedAway();
+        expect(latest.pauses()).toEqual([59_970]);
+    });
+
+    it("THE PROBE IS BARE: the timer's connection says who it is and asks for the block's subscription, and sends NO query though one is held; nobody is told of it", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        expect(s.made.length).toBe(2);
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([]);
+        expect(s.made[1].sent.length).toBe(1);
+        expect(s.made[1].sent[0].token).toBe("first");
+        expect(s.made[1].sent[0].subscribe.length).toBe(1);
+        expect(s.states).toEqual(NOT_LIVE);
+    });
+
+    it("a probe the node has no place for asked nothing: nothing is ended again, nobody is told (whatever the node's reason this time), the next probe is scheduled, and the floor is where it was", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += PROBE;
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.made[1].onclose!({ code: 1013, reason: "going down" });
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+        expect(s.states).toEqual(NOT_LIVE);
+        expect(s.pauses()).toEqual([PROBE, PROBE]);
+        // The floor counts from the close of the connection that had asked: it is over, and a call's moment asks.
+        s.socket.moment();
+        expect(s.made.length).toBe(3);
+        s.made[2].onopen!({});
+        expect(s.asked(s.made[2])).toEqual([2]);
+    });
+
+    it("a probe the node SUBSCRIBES: everything subscribed to is asked THEN and not before, the state is `live`, and from there it is a connection like any other", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([]);
+        s.say(s.made[1], { type: "subscribed", block: 9 });
+        expect(s.asked(s.made[1])).toEqual([2]);
+        expect(s.states).toEqual([...NOT_LIVE, { status: "live" }]);
+        // A subscription made now is asked at once; a close for no place ends what was asked, and is told.
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.asked(s.made[1])).toEqual([2, 3]);
+        s.made[1].onclose!(FULL);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`, `2 ${NO_PLACE}`, `3 ${NO_PLACE}`]);
+        expect(s.states.at(-1)).toEqual({ status: "not live", reason: NO_PLACE });
+    });
+
+    it("a probe that is LOST on the way (it drops, or cannot be made) is like one turned away: no `stale`, nothing ended, no drop's retry, the next probe scheduled", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.states).toEqual(NOT_LIVE);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+        expect(s.pauses()).toEqual([PROBE, PROBE]);
+        s.network.down = true;
+        s.timers[1].run();
+        expect(s.states).toEqual(NOT_LIVE);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+        expect(s.pauses()).toEqual([PROBE, PROBE, PROBE]);
+    });
+
+    it("a moment while a probe is under way TAKES ITS CONNECTION OVER, no second one is made: what is subscribed to is asked on it at once (it is open), and it is a moment's connection from there: its close for no place ends what was asked, counts for the floor and schedules the next probe", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.socket.moment(true);
+        expect(s.made.length).toBe(2);
+        expect(s.asked(s.made[1])).toEqual([2]);
+        // (Taken over: another moment makes nothing more of it.)
+        s.socket.moment(true);
+        expect(s.asked(s.made[1])).toEqual([2]);
+        s.clock.now += 5000;
+        s.made[1].onclose!(FULL);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`, `2 ${NO_PLACE}`]);
+        expect(s.pauses()).toEqual([PROBE, PROBE]);
+        s.clock.now += NO_PLACE_FLOOR_MS - 1;
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+        s.clock.now += 1;
+        s.socket.moment();
+        expect(s.made.length).toBe(3);
+    });
+
+    it("a probe taken over BEFORE IT OPENED (a call's moment, the floor over) asks what is subscribed to when it opens", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += PROBE;
+        s.timers[0].run();
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("while a probe is under way a subscription to what the close ended is NOT asked on it (the probe stays bare); one to anything else takes the probe over: asked at once, with what is held, on that connection", () => {
+        const s = setup();
+        s.turnedAway();
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.asked(s.made[1])).toEqual([]);
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+        expect(s.asked(s.made[1])).toEqual([2, 3]);
+        // And where the probe has not opened yet: when it opens.
+        const t = setup();
+        t.turnedAway();
+        t.timers[0].run();
+        t.socket.subscribe(2, "symbol", "{ q }");
+        expect(t.made.length).toBe(2);
+        t.made[1].onopen!({});
+        expect(t.asked(t.made[1])).toEqual([2]);
+    });
+
+    it("the probe's timer makes nothing while a connection is under way, nor when a later close scheduled another: only the last one scheduled probes", () => {
+        const s = setup();
+        s.turnedAway();
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        // A moment's connection is under way.
+        s.timers[0].run();
+        expect(s.made.length).toBe(2);
+        // It is turned away: that close schedules the next probe, in place of the one before.
+        s.made[1].onopen!({});
+        s.made[1].onclose!(FULL);
+        expect(s.pauses()).toEqual([PROBE, PROBE]);
+        s.timers[0].run();
+        expect(s.made.length).toBe(2);
+        s.timers[1].run();
+        expect(s.made.length).toBe(3);
+    });
+
+    it("the token renewed while a probe is open: the probe is let go (it said the old one) with nothing ended and nobody told, and the next probe is scheduled and says the new one", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.setToken("second");
+        s.socket.reconnect("the sign-in was renewed");
+        expect(s.made[1].closed).toBe(true);
+        expect(s.made.length).toBe(2);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+        expect(s.states).toEqual(NOT_LIVE);
+        expect(s.pauses()).toEqual([PROBE, PROBE]);
+        s.timers[1].run();
+        s.made[2].onopen!({});
+        expect(s.made[2].sent[0].token).toBe("second");
+        expect(s.asked(s.made[2])).toEqual([]);
+    });
+
+    it("a node that closes AT ONCE, with no answer, is not asked at once by the plugin that subscribes again in the same turn: no connection, round after round", () => {
+        const s = setup();
+        s.then.onEnded = (sub) => s.socket.subscribe(sub + 1, "tokens", "{ q }");
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.made[0].onclose!(FULL);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`]);
+        expect(s.made.length).toBe(1);
+        // The next attempt (a moment's) asks it, and ends the same way: again no connection of the plugin's making.
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2]);
+        s.made[1].onclose!(FULL);
+        expect(s.made.length).toBe(2);
+    });
+
+    it("INSIDE THE FLOOR a subscription to anything but what the node's close ended connects at once: another service's query, and the same service's other query; with it goes what is held", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += 1000;
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+        expect(s.states).toEqual(NOT_LIVE);
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2, 3]);
+        s.answer(s.made[1], 3, 9);
+        s.made[1].onclose!(FULL);
+        // Ended by this close: its plugin's next subscription to it is held like the other's.
+        s.socket.subscribe(4, "symbol", "{ q }");
+        s.socket.subscribe(5, "tokens", "{ q }");
+        expect(s.made.length).toBe(2);
+        // The same service asks ANOTHER query (its view changed): that one has no answer.
+        s.socket.subscribe(6, "tokens", "{ other }");
+        expect(s.made.length).toBe(3);
+    });
+
+    it("what the close ended is told apart from what is asked now by the bytes of a packed query (not by their length alone, and not by how they begin) and by each part of the door", () => {
+        const s = setup();
+        /** The connection number `n` opens and the node closes it for having no place. */
+        const refuse = (n: number) => {
+            s.made[n].onopen!({});
+            s.made[n].onclose!(FULL);
+        };
+        s.socket.subscribe(1, "tokens", new Uint8Array([1, 2, 3]), PQL);
+        refuse(0);
+        // The same bytes at the same door: held.
+        s.socket.subscribe(2, "tokens", new Uint8Array([1, 2, 3]), PQL);
+        expect(s.made.length).toBe(1);
+        // Other bytes of the same length.
+        s.socket.subscribe(3, "tokens", new Uint8Array([1, 2, 4]), PQL);
+        expect(s.made.length).toBe(2);
+        refuse(1);
+        // The same bytes and more after them.
+        s.socket.subscribe(4, "tokens", new Uint8Array([1, 2, 4, 5]), PQL);
+        expect(s.made.length).toBe(3);
+        refuse(2);
+        // The same bytes at another door of the same type.
+        s.socket.subscribe(5, "tokens", new Uint8Array([1, 2, 4, 5]), { ...PQL, target: "/other" });
+        expect(s.made.length).toBe(4);
+        refuse(3);
+        // The same bytes at that door as another type.
+        s.socket.subscribe(6, "tokens", new Uint8Array([1, 2, 4, 5]), { target: "/other", contentType: "application/x-other" });
+        expect(s.made.length).toBe(5);
+    });
+
+    it("AT THE CLOSE ITSELF a plugin that, told its subscription ended, asks ANOTHER query in the same turn has it asked at once; `not live` is said all the same", () => {
+        const s = setup();
+        s.then.onEnded = (sub) => sub === 1 && s.socket.subscribe(2, "tokens", "{ other }");
+        s.turnedAway();
+        expect(s.made.length).toBe(2);
+        expect(s.states).toEqual(NOT_LIVE);
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("INSIDE THE FLOOR a page that connects is served at once (it has nothing to show yet): one connection, and none more for a new query while that attempt is under way", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += 1000;
+        s.socket.moment(true);
+        expect(s.made.length).toBe(2);
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+        expect(s.states).toEqual(NOT_LIVE);
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2, 3]);
+    });
+
+    it("INSIDE THE FLOOR a moment that would only ask again what the node was asked (a page's call) makes no connection AND SCHEDULES NONE (the floor is a bound, not a timer): the floor over, nothing happens by itself, and the next such moment connects", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS - 1;
+        s.socket.moment();
+        s.socket.moment();
+        expect(s.made.length).toBe(1);
+        // (Nothing but the probe of the close itself.)
+        expect(s.pauses()).toEqual([PROBE]);
+        s.clock.now += 10 * 60_000;
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+    });
+
+    it("a moment after the floor makes ONE connection, which asks again what is subscribed to; the state stays `not live` (no `connecting`) until the node says it is subscribed", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+        expect(s.states).toEqual(NOT_LIVE);
+        s.made[1].onopen!({});
+        expect(s.made[1].sent[0].token).toBe("first");
+        expect(s.asked(s.made[1])).toEqual([2]);
+        // Answered: still not live. An answer is what a node with no place gives too.
+        s.answer(s.made[1], 2, 9);
+        expect(s.answers).toEqual(["1 at 7", "2 at 9"]);
+        expect(s.states).toEqual(NOT_LIVE);
+        s.say(s.made[1], { type: "subscribed", block: 9 });
+        expect(s.states).toEqual([...NOT_LIVE, { status: "live" }]);
+        // (It asked at its opening: nothing is asked a second time at that word. Only a probe asks then.)
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("a moment while an attempt that asks is under way makes nothing of it: what is subscribed to is asked ONCE on that connection, at its opening", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.socket.moment();
+        s.socket.moment(true);
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("the node still has no place at the attempt: what was asked is answered (a new snapshot) and ended again, `not live` is NOT said a second time, and the floor counts from this close", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.answer(s.made[1], 2, 9);
+        s.clock.now += 2000;
+        s.made[1].onclose!(FULL);
+        expect(s.answers).toEqual(["1 at 7", "2 at 9"]);
+        expect(s.ended).toEqual([`1 ${NO_PLACE}`, `2 ${NO_PLACE}`]);
+        expect(s.states).toEqual(NOT_LIVE);
+        // (From the FIRST close the floor would be over by now.)
+        s.clock.now += NO_PLACE_FLOOR_MS - 1;
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+        s.clock.now += 1;
+        s.socket.moment();
+        expect(s.made.length).toBe(3);
+    });
+
+    it("the node closes with another reason at the attempt: that is another state, and it is said", () => {
+        const s = setup();
+        s.turnedAway();
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.made[1].onclose!({ code: 1013, reason: "going down" });
+        expect(s.states).toEqual([...NOT_LIVE, { status: "not live", reason: "no-place: the node is busy (going down): what is shown is not live" }]);
+    });
+
+    it("the node has a place again: `live`; a moment then does nothing; and when it is turned away later, `not live` is said again and what it was asked on that connection is held", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.live(s.made[1]);
+        expect(s.states).toEqual([...NOT_LIVE, { status: "live" }]);
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.socket.moment(true);
+        // (Nothing is asked a second time on the connection the node keeps.)
+        expect(s.asked(s.made[1])).toEqual([2]);
+        s.made[1].onclose!(FULL);
+        expect(s.states).toEqual([...NOT_LIVE, { status: "live" }, { status: "not live", reason: NO_PLACE }]);
+        s.socket.subscribe(3, "tokens", "{ q }");
+        expect(s.made.length).toBe(2);
+    });
+
+    it("an attempt that DROPS is a lost connection, not a full node: `stale`, its retry is scheduled with the growing pause, and neither a moment nor a new query (in the same turn, or later) makes a connection beside the timer's, which says `connecting`", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        // Told of the drop, a plugin asks something new in the same turn.
+        s.then.onEnded = (sub) => sub === 2 && s.socket.subscribe(3, "symbol", "{ q }");
+        s.made[1].onclose!({ code: 1006 });
+        expect(s.states).toEqual([...NOT_LIVE, { status: "stale", reason: "lost: the connection dropped (1006 )".trim() }]);
+        expect(s.pauses()).toEqual([PROBE, 1000]);
+        expect(s.made.length).toBe(2);
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.socket.moment(true);
+        s.socket.subscribe(4, "names", "{ q }");
+        // (Nor does the probe that was scheduled: it probes only a node whose last word is that it has no place.)
+        s.timers[0].run();
+        expect(s.made.length).toBe(2);
+        s.timers[1].run();
+        expect(s.made.length).toBe(3);
+        expect(s.states.at(-1)).toEqual({ status: "connecting" });
+        s.made[2].onopen!({});
+        expect(s.asked(s.made[2])).toEqual([3, 4]);
+    });
+
+    it("WHAT THE NODE WAS ASKED and the plugin LET GO OF BEFORE THE CLOSE for having no place (its service refused it, say) is held when it is subscribed to again, by whoever and whenever: no connection; it goes with the next one that asks", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.socket.unsubscribe(1);
+        s.made[0].onclose!(FULL);
+        expect(s.ended).toEqual([]);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(1);
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        expect(s.asked(s.made[1])).toEqual([2]);
+    });
+
+    it("what the node was asked on an EARLIER connection it closed for having no place is held too, though the last such close ended nothing (the plugin had let go of it); another query of that service is asked at once", () => {
+        const s = setup();
+        s.turnedAway();
+        // The plugin does not ask again. The next attempt asks nothing, and the node has no place still.
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.made[1].onclose!(FULL);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(2);
+        s.socket.subscribe(3, "tokens", "{ other }");
+        expect(s.made.length).toBe(3);
+    });
+
+    it("what the node was asked on an ATTEMPT SINCE (a new query's connection) and the plugin let go of before that attempt's close is held", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+        s.made[1].onopen!({});
+        s.socket.unsubscribe(2);
+        s.made[1].onclose!(FULL);
+        s.socket.subscribe(3, "symbol", "{ q }");
+        expect(s.made.length).toBe(2);
+    });
+
+    it("what a close for having no place ended BEFORE IT WAS SENT (the node closed a connection that had not opened) is held", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onclose!(FULL);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(1);
+    });
+
+    it("THE RECORD IS OF THE TIME THE NODE HAS NO PLACE. What it was asked before a connection DROPPED is not held", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.socket.unsubscribe(1);
+        s.made[0].onclose!({ code: 1006 });
+        // The drop's retry asks nothing (nothing is subscribed to), and the node has no place for it.
+        s.timers[0].run();
+        s.made[1].onopen!({});
+        s.made[1].onclose!(FULL);
+        s.socket.subscribe(2, "tokens", "{ q }");
+        expect(s.made.length).toBe(3);
+    });
+
+    it("nor is what it was asked on a connection IT KEPT and the plugin let go of there: asked before the node said that connection is subscribed, or after; when it turns that connection away later, each is asked at once", () => {
+        const [before, after] = [setup(), setup()];
+        before.socket.subscribe(1, "tokens", "{ q }");
+        before.live(before.made[0]);
+        before.socket.unsubscribe(1);
+        before.made[0].onclose!(FULL);
+        before.socket.subscribe(2, "tokens", "{ q }");
+        expect(before.made.length).toBe(2);
+        after.socket.start();
+        after.live(after.made[0]);
+        after.socket.subscribe(1, "tokens", "{ q }");
+        after.socket.unsubscribe(1);
+        after.made[0].onclose!(FULL);
+        after.socket.subscribe(2, "tokens", "{ q }");
+        expect(after.made.length).toBe(2);
+    });
+
+    it("a connection the node closes as too slow (1008) is lost, not turned away: `stale`, and its retry is scheduled", () => {
+        const s = setup();
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.live(s.made[0]);
+        s.made[0].onclose!({ code: 1008, reason: "too slow" });
+        expect(s.states.at(-1)).toEqual({ status: "stale", reason: "too-slow: the node closed the connection (too slow)" });
+        expect(s.timers.map((t) => t.ms)).toEqual([1000]);
+        s.timers[0].run();
+        expect(s.made.length).toBe(2);
+    });
+
+    it("a moment where the node did not say it has no place makes nothing: before anything connected (no connection), on a first connection that is open and not yet subscribed (nothing is asked again), and while a drop's retry waits (no connection beside the timer's)", () => {
+        const s = setup();
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.socket.moment(true);
+        expect(s.made.length).toBe(0);
+        s.socket.subscribe(1, "tokens", "{ q }");
+        s.made[0].onopen!({});
+        s.socket.moment();
+        s.socket.moment(true);
+        expect(s.asked(s.made[0])).toEqual([1]);
+        s.made[0].onclose!({ code: 1006 });
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.socket.moment(true);
+        expect(s.made.length).toBe(1);
+        expect(s.timers.map((t) => t.ms)).toEqual([1000]);
+    });
+
+    it("a clock that was set back does not hold the floor for ever: the moment connects", () => {
+        const s = setup();
+        s.turnedAway();
+        s.clock.now -= 60 * 60_000;
+        s.socket.moment();
+        expect(s.made.length).toBe(2);
+    });
+
+    it("the token renewed during an attempt, and a plugin that asks something new in the same turn: ONE new connection", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.subscribe(2, "tokens", "{ q }");
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.made[1].onopen!({});
+        s.then.onEnded = (sub) => sub === 2 && s.socket.subscribe(3, "symbol", "{ q }");
+        s.setToken("second");
+        s.socket.reconnect("the sign-in was renewed");
+        expect(s.made.length).toBe(3);
+        s.made[2].onopen!({});
+        expect(s.made[2].sent[0].token).toBe("second");
+        expect(s.asked(s.made[2])).toEqual([3]);
+        expect(s.states).toEqual(NOT_LIVE);
+    });
+
+    it("after `stop` neither a moment nor a new query makes a connection", () => {
+        const s = setup();
+        s.turnedAway();
+        s.socket.stop();
+        s.clock.now += NO_PLACE_FLOOR_MS;
+        s.socket.moment();
+        s.socket.moment(true);
+        s.socket.subscribe(2, "symbol", "{ q }");
+        s.timers[0].run();
+        expect(s.made.length).toBe(1);
     });
 });
