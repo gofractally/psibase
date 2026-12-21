@@ -3,6 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
+//   EX_ONLY=total (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -15,6 +16,9 @@
 //   - THE ORDER BUTTON IS ALWAYS IN VIEW, in each state of the margin form (a position, the take profit line, the
 //     tallest refusal, an expiry set, Advanced open, ...): its bottom edge is within the window and nothing lies on
 //     top of it at its centre; and in Spot too.
+//   - "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms: with the amount typed, the Total, the
+//     fee and "You pay" / "You get" agree, and the total is not the amount at the best offer's price; with the total
+//     typed, the amount is what trades for it;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -45,6 +49,9 @@ const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.ht
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
 // (EX_KEPT=1: only the measure of the kept box, at every size)
 const ONLY_KEPT = !!process.env.EX_KEPT;
+// (EX_ONLY: only the parts it names; a part with a name is otherwise walked wherever the kept box is not all there is)
+const ONLY = process.env.EX_ONLY ? process.env.EX_ONLY.split(",") : null;
+const part = (name) => (ONLY ? ONLY.includes(name) : !ONLY_KEPT);
 // (the third of a size: true = only the measure of the kept box is walked there. 1280x800: the window the fault was
 // found in. 844x390: a phone on its side, where the form's own fields are more than what is left above the box.)
 const SIZES = [[1280, 900], [1280, 800, true], [844, 390, true], [390, 844]]; // prettier-ignore
@@ -111,6 +118,74 @@ for (const engine of ENGINES) {
             await page.click(selector);
             await page.waitForTimeout(350);
         };
+
+        /** A press of what a person can see (scrolled to first, as a person would), with no wait of a fixed time. */
+        const tap = async (page, selector) => {
+            await page.locator(selector).first().scrollIntoViewIfNeeded();
+            const it = await seen(page, selector);
+            ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
+            if (it.there) await page.locator(selector).first().click();
+        };
+        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time). `high`: in a window of that height. */
+        const fresh = async (query, { tab = "order", high = height } = {}) => {
+            const page = await context.newPage();
+            page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
+            if (high !== height) await page.setViewportSize({ width, height: high });
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
+            await page.waitForSelector("#form #go", { state: "attached" });
+            return page;
+        };
+        /** The first figure a text says. */
+        const num = (text) => Number((/[\d,]*\.?\d+/.exec(text ?? "") ?? ["NaN"])[0].replaceAll(",", ""));
+
+        // ---- "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms. The amount typed: a buy pays the
+        // Total and the fee, to the cent ("You pay"); the Total is the amount at the average price the form says, and it
+        // is NOT the amount at the best offer's price (the pool trades before the book: that the two differ here is the
+        // walk's premise). A sale gets the Total ("You get"). The total typed: the box keeps what was typed, and the
+        // amount is what trades for it, to the cent. (Half a cent is the most a box of two places can differ by.)
+        if (part("total") && !keptOnly) {
+            for (const [form, query, typed, sum] of [["Spot", "", "0.2", "500"], ["Margin", "margin=none", "0.01", "300"]]) {
+                const page = await fresh(query);
+                const read = () =>
+                    page.evaluate(() => {
+                        const text = (s) => document.querySelector(s)?.textContent ?? null, best = document.querySelector("#asks .lv:last-child span")?.textContent ?? null; // prettier-ignore
+                        return { amount: document.querySelector("#amount").value, total: document.querySelector("#total")?.value ?? null, avg: text("#avg"), est: text("#est"), word: text("#l-est"), fee: text("#fee"), best };
+                    });
+                // (settled: two looks a moment apart read the same, and the form has an answer)
+                const settled = () =>
+                    page.waitForFunction(() => {
+                        const now = [document.querySelector("#amount").value, document.querySelector("#total")?.value, document.querySelector("#est")?.textContent, document.querySelector("#avg")?.textContent].join("|"), same = globalThis.walkWas === now; // prettier-ignore
+                        globalThis.walkWas = now;
+                        return same && !now.includes("—");
+                    }, null, { polling: 300 }); // prettier-ignore
+                await tap(page, ".types button:nth-child(2)");
+                await page.waitForSelector("#r-avg");
+                await page.fill("#amount", typed);
+                await settled();
+                const buy = await read(), T = num(buy.total), F = num(buy.fee), E = num(buy.est), A = num(buy.avg), B = num(buy.best), N = Number(typed); // prettier-ignore
+                ok(buy.word === "You pay" && Math.abs(T + F - E) <= 0.0051, `${form}, a market buy: the Total and the fee are not what "You pay" says`, buy);
+                ok(Math.abs(T - A * N) <= 0.011 + N * 0.005, `${form}, a market buy: the Total is not the amount at the average price the form says`, buy);
+                ok(Math.abs(B * N - T) > 0.05, `${form}: the walk's premise, the trade's total differs from the amount at the best offer's price`, buy);
+                // the total typed
+                await page.fill("#total", sum);
+                await settled();
+                const paid = await read();
+                ok(paid.total === sum && Math.abs(num(paid.est) - num(paid.fee) - Number(sum)) <= 0.005 && paid.amount !== typed && num(paid.amount) > 0, `${form}, a market buy with the total typed: the amount is not what trades for it`, paid);
+                // a sale gets the total
+                await tap(page, ".sides .s");
+                await page.fill("#amount", typed);
+                await settled();
+                const sale = await read();
+                ok(sale.word === "You get" && Math.abs(num(sale.total) - num(sale.est)) <= 0.0051 && num(sale.total) > 0, `${form}, a market sale: the Total is not what "You get" says`, sale);
+                await page.close();
+            }
+        }
+
+        if (ONLY) {
+            results.push(`done  ${where}: ${checks} checks`);
+            await context.close();
+            continue;
+        }
 
         // ---- NO CONTROL OF THE FORM UNDER THE KEPT BOX. The order button's box stays at the window's bottom edge; what is
         // in view ends at its top edge. A control brought into view (scrolled to, from above and from below; or tabbed

@@ -7,7 +7,7 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime, units } from "../lib/num";
 import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
@@ -65,6 +65,31 @@ export function FeeLines({ q, rate, write, at = "", dash = false }: { q: Pick<Qu
 const keep = (box: HTMLElement | null) => {
     if (box) document.documentElement.style.setProperty("--kept", getComputedStyle(box).position === "sticky" ? `${box.offsetHeight + 4}px` : "0px");
 };
+
+/**
+ * A MARKET ORDER'S TOTAL IS THE QUOTE'S: what the order would trade for, as the plugin says it. Never the amount at
+ * the best offer's price: the pool may trade before the book, at another price, and the box would say a figure the
+ * order does not have. THE AMOUNT TYPED: the box is the quote's figure, and follows it. THE TOTAL TYPED: the amount is
+ * what that total trades for at the quote's own average price, worked out again from the quote of each amount (a few
+ * times at the most) until it stands. `last`: which of the two the person gave last.
+ */
+export function useMarketTotal(on: boolean, q: Quote | null | undefined, form: { last: { current: "amount" | "total" | null }; amount: Quantity; total: string; bp: number; qp: number; write: (v: number) => string; setAmount: (text: string) => void; setTotal: (text: string) => void }) {
+    const tries = useRef({ of: "", n: 0 });
+    useEffect(() => {
+        if (!on || !q) return;
+        if (form.last.current === "amount") return form.setTotal(q.base > 0n ? form.write(units(q.quote, form.qp)) : "");
+        if (form.last.current !== "total") return;
+        if (tries.current.of !== form.total) tries.current = { of: form.total, n: 0 };
+        const want = parseAmount(form.total, form.qp);
+        if (want <= 0n || q.base <= 0n || q.quote <= 0n || q.returned > 0n || tries.current.n >= 4) return;
+        const next = (want * q.base) / q.quote;
+        if (next <= 0n || next === form.amount) return;
+        tries.current.n++;
+        form.setAmount(fieldText(next, form.bp));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [on, q]);
+}
+
 /**
  * The form's kept box: the ref the form gives to it (see `keep`). AND A CONTROL OF THE FORM THAT TAKES THE FOCUS IS
  * BROUGHT WHOLLY ABOVE THE BOX by the page itself (a browser brings what has the focus its own way: one of them only
@@ -175,6 +200,8 @@ export function OrderForm(props: {
     const totalField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
     /** The person has typed a price: it is theirs, and is not replaced. */
     const typed = useRef(false);
+    /** Which of the amount and the total the person gave last: the other is worked out from it. */
+    const last = useRef<"amount" | "total" | null>(null);
 
     // A new market: the form starts from the best price of the side, once the book is known.
     const known = book.length > 0;
@@ -265,16 +292,35 @@ export function OrderForm(props: {
         const a = Number(amountText) || 0;
         if (a) setTotal(totalField(a * (Number(v) || 0)));
     };
+    // (a market order's total is its quote's, `useMarketTotal`: the page works none out at the best offer's price)
+    /** The reading that has the order's figures: of an order that must fill whole and does not, the one of as far as it goes. */
+    const said = q?.refused === "filled too little" && part ? part : q;
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
+        last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        setTotal(totalField((Number(v) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField((Number(v) || 0) * refPrice()));
+        else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
-        const v = clean(text, px.qp), p = refPrice(); // prettier-ignore
+        const v = clean(text, px.qp), p = refPrice(), traded = type === "market" && said && said.base > 0n && said.quote > 0n ? said : null; // prettier-ignore
+        last.current = "total";
         setTotal(v); setMsg(""); // prettier-ignore
-        setAmount(p ? fieldText(parseAmount(String(((Number(v) || 0) / p).toFixed(Math.min(px.bp, 8))), px.bp), px.bp) : "");
+        // (a market order: at the average price of the quote in hand, where there is one; the quote of that amount then says it better)
+        const a = traded ? (parseAmount(v, px.qp) * traded.base) / traded.quote : p ? parseAmount(String(((Number(v) || 0) / p).toFixed(Math.min(px.bp, 8))), px.bp) : 0n;
+        setAmount(traded ? (a > 0n ? fieldText(a, px.bp) : "") : p ? fieldText(a, px.bp) : "");
     };
+    const typeWas = useRef(type);
+    useEffect(() => {
+        if (typeWas.current === type) return;
+        typeWas.current = type;
+        const a = Number(amountText) || 0;
+        if (!a || type === "stop") return;
+        last.current = "amount";
+        if (type === "limit") setTotal(totalField(a * (Number(price) || 0)));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [type]);
+    useMarketTotal(type === "market", said, { last, amount, total, bp: px.bp, qp: px.qp, write: totalField, setAmount, setTotal });
 
     // ---- what the person has
     const held = (id: number) => (mg ? (props.marginBalances.find((b) => b.token.id === id)?.amount ?? 0n) : (props.balances.find((b) => b.token.id === id)?.spot ?? 0n));
@@ -285,8 +331,9 @@ export function OrderForm(props: {
         const p = refPrice(), fee = type === "market" ? 1 + (2 * market.fee_ppm) / 1e6 : 1; // prettier-ignore
         const a = buy ? (p ? Number(have) / 10 ** px.qp / p / fee : 0) : Number(have) / 10 ** px.bp / fee;
         const v = Math.floor(a * (part / 100) * 1e6) / 1e6;
+        last.current = "amount";
         setAmount(v ? String(v) : "");
-        setTotal(totalField(v * p));
+        if (type !== "market" || !v) setTotal(totalField(v * p));
         setMsg("");
     };
 
