@@ -666,6 +666,12 @@ pub mod service {
     /// after it; and so many are arranged at a time.
     const LOOK_SLACK_MS: u64 = 1_000;
     const LOOKS_AT_ONCE: usize = 64;
+    /// Looks that are arranged at any one time, at most: each is a timer
+    /// of the node's. Past it a look gives way to one that is sooner.
+    const LOOKS_KEPT: usize = 256;
+    /// Looks arranged one after the other for the devices that are due
+    /// now, at most: each takes `LOOK_AT_ONCE` of them.
+    const DUE_LOOKS: usize = 8;
     /// The operator's doors.
     const OPERATOR: [&str; 5] = ["/config", "/apps", "/figures", "/usage", "/test"];
 
@@ -1513,18 +1519,68 @@ pub mod service {
 
     /// Arranges for the devices to be looked at at `at`, unless a look is
     /// arranged within a second after it. NOT IN A TIMER'S CALL.
+    ///
+    /// A LOOK THAT IS NOT FOR NOW IS FOR A WHOLE SECOND, the next one: so
+    /// the looks that many requests and blocks ask for within a second
+    /// are one look, and a notice goes at most a second after its time. A
+    /// look for now is not arranged where one was arranged within the
+    /// last second and has not been called yet: it is about to be.
     fn arrange(now: u64, at: u64) {
         if at == u64::MAX {
             return;
         }
-        let at = at.max(now);
-        let near = LookTable::read()
+        match at <= now {
+            true => arrange_at(now, now.saturating_sub(LOOK_SLACK_MS), now, LOOK_SLACK_MS),
+            false => {
+                let at = at.div_ceil(1000).saturating_mul(1000);
+                arrange_at(now, at, at, LOOK_SLACK_MS)
+            }
+        }
+    }
+
+    /// A look at `at`, unless one is arranged from `from` to `slack`
+    /// after `at`.
+    ///
+    /// NO MORE THAN `LOOKS_KEPT` ARE ARRANGED AT A TIME: with as many as
+    /// that, a look that is sooner than the last of them takes its place
+    /// (the last one's timer is cancelled), and one that is not is not
+    /// arranged. (A look looks at every device that is due, so the one
+    /// that stays does the work of the one that went, later.)
+    fn arrange_at(now: u64, from: u64, at: u64, slack: u64) {
+        let looks = LookTable::read();
+        let near = looks
             .get_index_pk()
-            .range(at..=at.saturating_add(LOOK_SLACK_MS))
+            .range(from..=at.saturating_add(slack))
             .next()
             .is_some();
         if near {
             return;
+        }
+        if looks.get_index_pk().iter().take(LOOKS_KEPT).count() >= LOOKS_KEPT {
+            // (A look whose time is over for more than a second was
+            // called, or its timer is gone with the node's run: its row
+            // goes first.)
+            let over: Vec<Look> = looks
+                .get_index_pk()
+                .range(0..now.saturating_sub(LOOK_SLACK_MS))
+                .collect();
+            let last = looks.get_index_pk().iter().next_back();
+            if over.is_empty() {
+                let Some(last) = last.filter(|last| last.at > at) else {
+                    return;
+                };
+                let _: bool = ask(X_TIMER, method!("cancel"), psio::to_pssz(&(last.id,)));
+                subjective_tx! {
+                    LookTable::new().erase(&last.at);
+                }
+            } else {
+                subjective_tx! {
+                    let table = LookTable::new();
+                    for look in &over {
+                        table.erase(&look.at);
+                    }
+                }
+            }
         }
         // (A little late and never early: the look finds the time come.)
         let wait_us = (at - now).saturating_mul(1000).saturating_add(2_000);
@@ -1557,21 +1613,59 @@ pub mod service {
     }
 
     /// Arranges a look for every device that is to be looked at, the
-    /// first of them first. NOT IN A TIMER'S CALL.
+    /// first of them first. NOT IN A TIMER'S CALL, and only for a caller
+    /// that is somebody (`serveSys`): a look is a timer of the node's, on
+    /// its one thread. WHILE NOTIFICATIONS ARE OFF NOTHING IS LOOKED AT
+    /// (`tick`), SO NO LOOK IS ARRANGED: a device that is due stays due
+    /// until they are on again.
     fn arrange_looks(now: u64) {
-        let limits = config().limits;
+        let config = config();
+        if config.off {
+            return;
+        }
+        let limits = config.limits;
+        let devices = DeviceTable::read();
+        let by_look = devices.get_index_by_look();
         let mut times: Vec<u64> = Vec::new();
-        for device in DeviceTable::read().get_index_by_look().iter() {
-            if device.look == u64::MAX || times.len() >= LOOKS_AT_ONCE {
+        // The devices that are due now: a look takes `LOOK_AT_ONCE` of
+        // them and cannot arrange the next, so as many looks as they
+        // need are arranged, one after the other.
+        let due = by_look
+            .range((0u64, 0u64)..=(now, u64::MAX))
+            .take(LOOK_AT_ONCE * DUE_LOOKS)
+            .count();
+        let mut from = now.saturating_add(1);
+        if due > 0 {
+            times.push(now);
+            from = now.saturating_add(LOOK_SLACK_MS + 1);
+        }
+        // Those to be looked at later, each time once: the index is
+        // entered again past every time that was taken (however many
+        // devices share a time, one row is read for it).
+        while times.len() < LOOKS_AT_ONCE {
+            let Some(next) = by_look.range((from, 0u64)..).next() else {
+                break;
+            };
+            if next.look == u64::MAX {
                 break;
             }
-            let at = device.look.max(now);
-            if times.last().is_none_or(|last| at > last + LOOK_SLACK_MS) {
-                times.push(at);
-            }
+            times.push(next.look);
+            from = next.look.saturating_add(LOOK_SLACK_MS + 1);
         }
         for at in times {
             arrange_after(now, at, &limits);
+        }
+        let turns = due.div_ceil(LOOK_AT_ONCE);
+        if turns > 1 {
+            let near = LookTable::read()
+                .get_index_pk()
+                .range(now..=now.saturating_add(LOOK_SLACK_MS))
+                .take(turns)
+                .count();
+            for turn in near..turns {
+                let at = now.saturating_add(turn as u64);
+                arrange_at(now, at, at, 0);
+            }
         }
     }
 
@@ -2356,6 +2450,8 @@ pub mod service {
                 "sent": sent,
                 "notices": notices,
                 "devices": looks,
+                // The looks that are arranged: when each is for.
+                "looks": LookTable::read().get_index_pk().iter().take(1024).map(|look| look.at).collect::<Vec<u64>>(),
                 "outlet": outlet.map(|row| row.on),
             }),
         )
@@ -2759,14 +2855,22 @@ pub mod service {
         if get_sender() != X_HTTP {
             abort_message("Wrong sender");
         }
-        let reply = serve(request, socket);
+        let mut somebody = false;
+        let reply = serve(request, socket, &mut somebody);
         // (A request is not a timer's call: what is to be looked at, and
-        // has no look arranged, has one now.)
-        arrange_looks(now_ms());
+        // has no look arranged, has one now.) ONLY AFTER A REQUEST OF
+        // SOMEBODY: one that proved the operator, a person or a device.
+        // The key, a page's question whether it may ask and every
+        // refusal arrange nothing: nobody buys a timer of the node's by
+        // asking.
+        if somebody {
+            arrange_looks(now_ms());
+        }
         reply
     }
 
-    fn serve(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+    /// `somebody` is set where the request proved who asks.
+    fn serve(request: HttpRequest, socket: Option<i32>, somebody: &mut bool) -> Option<HttpReply> {
         let path = request.path().to_string();
         let operator = OPERATOR.contains(&path.as_str());
         // WHOSE PAGE ASKS, before anything is answered: an app's page is
@@ -2794,6 +2898,7 @@ pub mod service {
             if let Some(no) = not_the_operator(&request, socket) {
                 return Some(no);
             }
+            *somebody = true;
             return match path.as_str() {
                 "/config" => serve_config(&request, now_ms()),
                 "/apps" => serve_apps(&request),
@@ -2828,6 +2933,7 @@ pub mod service {
                     }
                     _ => return refused(&request, 401, "unknown", "a device's id and secret"),
                 };
+                *somebody = true;
                 let now = now_ms();
                 return if path == "/pending" {
                     serve_pending(&request, &device, now)
@@ -2849,7 +2955,10 @@ pub mod service {
                     return not_this_page();
                 }
                 return match device_of(&request) {
-                    Proof::Device(device) => serve_have(&request, &device, now_ms()),
+                    Proof::Device(device) => {
+                        *somebody = true;
+                        serve_have(&request, &device, now_ms())
+                    }
                     Proof::Gone => {
                         refused(&request, 410, "gone", "this node does not know the device")
                     }
@@ -2904,6 +3013,7 @@ pub mod service {
                     "the device itself, or the person it is of",
                 );
             };
+            *somebody = true;
             subjective_tx! {
                 if let Some(row) = DeviceTable::read().get_index_pk().get(&device.id) {
                     remove_device(&row);
@@ -2925,6 +3035,7 @@ pub mod service {
                 "sign in: the session's token in Authorization",
             );
         };
+        *somebody = true;
         let now = now_ms();
         match (request.method.as_str(), path.as_str()) {
             ("POST", "/devices") => serve_register(&request, account, now),

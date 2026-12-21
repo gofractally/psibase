@@ -2263,6 +2263,197 @@ fn a_device_has_as_many_apps_as_it_may_and_no_more(
     Ok(())
 }
 
+// ---- what the timer does, and waiting -----------------------------------------
+
+/// ONE LOOK THAT WAS ARRANGED, as the node's timer calls it: the devices
+/// that are due are looked at, and those whose time has come are woken.
+/// (No hand-over and no request of a device or a person sends anything.)
+fn look_once(chain: &Chain) -> TransactionTrace {
+    chain.run_action(
+        RunMode::RPC,
+        false,
+        Action {
+            sender: account!("x-timer"),
+            service: Wrapper::SERVICE,
+            method: method!("onTimer"),
+            rawData: psio::to_pssz(&(u64::MAX,)).into(),
+        },
+    )
+}
+
+/// Lets the wall's clock go on by itself (the tester has no sleep).
+fn wait_ms(ms: u64) {
+    let start = std::time::SystemTime::now();
+    while start
+        .elapsed()
+        .map_or(true, |gone| gone.as_millis() < u128::from(ms))
+    {}
+}
+
+// ---- the looks that are arranged --------------------------------------------------
+
+/// WHILE NOTIFICATIONS ARE OFF NO LOOK IS ARRANGED, AND NONE EVER FOR A
+/// REQUEST OF NOBODY: a look is a timer of the node's, on its one thread.
+/// A device left due when the operator turned notifications off stays
+/// due, and requests that prove nobody (the key, a page's question, a
+/// device's door with no proof) buy no timer.
+#[psibase::test_case(packages("Tokens"))]
+fn a_request_of_nobody_and_a_node_that_is_off_arrange_no_look(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        WALLET,
+    );
+    let mut skew = 0;
+    // What can wait a minute; off before the minute is up; the minute
+    // passes: the device is due, and stays so.
+    hand(&chain, 100, vec![event(WALLET, 4, &[ALICE], b"a trade")]);
+    operator(&chain, "POST", "/config", Some(json!({ "on": false })));
+    later(&chain, &mut skew, 61_000);
+    let looks = |chain: &Chain| test(chain)["looks"].as_array().unwrap().len();
+    let state = test(&chain);
+    assert!(
+        state["devices"][0]["look"].as_u64().unwrap() <= state["now"].as_u64().unwrap(),
+        "{state}"
+    );
+    assert!(sent(&chain).is_empty());
+    let before = looks(&chain);
+    let between = looks(&chain);
+    for (method, door) in [
+        ("GET", "/key"),
+        ("OPTIONS", "/devices"),
+        ("POST", "/pending"),
+    ] {
+        wait_ms(1_100);
+        let body = (method == "POST").then(|| json!({}));
+        let reply = ask(&chain, method, door, body, &[]);
+        assert!(reply.status != 500, "{method} {door}: {}", reply.status);
+    }
+    let after = looks(&chain);
+    assert_eq!(
+        (between - before, after - between),
+        (0, 0),
+        "looks arranged while off: by the operator's own reading, and by that and three requests of nobody"
+    );
+    Ok(())
+}
+
+/// A NOTICE THAT WAITS HAS ITS LOOKS, AND THERE ARE NEVER MORE THAN SO
+/// MANY. A look is arranged for when a notice must have gone by, with
+/// the two after it that it may need; it is for a whole second, so that
+/// what is asked for again is the same look; one that is over goes when
+/// the timer calls; and with as many arranged as there may be (256), a
+/// look that is sooner takes the place of the last, and one that is
+/// later than all is not arranged.
+#[psibase::test_case(packages("Tokens"))]
+fn a_notice_that_waits_has_its_looks_and_there_are_never_more_than_so_many(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    let device = register(
+        &chain,
+        &people.alice,
+        &format!("{FCM}alice-1"),
+        &secret,
+        ghost,
+    );
+    let mut skew = 0;
+    let looks = |chain: &Chain| -> Vec<u64> {
+        test(chain)["looks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|at| at.as_u64().unwrap())
+            .collect()
+    };
+    let second = |at: u64| at.div_ceil(1000) * 1000;
+    let hand_one = |chain: &Chain, number: u32, step: u8| -> u64 {
+        let trace = hand_as(
+            chain,
+            AccountNumber::new(0),
+            number,
+            now(chain),
+            vec![event(ghost, step, &[ALICE], &number.to_le_bytes())],
+        );
+        assert!(trace.error.is_none(), "{:?}", trace.error);
+        let state = test(chain);
+        let notices = state["notices"].as_array().unwrap();
+        notices.last().unwrap()["due"].as_u64().unwrap()
+    };
+    assert!(looks(&chain).is_empty());
+
+    // Due in fifteen seconds: a look then, and the two after it.
+    let due = hand_one(&chain, 100, 2);
+    look_once(&chain);
+    let arranged = looks(&chain);
+    for at in [due, due + 61_000, due + 181_000] {
+        assert!(arranged.contains(&second(at)), "{at} in {arranged:?}");
+    }
+    assert!(arranged.len() <= 5, "{arranged:?}");
+    assert!(arranged.iter().all(|at| *at > now(&chain)), "{arranged:?}");
+    // Asked for again by requests of somebody: the same looks.
+    for _ in 0..5 {
+        ok(ask(
+            &chain,
+            "GET",
+            "/devices",
+            None,
+            &[bearer(&people.alice)],
+        ));
+        pending(&chain, &device, &secret);
+        figures(&chain);
+    }
+    assert_eq!(looks(&chain), arranged);
+    // Its time comes (the test's door looks, as a timer's call does); the
+    // timer calls: the looks that are over are gone.
+    hand_one(&chain, 101, 2);
+    later(&chain, &mut skew, 16_000);
+    assert_eq!(sent(&chain).len(), 1);
+    assert!(looks(&chain).iter().any(|at| *at <= now(&chain)));
+    look_once(&chain);
+    let left = looks(&chain);
+    assert!(left.iter().all(|at| *at > now(&chain)), "{left:?}");
+    assert!(left.contains(&second(due + 181_000)), "{left:?}");
+
+    // NEVER MORE THAN 256. A second apart, notices due in an hour: each
+    // has looks of its own, all of them still to come. (The timer calls
+    // meanwhile: a look that is over goes.)
+    let mut number = 200;
+    while looks(&chain).len() < 256 {
+        assert!(number < 600, "{}", looks(&chain).len());
+        later(&chain, &mut skew, 1_000);
+        look_once(&chain);
+        hand_one(&chain, number, 10);
+        pending(&chain, &device, &secret);
+        number += 1;
+    }
+    let full = looks(&chain);
+    assert_eq!(full.len(), 256);
+    assert!(full.iter().all(|at| *at > now(&chain)));
+    // One later than all of them is not arranged,
+    let far = hand_one(&chain, number, 14);
+    assert!(far > *full.last().unwrap());
+    assert_eq!(looks(&chain), full);
+    pending(&chain, &device, &secret);
+    // and one that is sooner takes the place of the last.
+    let soon = hand_one(&chain, number + 1, 3);
+    look_once(&chain);
+    let after = looks(&chain);
+    assert_eq!(after.len(), 256);
+    assert!(after.contains(&second(soon)), "{soon}");
+    assert!(!after.contains(full.last().unwrap()));
+    Ok(())
+}
+
 // ---- whose page may ask -----------------------------------------------------------
 
 /// THE DOORS ANSWER THE PAGE THEY ARE FOR AND NO OTHER. An app's page is
