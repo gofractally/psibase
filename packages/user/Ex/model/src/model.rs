@@ -1552,6 +1552,11 @@ impl Run {
                     }
                 }
             }
+            // PLANTED (LevelLegStopsAfterCut): once the limit has cut the pool leg the take
+            // ends, though an order rests further out.
+            if f.has(Fault::LevelLegStopsAfterCut) && l.band_cut {
+                break;
+            }
             // The level leg; a round that makes no leg ends the loop.
             let Some((key, g)) = level else { break };
             let p = Price::from_rank(key.2);
