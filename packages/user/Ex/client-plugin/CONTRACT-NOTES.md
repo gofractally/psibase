@@ -1531,10 +1531,8 @@ now and the forced-cover price. How the service files a loan is in
   NOT the collateral's worth over the loan's at the pool's price: the
   test has `margin::factor` in it and what buying the loan out would
   move the price (in the test's play that plain quotient is about 1.35
-  where the level is 1.27). THE TERMINAL shows no position anywhere
-  (none of its queries selects `positions` or a quote's `margin`), so
-  it draws the level nowhere; a screen of the margin account is not
-  built.
+  where the level is 1.27). THE TERMINAL draws it on its margin screen
+  (section 20).
 - ONE SOURCE FOR EVERY BALANCE SHOWN: `positions.held` is the wallet's
   live `heldBy` answer (kind 17, the tag the market: `seam_held`), at
   load and after. The exchange's event 10 carries the same two balances
@@ -2098,3 +2096,88 @@ each a capital letter or a digit.
 - NOT TESTED: a text over 32 bytes at the intent; an event 0 that
   carries no name (the service always carries both); the page's call
   (it sends named arguments through its own library).
+
+## 20. The terminal's margin screen (2026-12-20)
+
+Ordered by the coordinator (20 Dec): every app has its terminal view,
+so the terminal gets the margin account of a market, with a trader's
+figures alone, in the page's words (`ui`'s `components/margin.tsx`).
+
+- THE SCREEN (`cli-view/src/model.rs`, `Screen::Margin`,
+  `margin_lines`): from a market's screen the key `m` (named there:
+  `m   Margin`), `Esc` back to the market. Under the head
+  `BTC/USD   Margin`:
+  `Borrowed` what is owed, the interest so far in it, in the token
+  owed by its name in THIS market; `Interest` what a day of it costs
+  now, in that token, `a day`; `Collateral` what the margin account
+  holds, of each token it holds some of (`0.0001 BTC + 7,584.84 USD`;
+  none: a dash); `Margin level` the level in times, two places, cut
+  and never rounded up (`1.27x`), and beside it, where the level is
+  under what a loan must have, `Under 1.25x` (the market's figure).
+  The plugin's largest figure is said `over 4,294x`. Nothing owed:
+  `Nothing borrowed` and the collateral. Nobody signed in: `Sign in`.
+  No answer yet, or no row in it (the wallet has not said the
+  account's balances): `…`, never an empty account.
+- NOT SHOWN, AND WHY. THE FORCED-COVER PRICE: the plugin says none
+  until part 3 (`Owes.at` is null), nothing here works one out, and no
+  line of it is drawn or selected; it comes with part 3. How the
+  exchange files a loan (`Owes.details`): never. The rate a year, the
+  entry price, what the account's orders hold: not asked for by the
+  order, the page has them.
+- NO ACTION IS ON THIS SCREEN: funds are not moved in or out of the
+  margin account from the terminal, and the terminal's order form
+  places spot orders only. Neither was ordered.
+- THE QUERY (`queries::position`, prepared against the published
+  schema): `positions(market) { market held owes { token amount
+  interestDay level holds } }` and `marginMarket(market) {
+  openMarginPpm }`, open while the screen is shown and withdrawn when
+  it is left; with nobody signed in it is not opened. COST: the
+  plugin answers it from the open market's picture and the wallet's
+  live balances, as the page's; no scan, no read of its own.
+- WHOSE ACCOUNT: the answer says its market, and an account is drawn
+  under its own market alone (while the next market's answer is out,
+  the one before is not shown). Another person signed in: nothing of
+  the one before is kept.
+- NOT LIVE is marked by the answers the screen already stands on (the
+  market's, the person's own lists), with the same key; the account's
+  own answer adds no mark of its own.
+- Tests (`cli-view/tests/screen.rs`). The figures on the screen are
+  compared with what the plugin says of the same account at the same
+  moment (the plugin's are held to the chain in its own tests, 18.7).
+  `a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level`
+  (nothing in it; funds moved in; the largest short sale; the price
+  moved against her; nearly all paid back; the way in and out and the
+  queries open),
+  `a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base`,
+  `the_margin_screen_shows_the_open_markets_account_of_who_is_signed_in_and_no_other`,
+  `a_margin_account_the_wallet_has_not_said_is_not_shown_as_an_empty_one`,
+  `a_margin_level_is_said_in_times_cut_to_two_places`.
+  Red under each of 52 faults in the terminal's model, one at a time.
+  READ FROM THE ANSWER: what is borrowed from the interest and the
+  interest from what is borrowed; the level from another figure;
+  `holds`, the token owed, the account's market, what a loan must
+  have, each not read; the two balances changed about. DRAWN: the loan
+  in the market's other token, or always in the base; a token by its
+  own name; the two lines saying each other's figure; the interest not
+  said to be of a day; a token the account holds none of said as
+  collateral; the quote alone; the two tokens' names changed about;
+  nothing held said as 0; two holdings not said as a sum; an amount
+  cut to two places; "Under" said where it holds, saying the level, or
+  the level's line saying what a loan must have; the level's line left
+  out; an account not answered yet said to have nothing borrowed;
+  nothing borrowed not said; another market's account shown; nobody
+  signed in not told to sign in; the head not naming the market; the
+  not-live mark not drawn there. THE LEVEL'S WORDS: rounded up; one
+  place; the largest figure not said as over, or said as any other;
+  the figure under it said as over too; thousands not grouped. KEYS
+  AND QUERIES: `m` not opening it; `Esc` leaving to the list; the
+  account asked for with nobody signed in, or on every screen of the
+  market; the market's own query not open there; the market's screen
+  and its hint not naming the key; the account's hint not saying the
+  way back; another person keeping the account of the one before. And
+  each of the seven words changed.
+- NOT TESTED: an account whose `positions` field fails outright (it is
+  read as no row); a level between 1,000x and the largest figure on
+  the screen itself (the words alone are tested there). NOT RUN: the
+  screen in a real terminal host (`module.rs` draws what the model
+  says and is not built here).

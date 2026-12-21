@@ -11,7 +11,7 @@
 //! became of it a [`Heard`]: an intent changes nothing on the screen but
 //! the word said of it; the lists change when the plugin's answers do.
 
-use crate::queries::{entry, history, list, market, mine, price, quote};
+use crate::queries::{entry, history, list, market, mine, position, price, quote};
 use ex_client_api::{state, OrderInput, RatioInput, Receipt};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::AccountNumber;
@@ -86,6 +86,15 @@ pub const REPAID_FROM: &str = "Repaid from order";
 pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
 /// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
+/// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
+/// a day, the collateral, the margin level; and, where the level is under what a loan must have, that it is.
+pub const MARGIN: &str = "Margin";
+pub const NOTHING_BORROWED: &str = "Nothing borrowed";
+pub const INTEREST: &str = "Interest";
+pub const A_DAY: &str = "a day";
+pub const COLLATERAL: &str = "Collateral";
+pub const MARGIN_LEVEL: &str = "Margin level";
+pub const UNDER: &str = "Under";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
 pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
@@ -149,6 +158,20 @@ pub fn amount(atoms: u64, precision: u32, places: u32) -> String {
     } else {
         format!("{whole}.{part}")
     }
+}
+
+/// A MARGIN LEVEL for reading, as the page says it: times, two places, cut and never rounded up ("1.60x"; a
+/// level is never said higher than it is). It comes in millionths; the plugin's largest figure stands for
+/// itself and anything over it, and is said so.
+pub fn times(level: u32) -> String {
+    if level == u32::MAX {
+        return format!("over {}x", grouped(&(level / 1_000_000).to_string()));
+    }
+    format!(
+        "{}.{:02}x",
+        grouped(&(level / 1_000_000).to_string()),
+        level % 1_000_000 / 10_000
+    )
 }
 
 /// A number with exactly `d` places, grouped.
@@ -334,6 +357,27 @@ pub struct BalanceRow {
     pub claimable: u64,
 }
 
+/// What the person owes in a market: the trader's figures alone (how the exchange files a loan is not read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwesRow {
+    pub token: u32,
+    pub amount: u64,
+    pub interest_day: u64,
+    /// The margin level, millionths ([`times`]).
+    pub level: u32,
+    /// The level is at or over what a loan must have in this market.
+    pub holds: bool,
+}
+
+/// The person's margin account of one market.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PositionRow {
+    pub market: u32,
+    /// What the account holds: base, quote (the wallet's figure).
+    pub held: (u64, u64),
+    pub owes: Option<OwesRow>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryRow {
     pub time: u32,
@@ -402,6 +446,7 @@ pub enum Slot {
     Price,
     Quote,
     Entry,
+    Position,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -417,6 +462,8 @@ pub enum Screen {
     Order,
     /// The open market's pool; with a form, entering or leaving it.
     Pool,
+    /// The person's margin account of the open market.
+    Margin,
     /// Deposit or withdraw of the token chosen in Balances.
     Fund,
 }
@@ -579,6 +626,11 @@ pub struct Model {
     pub mine_known: bool,
     pub history: Vec<HistoryRow>,
     pub history_known: bool,
+    /// The person's margin account as it was last answered (none: not answered yet): shown on the Margin
+    /// screen of ITS market alone.
+    pub position: Option<PositionRow>,
+    /// What a loan must have in that market, millionths (1,250,000: 1.25 times).
+    pub needed: Option<u32>,
     /// The history shown is not what the exchange holds now: a line of the person's last action may be
     /// missing, or its last read did not come (the plugin's `historyState`). Marked as a picture that is
     /// not live is, with the same key.
@@ -802,13 +854,18 @@ impl Model {
                 want(Slot::History, history::Variables {}.request());
             }
         }
-        let Some(id) = self
-            .open
-            .filter(|_| matches!(self.screen, Screen::Market | Screen::Order | Screen::Pool))
-        else {
+        let Some(id) = self.open.filter(|_| {
+            matches!(
+                self.screen,
+                Screen::Market | Screen::Order | Screen::Pool | Screen::Margin
+            )
+        }) else {
             return out;
         };
         want(Slot::Market, market::Variables { id }.request());
+        if self.screen == Screen::Margin && self.user != 0 {
+            want(Slot::Position, position::Variables { market: id }.request());
+        }
         let Some(m) = self.shown() else { return out };
         if self.screen == Screen::Order {
             let f = &self.order;
@@ -1046,6 +1103,23 @@ impl Model {
                     && d.history_state
                         .is_some_and(|s| s.behind || s.failed.is_some());
             }),
+            Slot::Position => data!(position, item, failed).map(|d| {
+                // (No row: the plugin has not the market open yet, or the wallet has not said the account's
+                // two balances. Nothing is shown of an account then, and never an empty one.)
+                let row = d.positions.and_then(|rows| rows.into_iter().next());
+                self.position = row.map(|p| PositionRow {
+                    market: p.market,
+                    held: (p.held.base, p.held.quote),
+                    owes: p.owes.map(|o| OwesRow {
+                        token: o.token,
+                        amount: o.amount,
+                        interest_day: o.interest_day,
+                        level: o.level,
+                        holds: o.holds,
+                    }),
+                });
+                self.needed = d.margin_market.flatten().map(|m| m.open_margin_ppm);
+            }),
             Slot::Price => data!(price, item, failed).map(|d| {
                 self.order.parsed = d.parse_price.flatten().map(|p| Parsed {
                     limit: (p.limit.quote, p.limit.base),
@@ -1278,6 +1352,8 @@ impl Model {
                 self.pool = PoolForm::default();
                 self.go(Screen::Pool);
             }
+            (Screen::Market, "m") => self.go(Screen::Margin),
+            (Screen::Margin, "Esc") => self.go(Screen::Market),
             (Screen::Order, "Esc") => self.go(Screen::Market),
             (Screen::Order, "Tab" | "Down" | "Up" | "BackTab") => {
                 self.order.field = 1 - self.order.field
@@ -1507,7 +1583,8 @@ impl Model {
             Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · a at its time · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
-            Screen::Market => "b buy · s sell · p pool · Esc markets",
+            Screen::Market => "b buy · s sell · p pool · m margin · Esc markets",
+            Screen::Margin => "Esc back",
             Screen::Order => "type · Tab next field · t limit/market · k post only · e expires · Enter send · Esc back",
             Screen::Pool => "e enter · x exit · Enter send · Esc back",
             Screen::Fund => "type · Enter send · Esc back",
@@ -1986,7 +2063,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                 out.extend(table(model.cols, &columns, &rows).0);
             }
         }
-        Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
+        Screen::Market | Screen::Order | Screen::Pool | Screen::Margin => match model.shown() {
             None => out.push(if model.failed {
                 String::new()
             } else {
@@ -1995,6 +2072,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             Some(m) => match model.screen {
                 Screen::Market => market_lines(model, m, &mut out),
                 Screen::Order => order_lines(model, m, &mut out),
+                Screen::Margin => margin_lines(model, m, &mut out),
                 _ => pool_lines(model, m, &mut out),
             },
         },
@@ -2106,6 +2184,69 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     out.push("  b   Buy".into());
     out.push("  s   Sell".into());
     out.push("  p   Pool".into());
+    out.push(format!("  m   {MARGIN}"));
+}
+
+/// THE PERSON'S MARGIN ACCOUNT OF THE MARKET, the figures a trader watches and no other: what is borrowed, of
+/// which token (by its name in this market), what a day of it costs, the collateral, and the margin level
+/// (with what a loan must have, where the level is under it). How the exchange files a loan is not shown.
+/// THE PRICE AT WHICH COLLATERAL WOULD BE SOLD FOR THE LOAN IS NOT SHOWN: the plugin cannot say it yet, and
+/// nothing here works one out.
+fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
+    out.push(format!("  {}   {MARGIN}", model.pair(&m.row)));
+    if model.user == 0 {
+        out.push("  Sign in".into());
+        return;
+    }
+    // (Another market's account, still held from before, is not this market's.)
+    let Some(p) = model.position.as_ref().filter(|p| p.market == m.row.id) else {
+        out.push("  …".into());
+        return;
+    };
+    let said = |atoms: u64, token: &Token| {
+        format!(
+            "{} {}",
+            amount(atoms, token.precision, token.precision),
+            model.label_in(&m.row, token)
+        )
+    };
+    let owed = p.owes.as_ref().map(|o| {
+        let token = match o.token == m.row.base.id {
+            true => &m.row.base,
+            false => &m.row.quote,
+        };
+        (o, token)
+    });
+    match owed {
+        None => out.push(format!("  {NOTHING_BORROWED}")),
+        Some((o, token)) => {
+            out.push(format!("  {BORROWED:<14} {}", said(o.amount, token)));
+            out.push(format!(
+                "  {INTEREST:<14} {} {A_DAY}",
+                said(o.interest_day, token)
+            ));
+        }
+    }
+    let held: Vec<String> = [(p.held.0, &m.row.base), (p.held.1, &m.row.quote)]
+        .into_iter()
+        .filter(|(atoms, _)| *atoms > 0)
+        .map(|(atoms, token)| said(atoms, token))
+        .collect();
+    out.push(format!(
+        "  {COLLATERAL:<14} {}",
+        match held.is_empty() {
+            true => "—".to_string(),
+            false => held.join(" + "),
+        }
+    ));
+    if let Some((o, _)) = owed {
+        let under = model
+            .needed
+            .filter(|_| !o.holds)
+            .map(|needed| format!("   {UNDER} {}", times(needed)))
+            .unwrap_or_default();
+        out.push(format!("  {MARGIN_LEVEL:<14} {}{under}", times(o.level)));
+    }
 }
 
 /// Why the order in the form is refused, in a person's words (the page's, components/form.tsx); none: it is

@@ -29,6 +29,12 @@ psio_pql_macros::pql_query! {
 }
 
 psio_pql_macros::pql_query! {
+    pub mod position,
+    schema = "../client-plugin/api/schema.bin",
+    query = "query($market: Int!) { positions(market: $market) { market held { base quote } owes { token amount interestDay level holds } } marginMarket(market: $market) { openMarginPpm } }",
+}
+
+psio_pql_macros::pql_query! {
     pub mod price,
     schema = "../client-plugin/api/schema.bin",
     query = "query($market: Int!, $side: String!, $text: String!) { parsePrice(market: $market, side: $side, text: $text) { limit { quote base } restsAt { m x } shown } }",
