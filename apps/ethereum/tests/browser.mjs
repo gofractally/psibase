@@ -1320,24 +1320,6 @@ else
         unreloaded,
     });
 
-await look(`HER ADDRESS IS HER VAULT'S: asked by this script from the app's page in the older way (host:vault, for the app's seed "ethereum"), her vault gives the public key at m/44'/60'/0'/0/0; the address this script makes of that key alone (Keccak-256 of its two coordinates, the last 20 bytes, in the checksum form: written out in this script and held to published answers) is the address the Wallet showed from the first, and the one the faucet paid`, async () => {
-    // FAULT CAUGHT: an address of another key than the vault's at Ethereum's path (another seed, another path, the
-    // compressed key hashed): what is sent to it is at an address no wallet of hers finds again.
-    // (This step frames the older supervisor in the app's page: it is the last that needs the page as it was.)
-    const H = 0x80000000;
-    const xpub = await view().evaluate(async (path) => {
-        const lib = await import("/common/common-lib.js");
-        return lib.getSupervisor().functionCall({ service: "host", plugin: "vault", intf: "keys", method: "extendedPublic", params: [{ seed: "ethereum", suite: "bip39-bip32-k1-v1", path, tweak: undefined, expected: undefined }] });
-    }, [(H | 44) >>> 0, (H | 60) >>> 0, H >>> 0, 0, 0]);
-    check(typeof xpub === "string" && xpub.startsWith("xpub"), "the older way did not answer a public key");
-    // (BIP32's 78 bytes: 4 of version, the depth, 4 of the parent, 4 of the child's number, 32 of chain code, the key.)
-    const bytes = base58check(xpub);
-    check(bytes.length === 78 && bytes[4] === 5 && bytes.readUInt32BE(9) === 0 && (bytes[45] === 2 || bytes[45] === 3), "the vault's answer is not a public key at the fifth step of a path, child 0");
-    const address = addressOfKey(bytes.subarray(45));
-    check(address === HERS, `the Wallet showed ${HERS}; the vault's public key at m/44'/60'/0'/0/0 gives ${address}`);
-    return `${address} by both ways`;
-});
-
 let continued = 0;
 await step(a, `opened at its own address (a typed address, a bookmark, a link), the app does not start there: eth.<network>/relay typed as a tab is asked which account goes on to eth, she continues as ${ME}, and the tab ends at home.<network>/@eth/relay, with the Relay screen in Home's frame`, async () => {
     check(eth.at()?.pathname !== "/relay", `the app is already at ${eth.at()?.pathname}`);
@@ -1370,6 +1352,26 @@ await step(a, `the bridge's query service answers ${ME} what is her own, asked b
     check(own.status === 200, `the query service answered ${own.status}: ${own.body.replace(/\s+/g, " ").slice(0, 300)}`);
     fs.writeFileSync(path.join(DIR, "read-own-mine.json"), own.body);
     side("own", String(made));
+});
+
+await step(a, `HER ADDRESS IS HER VAULT'S: asked by this script from the app's page in the older way (host:vault, for the app's seed "ethereum"), her vault gives the public key at m/44'/60'/0'/0/0; the address this script makes of that key alone (Keccak-256 of its two coordinates, the last 20 bytes, in the checksum form: written out in this script and held to published answers) is the address the Wallet showed from the first, and the one the faucet paid`, async () => {
+    // FAULT CAUGHT: an address of another key than the vault's at Ethereum's path (another seed, another path, the
+    // compressed key hashed): what is sent to it is at an address no wallet of hers finds again.
+    // (THE WALK'S LAST STEP, after the app's own address was typed as a tab: asking in the older way frames the older
+    // supervisor in the app's page, which leaves this browser with her session at the app's own host. Made before
+    // that step, it took the network's question away from it: "Continue as" was then pressed 0 times.)
+    const H = 0x80000000;
+    const xpub = await view().evaluate(async (path) => {
+        const lib = await import("/common/common-lib.js");
+        return lib.getSupervisor().functionCall({ service: "host", plugin: "vault", intf: "keys", method: "extendedPublic", params: [{ seed: "ethereum", suite: "bip39-bip32-k1-v1", path, tweak: undefined, expected: undefined }] });
+    }, [(H | 44) >>> 0, (H | 60) >>> 0, H >>> 0, 0, 0]);
+    check(typeof xpub === "string" && xpub.startsWith("xpub"), "the older way did not answer a public key");
+    // (BIP32's 78 bytes: 4 of version, the depth, 4 of the parent, 4 of the child's number, 32 of chain code, the key.)
+    const bytes = base58check(xpub);
+    check(bytes.length === 78 && bytes[4] === 5 && bytes.readUInt32BE(9) === 0 && (bytes[45] === 2 || bytes[45] === 3), "the vault's answer is not a public key at the fifth step of a path, child 0");
+    const address = addressOfKey(bytes.subarray(45));
+    check(address === HERS, `the Wallet showed ${HERS}; the vault's public key at m/44'/60'/0'/0/0 gives ${address}`);
+    return `${address} by both ways`;
 });
 
 await done();
