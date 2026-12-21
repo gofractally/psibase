@@ -137,6 +137,40 @@ describe("creating", () => {
         page.type("#name", "team");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
     });
+    // "Why can't it be 1 of 1?" It can: the maker alone at 1 of 1 is what the page opens with, and with a name that
+    // fits it is sent as it stands. Nobody else has to be added, and no number chosen.
+    it("sends a shared account of the maker alone, 1 of 1, as the page opens with it", async () => {
+        const page = await open();
+        expect(page.people()).toEqual(["alice"]);
+        expect(page.needed()).toBe("1 of 1");
+        page.type("#name", "ourteam12");
+        expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
+        await page.press("#create");
+        expect(page.hooks.calls).toEqual(["create ourteam12 [alice] 1"]);
+        const row = page.q("#created-row")!;
+        expect(row.dataset.account).toBe("ourteam12");
+        expect(row.textContent).toContain("1 of 1");
+        expect([...row.querySelectorAll<HTMLElement>("[data-face]")].map((face) => face.dataset.face)).toEqual(["alice"]);
+        expect(row.querySelector("[data-invited]")).toBeNull();
+    });
+    // What keeps the button off at 1 of 1 is the NAME: one of 6 letters is short of the rule's 8. The one thing
+    // the form marks as missing is that length, under the name; the people and the number are as they may be.
+    it("keeps the button off at 1 of 1 for a name short of the rule's length, and marks only that length as missing", async () => {
+        const page = await open();
+        const create = () => page.q<HTMLButtonElement>("#create")!;
+        const missing = () => [...page.root.querySelectorAll<HTMLElement>("#new-shared [data-met='false']")].map((mark) => mark.textContent);
+        page.type("#name", "danllc");
+        expect(page.needed()).toBe("1 of 1");
+        expect(create().disabled).toBe(true);
+        expect(missing()).toEqual(["8–24 characters"]);
+        // Two more characters, and nothing else changed: it can be sent, at 1 of 1.
+        page.type("#name", "danllc12");
+        expect(missing()).toEqual([]);
+        expect(page.needed()).toBe("1 of 1");
+        expect(create().disabled).toBe(false);
+        await page.press("#create");
+        expect(page.hooks.calls).toEqual(["create danllc12 [alice] 1"]);
+    });
     it("asks the hooks once for one press, with the name, the people and the number as they stand", async () => {
         const page = await open();
         page.type("#name", "Our Team 12");
