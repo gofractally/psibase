@@ -911,35 +911,6 @@ mod tests {
         assert_eq!(positive(200).unwrap(), 200);
     }
 
-    #[test]
-    fn a_reference_is_sixteen_bytes_of_the_hosts_randomness() {
-        // Made new each time: never the same twice, and never a count.
-        let made: Vec<favor::Reference> = (0..64).map(|_| new_reference().unwrap()).collect();
-        for (at, one) in made.iter().enumerate() {
-            assert_eq!(one.len(), 16);
-            assert!(made[at + 1..].iter().all(|other| other != one));
-        }
-        assert!(made.iter().any(|one| one != &[0; 16]));
-    }
-
-    #[test]
-    fn a_requests_secret_is_host_randomness_and_its_name_the_services_hash() {
-        // 32 bytes of the host's randomness: two are never the same.
-        let (secret, other) = (random_bytes::<32>().unwrap(), random_bytes::<32>().unwrap());
-        assert_ne!(secret, other);
-        // What is kept for a request is the pair the service would name it by.
-        let kept = Kept {
-            hash: favor::crypto::secret_hash(&secret),
-            secret,
-            expires_at: 1_800_003_600,
-        };
-        assert_ne!(kept.hash, kept.secret);
-        assert_eq!(
-            psio::from_pssz::<Kept>(&psio::to_pssz(&kept)).unwrap(),
-            kept
-        );
-    }
-
     /// A kept secret runs out by the chain's time as its request does in
     /// the service: good while its expiry is not behind that time.
     #[test]

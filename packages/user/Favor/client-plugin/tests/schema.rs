@@ -1,3 +1,10 @@
+//! AN API PIN, AND NOTHING MORE. These two tests say that the published
+//! files are the ones the plugin's code makes now, so that a change of the
+//! plugin's live schema or of its descriptions is made on purpose, with
+//! the files written again in the same change. They test no behaviour and
+//! cannot tell a right schema from a wrong one: what the fields answer is
+//! held in `tests/live.rs`.
+//!
 //! The schema file a view's queries are prepared against
 //! (`api/schema.bin`, `favor_client_api::live::SCHEMA`) is the schema the
 //! plugin answers by. Change a field of the plugin's live schema and this

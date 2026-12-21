@@ -914,6 +914,10 @@ cargo test -p r-favor -p favor-client-plugin -p favor-client-api
 cargo test -p favor-cli-view
 ```
 
+`favor-cli-view`'s `tests/wasm.rs` reads the BUILT view
+(`client-plugin/dist/cli/cli.wasm`): build the view first, as above. Without
+the file the test fails, and says how it is built.
+
 (On a Mac, where the workspace's default target is wasm, add
 `--target aarch64-apple-darwin` to the native ones.)
 
