@@ -1319,6 +1319,57 @@ async function failures(context, narrow, tag) {
     await done(u, `${tag} a reading not had by the address`);
 }
 
+// ------------------------------------------------ two markets of one pair
+// TWO MARKETS OF THE SAME TWO TOKENS ARE TOLD APART BY THEIR FEE (`?markets=twin`: one market more of BTC and USD, at
+// 0.30%; the first is at 0.10%). The menu's two rows differ by the fee each row says; a market's cell in the open
+// orders, and the name of each pool's shares in the balances, have the fee after the name: a piece of its own, shown
+// whole inside its cell however short the name before it is cut.
+async function twins(context, narrow, tag) {
+    const w = await open(context, "tick=off&markets=twin", narrow);
+    const { page } = w;
+    /** The fees written after names (`selector`), as drawn: each one's words, and whether it is shown whole inside its cell. */
+    const fees = async (where, selector, want) => {
+        const got = await page.evaluate((selector) => [...document.querySelectorAll(selector)].map((f) => {
+            const b = f.getBoundingClientRect(), box = f.closest("td").getBoundingClientRect(); // prettier-ignore
+            return { text: f.textContent.trim(), whole: b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5 && b.left >= -0.5 && b.right <= innerWidth + 0.5 };
+        }), selector);
+        const texts = got.map((f) => f.text).sort();
+        ok(JSON.stringify(texts) === JSON.stringify(want), `${where}: the fees after the names are ${JSON.stringify(texts)}`);
+        ok(got.every((f) => f.whole), `${where}: a fee after a name is not shown whole inside its cell`);
+    };
+    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs; the market that is
+    // the side pool of one of the two says of which, by its fee, and its row is no wider for it.
+    await w.press("#pick");
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
+        const fee = r.querySelector(":scope > .fee"), b = fee?.getBoundingClientRect(), box = r.getBoundingClientRect(); // prettier-ignore
+        const tag = r.querySelector(".sidetag"), words = document.createRange(), price = r.querySelector(":scope > span:not(.fee)").getBoundingClientRect(); // prettier-ignore
+        if (tag) words.selectNodeContents(tag);
+        return { name: [...r.querySelectorAll("b > .pair .nm")].map((n) => n.textContent).join("/"), fee: fee ? fee.innerText.trim() : null, shown: !!b && b.width > 0 && b.height > 0 && b.left >= box.left - 0.5 && b.right <= box.right + 0.5, side: tag?.innerText.replace(/\s+/g, "") ?? null, under: !!tag && words.getBoundingClientRect().right > price.left + 0.5 };
+    }));
+    const two = rows.filter((r) => r.name === "BTC/USD").map((r) => r.fee).sort();
+    ok(JSON.stringify(two) === '["0.10%","0.30%"]', `the menu's two rows of BTC/USD say the fees ${JSON.stringify(two)}`);
+    ok(rows.every((r) => r.shown), `a row of the menu does not have its fee in view inside it: ${rows.filter((r) => !r.shown).map((r) => r.name).join(", ")}`);
+    // (its words as they are drawn, whatever their lines: the engines differ in what they call the space a line broke at)
+    const side = rows.filter((r) => r.side !== null).map((r) => r.side);
+    ok(JSON.stringify(side) === '["SidepoolofBTC/USD0.10%"]', `the side pool's row says ${JSON.stringify(side)} (its words without their spaces)`);
+    ok(!rows.some((r) => r.under), "the side pool's words run under its row's price");
+    await shot(w, `${tag} two markets of one pair in the menu`);
+    await w.press('#picker [data-mk="8"]');
+    await w.until("the second market is shown, at its fee", async () => (await w.text("#feestat")) === "0.30%" && (await w.pair()) === "BTC/USD");
+    // HER OPEN ORDERS: three in the first, one in the second (and one in ETH/USD, which is the only market of its two tokens).
+    await w.atab("orders");
+    await fees("open orders", "#acct tr[data-mark] .pair-fee > .fee", ["0.10%", "0.10%", "0.10%", "0.30%"]);
+    // (the two names are whole beside their fee: it went under them where the column is tight)
+    const cut = await page.evaluate(() => [...document.querySelectorAll("#acct tr[data-mark] .pair-fee .nm")].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent));
+    ok(cut.length === 0, `open orders: a name is cut short beside its market's fee: ${cut.join(", ")}`);
+    await shot(w, `${tag} two markets of one pair in the open orders`);
+    // HER BALANCES: the shares of each of the two pools.
+    await w.atab("balances");
+    await fees("balances", "#acct tr[data-token] .held .tok > .fee", ["0.10%", "0.30%"]);
+    await shot(w, `${tag} two pools of one pair in the balances`);
+    await done(w, `${tag} two markets of one pair`);
+}
+
 async function firstMarket(context, narrow, tag) {
     const page = await context.newPage();
     const errors = [];
@@ -1477,6 +1528,7 @@ try {
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("a young market's chart", "light", (c) => young(c, narrow, tag));
             await run("a press that failed", "dark", (c) => failures(c, narrow, tag));
+            await run("two markets of one pair", "light", (c) => twins(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);

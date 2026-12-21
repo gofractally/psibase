@@ -9,6 +9,7 @@
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
+//   ?markets=twin                                 one market more of the first market's two tokens, at another fee
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
@@ -39,7 +40,7 @@ const failing = (kind: string | null): { refused: string; undecided?: Undecided 
 export const hooks = makeDummy({
     show,
     stage2: query.get("stage2") === "on",
-    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : undefined,
+    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),

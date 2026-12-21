@@ -31,8 +31,10 @@ export type DummyOptions = {
     /**
      * "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange).
      * "alike": one market more, which reads as the first does (BTC/USD) and is not it: its dollar is the look-alike.
+     * "twin": one market more of the first market's two tokens, at another fee (0.30%); the person has an order in it,
+     * shares of its pool and a trade.
      */
-    markets?: "none" | "alike";
+    markets?: "none" | "alike" | "twin";
     stage2?: boolean;
     scheme?: Scheme;
     /** Milliseconds between an intent and its being applied; 0: the next microtask. */
@@ -183,6 +185,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         shareToken(12, 8),
         shareToken(13, 4),
         ...(options.markets === "alike" ? [shareToken(14, 8)] : []),
+        ...(options.markets === "twin" ? [shareToken(15, 8)] : []),
     ];
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     const unit = (id: TokenId) => 10 ** tok(id).precision;
@@ -194,6 +197,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         5: { base: 11, quote: 10, price: 64100, vol: 0.0014, size: 0.4 }, // between the two longest handles
         6: { base: 9, quote: 2, price: 1.0002, vol: 0.0004, size: 9000 }, // the look-alike against what it looks like
         7: { base: 3, quote: 9, price: 63950, vol: 0.0018, size: 0.3 }, // (`markets: "alike"`) the first market's coin against the look-alike dollar
+        8: { base: 3, quote: 2, price: 64010, vol: 0.0016, size: 0.2 }, // (`markets: "twin"`) the first market's two tokens again, at another fee
     };
     // THE SHORT NAMES the maker of each sample market gave its two tokens. The look-alike's maker called both "USD":
     // what tells the two apart is their coins, and their handles where the page writes them whole.
@@ -205,6 +209,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         5: { base: "BTCS", quote: "USD27" },
         6: { base: "USD", quote: "USD" },
         7: { base: "BTC", quote: "USD" }, // its maker's names are the first market's: the two read alike in a list
+        8: { base: "BTC", quote: "USD" },
     };
     type Pr = { base: TokenId; quote: TokenId };
     const scale = (s: Pr) => unit(s.quote) / unit(s.base);
@@ -265,9 +270,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         id, base: s.base, quote: s.quote, fee, share, names, X, Y, FX: 0n, FY: 0n, T: X, K: X * Y, spec: s, bids: [], asks: [], trades: [], candles: new Map(), points: new Map(),
         taken: { base: 0n, quote: 0n }, borrowed: { base: 0n, quote: 0n }, utilisation: { base: 0, quote: 0 }, rate: { base: 0, quote: 0 }, edge: { bid: null, ask: null },
     }); // prettier-ignore
-    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : [1, 2, 3, 4, 5, 6]) {
+    for (const id of options.markets === "alike" ? [1, 2, 3, 4, 5, 6, 7] : options.markets === "twin" ? [1, 2, 3, 4, 5, 6, 8] : [1, 2, 3, 4, 5, 6]) {
         const s = SPEC[id], pb = s.size * 70; // prettier-ignore
-        const m = newMarket(id, s, [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
+        const m = newMarket(id, s, id === 8 ? 3000 : [0, 1000, 1500, 3000][id] || 1000, B(pb * unit(s.base)), B(pb * s.price * unit(s.quote)), id <= 4 ? 4 + id : 7 + id, NAMES[id]);
         // (the two markets of the long and the look-alike handles draw from a seed of their own: what the others are is as it was)
         const save = seed;
         if (id > 4) seed = 7000 + id;
@@ -382,6 +387,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
         log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
+        if (options.markets === "twin") log("FILL", { market: 8, side: "BUY", token: 3, amount: 2_000_000n, incoming: true, base: 2_000_000n, quote: 12_802_000n, fee: 38_406n }, NOW - 2000);
     }
     seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */
@@ -400,6 +406,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // (this one the person asked to be asked about: its permission is withdrawn)
             Object.assign(orders[0], { expires: NOW + 3, autoOn: false });
         }
+        if (options.markets === "twin") { orders.push(makeOrder(9115n, 8, "BUY", 4, 0.03, 0, false, null)); spot.set(15, 40_000_000n); } // prettier-ignore
         if (show === "busy") for (let i = orders.length; i < MAX_ORDERS; i++) orders.push(makeOrder(9200n + BigInt(i), 1, i % 2 ? "SELL" : "BUY", 6 + ((i >> 1) % 60), 0.002 + (i % 7) * 0.001, 0, false, NOW + (2 + (i % 5)) * 86400));
         if (stage2) stops = [{ id: "s311", market: 1, side: "SELL", trigger: ratioOf(61000, SPEC[1]), amount: 10_000_000n, worst_price: ratioOf(60500, SPEC[1]), at_least: 0n, state: "ARMED", made: NOW - 7200, device: "this", here: true, watching: true, tx: null, refused: null }];
         // the person's own orders are part of the book's levels

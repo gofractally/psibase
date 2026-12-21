@@ -29,7 +29,7 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
     return (
         <section className="panel" id="strip">
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
-                <span id="pair"><Pair m={market} full /></span>
+                <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
             </button>
             <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
@@ -61,9 +61,10 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                         const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b><Pair m={m} full={alike.has(m.id)} />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
+                                <b><Pair m={m} full={alike.has(m.id)} plain />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
                                 <span>{p.text(p.last)}</span>
-                                <span className="dim">{pct(m.fee_ppm)}</span>
+                                {/* (every row says its market's fee: two markets of the same two tokens are told apart by it here) */}
+                                <span className="dim fee">{pct(m.fee_ppm)}</span>
                             </button>
                         ); // prettier-ignore
                     })}

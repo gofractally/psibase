@@ -11,7 +11,7 @@
 import { type CSSProperties, Fragment, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Market, TokenInfo } from "../hooks";
-import { type Within, tokenShown, usePage } from "../view";
+import { type Within, feeMark, labelOf, tokenShown, usePage } from "../view";
 
 const disc = (letter: string, hue: number, back?: boolean) => (
     // (the letter is drawn by the style sheet: it is no part of what the page says in words)
@@ -89,12 +89,14 @@ export function Tok({ t, m, full }: { t: TokenInfo; m?: Within | null; full?: bo
         was.current = { x: r.left, y: r.top };
         setAt(at ? null : { top: r.bottom + 4, ...(right ? { right: Math.max(8, window.innerWidth - r.right) } : { left: Math.max(8, r.left) }) });
     };
-    const whole = s.name === s.handle ? s.handle : `${s.name} · ${s.handle}`;
+    // (the pool's fee after the name of shares that are one of two such: a piece of its own, which a name cut short does not take with it)
+    const label = labelOf(s), mark = s.mark && <span className="fee"> {s.mark}</span>; // prettier-ignore
+    const whole = label === s.handle ? s.handle : `${label} · ${s.handle}`;
     return (
         <span ref={ref} className={"tok" + (full ? " full" : "") + (at ? " turned" : "")} data-tok={t.id} title={full ? undefined : whole} onClick={press}>
             <Coin t={t} />
-            {full ? <span className="nh">{s.name !== s.handle && <span className="nm">{s.name}</span>}<Handle text={s.handle} alone={s.name === s.handle} /></span> : <span className="nm">{s.name}</span>}
-            {at && !full && <span className="whole" role="tooltip" style={at}>{s.name !== s.handle && <b>{s.name}</b>}<Handle text={s.handle} /></span>}
+            {full ? <span className="nh">{label !== s.handle && <span className="nm">{label}</span>}<Handle text={s.handle} alone={label === s.handle} /></span> : <><span className="nm">{s.name}</span>{mark}</>}
+            {at && !full && <span className="whole" role="tooltip" style={at}>{label !== s.handle && <b>{label}</b>}<Handle text={s.handle} /></span>}
         </span>
     ); // prettier-ignore
 }
@@ -102,7 +104,14 @@ export function Tok({ t, m, full }: { t: TokenInfo; m?: Within | null; full?: bo
 /** An amount with the token it is of, where a line holds more than one: the two stay on one line, and the line breaks between such pairs. */
 export const Of = ({ children }: { children: ReactNode }) => <span className="of">{children}</span>;
 
-/** A market, named by its two tokens and by nothing else. */
-export const Pair = ({ m, full }: { m: Market; full?: boolean }) => (
-    <span className={full ? "pair full" : "pair"}><Tok t={m.base} m={m} full={full} /><span className="sl">/</span><Tok t={m.quote} m={m} full={full} /></span>
-); // prettier-ignore
+/**
+ * A market, named by its two tokens; and, where the page knows another market of the same two, by its fee after them
+ * (`feeMark`: "BTC/USD 0.30%"). The fee stands after the two names, and under them where the two do not fit on one
+ * line: the names are not cut short to make room for it. `plain`: the two tokens alone, where the fee stands beside
+ * the market already (the strip's Fee, a row of the market menu).
+ */
+export function Pair({ m, full, plain }: { m: Market; full?: boolean; plain?: boolean }) {
+    const { markets } = usePage(), fee = plain ? null : feeMark(m, markets); // prettier-ignore
+    const pair = <span className={full ? "pair full" : "pair"}><Tok t={m.base} m={m} full={full} /><span className="sl">/</span><Tok t={m.quote} m={m} full={full} /></span>; // prettier-ignore
+    return fee ? <span className="pair-fee">{pair}<span className="fee"> {fee}</span></span> : pair;
+}

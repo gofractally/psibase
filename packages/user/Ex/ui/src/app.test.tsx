@@ -1482,6 +1482,55 @@ describe("how a token is shown", () => {
         const named3 = (id: number, issuer_name: string) => ({ ...token(id, `issuer${id}.t`), issuer_name });
         expect([...tokensAlike([named3(1, "Gold"), named3(2, "Silver"), named3(3, "Gold"), named3(2, "Silver")], [])].sort()).toEqual([1, 3]);
     });
+    it("two markets of the same two tokens are told apart by their fee wherever a row could read as the other's: a market's cell in the account's tables, the name of its pool's shares, the market menu; a market that is the only one of its two tokens keeps its plain name", async () => {
+        // THE SAMPLE NETWORK WITH ONE MARKET MORE of BTC and USD, at 0.30% (the first is at 0.10%). She has orders in both, and one in ETH/USD.
+        let doc = await page("markets=twin&atab=orders");
+        const cell = (row: Element) => (row.querySelector(".pair-fee") ?? row.querySelector(".pair"))?.textContent ?? null;
+        expect(Object.fromEntries([...doc.querySelectorAll("#acct tr[data-mark]")].map((r) => [r.getAttribute("data-mark"), cell(r)]))).toEqual({ 9101: "BTC/USD 0.10%", 9102: "BTC/USD 0.10%", 9107: "BTC/USD 0.10%", 9110: "My ether/USD", 9115: "BTC/USD 0.30%" });
+        expect(doc.querySelector("#cancelall")?.textContent).toBe("Cancel all BTC/USD 0.10%");
+        // (the strip says the market's fee beside its name already: the name is the two tokens)
+        expect([strip(doc), doc.querySelector("#pick .fee"), doc.querySelector("#feestat")?.textContent]).toEqual(["BTC/USD", null, "0.10%"]);
+        // THE MENU: every row says its market's fee in the row's own place, and not a second time beside the name; the two rows that would read
+        // alike differ by it, and no handle is written for them. A market said to be the side pool of one of the two says of which, by its fee.
+        await press(doc, "#pick");
+        const menu = () => [...doc.querySelectorAll("#picker [data-mk]")].map((r) => [Number(r.getAttribute("data-mk")), [...r.querySelectorAll("b > .pair > .tok")].map((t) => drawn(t).name).join("/"), r.querySelector(":scope > .fee")?.textContent, r.querySelector("b > .pair-fee"), r.querySelector(".hd"), r.querySelector(".sidetag")?.textContent ?? null]);
+        expect(menu()).toEqual([[1, "BTC/USD", "0.10%", null, null, null], [2, "My ether/USD", "0.15%", null, null, null], [3, "PSI/USD", "0.30%", null, null, null], [4, "BTCUSD/USD", "0.10%", null, null, "Side pool of BTC/USD 0.10%"], [5, "BTCS/USD27", "0.10%", null, null, null], [6, "USD/USD", "0.10%", null, null, null], [8, "BTC/USD", "0.30%", null, null, null]]); // prettier-ignore
+        await act(async () => root?.unmount());
+        // THE SHARES OF THE TWO POOLS (her balances): each called by its pool and its pool's fee, the fee a piece of its own after the name; neither needs its handle
+        doc = await page("markets=twin&atab=balances");
+        const shares = (id: number) => [doc.querySelector(`#acct tr[data-token="${id}"] .held .tok`)!].map((t) => [drawn(t).name, t.querySelector(":scope > .fee")?.textContent ?? null, drawn(t).handle, drawn(t).title])[0];
+        expect([shares(5), shares(15)]).toEqual([
+            ["BTC/USD Pool", " 0.10%", null, "BTC/USD Pool 0.10% · bridge-a.btc-main/mybank.usd Pool 0.10%"],
+            ["BTC/USD Pool", " 0.30%", null, "BTC/USD Pool 0.30% · bridge-a.btc-main/mybank.usd Pool 0.30%"],
+        ]);
+        // (where a market's maker named the shares, in that market, they have that name and no fee: BTCUSD/USD)
+        await press(doc, "#pick");
+        await press(doc, '#picker [data-mk="4"]');
+        expect([strip(doc), doc.querySelector("#bk-a .tok")?.textContent]).toEqual(["BTCUSD/USD", "BTCUSD"]);
+        await act(async () => root?.unmount());
+        // HER HISTORY: a trade in each of the two
+        doc = await page("markets=twin&atab=history");
+        expect([...new Set([...doc.querySelectorAll("#hlines tr[data-what=FILL]")].map(cell))].sort()).toEqual(["BTC/USD 0.10%", "BTC/USD 0.30%", "My ether/USD", "PSI/USD"]);
+        await act(async () => root?.unmount());
+        // THE SAMPLE NETWORK AS IT IS: no two markets are of the same two tokens, and no fee is written beside a name
+        doc = await page("atab=orders");
+        await press(doc, "#pick");
+        expect([cell(doc.querySelector('#acct tr[data-mark="9101"]')!), doc.querySelector("#cancelall")?.textContent, doc.querySelector('#picker [data-mk="4"] .sidetag')?.textContent, doc.querySelectorAll(".pair-fee, .tok > .fee").length]).toEqual(["BTC/USD", "Cancel all BTC/USD", "Side pool of BTC/USD", 0]);
+        // THE RULE ITSELF, on lists made for it.
+        const { feeMark, tokenShown, tokenLabel } = await import("./view");
+        const sample = (await first(mockOf().markets(100, null)))[0];
+        const token = (id: number, name: string) => ({ id, name, precision: 4, listable: true });
+        const market = (id: number, base: number, quote: number, fee_ppm: number, names = "X/Y") => ({ ...sample, id, fee_ppm, share_token: 900 + id, base: token(base, `issuer${base}.t`), quote: token(quote, `issuer${quote}.t`), base_short: names.split("/")[0], quote_short: names.split("/")[1] }); // prettier-ignore
+        const marks = (...list: ReturnType<typeof market>[]) => list.map((m) => feeMark(m, list));
+        // the same two tokens the same way round: each by its own fee; a third market of other tokens, and a market alone, by none
+        expect(marks(market(1, 31, 32, 1000), market(2, 31, 32, 3000), market(3, 31, 33, 3000))).toEqual(["0.10%", "0.30%", null]);
+        expect(marks(market(1, 31, 32, 1000))).toEqual([null]);
+        // the two the other way round read the other way round, and one token in common is not two
+        expect(marks(market(1, 31, 32, 1000), market(2, 32, 31, 3000), market(3, 33, 32, 500), market(4, 31, 34, 500))).toEqual([null, null, null, null]);
+        // THE SHARES OF A POOL OF SUCH SHARES (nobody named them): the inner pool keeps its fee in the name
+        const twins = [market(1, 31, 32, 1000), market(2, 31, 32, 3000), market(3, 902, 32, 500, "/Y")];
+        expect([tokenLabel(token(902, "ex.#902"), twins), tokenLabel(token(903, "ex.#903"), twins), tokenShown(token(903, "ex.#903"), twins).mark]).toEqual(["X/Y Pool 0.30%", "X/Y Pool 0.30%/Y Pool", null]);
+    });
     it("a press on a token that stands in no control turns its coin over to its issuer's and shows the whole of it, and a second press puts both back; a token in a control leaves the press to the control; a token of no issuer has a coin of one side", async () => {
         let doc = await page("");
         const btc = (await first(mockOf().balances([3])))[0].token;
