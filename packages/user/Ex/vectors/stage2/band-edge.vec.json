@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 1000, 3, 4, 0, 4]
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4, "", ""]
           },
           {
             "name": "paramsChanged",
@@ -98,7 +98,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [2, 1, 2, 1001, 4, 4, 0, 4]
+            "fields": [2, 1, 2, 1001, 4, 4, 0, 4, "", ""]
           },
           {
             "name": "paramsChanged",
@@ -160,7 +160,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [3, 1, 2, 1002, 5, 4, 0, 4]
+            "fields": [3, 1, 2, 1002, 5, 4, 0, 4, "", ""]
           },
           {
             "name": "paramsChanged",
@@ -222,7 +222,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [4, 1, 2, 1003, 6, 4, 0, 4]
+            "fields": [4, 1, 2, 1003, 6, 4, 0, 4, "", ""]
           },
           {
             "name": "paramsChanged",

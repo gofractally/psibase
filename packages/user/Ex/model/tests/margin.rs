@@ -96,6 +96,8 @@ impl World {
                 base_amount: x,
                 quote_amount: y,
                 fee_ppm: 1_000,
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .expect("the market");

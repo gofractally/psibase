@@ -36,7 +36,7 @@
         "events": [
           {
             "name": "marketCreated",
-            "fields": [1, 1, 2, 50000, 3, 4, 0, 4]
+            "fields": [1, 1, 2, 50000, 3, 4, 0, 4, "", ""]
           },
           {
             "name": "paramsChanged",

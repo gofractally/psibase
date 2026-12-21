@@ -131,6 +131,8 @@ fn start(faults: Faults) -> Model {
                 base_amount: x,
                 quote_amount: y,
                 fee_ppm: fee,
+                base_name: String::new(),
+                quote_name: String::new(),
             },
         )
         .expect("the markets");
