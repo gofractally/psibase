@@ -369,6 +369,27 @@ impl World {
         *row = psio::to_pssz(&Thing::make(place, value));
     }
 
+    /// The whole row the device holds at the place of the row with the key `from` is put, as it
+    /// is, in the slot of the row with the key `own`: whoever has the device can copy a row.
+    fn copy_row(&mut self, user: &str, secret: &[u8], from: &[u8], own: &[u8]) {
+        let secret: [u8; 32] = secret.try_into().unwrap();
+        let from = kept_under(&secret, Thing::NAME, from).to_vec();
+        let to = kept_under(&secret, Thing::NAME, own).to_vec();
+        let table = self.device(user).tables.get_mut(Thing::NAME).unwrap();
+        let at =
+            |row: &Vec<u8>, place: &[u8]| psio::from_pssz::<Thing>(row).unwrap().parts().0 == place;
+        let copied = table
+            .values()
+            .find(|row| at(row, &from))
+            .expect("the row is on the device")
+            .clone();
+        let slot = table
+            .values_mut()
+            .find(|row| at(row, &to))
+            .expect("the slot is on the device");
+        *slot = copied;
+    }
+
     /// How many rows the device holds of a table.
     fn rows(&self, user: &str, table: &str) -> usize {
         self.devices.get(user).map_or(0, |store| store.len(table))
@@ -1012,6 +1033,21 @@ fn what_is_no_row_of_the_store_is_seen_as_nothing_and_is_written_over() {
             assert_eq!(world.append(user, b"mine", b"new"), Ok(1));
             assert_eq!(world.get(user, b"mine"), Ok(Some(b"new".to_vec())));
         }
+
+        // A WHOLE ROW OF THE STORE'S OWN, COPIED TO ANOTHER ROW'S SLOT (whoever has the device can do
+        // that): it opens, at the place it says it is of. In this slot it is no row either: by its
+        // key a failure, for a write nothing, and what it holds is not taken for this row's.
+        world.put(user, b"theirs", b"what theirs holds");
+        world.put(user, b"mine", b"what mine holds");
+        world.copy_row(user, &secret, b"theirs", b"mine");
+        assert!(world.get(user, b"mine").is_err());
+        assert_eq!(world.append(user, b"mine", b"new"), Ok(1));
+        assert_eq!(world.get(user, b"mine"), Ok(Some(b"new".to_vec())));
+        // (The row it was copied from is as it was.)
+        assert_eq!(
+            world.get(user, b"theirs"),
+            Ok(Some(b"what theirs holds".to_vec()))
+        );
     }
 }
 
