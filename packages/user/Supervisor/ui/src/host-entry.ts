@@ -228,15 +228,17 @@ const host = createClientPluginHost(
 
 // THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): the list
 // (host/outside-store.ts) is read and changed from HERE, the context of this frame:
-// `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in the browser's console
-// with this frame chosen, or a test's script evaluated in it. A page of an app is of another origin and
+// `outsideHosts.list(user)`, `outsideHosts.set(user, app, via, host, allowed)` and
+// `outsideHosts.refuse(user, app, via, host)` in the browser's console with this frame chosen, or a test's script
+// evaluated in it. A page of an app is of another origin and
 // cannot reach this object; a plugin is a wasm module with no access to any object; no host call leads to it.
 // The one message that reaches the list is the dock's top page's, for the app of its own channel
-// (host/outside-dock.ts: `outside-list`, `outside-add`, `outside-remove`).
+// (host/outside-dock.ts: `outside-list`, `outside-add`, `outside-refuse`, `outside-remove`).
 (globalThis as { outsideHosts?: unknown }).outsideHosts = {
     list: async (user: string) => (await import("./host/outside-store")).idbOutside(indexedDB).list(await chainId, user),
     set: async (user: string, app: string, via: string, host: string, allowed: boolean) =>
         (await import("./host/outside-store")).idbOutside(indexedDB).set(await chainId, user, app, via, host, allowed),
+    refuse: async (user: string, app: string, via: string, host: string) => (await import("./host/outside-store")).idbOutside(indexedDB).refuse(await chainId, user, app, via, host),
 };
 
 // THE PERSON'S BACKGROUND SWITCHES, FOR A DEVELOPER AND A TEST (../BACKGROUND-SEND.md): read and turned from
@@ -289,7 +291,7 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
+    // (The page library's requests, the dock's four on the list of outside hosts, host/outside-dock.ts, its four
     // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
     if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
     if (!accepted(event)) {

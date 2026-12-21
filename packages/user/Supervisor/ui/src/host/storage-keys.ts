@@ -22,7 +22,8 @@
 //   - `HOST_OUTSIDE_DB` (IndexedDB): the user's list of outside hosts, by
 //     [chain id, user, app, via, host] (outside-store.ts): which app,
 //     through which app's plugin, may contact which host outside the
-//     network. The user's own setting. No credential.
+//     network; and, with a sixth member `refused`, which the user said no
+//     to. The user's own setting. No credential.
 //   - `HOST_BACKGROUND_DB` (IndexedDB): the user's switch "May send in the
 //     background" for each app that asked, by [chain id, user, app]
 //     (background-store.ts; ../../../BACKGROUND-SEND.md). The user's own
@@ -211,7 +212,7 @@ const removeOutside = (idb: IDBFactory, app?: string) =>
                     cursor.onsuccess = () => {
                         const at = cursor.result;
                         if (!at) return;
-                        // [chain id, user, app, via, host]
+                        // [chain id, user, app, via, host], and the same with a sixth member for a refusal
                         if (Array.isArray(at.key) && (at.key[2] === app || at.key[3] === app)) store.delete(at.key);
                         at.continue();
                     };
