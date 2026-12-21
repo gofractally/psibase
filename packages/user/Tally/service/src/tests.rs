@@ -1379,10 +1379,10 @@ mod tests {
         usd
     }
 
-    fn payment_query(usd: u16) -> String {
+    fn payment_query(usd: u16, amount: u64, exact_out: bool) -> String {
         format!(
-            r#"{{ quotePayment(to: "steve", amount: "100", fromAsset: {usd}, toAsset: {usd},
-                exactOut: true, maxHops: 4) {{
+            r#"{{ quotePayment(to: "steve", amount: "{amount}", fromAsset: {usd}, toAsset: {usd},
+                exactOut: {exact_out}, maxHops: 4) {{
                 amountIn amountOut minReturn expiresAt
                 legs {{ route amountIn amountOut minReturn hopCount }}
                 simulation {{ claimsBefore claimsAfter debtBefore debtAfter
@@ -1392,7 +1392,7 @@ mod tests {
     }
 
     fn payment_preview(chain: &psibase::Chain, usd: u16) -> (Vec<Quoted>, serde_json::Value) {
-        let reply = tally_gql_as(chain, PAYMENT_PAYER, &payment_query(usd)).unwrap();
+        let reply = tally_gql_as(chain, PAYMENT_PAYER, &payment_query(usd, 100, true)).unwrap();
         let q = &reply["data"]["quotePayment"];
         for field in ["amountIn", "amountOut", "minReturn"] {
             assert_eq!(q[field], "100", "{reply}");
@@ -1492,7 +1492,7 @@ mod tests {
     #[psibase::test_case(packages("Tally"))]
     fn test_quote_payment_private_payer(chain: psibase::Chain) -> Result<(), psibase::Error> {
         let usd = payment_net(&chain);
-        let query = payment_query(usd);
+        let query = payment_query(usd, 100, true);
         let reply = tally_gql(&chain, &query)?;
         assert!(gql_error(&reply).contains("sign in"), "{reply}");
         assert!(reply["data"]["quotePayment"].is_null());
@@ -1511,6 +1511,123 @@ mod tests {
             .get()
             .expect_err("another payer's sealed routes");
         assert_payment_state(usd, false);
+        Ok(())
+    }
+
+    /// Fee-free diamond: payer -> one of four branches -> hub -> payee.
+    /// The maximum is min(sum of branch capacities, shared capacity). At the
+    /// exact sum, every branch must fill, regardless of the planner's ordering.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_split_capacity(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x7370_6c74;
+        let mut pick = seeded_picker(SEED);
+        Wrapper::push(&chain).init().get()?;
+        ensure_route_key(&chain);
+        let usd = Asset::get_by_symbol_assert(account!("usd")).id;
+        let hub = account!("hub");
+        let branches = [
+            account!("gary"),
+            account!("james"),
+            account!("mike"),
+            account!("bob"),
+        ];
+        for user in [PAYMENT_PAYER, PAYMENT_PAYEE, hub]
+            .into_iter()
+            .chain(branches)
+        {
+            chain.new_account(user)?;
+        }
+        forward_any(&chain, hub, usd);
+        for via in branches {
+            forward_any(&chain, via, usd);
+            Wrapper::push_from(&chain, via)
+                .st_crd_lne(PAYMENT_PAYER, usd, 100_000.into(), true)
+                .get()?;
+        }
+        let mut booked = [0_u64; 4];
+        for step in 0..12 {
+            let count = 2 + step % 3;
+            let mut capacity = [0_u64; 4];
+            for (i, via) in branches.into_iter().enumerate() {
+                if i < count {
+                    capacity[i] = 2 + pick(200) as u64;
+                }
+                Wrapper::push_from(&chain, hub)
+                    .st_crd_lne(via, usd, (booked[i] + capacity[i]).into(), false)
+                    .get()?;
+            }
+            let total = capacity.iter().sum::<u64>();
+            let limit = booked.iter().sum::<u64>() + total;
+            let payee = Wrapper::push_from(&chain, PAYMENT_PAYEE);
+            let payer = Wrapper::push_from(&chain, PAYMENT_PAYER);
+            let query = payment_query(usd, total, step % 2 == 0);
+            let context = format!("seed {SEED:#x}, step {step}, capacities {capacity:?}");
+            let check = |expected: [u64; 4]| {
+                for (i, via) in branches.into_iter().enumerate() {
+                    let (line, owed, reverse) = Pair::snapshot(via, PAYMENT_PAYER, usd);
+                    assert_eq!(
+                        (owed.value, reverse.value, line.unwrap().remaining.value),
+                        (expected[i], 0, 100_000 - expected[i]),
+                        "{context}: {via} budget"
+                    );
+                    assert_eq!(
+                        Pair::exposure(hub, via, usd).value,
+                        expected[i],
+                        "{context}: {via} to hub"
+                    );
+                }
+                assert_eq!(
+                    Pair::exposure(PAYMENT_PAYEE, hub, usd).value,
+                    expected.iter().sum::<u64>(),
+                    "{context}: shared debt"
+                );
+            };
+            payee.st_crd_lne(hub, usd, limit.into(), false).get()?;
+            let reply = tally_gql_as(&chain, PAYMENT_PAYER, &query)?;
+            let legs = reply["data"]["quotePayment"]["legs"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{context}: {reply}"));
+            let mut amounts = Vec::new();
+            let mut routes = Vec::new();
+            for leg in legs {
+                let q = read_path_quote(leg);
+                assert_eq!((q.amount_in, q.hops), (q.amount_out, 3), "{context}");
+                amounts.push(q.amount_out);
+                routes.push(q.route);
+            }
+            let mut expected = capacity[..count].to_vec();
+            expected.sort_unstable();
+            amounts.sort_unstable();
+            assert_eq!(amounts, expected, "{context}");
+            check(booked);
+
+            // Every leg still fits alone. Only the final draw runs out of room.
+            payee
+                .st_crd_lne(hub, usd, (limit - 1).into(), false)
+                .get()?;
+            let refused = tally_gql_as(&chain, PAYMENT_PAYER, &query)?;
+            assert_eq!(
+                refused["errors"][0]["message"], "no path or split payment available",
+                "{context}: {refused}"
+            );
+            assert!(
+                payer
+                    .pay_split(routes.clone(), total.into(), total.into(), None)
+                    .get()
+                    .is_err(),
+                "{context}"
+            );
+            check(booked);
+
+            payee.st_crd_lne(hub, usd, limit.into(), false).get()?;
+            payer
+                .pay_split(routes, total.into(), total.into(), None)
+                .get()?;
+            for i in 0..4 {
+                booked[i] += capacity[i];
+            }
+            check(booked);
+        }
         Ok(())
     }
 
@@ -16929,6 +17046,123 @@ mod tests {
         let expires = row["expiresAt"].as_i64().unwrap();
         assert!(!proposal.is_empty() && expires > chain_seconds(chain));
         Some((settlement_amount(row, asset), proposal.to_string(), expires))
+    }
+
+    /// Enumerate every simple circle through the caller, independently of the
+    /// query's widest-path search. Equal maxima may settle different edges.
+    #[psibase::test_case(packages("Tally"))]
+    fn randomized_circular_settlement(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        const SEED: u32 = 0x6369_7263;
+        type Ledger = [[u64; 5]; 5];
+        fn enumerate(
+            debt: &Ledger,
+            allowed: &[bool; 5],
+            path: &mut Vec<usize>,
+            outcomes: &mut Vec<(u64, Ledger)>,
+        ) {
+            let at = *path.last().unwrap();
+            if !allowed[at] {
+                return;
+            }
+            for next in 0..5 {
+                if debt[at][next] == 0 {
+                    continue;
+                }
+                if next == path[0] {
+                    let mut clear = debt[at][next];
+                    for edge in path.windows(2) {
+                        clear = clear.min(debt[edge[0]][edge[1]]);
+                    }
+                    let mut after = *debt;
+                    after[at][next] -= clear;
+                    for edge in path.windows(2) {
+                        after[edge[0]][edge[1]] -= clear;
+                    }
+                    outcomes.push((clear, after));
+                } else if !path.contains(&next) {
+                    path.push(next);
+                    enumerate(debt, allowed, path, outcomes);
+                    path.pop();
+                }
+            }
+        }
+
+        let mut pick = seeded_picker(SEED);
+        let usd = settlement_net(&chain, [0; 3]);
+        let users = [JOHN, BRANDON, MIKE, account!("alice"), account!("bob")];
+        for &user in &users[3..] {
+            chain.new_account(user)?;
+        }
+        let snapshot = || -> Ledger {
+            users.map(|debtor| {
+                users.map(|creditor| {
+                    if debtor == creditor {
+                        0
+                    } else {
+                        Pair::exposure(creditor, debtor, usd).value
+                    }
+                })
+            })
+        };
+        let mut allowed = [true; 5];
+        for user in users {
+            Wrapper::push_from(&chain, user)
+                .st_netting(None, usd, Some(true))
+                .get()?;
+        }
+        let mut debt = [[0; 5]; 5];
+        let (mut competing, mut absent, mut cleared) = (0, 0, 0);
+        for step in 0..32 {
+            // A ring plus its five chords: every pair has only one direction.
+            for n in 0..if step == 0 { 10 } else { 3 } {
+                let edge = if step == 0 { n } else { pick(10) };
+                let i = edge % 5;
+                let j = (i + 1 + edge / 5) % 5;
+                let draw = 1 + pick(200) as u64;
+                Wrapper::push_from(&chain, users[i])
+                    .deposit(users[j], usd, draw.into(), None)
+                    .get()?;
+                debt[i][j] += draw;
+            }
+            if step % 3 == 1 {
+                let i = pick(5);
+                allowed[i] = !allowed[i];
+                Wrapper::push_from(&chain, users[i])
+                    .st_netting(None, usd, Some(allowed[i]))
+                    .get()?;
+            }
+            let caller = pick(5);
+            let mut possible = Vec::new();
+            enumerate(&debt, &allowed, &mut vec![caller], &mut possible);
+            let best = possible.iter().map(|(amount, _)| *amount).max();
+            let quote = settlement_quote(&chain, users[caller], usd);
+            let context = format!("seed {SEED:#x}, step {step}, caller {}", users[caller]);
+            assert_eq!(quote.as_ref().map(|q| q.0.value), best, "{context}");
+            assert_eq!(snapshot(), debt, "{context}: discovery changed balances");
+            let Some((amount, proposal, _)) = quote else {
+                absent += 1;
+                continue;
+            };
+            if possible.len() > 1 {
+                competing += 1;
+            }
+            let sender = Wrapper::push_from(&chain, users[caller]);
+            sender.settle(usd, amount, proposal.clone()).get()?;
+            let after = snapshot();
+            assert!(
+                possible.contains(&(amount.value, after)),
+                "{context}: unexpected settlement {after:?}"
+            );
+            debt = after;
+            cleared += 1;
+            assert!(
+                sender.settle(usd, amount, proposal).get().is_err(),
+                "{context}: replay"
+            );
+            assert_eq!(snapshot(), debt, "{context}: replay changed balances");
+        }
+        assert!(competing > 0 && absent > 0 && cleared > 0);
+        Ok(())
     }
 
     #[psibase::test_case(packages("Tally"))]
