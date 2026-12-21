@@ -475,13 +475,14 @@ impl Root {
         Ok(None)
     }
 
-    /// The person's exchange balance of (base, quote) of an open market, if
-    /// their part is pictured and the wallet said both.
+    /// The person's exchange balance of (base, quote) of an open market, as
+    /// the wallet said both. None: nobody is signed in; or the wallet has
+    /// not said both (they are wanted: nothing is answered before they are
+    /// held), or could not say. Whatever else of the person is pictured.
     fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
-        w.picture
-            .mine
-            .as_ref()
-            .filter(|m| m.user == self.user && self.user != 0)?;
+        if self.user == 0 {
+            return None;
+        }
         let of = |token: u32| self.spot(w, token).ok().flatten();
         let (base, quote) = (of(open.market.base), of(open.market.quote));
         Some((base?, quote?))
@@ -1211,12 +1212,14 @@ impl Root {
                 me.as_ref(),
             )
         })?;
-        // A MARGIN ORDER IS THE PERSON'S: it is run on their margin account and their loan, so their part is
-        // wanted with the market, as `margin_move` wants it, whatever else a view asks beside the quote. Until
-        // it is held the quote is not answered (and never as nobody's, the figures of the trade with no loan
-        // and no refusal: so it was answered to a view that asked the quote alone). Nobody signed in has no
-        // part: the trade itself is said, and no loan (`Quote::margin`).
-        if margin && self.user != 0 {
+        // AN ORDER IS THE PERSON'S: a margin order is run on their margin account and their loan; an order from
+        // the exchange balance on their funds, and with their loan in the book (the cover its own effect would
+        // make due is made first). So their part is wanted with the market, as `margin_move` wants it, whatever
+        // else a view asks beside the quote. Until it is held the quote is not answered (and never as nobody's,
+        // the figures of the trade with no loan and no refusal of the person's: so it was answered to a view
+        // that asked the quote alone). Nobody signed in has no part: the trade itself is said, and no loan
+        // (`Quote::margin`).
+        if self.user != 0 {
             self.mine(|_, _| ())?;
         }
         Ok(found.unwrap_or_else(|| Quote {

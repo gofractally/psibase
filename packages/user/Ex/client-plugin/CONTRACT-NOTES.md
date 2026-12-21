@@ -3067,3 +3067,60 @@ Ordered by the coordinator, on issue 2995 (found by the join).
   margin quote is still answered as nobody's, asked alone or not;
   `Quote.margin` names the case ("the wallet has not said it"). Both
   said to the coordinator.
+
+### 22.11 A spot order's quote and a pool entry want the person's own too (21 Dec)
+
+Ordered by the coordinator: the sibling found under 22.10, (i).
+
+- WHAT. `quote(mode: SPOT)` of somebody signed in was answered with
+  the person left out where nothing else of theirs was asked: a sale
+  of more than they have said no refusal alone and "insufficient
+  funds" beside their balances. NOW A QUOTE OF SOMEBODY SIGNED IN
+  WANTS THE PERSON'S PART WHATEVER ITS MODE, and with it the wallet's
+  rows of the market's two tokens; it is not answered before they are
+  held. `poolEntry` read the same funds behind the same condition (the
+  person's part being pictured) and was not refused alone either: it
+  now wants the funds, whatever else is pictured (`Root::funds`), and
+  no part of the person, of which it reads nothing.
+- WHY THE PART, FOR AN ORDER FROM THE EXCHANGE BALANCE. Where the part
+  is pictured the spot run is made with the person's loan in the book
+  (`preview::model`), and the model makes the cover an action's own
+  effect makes due BEFORE the action, a spot order's too
+  (`Run::act`): the refusal said is that run's. So the part is what
+  the run reads, and what is answered where it is held already (the
+  page, the join) is the answer it was. READ IN THE CODE: no scene was
+  built in which the loan changes a spot order's refusal. The other
+  way (the funds alone, and the spot run made without the loan
+  everywhere) was put to the coordinator.
+- NOBODY SIGNED IN: as before. The trade itself and no refusal of
+  anybody's funds; a pool entry is the entry itself; and nothing is
+  asked for either but the market (no list, no wallet).
+- WHAT IS HELD THAT WAS NOT. A view that asks no quote and no pool
+  entry: nothing (tested). A view that asks ONLY a spot quote holds,
+  for as long as it asks it: the person's part of the exchange's
+  subscription (their orders and what they owe), the list part (the
+  configuration and the first page of markets) and the wallet's one
+  live query of the person's rows (`heldBy`, of the tokens of the
+  markets known: here the market's two and its share token). A view
+  that asks only a pool entry: the list part and the wallet's query.
+  The exchange's parts say again by the exchange's events, the
+  wallet's query when the wallet's plugin says so; nothing here asks
+  by the block or on a clock. The page holds all three already: for
+  it nothing changes. COST: nothing kept, no index, nothing scanned.
+- WHERE. `query.rs`: `quote` (its want no longer asks the mode) and
+  `funds` (somebody signed in; no longer "their part pictured").
+- TESTS (`client-plugin/tests/margin.rs`, the seven whose names begin
+  `a_spot_quote_`, `a_pool_entry_asked_alone`, `nobody_signed_in_a_spot`
+  and `nobody_signed_in_an_entry`; the join's loan world on the mock;
+  a person under a name the coding holds and under one it does not):
+  asked alone, asked with only the market on show, and asked beside
+  the person's balances are one answer; a sale of more than the person
+  has is refused in the chain's words for that order, and one they can
+  make says the chain's trade and no refusal; a pool entry of more
+  than they have says "insufficient funds"; what the wallet is asked
+  and how many parts of the person the subscription holds, for a view
+  with no dry run, with a spot quote and with a pool entry; nobody
+  signed in, both, and what is asked for the entry.
+- NOT CHANGED. Where the wallet could not say the person's rows a
+  quote of either mode is still answered with the person left out
+  (22.10, (ii)): the coordinator decides.
