@@ -32,6 +32,7 @@ export const BridgeScreen = () => {
     const shown = useLiveQuery(plugin, "public", publicQuery, NO_VARIABLES, null);
     const own = useLiveQuery(plugin, "mine", mineQuery, account ? NO_VARIABLES : undefined, account ?? null);
     const [open, setOpen] = useState<"in" | "out" | "bring">();
+    // The row whose batch is open, by its request: a batch pays several, and it opens under the one that was pressed.
     const [batchOpen, setBatchOpen] = useState<bigint>();
     // A move out the plugin was asked for: whether it has answered, and why it did not do it.
     const [asked, setAsked] = useState<{ busy: boolean; refusal?: string }>({ busy: false });
@@ -186,7 +187,7 @@ export const BridgeScreen = () => {
                         {mine?.withdrawals.map((withdrawal, at) => {
                             const state = withdrawalState(withdrawal, batches, bridge.signers.length);
                             const batch = withdrawal.batch;
-                            const shownBatch = batch !== null && batchOpen === batch;
+                            const shownBatch = batch !== null && batchOpen === withdrawal.id;
                             return (
                                 <div className="flow" key={`${withdrawal.id}-${at}`} data-testid="withdrawal" data-request={`${withdrawal.id}`} data-pending={withdrawal.pending ? "" : undefined}>
                                     <div className="t">
@@ -197,7 +198,7 @@ export const BridgeScreen = () => {
                                             {batch === null ? (
                                                 <span data-testid="state">{state}</span>
                                             ) : (
-                                                <button type="button" className="b q" aria-expanded={shownBatch} onClick={() => setBatchOpen(shownBatch ? undefined : batch)} data-testid="state">
+                                                <button type="button" className="b q" aria-expanded={shownBatch} onClick={() => setBatchOpen(shownBatch ? undefined : withdrawal.id)} data-testid="state">
                                                     {state}
                                                 </button>
                                             )}
@@ -311,7 +312,7 @@ export const BridgeScreen = () => {
                         <div className="amt">
                             <span data-testid="reserve">
                                 <CoinAmount units={coin.reserve} places={coin.places} />
-                            </span>
+                            </span>{" "}
                             <small>
                                 locked{" "}
                                 <span data-testid="locked">

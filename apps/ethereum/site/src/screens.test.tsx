@@ -554,7 +554,7 @@ describe("the bridge's coins", () => {
         await say("mine", "mine.empty.answer");
         expect(ids("held").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.#9"]);
         expect(text(byCoin("held", "eth.#9"))).toBe(`eth.#9token${COIN_CONTRACT} Not named by the bridge.0`);
-        expect(text(byCoin("vault-coin", "eth.#9"))).toBe(`eth.#9${COIN_CONTRACT} Not named by the bridge.0locked 0`);
+        expect(text(byCoin("vault-coin", "eth.#9"))).toBe(`eth.#9${COIN_CONTRACT} Not named by the bridge.0 locked 0`);
         // Named by the token service: the label is the plugin's, and the mark of a coin not named is gone.
         await say("public", "public.coins.answer");
         await say("mine", "mine.coins.answer");
@@ -584,6 +584,9 @@ describe("the bridge's coins", () => {
     // THE FAULT THIS CATCHES: a coin kept on the screen from an earlier answer (a list held in the page) after the plugin says there is none.
     it("a coin is shown only while the plugin's answer says it: none in the answer is none on the page", async () => {
         await draw("/bridge", null);
+        await say("public", "public.said.answer", false);
+        expect(ids("vault-coin").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.#9", "eth.#12"]);
+        // (The next answer has no coin of token 12, and token 9 is named in it: exactly what it says is shown.)
         await say("public", "public.coins.answer", false);
         expect(ids("vault-coin").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.usdt"]);
         await say("public", "public.not-set-up.answer", false);
@@ -641,6 +644,28 @@ describe("the bridge's coins", () => {
         await say("mine", "mine.coin-paid.answer");
         expect(text(id("state", ids("withdrawal")[0]))).toBe("paid");
         expect(text(id("reserve", byCoin("vault-coin", "eth.usdt")!))).toBe("50");
+    });
+
+    // THE FAULT THIS CATCHES: a batch opened under every row it pays (the walk's batch of three coins was drawn three times).
+    it("a batch that pays several of her rows opens once, under the row that was pressed", async () => {
+        await draw();
+        await say("public", "public.settled.answer");
+        await say("mine", "mine.two-of-a-batch.answer");
+        const paid = () => ids("withdrawal").slice(0, 2);
+        expect(paid().map((row) => [row.getAttribute("data-request"), text(id("state", row))])).toEqual([
+            ["4", "paid"],
+            ["3", "paid"],
+        ]);
+        await press(id("state", paid()[1]));
+        expect(ids("batch").length).toBe(1);
+        expect([id("batch", paid()[0]), id("batch", paid()[1]) !== null]).toEqual([null, true]);
+        // The other row of the same batch: the batch is under that one now.
+        await press(id("state", paid()[0]));
+        expect(ids("batch").length).toBe(1);
+        expect([id("batch", paid()[0]) !== null, id("batch", paid()[1])]).toEqual([true, null]);
+        // The same row again: closed.
+        await press(id("state", paid()[0]));
+        expect(ids("batch")).toEqual([]);
     });
 
     // THE FAULT THIS CATCHES: a coin's deposit shown as one call (the vault cannot take a coin it was not allowed), or in the wrong order.

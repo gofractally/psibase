@@ -781,6 +781,35 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         (50_000_000, 1),
         "{read}"
     );
+    // TWO OF HER ROWS ARE OF ONE BATCH: batch 1's payment of ETH was a
+    // withdrawal of hers too (asked for on another device: the service
+    // says it whole). The page opens a batch under the row that was
+    // pressed, once.
+    block(
+        subscription,
+        64,
+        vec![event(BridgeUi::Request {
+            owner: account("alicesmith"),
+            id: 4,
+            token: TOKEN,
+            receiver: bytes(TO),
+            amount: 100_000,
+            fee: 1000,
+            created: 1_700_001_060,
+            finished: 1_700_001_300,
+            status: status::PAID,
+            batch: Some(1),
+        })],
+    );
+    let read = said(&mine, m, "mine.two-of-a-batch.answer");
+    let of_batch_1: Vec<u64> = read["mine"]["withdrawals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["batch"] == json!(1))
+        .map(|row| n(&row["id"]))
+        .collect();
+    assert_eq!(of_batch_1, vec![4, 3], "{read}");
 
     // THE BRIDGE IS STOPPED.
     items(p);
