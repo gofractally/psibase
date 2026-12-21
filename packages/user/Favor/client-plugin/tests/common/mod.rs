@@ -17,11 +17,15 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub const VIEW: &str = "favor/view";
+/// The chain's time when a test begins: seconds since 1970.
+pub const T: u32 = 1_800_000_000;
 
 /// What the node has now, as the query service gives its rows.
 #[derive(Default)]
 pub struct Node {
     pub block: u32,
+    /// The chain's own time: seconds since 1970.
+    pub time: u32,
     /// By unit and account, as the service lists them.
     pub ties: Vec<Value>,
     pub request_only: bool,
@@ -44,12 +48,21 @@ pub fn tie_row(peer: &str, unit: u16, standing: i64, you_extend: u64, they_exten
 }
 
 /// A history entry as the query service gives it: a favor `peer` showed
-/// the account.
+/// the account. (Its number is a number.)
 pub fn entry_row(id: u64, peer: &str, amount: u64) -> Value {
     json!({
-        "id": id.to_string(), "kind": 1, "unit": 840, "peer": peer, "amount": amount,
+        "id": id, "kind": 1, "unit": 840, "peer": peer, "amount": amount,
         "from": null, "to": peer, "received": 0, "sent": amount, "earned": 0, "memo": "lunch",
         "time": 1_800_000_000u32,
+    })
+}
+
+/// A request as the query service gives it: one the chain lists, for
+/// whoever holds its secret.
+pub fn request_row(name: &[u8; 32], amount: u64, expires_at: u32) -> Value {
+    json!({
+        "hash": name.to_vec(), "unit": 840, "amount": amount, "expiresAt": expires_at,
+        "from": null,
     })
 }
 
@@ -143,6 +156,7 @@ impl Host {
         let mut host = Host {
             node: Node {
                 block: 40,
+                time: T,
                 ..Node::default()
             },
             next: 10,
@@ -168,7 +182,7 @@ impl Host {
         if asked(query, "settings").is_some() {
             data.insert(
                 "settings".into(),
-                json!({"requestOnly": self.node.request_only, "routingReady": self.node.ready, "serverTime": 1_800_000_000u32}),
+                json!({"requestOnly": self.node.request_only, "routingReady": self.node.ready, "serverTime": self.node.time}),
             );
         }
         if let Some(args) = asked(query, "requests") {

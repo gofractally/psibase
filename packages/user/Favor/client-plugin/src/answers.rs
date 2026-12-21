@@ -6,8 +6,13 @@
 //!
 //! A unit is its code and an amount a whole number, in what is asked and
 //! in what is read: an argument is written as a number, and a number of an
-//! answer is read as the number it is ([`whole`]). No amount and no unit
-//! is read from a person's words here.
+//! answer is read as a JSON number and as nothing else. That is the ONE
+//! form a 64-bit number of this service's answer has: the service answers
+//! pql (pssz), and each host writes it out as a GraphQL answer with every
+//! 64-bit integer a number, whatever its size (`clpsi`'s `pql.rs`, the
+//! Supervisor's `host/pql.ts`, and psio's reader in the same mode in the
+//! service's chain tests). Its digits in a string are refused. No amount
+//! and no unit is read from a person's words here.
 //!
 //! Every list is the service's connection, passed through: its cursors and
 //! its page info are the service's own, never made here. The one list the
@@ -81,7 +86,7 @@ pub fn newest_first<T>(mut page: Connection<T>) -> Connection<T> {
 
 pub const TIE: &str = "peer unit shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
 pub const ENTRY: &str = "id kind unit peer amount from to received sent earned memo time";
-pub const REQUEST: &str = "hash unit amount expiresAt from used revoked";
+pub const REQUEST: &str = "hash unit amount expiresAt from";
 pub const SETTINGS: &str = "requestOnly routingReady serverTime";
 pub const QUOTE: &str = "payee unit amount fee total expiresAt reference encodedRoute";
 
@@ -123,6 +128,13 @@ pub fn history(page: &Page) -> String {
 
 pub fn requests(page: &Page) -> String {
     paged("requests", page, REQUEST)
+}
+
+/// The requests and, IN THE SAME ANSWER, the chain's own time at the block
+/// they were read at ([`the_settings`]' `server_time`): what the expiry of
+/// a kept secret is held against. Never the device's clock.
+pub fn requests_at_the_chains_time(page: &Page) -> String {
+    format!("{} {}", requests(page), settings())
 }
 
 /// Bytes as a query's TEXT takes them: psio's own text form of bytes (hex
@@ -241,49 +253,20 @@ pub fn page<R: DeserializeOwned, T>(
 // ---------------------------------------------------------------------
 // The rows, as the service names their fields
 
-/// A 64-bit number of an answer. The host writes the service's binary
-/// answer out as JSON, in which such a number is a number or, so that no
-/// reader rounds it, its digits: both are that number, and nothing else
-/// is (no sign, no fraction, no exponent, no leading zero).
-fn whole<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u64, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Written {
-        Number(u64),
-        Digits(String),
-    }
-    match Written::deserialize(value)? {
-        Written::Number(number) => Ok(number),
-        Written::Digits(digits) => {
-            let canonical = !digits.is_empty()
-                && digits.len() <= 20
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && (digits.len() == 1 || !digits.starts_with('0'));
-            digits
-                .parse()
-                .ok()
-                .filter(|_| canonical)
-                .ok_or_else(|| serde::de::Error::custom("not a whole number"))
-        }
-    }
-}
+// A 64-bit number of an answer is a `u64` member, read by serde from a
+// JSON number: no sign, no fraction, no exponent, and not its digits in a
+// string.
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TieRow {
     peer: String,
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     shown_to_you: u64,
-    #[serde(deserialize_with = "whole")]
     shown_by_you: u64,
-    #[serde(deserialize_with = "whole")]
     you_extend: u64,
-    #[serde(deserialize_with = "whole")]
     they_extend: u64,
-    #[serde(deserialize_with = "whole")]
     can_flow_to_you: u64,
-    #[serde(deserialize_with = "whole")]
     can_flow_to_them: u64,
     your_fee_ppm: u32,
     their_fee_ppm: u32,
@@ -308,22 +291,29 @@ pub fn tie_of(row: TieRow) -> api::Tie {
     }
 }
 
+/// An entry's kind: one of the seven numbers (`favor_core::entry::Kind`).
+/// Any other number is not an answer of the favor service's, and is
+/// refused: nothing is read as an entry of some other kind.
+fn a_kind<'de, D: serde::Deserializer<'de>>(value: D) -> std::result::Result<u8, D::Error> {
+    let number = u8::deserialize(value)?;
+    favor_core::entry::Kind::of_number(number)
+        .map(|kind| kind.number())
+        .ok_or_else(|| serde::de::Error::custom(favor_core::entry::NO_SUCH_KIND))
+}
+
 #[derive(Deserialize)]
 pub struct EntryRow {
-    id: String,
+    id: u64,
     /// The kind's number.
+    #[serde(deserialize_with = "a_kind")]
     kind: u8,
     unit: u16,
     peer: Option<String>,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
     from: Option<String>,
     to: Option<String>,
-    #[serde(deserialize_with = "whole")]
     received: u64,
-    #[serde(deserialize_with = "whole")]
     sent: u64,
-    #[serde(deserialize_with = "whole")]
     earned: u64,
     memo: String,
     time: u32,
@@ -352,12 +342,9 @@ pub struct RequestRow {
     /// The request's name: a list of 32 bytes.
     hash: [u8; 32],
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
     expires_at: u32,
     from: Option<String>,
-    used: bool,
-    revoked: bool,
 }
 
 /// The request, without what only this device knows (its secret).
@@ -368,8 +355,6 @@ pub fn request_of(row: RequestRow) -> api::Request {
         amount: row.amount,
         expires_at: row.expires_at,
         from: row.from.unwrap_or_default(),
-        used: row.used,
-        revoked: row.revoked,
         secret: None,
     }
 }
@@ -395,11 +380,8 @@ pub fn settings_of(row: SettingsRow) -> api::Settings {
 pub struct QuoteRow {
     payee: String,
     unit: u16,
-    #[serde(deserialize_with = "whole")]
     amount: u64,
-    #[serde(deserialize_with = "whole")]
     fee: u64,
-    #[serde(deserialize_with = "whole")]
     total: u64,
     expires_at: u32,
     /// The reference: a list of 16 bytes.
@@ -492,7 +474,7 @@ mod tests {
 
         let entry = |id: u32| {
             format!(
-                r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":100000000,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
+                r#"{{"cursor":"c{id}","node":{{"id":{id},"kind":1,"unit":1002,"peer":"bob","amount":100000000,"from":null,"to":"bob","received":100000000,"sent":100000000,"earned":0,"memo":"","time":7}}}}"#
             )
         };
         let answer = format!(
@@ -504,9 +486,9 @@ mod tests {
         assert_eq!(
             page.edges
                 .iter()
-                .map(|edge| edge.node.id.as_str())
+                .map(|edge| edge.node.id)
                 .collect::<Vec<_>>(),
-            ["5", "4"]
+            [5, 4]
         );
         assert_eq!(page.edges[0].node.kind, api::kind::SHOWN_TO_YOU);
         assert_eq!(page.edges[0].node.from, "");
@@ -528,20 +510,60 @@ mod tests {
         );
     }
 
+    /// An entry's kind is one of the seven numbers: an answer that has
+    /// any other is refused, and is not read as an entry of some kind.
     #[test]
-    fn a_number_of_an_answer_is_read_as_a_number_or_as_its_digits() {
+    fn an_entry_of_no_kind_is_refused() {
+        let history = |kind: u32| {
+            format!(
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":1,"kind":{kind},"unit":840,"peer":"bob","amount":5,"from":"bob","to":null,"received":5,"sent":0,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
+            )
+        };
+        for kind in 1..=7 {
+            let page = history_of(&data(history(kind).as_bytes()).unwrap(), 0).unwrap();
+            assert_eq!(u32::from(page.edges[0].node.kind), kind);
+        }
+        for kind in [0, 8, 200, 255, 256] {
+            assert!(
+                history_of(&data(history(kind).as_bytes()).unwrap(), 0).is_err(),
+                "{kind}"
+            );
+        }
+    }
+
+    /// An entry's number is a number, as every 64-bit number of an
+    /// answer is: its digits in a string are refused.
+    #[test]
+    fn an_entrys_number_is_a_number_and_its_digits_are_refused() {
+        let history = |id: &str| {
+            format!(
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"c1","node":{{"id":{id},"kind":1,"unit":840,"peer":"bob","amount":5,"from":null,"to":"bob","received":5,"sent":5,"earned":0,"memo":"","time":7}}}}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false,"startCursor":"c1","endCursor":"c1"}}}}}}}}"#
+            )
+        };
+        let read = |id: &str| history_of(&data(history(id).as_bytes()).unwrap(), 0);
+        assert_eq!(read("7").unwrap().edges[0].node.id, 7);
+        assert_eq!(
+            read("18446744073709551615").unwrap().edges[0].node.id,
+            u64::MAX
+        );
+        for bad in ["\"7\"", "7.0", "-7", "null", "\"\""] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_number_of_an_answer_is_read_as_a_number_and_as_nothing_else() {
         let tie = |figures: &str| {
             format!(
                 r#"{{"data":{{"tie":{{"peer":"bob","unit":840,{figures},"yourFeePpm":0,"theirFeePpm":250,"yourForwarding":true,"theirForwarding":false}}}}}}"#
             )
         };
-        // As numbers, and as the digits a 64-bit number may be written in:
-        // the same record. The largest there is, 2^64 - 1, is exact.
+        // As numbers: the one form the hosts write a 64-bit number of this
+        // service's answer in, whatever its size. The largest there is,
+        // 2^64 - 1, is exact, and so is what can flow across a tie both of
+        // whose sides extend the most (more than 2^53).
         let numbers = tie(
             r#""shownToYou":150,"shownByYou":0,"youExtend":0,"theyExtend":9000000000000000,"canFlowToYou":18000000000000000,"canFlowToThem":18446744073709551615"#,
-        );
-        let digits = tie(
-            r#""shownToYou":"150","shownByYou":"0","youExtend":"0","theyExtend":"9000000000000000","canFlowToYou":"18000000000000000","canFlowToThem":"18446744073709551615""#,
         );
         let read = the_tie(&data(numbers.as_bytes()).unwrap())
             .unwrap()
@@ -563,14 +585,32 @@ mod tests {
                 their_forwarding: false,
             }
         );
-        assert_eq!(
-            the_tie(&data(digits.as_bytes()).unwrap()).unwrap(),
-            Some(read)
-        );
-        // Anything else is no amount: a fraction, a sign, an exponent,
-        // words, a number too large, a leading zero, nothing.
+        // The same figures as their digits in a string are NOT read: no
+        // host writes this service's answer so, and one form is the form.
+        for (figure, value) in [
+            ("shownToYou", "150"),
+            ("shownByYou", "0"),
+            ("youExtend", "0"),
+            ("theyExtend", "9000000000000000"),
+            ("canFlowToYou", "18000000000000000"),
+            ("canFlowToThem", "18446744073709551615"),
+        ] {
+            let digits = numbers.replace(
+                &format!("\"{figure}\":{value}"),
+                &format!("\"{figure}\":\"{value}\""),
+            );
+            assert_ne!(digits, numbers);
+            assert!(
+                the_tie(&data(digits.as_bytes()).unwrap()).is_err(),
+                "{figure} as digits"
+            );
+        }
+        // Anything else is no amount either: a fraction, a sign, an
+        // exponent, words, a number too large, a leading zero, nothing.
         for bad in [
             "1.5",
+            "1.0",
+            "1e3",
             "\"1.5\"",
             "-1",
             "\"-1\"",
@@ -578,6 +618,7 @@ mod tests {
             "\"\"",
             "\"12 USD\"",
             "\"007\"",
+            "\"7\"",
             "\"18446744073709551616\"",
             "18446744073709551616",
             "null",
@@ -602,7 +643,7 @@ mod tests {
     fn a_quote_is_read_with_its_sealed_way_as_bytes() {
         let route: Vec<u8> = (0..491u32).map(|n| (n % 251) as u8).collect();
         let answer = format!(
-            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":"1000","total":101000,"expiresAt":99,"reference":{},"encodedRoute":{}}}}}}}"#,
+            r#"{{"data":{{"quote":{{"payee":"bob","unit":1000,"amount":100000,"fee":1000,"total":101000,"expiresAt":99,"reference":{},"encodedRoute":{}}}}}}}"#,
             serde_json::to_string(&[5u8; 16]).unwrap(),
             serde_json::to_string(&route).unwrap()
         );
@@ -620,6 +661,10 @@ mod tests {
                 encoded_route: route,
             }
         );
+        // An amount as its digits in a string is no quote.
+        let digits = answer.replace("\"fee\":1000", "\"fee\":\"1000\"");
+        assert_ne!(digits, answer);
+        assert!(the_quote(&data(digits.as_bytes()).unwrap()).is_err());
         // Text where the bytes belong is no quote.
         let text = answer.replace("\"encodedRoute\":[", "\"encodedRoute\":\"00\",\"x\":[");
         assert!(the_quote(&data(text.as_bytes()).unwrap()).is_err());

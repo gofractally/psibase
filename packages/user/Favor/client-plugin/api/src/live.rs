@@ -64,8 +64,6 @@ pub const HISTORY: u32 = 50;
 /// `favor_core::entry::Kind`.
 pub mod kind {
     use favor_core::entry::Kind;
-    /// A kind this plugin's service does not name.
-    pub const OTHER: u8 = Kind::Other.number();
     /// You recorded a favor `peer` showed you.
     pub const SHOWN_TO_YOU: u8 = Kind::ShownToYou.number();
     /// `peer` recorded a favor you showed them.
@@ -138,15 +136,16 @@ pub struct Ties {
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Entry {
-    /// The record's number: the same for everybody one record is about.
-    /// 0 while the chain has not yet said it (`pending`).
+    /// The entry's number: your own, counted up from 1 in the order your
+    /// entries were made. Somebody else's entry of the same favor has
+    /// another number. 0 while the chain has not yet said it (`pending`).
     pub id: u64,
     /// 1: you recorded a favor `peer` showed you. 2: `peer` recorded a
     /// favor you showed them. 3: a favor between two others went by way
     /// of you (`from`, `to`). 4: you recorded that `peer` returned a
     /// favor. 5: `peer` recorded that you returned a favor. 6: your
     /// inviter's favor, what your account began with. 7: the favor you
-    /// showed an account you invited. 0: a kind this plugin does not name.
+    /// showed an account you invited. It is one of these seven.
     // (A [`kind`].)
     pub kind: u8,
     /// The unit's code.
@@ -188,7 +187,10 @@ pub struct History {
 }
 
 /// A request you made: whoever holds its secret may record a favor you
-/// showed them against it, once, until it runs out.
+/// showed them against it, once, until it runs out. It is listed while it
+/// can be used, and after it ran out until you withdraw it. One that was
+/// used or withdrawn is not listed: the chain deletes it, and what is left
+/// of a used one is the favor's entry in `history`.
 #[derive(
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
@@ -204,16 +206,13 @@ pub struct Request {
     pub expires_at: u32,
     /// The one account it is for; empty: whoever holds the secret.
     pub from: String,
-    /// A favor was recorded against it: it cannot be used again.
-    pub used: bool,
-    /// You withdrew it.
-    pub revoked: bool,
-    /// Its secret (32 bytes), if this device made the request and it is
-    /// neither used nor withdrawn; empty otherwise. What the other person
-    /// is given.
+    /// Its secret (32 bytes), if this device made the request and still
+    /// keeps it; empty otherwise. What the other person is given.
     #[psio(max = 32)]
     pub secret: Vec<u8>,
-    /// You made or withdrew it here and the chain has not yet said so.
+    /// You made it here and the chain has not yet said so. (One you
+    /// withdrew here is not listed from then on; the answer is marked
+    /// pending until the chain has said so.)
     pub pending: bool,
 }
 
@@ -222,7 +221,7 @@ pub struct Request {
     Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
 )]
 pub struct Requests {
-    /// By name.
+    /// By name: those the chain lists.
     pub rows: Vec<Request>,
     /// You made more requests than are given here.
     pub more: bool,

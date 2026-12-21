@@ -119,7 +119,7 @@ fn held_entry(entry: &live::Entry) -> held::Entry {
     };
     held::Entry {
         id: entry.id,
-        kind: Kind::of_number(entry.kind),
+        kind: Kind::of_number(entry.kind).expect("one of the seven kinds"),
         unit: entry.unit,
         incoming,
         outgoing,
@@ -138,8 +138,6 @@ fn held_request(request: &live::Request) -> (held::Name, held::Request) {
             amount: request.amount,
             expires_at: request.expires_at,
             from: (!request.from.is_empty()).then(|| account(&request.from)),
-            used: request.used,
-            revoked: request.revoked,
         },
     )
 }
@@ -401,13 +399,11 @@ impl World {
                 })
             }
             "revoke_request" => {
+                // The chain deletes a withdrawn request: it is listed no more.
                 let hash = psio::from_pssz::<args::revoke_request>(b).unwrap().hash;
-                let request = self
-                    .requests
-                    .iter_mut()
-                    .find(|request| request.name[..] == hash[..])
-                    .expect("a request");
-                (request.revoked, request.secret) = (true, Vec::new());
+                let listed = self.requests.len();
+                self.requests.retain(|request| request.name[..] != hash[..]);
+                assert_eq!(self.requests.len() + 1, listed, "a request");
                 ok(&done("Request revoked: it cannot be used any more."))
             }
             other => panic!("the view asked its plugin for {other}"),
@@ -647,8 +643,12 @@ fn note(text: &str) -> BoundedString<256> {
 /// favors of 3.5 hours, with good will of 10 hours each way. An hour has
 /// two places: 3.5 of them is 350.
 fn world() -> World {
+    // The newcomer's own side of the invite's tie is not set: it extends
+    // nothing, keeps nothing and passes nothing on.
     let invited = live::Tie {
         they_extend: 200 * P,
+        can_flow_to_them: 200 * P,
+        your_forwarding: false,
         ..tie("dan", PSI, 200 * P, 0)
     };
     let friend = live::Tie {
@@ -1218,6 +1218,52 @@ fn a_return_tried_again_is_sent_under_the_same_reference() {
     assert_eq!(references(&w)[2], [2; 16]);
 }
 
+/// A request is listed while it can be used, and after it ran out until
+/// it is withdrawn: those are the two states there are (by the chain's
+/// time). One that ran out is withdrawn as any other, and is gone.
+#[test]
+fn a_request_that_ran_out_is_listed_until_it_is_withdrawn() {
+    let mut world = world();
+    world.requests = vec![
+        live::Request {
+            name: [0xa1; 32].to_vec(),
+            unit: PSI,
+            amount: 5 * P,
+            expires_at: NOW - 1,
+            ..Default::default()
+        },
+        live::Request {
+            name: [0xb2; 32].to_vec(),
+            unit: PSI,
+            expires_at: NOW + 600,
+            from: "bob".into(),
+            ..Default::default()
+        },
+    ];
+    let mut w = world.open();
+    w.key("q");
+    assert_eq!(w.line("State"), "Request State Amount For Good until");
+    assert!(w
+        .line("a1a1a1a1a1a1")
+        .starts_with("> a1a1a1a1a1a1 ran out 5.00 PSI anybody"));
+    assert!(w
+        .line("b2b2b2b2b2b2")
+        .starts_with("b2b2b2b2b2b2 open any PSI @bob"));
+    w.key("v");
+    assert!(w
+        .flat()
+        .contains("Revoke request a1a1a1a1a1a1? It cannot be used any more. y: yes"));
+    w.key("y");
+    assert_eq!(
+        psio::from_pssz::<args::revoke_request>(&w.last("revoke_request").body)
+            .unwrap()
+            .hash,
+        [0xa1; 32]
+    );
+    assert!(!w.screen().contains("a1a1a1a1a1a1"), "{}", w.screen());
+    assert!(w.line("b2b2b2b2b2b2").starts_with("> b2b2b2b2b2b2 open"));
+}
+
 #[test]
 fn a_request_is_made_shown_with_its_secret_and_revoked() {
     let mut w = world().open();
@@ -1260,14 +1306,19 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         [0xc0; 32],
         "the request's name, as its bytes"
     );
-    assert!(w.line("c0c0c0c0c0c0").contains("revoked"));
+    // It is gone from the list (the chain deleted it), and its secret
+    // from the screen: there is no "revoked" row to show.
     assert!(w
         .screen()
         .contains("Request revoked: it cannot be used any more."));
+    assert!(!w.screen().contains("c0c0c0c0c0c0"), "{}", w.screen());
+    assert!(w.screen().contains("No requests yet. n makes one."));
+    assert!(!w.screen().contains(&"5e".repeat(32)), "{}", w.screen());
+    // With none on the list, v asks nothing.
+    w.asked.clear();
     w.key("v");
-    assert!(w
-        .screen()
-        .contains("Only a request that can still be used is revoked."));
+    w.key("y");
+    assert!(w.asked.iter().all(|asked| asked.method != "revoke_request"));
     // A number of days out of range is said before anything is asked.
     w.key("n");
     w.key("Up");

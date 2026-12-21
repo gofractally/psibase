@@ -13,8 +13,8 @@
 //! |---|---|---|
 //! | [`FavorUi::Extended`] | `set_line`, `invite_favor` | the two of the tie |
 //! | [`FavorUi::Recorded`] | `pay`, once for each account on the way | that account alone |
-//! | [`FavorUi::Returned`] | `settle` | the two of the tie |
-//! | [`FavorUi::Invited`] | `invite_favor` | the newcomer and the inviter |
+//! | [`FavorUi::Returned`] | `settle`, once for each of the two of the tie | that account alone |
+//! | [`FavorUi::Invited`] | `invite_favor`, once for the newcomer and once for the inviter | that account alone |
 //! | [`FavorUi::Receiving`] | `set_receiving` | the sender |
 //! | [`FavorUi::Asked`] | `create_request` | the sender |
 //! | [`FavorUi::Withdrawn`] | `revoke_request` | the sender |
@@ -27,8 +27,16 @@
 //! event for each account, to that account alone, and not one for each
 //! tie to its two ends (which would tell each end the other's leg).
 //!
-//! THE MOST ONE ACTION EMITS. One event; `invite_favor` two; `pay` one
-//! for each account on the way, which is at most [`MAX_ACCOUNTS_ON_A_WAY`].
+//! AN ENTRY'S NUMBER IS ITS ACCOUNT'S OWN. Each account numbers what is
+//! recorded for it for itself: 1, 2, 3, with no gap. So an event that is
+//! an entry of a history (`Recorded`, `Returned`, `Invited`) is emitted
+//! once FOR EACH ACCOUNT it is an entry for, to that account alone, with
+//! that account's own number in `id`. Nobody is told another account's
+//! number: it would say how many entries that account has.
+//!
+//! THE MOST ONE ACTION EMITS. One event; `settle` two; `invite_favor`
+//! three (the tie, and the entry of each of the two); `pay` one for each
+//! account on the way, which is at most [`MAX_ACCOUNTS_ON_A_WAY`].
 //!
 //! EVERY AMOUNT is a whole number of its unit's smallest steps, an
 //! account is its number, a unit its code, a request's name its 32 bytes,
@@ -42,10 +50,11 @@
 //! tie it does not hold. (Of a `Recorded`, what moved is `received` on
 //! the tie with `from` and `sent` on the tie with `to`. The one who
 //! recorded the favor has no `from`: their `received` is the favor's
-//! size, for their history, and moves no tie.) `Invited` moves nothing
-//! (the `Extended` before it already carries the tie as the invite left
-//! it): it is the entry of the two histories. No event makes a reader
-//! ask the node anything.
+//! size, for their history, and moves no tie. Of a `Returned`, what
+//! moved is `amount` on the tie of `by` and `to`, told to each of the two
+//! in its own event.) `Invited` moves nothing (the `Extended` before it
+//! already carries the tie as the invite left it): it is the entry of
+//! `account`'s history. No event makes a reader ask the node anything.
 
 use crate::Unit;
 use psibase::AccountNumber;
@@ -125,8 +134,10 @@ pub enum FavorUi {
     /// theirs it used up, if it used one. For one who passed it on all
     /// four are none or empty.
     ///
-    /// `id` is the record's number, the same for every account on the
-    /// way, as each one's history entry shows it.
+    /// `id` is the number of `account`'s OWN history entry of it. Each
+    /// account numbers its entries for itself (1, 2, 3, with no gap), so
+    /// another account's event of the same favor has that account's own
+    /// number, which `account` is not told.
     #[bit(1)]
     Recorded {
         account: AccountNumber,
@@ -142,11 +153,16 @@ pub enum FavorUi {
         note: Note,
         request: Option<RequestName>,
     },
-    /// A FAVOR RETURNED: `to` recorded that `by` returned `amount` of the
-    /// favors `to` has shown it. What `to` has shown `by` is `amount`
-    /// less. To `to` and `by`.
+    /// A FAVOR RETURNED, AND THIS IS `account`'s ENTRY OF IT: `to`
+    /// recorded that `by` returned `amount` of the favors `to` has shown
+    /// it. What `to` has shown `by` is `amount` less. To `account` alone,
+    /// which is `to` or `by`; one for each of the two.
+    ///
+    /// `id` is the number of `account`'s own history entry of it (see
+    /// [`FavorUi::Recorded`]): the other's event has the other's number.
     #[bit(2)]
     Returned {
+        account: AccountNumber,
         id: u64,
         unit: Unit,
         time: i64,
@@ -154,15 +170,20 @@ pub enum FavorUi {
         to: AccountNumber,
         amount: u64,
     },
-    /// AN INVITE'S FAVOR was recorded: `inviter` showed `newcomer`
-    /// `amount` (the fuel and the welcome gift the account began with).
-    /// To `newcomer` and `inviter`. It is the entry of the two
-    /// histories and MOVES NOTHING: the [`FavorUi::Extended`] emitted
-    /// before it carries the tie as the invite left it. (The newcomer's
-    /// entry has `amount` as the favor's size and as what was put on
-    /// their side: nobody is on the way of an invite's favor.)
+    /// AN INVITE'S FAVOR was recorded, AND THIS IS `account`'s ENTRY OF
+    /// IT: `inviter` showed `newcomer` `amount` (the fuel and the welcome
+    /// gift the account began with). To `account` alone, which is
+    /// `newcomer` or `inviter`; one for each of the two. It MOVES
+    /// NOTHING: the [`FavorUi::Extended`] emitted before it carries the
+    /// tie as the invite left it. (The newcomer's entry has `amount` as
+    /// the favor's size and as what was put on their side: nobody is on
+    /// the way of an invite's favor.)
+    ///
+    /// `id` is the number of `account`'s own history entry of it (see
+    /// [`FavorUi::Recorded`]): for a newcomer that is 1.
     #[bit(3)]
     Invited {
+        account: AccountNumber,
         id: u64,
         unit: Unit,
         time: i64,
@@ -385,6 +406,7 @@ mod tests {
                 request: None,
             },
             FavorUi::Returned {
+                account: a,
                 id: 4,
                 unit: crate::XAU,
                 time: 1,
@@ -393,6 +415,7 @@ mod tests {
                 amount: 5,
             },
             FavorUi::Invited {
+                account: a,
                 id: 5,
                 unit: crate::PSI,
                 time: 2,

@@ -75,20 +75,23 @@ pub struct Tie {
     pub events_from: u32,
 }
 
-/// A request as it is held.
+/// A request as it is held: one the chain lists (it can be used, or it
+/// ran out). One that was used or withdrawn is not held: the chain
+/// deletes its row, and its event takes it out of here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Request {
     pub unit: u16,
     pub amount: u64,
     pub expires_at: u32,
     pub from: Option<AccountNumber>,
-    pub used: bool,
-    pub revoked: bool,
 }
 
 /// A history entry as it is held: what its receipt holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    /// The entry's number: the account's own, counted up from 1 in the
+    /// order its entries were made. Another account's entry of the same
+    /// favor has another number.
     pub id: u64,
     pub kind: Kind,
     pub unit: u16,
@@ -198,13 +201,14 @@ impl Change {
             (
                 Change::Return { peer, unit, amount },
                 FavorUi::Returned {
+                    account,
                     unit: said,
                     by,
                     to,
                     amount: moved,
                     ..
                 },
-            ) => (*to, *by, said.0, *moved) == (user, *peer, *unit, *amount),
+            ) => (*account, *to, *by, said.0, *moved) == (user, user, *peer, *unit, *amount),
             _ => false,
         }
     }
@@ -348,16 +352,14 @@ pub(crate) fn request_held(
             amount: row.amount,
             expires_at: row.expires_at,
             from: named(names, &row.from),
-            used: row.used,
-            revoked: row.revoked,
         },
     ))
 }
 
 pub(crate) fn entry_held(row: &api::Entry, names: &mut Vec<(u64, String)>) -> Option<Entry> {
     Some(Entry {
-        id: row.id.parse().ok()?,
-        kind: Kind::of_number(row.kind),
+        id: row.id,
+        kind: Kind::of_number(row.kind)?,
         unit: row.unit,
         incoming: named(names, &row.from),
         outgoing: named(names, &row.to),
@@ -662,13 +664,16 @@ impl State {
             (
                 Part::Ties,
                 FavorUi::Returned {
+                    account,
                     unit,
                     by,
                     to,
                     amount: returned,
                     ..
                 },
-            ) => {
+            ) if *account == user => {
+                // (One event for each of the two, each with its own
+                // account: the other's is not this account's to add.)
                 // What `to` has shown `by` is that much less.
                 if *to == user {
                     self.moved(unit.0, *by, -amount(*returned), block)
@@ -715,6 +720,7 @@ impl State {
             (
                 Part::History,
                 FavorUi::Returned {
+                    account,
                     id,
                     unit,
                     time,
@@ -722,7 +728,7 @@ impl State {
                     to,
                     amount: returned,
                 },
-            ) if *to == user || *by == user => self.entered(Entry {
+            ) if *account == user && (*to == user || *by == user) => self.entered(Entry {
                 id: *id,
                 kind: if *to == user {
                     Kind::ReturnRecorded
@@ -740,6 +746,7 @@ impl State {
             (
                 Part::History,
                 FavorUi::Invited {
+                    account,
                     id,
                     unit,
                     time,
@@ -747,7 +754,7 @@ impl State {
                     inviter,
                     amount: shown,
                 },
-            ) if *newcomer == user || *inviter == user => {
+            ) if *account == user && (*newcomer == user || *inviter == user) => {
                 let came = *newcomer == user;
                 self.entered(Entry {
                     id: *id,
@@ -775,10 +782,11 @@ impl State {
                     request: Some(name),
                     ..
                 },
-            ) if *account == user => self
-                .requests
-                .get_mut(name)
-                .is_some_and(|request| !std::mem::replace(&mut request.used, true)),
+            ) if *account == user => {
+                // A request is used once: the chain deleted its row with
+                // the favor recorded against it, and it is not held.
+                self.requests.remove(name).is_some()
+            }
             (
                 Part::Requests,
                 FavorUi::Asked {
@@ -800,16 +808,14 @@ impl State {
                         amount: *amount,
                         expires_at: seconds(*expires_at),
                         from: *payer,
-                        used: false,
-                        revoked: false,
                     },
                 );
                 true
             }
-            (Part::Requests, FavorUi::Withdrawn { account, request }) if *account == user => self
-                .requests
-                .get_mut(request)
-                .is_some_and(|request| !std::mem::replace(&mut request.revoked, true)),
+            (Part::Requests, FavorUi::Withdrawn { account, request }) if *account == user => {
+                // (The chain deleted its row.)
+                self.requests.remove(request).is_some()
+            }
             (
                 Part::Settings,
                 FavorUi::Receiving {
@@ -969,7 +975,8 @@ mod tests {
     /// what reached them and as what was put on their side.
     #[test]
     fn an_invites_entry_is_the_records_for_the_newcomer_and_for_the_inviter() {
-        let invited = |newcomer, inviter| FavorUi::Invited {
+        let invited = |account, newcomer, inviter| FavorUi::Invited {
+            account,
             id: 3,
             unit: Unit(USD),
             time: 1_800_000_000,
@@ -978,19 +985,26 @@ mod tests {
             amount: 200,
         };
         let mut s = held(10);
-        assert!(s.hears(&invited(ME, BOB), 11));
+        assert!(s.hears(&invited(ME, ME, BOB), 11));
         let entry = &s.history[0];
         assert_eq!(entry.kind, Kind::InviteShownToYou);
         assert_eq!((entry.incoming, entry.outgoing), (None, Some(BOB)));
         assert_eq!((entry.received, entry.sent), (200, 200));
         let mut s = held(10);
-        assert!(s.hears(&invited(BOB, ME), 11));
+        assert!(s.hears(&invited(ME, BOB, ME), 11));
         let entry = &s.history[0];
         assert_eq!(entry.kind, Kind::InviteShownByYou);
         assert_eq!((entry.incoming, entry.outgoing), (Some(BOB), None));
         assert_eq!((entry.received, entry.sent), (200, 0));
         // It moves nothing: no tie is held, and none begins.
         assert!(s.ties.is_empty());
+        // The other's event of the same favor (its number is the other's
+        // own) is not this account's entry, whichever of the two it is.
+        for (newcomer, inviter) in [(ME, BOB), (BOB, ME)] {
+            let mut s = held(10);
+            assert!(!s.hears(&invited(BOB, newcomer, inviter), 11));
+            assert!(s.history.is_empty());
+        }
     }
 
     #[test]
@@ -1082,21 +1096,35 @@ mod tests {
         });
         assert!(s.shows(&s.pending[0], Part::Ties));
         // Its event takes it off, and is what is held from then on.
-        let said = FavorUi::Returned {
-            id: 9,
+        let returned = |account, id| FavorUi::Returned {
+            account,
+            id,
             unit: Unit(USD),
             time: 1_800_000_000,
             by: BOB,
             to: ME,
             amount: 15,
         };
+        // The other's event of the same return (bob's own entry, under
+        // bob's own number) is not this account's word of it: it takes
+        // nothing off, moves no tie and is no entry here.
+        assert!(!change.is(ME, &returned(BOB, 4)));
+        assert!(!s.hears(&returned(BOB, 4), 12));
+        assert_eq!(s.pending.len(), 1);
+        assert_eq!(s.ties[&(USD, BOB.value)].standing, 40);
+        assert!(s.history.is_empty());
+        let said = returned(ME, 9);
         assert!(change.is(ME, &said));
         assert!(s.hears(&said, 12));
         assert!(s.pending.is_empty());
         assert_eq!(s.ties[&(USD, BOB.value)].standing, 25);
-        assert_eq!(s.history[0].kind, Kind::ReturnRecorded);
+        assert_eq!(
+            (s.history[0].id, s.history[0].kind),
+            (9, Kind::ReturnRecorded)
+        );
         // Somebody else's return of the same size is not this change.
         let other = FavorUi::Returned {
+            account: ME,
             id: 9,
             unit: Unit(USD),
             time: 0,
@@ -1153,11 +1181,33 @@ mod tests {
             *request = Some(name);
             *payer = Some(CAROL);
         }
+        // A favor recorded against it: the chain deleted the request, and
+        // it is not held any more. Said again, it changes nothing.
         assert!(s.hears(&used, 12));
-        assert!(s.requests[&name].used);
+        assert!(s.requests.is_empty());
+        assert!(!s.apply(Part::Requests, &used, 12));
         // The entry of the one it was for names who recorded it.
         assert_eq!(s.history[0].kind, Kind::ShownByYou);
         assert_eq!(s.history[0].incoming, Some(CAROL));
+        // Another, withdrawn: gone as well. Somebody else's withdrawal
+        // of a request of the same name takes nothing of this account's.
+        let asked = |account| FavorUi::Asked {
+            account,
+            request: name,
+            unit: Unit(USD),
+            amount: 0,
+            expires_at: 1_800_000_000,
+            payer: None,
+        };
+        assert!(s.hears(&asked(ME), 13));
+        assert!(!s.hears(
+            &FavorUi::Withdrawn {
+                account: BOB,
+                request: name
+            },
+            13
+        ));
+        assert_eq!(s.requests.len(), 1);
         assert!(s.hears(
             &FavorUi::Withdrawn {
                 account: ME,
@@ -1165,7 +1215,7 @@ mod tests {
             },
             13
         ));
-        assert!(s.requests[&name].revoked);
+        assert!(s.requests.is_empty());
         assert!(s.hears(
             &FavorUi::Receiving {
                 account: ME,

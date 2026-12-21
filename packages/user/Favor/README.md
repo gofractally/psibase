@@ -38,6 +38,20 @@ from Carol to Alice puts 20.2 on Alice's side of her tie with Bob and 20 on
 Bob's side of his tie with Carol. The first person keeps nothing of their own
 favor.
 
+Whether somebody passes favors on toward a person is part of THEIR OWN side
+of their tie with that person, as their good will and what they keep are,
+and each side is its own account's alone to set. Whoever makes a tie sets
+only their own side; the other side is NOT YET SET: it extends nothing, keeps
+nothing and passes nothing on, until that account sets it (`set_line`).
+So NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF:
+if Carol extends Bob good will and Bob has said nothing toward Carol, no
+favor of Alice's goes to Carol by way of Bob, however much Carol extends.
+Bob's own acts over that tie are his to make (he can record a favor Carol
+showed him); once he sets his side toward Carol, passing on (a limit of 0 is
+enough), favors of others can go that way. An invite is the inviter's act:
+the inviter's side of the tie it makes passes favors on, the newcomer's does
+not until the newcomer sets it.
+
 Units are independent of each other: a favor is in one unit from end to
 end, and moves no tie of another.
 
@@ -143,12 +157,12 @@ real invite service passed need an `InviteService` package built with that
 
 | Action | Who | What |
 | --- | --- | --- |
-| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | The good will you extend `peer`, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. |
+| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | Your side of your tie with `peer`: the good will you extend, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The first one between two accounts makes the tie; the other side is not yet set (limit 0, fee 0, passes nothing on). |
 | `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
 | `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
-| `create_request(hash, unit, amount, expires_at, payer)` | you | A request: whoever holds its secret may record a favor you showed them, once. |
-| `revoke_request(hash)` | you | Ends a request. |
+| `create_request(hash, unit, amount, expires_at, payer)` | you | A request of yours: whoever holds its secret may record a favor you showed them, once. Refused only where YOU have a request of that name already. |
+| `revoke_request(hash)` | you | Withdraws your request of that name: its row is deleted. |
 | `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor, in `PSI`. |
 | `rotate_key(secret)` | the account `favor` | Provisions the key quotes are sealed with. |
 
@@ -170,12 +184,31 @@ way is (see "Finding a way").
 #### A request's name
 
 A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
-`create_request` and `revoke_request`, as the key of the `Requests` table and
-of its by-owner index, and in the sealed envelope. Its secret is 32 bytes of
-the host's randomness, which the maker's client plugin makes and keeps on the
-device; the chain never has it. Neither is text anywhere: the service reads
-no hex, and only a view writes a name or a secret as hex digits, for a person
-to read or to hand to somebody.
+`create_request` and `revoke_request` and in the sealed envelope. Its secret
+is 32 bytes of the host's randomness, which the maker's client plugin makes
+and keeps on the device; the chain never has it. Neither is text anywhere:
+the service reads no hex, and only a view writes a name or a secret as hex
+digits, for a person to read or to hand to somebody.
+
+#### Whose a request is, and how long its row lasts
+
+`Requests` is keyed by (owner, name). A request is its owner's: `pay` and a
+quote look a name up under the PAYEE, `revoke_request` under the sender, and
+`create_request` refuses a name only where the sender has it already. A name
+is public from the moment its `create_request` is on its way, so anybody can
+make a request of their own under it first; that is their row, under their
+account, and it takes nothing from the owner's: the owner's `create_request`
+still succeeds, its secret opens a quote on the owner's terms, and the other
+row opens nothing for a favor the owner showed.
+
+A request's row is DELETED when it is used (by the `pay` that records a favor
+against it) and when its owner withdraws it (`revoke_request`). No row says
+"used" or "withdrawn": what is left of a used request is the favor's entry in
+both histories. A request that RAN OUT opens nothing, and its row STAYS until
+its owner withdraws it: nothing but an action deletes a row, and no action is
+sent for somebody. Once a row is gone its owner may make a request of the
+same name again (with the same secret, which whoever was given it still
+holds); the client plugin never does, it makes a new secret each time.
 
 #### A receipt's kind
 
@@ -192,9 +225,12 @@ and the client plugin give as an entry's `kind`.
 | 5 | Somebody recorded that you returned a favor. | `settle`, for the peer |
 | 6 | Your inviter's favor: what your account began with. | `invite_favor`, for the newcomer |
 | 7 | The favor you showed an account you invited. | `invite_favor`, for the inviter |
-| 0 | A kind the reader does not name (a later service's). | nothing here |
 
-A number is never given to another kind and never changed.
+A number is never given to another kind and never changed. There are these
+seven and no other: a number that is none of them is an ERROR wherever one is
+read, in words ("A record of Favor has a kind that is none of Favor's"). The
+query service fails the field, the client plugin refuses the answer; nothing
+is told as an entry of some other kind.
 
 #### The reference, and what a repeated one does
 
@@ -211,6 +247,30 @@ is written). So a client that does not know whether its transaction went
 through sends the same record again under the same reference: it is recorded
 once. A reference is its sender's own: another sender's use of the same bytes
 is that sender's first.
+
+A row of `Payments` is the sender and the 16 bytes, and nothing else: that
+the reference was used. It is read again by `check_nonce`, on EVERY `pay`
+and `settle` of that sender (one lookup, the sender's row for the reference
+it is given). IT IS NEVER DELETED: a forgotten reference could be used a
+second time. The table therefore grows by one row for every favor recorded
+and every return, for as long as the chain lives. That is a known cost,
+kept as it is here; bounding it (references that run out, as quotes do)
+would be a change to what a reference promises.
+
+#### A receipt's number, and what reads `Receipts`
+
+A receipt (`Receipts`, an entry of its owner's history) is numbered among
+its OWNER's own: 1, 2, 3 in the order they were recorded for that account,
+with no gap, whatever was recorded for others in between. The number comes
+from a row of the account's own (`Sequences`: the account and its next
+number), which the action that writes the receipt reads and writes. The
+receipts of one favor (the two it is between, and whoever passed it on) have
+each its owner's number: nothing pairs them by a number, and nothing needs
+to. `pay` and `settle` give back the number of the sender's own.
+
+NO ACTION READS `Receipts`: an action only ever writes a new row of it. Its
+one reader is the query service (`history`). That is what lets the table
+move to an indexer later with no action changing.
 
 The tables are keyed by the unit (`Line`: by unit and the two accounts, and
 by each account and unit). A chain that has the earlier Favor takes this one
@@ -230,9 +290,9 @@ The chain keeps none of them (no history event, nothing for SQL).
 | No. | Event | Emitted by | Sent to | What it says |
 | --- | --- | --- | --- | --- |
 | 0 | `Extended` | `set_line`, `invite_favor` | the two of the tie | The tie WHOLE as the action left it: the good will each extends, what each keeps, whether each passes favors on, and how it stands. |
-| 1 | `Recorded` | `pay`, once for each account on the way | that account alone | That account's own part: the record's number and time, the neighbour the favor reached it from and how much, the neighbour it went on to and how much. The one who recorded it is also told the favor's size (as what reached them, with no neighbour: the amount they typed themselves, so nobody is told anything new; what was put on their side is what went on), whom they named and their note; the one it was for, who recorded it, the note and the request of theirs it used up. |
-| 2 | `Returned` | `settle` | the two of the tie | Who recorded it, who returned the favor, how much, its number and time. |
-| 3 | `Invited` | `invite_favor`, after its `Extended` | the newcomer and the inviter | The entry of their two histories. It moves nothing: the `Extended` before it carries the tie. |
+| 1 | `Recorded` | `pay`, once for each account on the way | that account alone | That account's own part: its own number of the entry and the time, the neighbour the favor reached it from and how much, the neighbour it went on to and how much. The one who recorded it is also told the favor's size (as what reached them, with no neighbour: the amount they typed themselves, so nobody is told anything new; what was put on their side is what went on), whom they named and their note; the one it was for, who recorded it, the note and the request of theirs it used up. |
+| 2 | `Returned` | `settle`, once for each of the two of the tie | that account alone | The entry of that account's history: its own number of it and the time, who recorded it, who returned the favor, how much. |
+| 3 | `Invited` | `invite_favor`, after its `Extended`: once for the newcomer and once for the inviter | that account alone | The entry of that account's history, under its own number. It moves nothing: the `Extended` before it carries the tie. |
 | 4 | `Receiving` | `set_receiving` | the sender | The setting. |
 | 5 | `Asked` | `create_request` | the sender | The request: its name, unit, amount, when it runs out, whom it is for. |
 | 6 | `Withdrawn` | `revoke_request` | the sender | The request's name. |
@@ -245,8 +305,25 @@ neighbour after and the two amounts, and not who began it, who it was for,
 its note or the rest of the way. That is why `pay` emits one event for each
 account, to that account alone, and not one for each tie to its two ends.
 
-HOW MANY, HOW LARGE. One event an action; `invite_favor` two; `pay` one for
-each account on the way, at most 8. A refused action emits none. An account
+AN ENTRY'S NUMBER IS ITS ACCOUNT'S OWN ("A receipt's number", above), so an
+event that is an entry of a history (`Recorded`, `Returned`, `Invited`) is
+emitted once FOR EACH ACCOUNT it is an entry for, to that account alone,
+with that account's own number. Nobody is told another account's number (it
+would say how many entries that account has), and a reader folds such an
+event only if it names the reader's own account. Every action that writes a
+receipt says each receipt's number in such an event:
+
+| Action | Receipts it writes | The event that carries each one's number |
+| --- | --- | --- |
+| `pay` | one for each account on the way: the one who records (kind 1), the one it is for (kind 2), each one in between (kind 3) | that account's `Recorded` |
+| `settle` | the sender's (kind 4) and the other's (kind 5) | that account's `Returned` |
+| `invite_favor` | the newcomer's (kind 6) and the inviter's (kind 7) | that account's `Invited` |
+
+No other action writes a receipt.
+
+HOW MANY, HOW LARGE. One event an action; `settle` two; `invite_favor` three
+(the tie, and the entry of each of the two); `pay` one for each account on
+the way, at most 8. A refused action emits none. An account
 is its number, a unit its code, an amount a whole number, a request's name
 its 32 bytes; the one text is a favor's note. The largest event is a
 `Recorded` with everything in it: 386 bytes of data (the node's limit is
@@ -274,14 +351,26 @@ another service's proxy is answered as nobody.
 | `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
 | `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
-| `history(first, last, before, after)` | What was recorded for you, oldest first. |
-| `requests(first, last, before, after)` | The requests you made, by name (`hash`, 32 bytes). |
+| `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
+| `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
 | `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
 
 A `unit` is its code and an amount a whole number in every argument and
 every answer (`tie(peer: "bob", unit: 840)`,
 `quote(payee: "carol", unit: 840, amount: 2000, ...)`); a quote's
 `encodedRoute` is a list of bytes.
+
+The answer is pssz. A host that writes it out as a GraphQL answer for a
+client plugin (`clpsi`, the Supervisor) writes every 64-bit number as a JSON
+NUMBER, whatever its size, and that one form is what Favor's plugin reads: a
+number's digits in a string are refused, as a fraction or a sign is.
+
+An account is named as people write it. A name too long for its number to
+spell (the number is then a hash of the name) is spelled by its row in
+Accounts. Every account a row of Favor names was an account when the row was
+written, and Accounts removes none, so such a row is always there; were it
+not, the field fails with "A record of Favor names an account the network
+has no name for". No answer names anybody by an empty name.
 
 Every list is a connection: 25 rows where no size is given, at most 50, with
 opaque cursors both ways. A page reads only its own rows.
@@ -382,7 +471,7 @@ draws its people first and never waits for this call.
 
 ```json
 {
-  "id": "42", "kind": 1, "unit": 840,
+  "id": 42, "kind": 1, "unit": 840,
   "peer": "carol", "amount": 2000,
   "from": "", "to": "bob",
   "received": 2000, "sent": 2020, "earned": 0,
@@ -399,8 +488,10 @@ draws its people first and never waits for this call.
 | 5 | `peer` recorded that you returned a favor. | who recorded it |
 | 6 | Your inviter's favor. | your inviter |
 | 7 | The favor you showed an account you invited. | the newcomer |
-| 0 | A kind this plugin does not name. | as recorded |
 
+`id` is the entry's number among YOUR OWN entries (1, 2, 3 in the order they
+were recorded for you, with no gap), a JSON number; the other person's entry
+of the same favor has their own number.
 `kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
 is the one the service stored. `from` and `to` are empty where there is
 none. `amount` is THE FAVOR'S SIZE, the same for both whom a favor is
@@ -415,17 +506,23 @@ where it is not zero). An invite's entry (6, 7) has no note.
 {
   "hash": <32 bytes>,
   "unit": 840, "amount": 500, "expires_at": 1796864400,
-  "from": "", "used": false, "revoked": false,
+  "from": "",
   "secret": <32 bytes, or null>
 }
 ```
+
+A request is listed while it can be used, and after it ran out (its
+`expires_at` is behind `settings`' `server_time`) until it is withdrawn. One
+that was used or withdrawn is on no list: the chain deletes it, and what is
+left of a used one is the favor's entry in `history`.
 
 `hash` is the request's name and `secret` its secret: 32 bytes each, in the
 form the host gives a page bytes, never text of the plugin's making. A view
 that shows one to a person writes it as hex digits, and reads a secret a
 person pastes into its bytes before it calls. `amount` `0` is any amount;
 `from` empty is whoever holds the secret. `secret` is set only where this
-device made the request and it can still be used; the chain never has it.
+device made the request and it has not run out by the chain's time; the
+chain never has it (see "The kept secret: when it is erased").
 
 ### Recording a favor somebody showed you
 
@@ -464,8 +561,11 @@ Each is one transaction and answers `Done` (as above; `reference` is null
 except for `record_return`).
 
 - `extend({"peer": "bob", "unit": 840, "amount": 10000, "fee_ppm": 0, "forwarding": true})`:
-  sets the good will you extend `bob`. `0` ends it; what stands on record
-  stays. `fee_ppm` is at most 1000000.
+  sets your side of your tie with `bob`: the good will you extend (`0` ends
+  it; what stands on record stays), what you keep (`fee_ppm`, at most
+  1000000) and whether favors between others may go by way of you toward
+  `bob`. Their side is theirs: on a tie you make it is not yet set, and
+  `their_forwarding` is false until they set it.
 - `reference()` → 16 bytes of the host's randomness: a reference for ONE
   thing a person means to record. A view asks for one when the person
   begins a return, and hands it back with every try of that return.
@@ -475,7 +575,11 @@ except for `record_return`).
   (`reference()`). The same reference records once: a second try is
   refused, and nothing is recorded twice.
 - `set_receiving({"request_only": true})`.
-- `revoke_request({"hash": <32 bytes>})`: the request of this name.
+- `revoke_request({"hash": <32 bytes>})`: withdraws your request of this
+  name, one that can still be used or one that ran out. The chain deletes
+  it. One that is not there any more (used, or withdrawn already) is refused
+  with "You have no such request: it may have been used or withdrawn
+  already."
 - `create_request({"unit": 840, "amount": 500, "valid_seconds": 3600, "from": ""})`
   → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret
   (32 bytes of the host's randomness), keeps it on this device and puts only
@@ -491,6 +595,39 @@ except for `record_return`).
 The `text` of a `Done` is a sentence to show; the examples above show its
 kind, not its exact words.
 
+#### The kept secret: when it is erased
+
+The plugin keeps a request's secret on the device (the host's table
+`RequestSecret`: the name, the secret, and the request's expiry, which is
+the chain time the action was given). It is kept BEFORE the transaction is
+sent, since a request whose secret was lost could be used by nobody, and the
+person may take their time signing. So a kept secret whose request the chain
+does not list may be on its way; and a request that is gone from the list
+was used or withdrawn, which the list cannot tell apart from that. The
+secret is therefore erased by two things only:
+
+- this account's own `revoke_request` of it, when that is applied;
+- a chain answer's own time being past the kept expiry, whether or not the
+  chain lists the request: after that time it can be neither made nor used.
+  `requests` asks for `settings`' `serverTime` in the same query as the
+  list, and looks at every kept secret, not only the listed ones.
+
+NEVER THE DEVICE'S CLOCK, and never that the request is not listed. A used
+request's secret opens nothing and stays on the device until its expiry.
+
+When `create_request`'s transaction FAILS, the secret is erased only where
+the failure says nothing was applied: the chain refused (`chain`), the
+person declined (`declined`), nobody is signed in (`not-signed-in`), the
+account's key was replaced (`key-replaced`), or there is no fuel
+(`out-of-fuel`): the kinds whose own meaning says so. After any other
+failure (`unknown-outcome`: no reply came; `instance-ended`; `host`;
+`plugin`; a kind this plugin does not know) the transaction is taken as one
+that may have applied all the same: the secret STAYS and the failure is
+passed on as it is. If the request is there after all, the next `requests`
+gives it with its secret; if it never appears, the secret goes when the
+chain's time is past its expiry. (Keeping a secret too long costs nothing;
+erasing the secret of a request that was made cannot be undone.)
+
 ### Live queries
 
 `live({"query": bytes})` is a stream (the plugin's contract is 2): a view
@@ -505,8 +642,8 @@ signed in every field fails with `not-signed-in`.
 | `ties` | The people the account has a tie with, by unit and then account: the rows (at most 500) and whether there are more. |
 | `tie(peer, unit)` | One of them, or null. |
 | `settings` | Requests only or not, and whether favors can be recorded on this network. |
-| `history(first)` | What was recorded, the newest first: the newest 50, or as many as `first` asks for (at most 200), and whether there are older ones. |
-| `requests` | The account's requests (at most 200), each with its secret where this device made it and it is still open. |
+| `history(first)` | What was recorded, the newest first: the newest 50, or as many as `first` asks for (at most 200), and whether there are older ones. An entry's `id` is the account's own number of it. |
+| `requests` | The account's requests that the chain lists (at most 200): one that can be used, or one that ran out and was not withdrawn. Each with its secret where this device made it and still keeps it. One that was used or withdrawn is not listed. |
 
 A kind is a number (`favor_client_api::live::kind`), a unit its code, an
 amount a whole number and a request's name its bytes. An account is its
@@ -521,7 +658,11 @@ selects it; from then on the service's UI events keep it current. An
 `Extended` replaces the tie or begins it; a `Recorded` or `Returned` adds
 what moved to a tie that is held and is dropped for one that is not; an
 event of a block a part was already read at is not added a second time; an
-event that arrives while a part is being read waits for that read. No event
+event that arrives while a part is being read waits for that read. An event
+that is an entry of a history (`Recorded`, `Returned`, `Invited`) is folded
+only by the account it names, under that account's own number; a request
+that was used (the `Recorded` of the one it was for names it) or withdrawn
+(`Withdrawn`) is taken out of what is held, as the chain deleted its row. No event
 makes the plugin read again, it has no timer, it does not sleep and it
 never reads "to be sure". While the chain's events do not arrive
 (`followed` is false in the answer) a part is read again when it is asked
@@ -532,6 +673,9 @@ WHAT THE PERSON JUST DID. `extend`, `set_receiving`, `create_request`,
 once: the row or the setting has `pending` true (and so has the answer)
 until the chain's own word of it arrives, which is the service's event or a
 read made after the block it was applied in; a refused one is taken back.
+A request withdrawn here is not listed from that moment (the answer has
+`pending` true until the chain's word), and is listed again if the chain
+refuses.
 Good will extended to somebody the account has no tie with yet is not shown
 as a row before the chain's word (the other side of a tie is the service's
 to say). `record_favor` shows nothing early: what a favor moves along its
@@ -580,6 +724,13 @@ not on a timer.
   `r` opens the view's queries anew, which is when the plugin reads.
 - The time on the settings screen, and whether a request is said to have run
   out, are from this device's clock: a hint. The chain decides.
+
+The Requests screen lists the requests that are still there, each "open" or
+"ran out" (said by this device's clock, the hint of the line above: whether
+a request can still be used is the chain's to decide). A used or withdrawn
+request is not listed
+(the chain deletes it; a used one's trace is the favor in History), and `v`
+withdraws whichever is chosen, open or run out.
 
 An amount is shown by ONE RULE (`shown` of `favor-core`, which every
 sentence of the plugin and every row of the view calls): at least two
@@ -691,6 +842,8 @@ state are inside the trust boundary: this is not privacy from validators.
 Queries answer only about the caller's own ties and history. Somebody who
 passed a favor on sees the two people next to them, the amounts and what they
 kept, and never the note. There is no public graph.
+
+Nobody passes a favor on over a tie they have not set their own side of.
 
 A quote to somebody who takes favors openly does tell the signed-in asker
 that a way exists and what it takes. With `request_only`, a quote needs a

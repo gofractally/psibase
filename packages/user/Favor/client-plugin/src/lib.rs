@@ -37,7 +37,8 @@
 //! ([`ApiHandler::units`]).
 //!
 //! It keeps one thing on the device: the secret of each request made here,
-//! so that it can be shown again while the request can be used.
+//! so that it can be shown again while the request can be used ([`Kept`]:
+//! when it is kept, and the two things that erase it).
 
 pub use favor_client_api as api;
 
@@ -65,14 +66,84 @@ struct Plugin;
 /// The secret of a request made on this device. Kept by the host for this
 /// device and this user; no other app's plugin can read it, and the chain
 /// has only its hash.
+///
+/// It is kept BEFORE the request's transaction is sent (a request whose
+/// secret was lost could be used by nobody), and the person may take their
+/// time signing. So a kept secret whose request the chain does not list
+/// may be on its way, and one that is gone from the list was used or
+/// withdrawn, which the list does not tell apart from that. A KEPT SECRET
+/// IS THEREFORE ERASED BY TWO THINGS ONLY:
+///
+/// - this account's own withdrawal of the request, when it is applied
+///   (`revoke_request`);
+/// - a chain answer's own time being past `expires_at`, whether or not the
+///   chain lists the request ([`run_out`], in `requests`): after that time
+///   the request can be neither made nor used.
+///
+/// Never the device's clock, and never that the request is not listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Kept {
     /// The request's name (the SHA-256 of `secret`) and its secret: 32
     /// bytes each.
     pub hash: [u8; 32],
     pub secret: [u8; 32],
+    /// When the request runs out: the chain time `create_request` gave the
+    /// action, seconds since 1970.
+    pub expires_at: u32,
 }
-table!(Kept, persistent, [u8; 32], |row| row.hash);
+// (A table of its own name: rows the earlier Favor kept under `Kept`, in
+// another shape, are never read as these.)
+table!(Kept as "RequestSecret", persistent, [u8; 32], |row| row.hash);
+
+/// Whether the request of a kept secret has run out at the chain's own
+/// time `chain_time`: the service takes a request while its expiry is not
+/// behind the chain's time, and makes one only with an expiry ahead of it.
+pub fn run_out(kept: &Kept, chain_time: u32) -> bool {
+    kept.expires_at < chain_time
+}
+
+/// Whether a failed submit says that NOTHING WAS APPLIED: the chain
+/// refused, the person declined, nobody is signed in, the account's key
+/// was replaced, or there is no fuel. These are the kinds whose own
+/// meaning says so. Any other failure (no reply came, the module that was
+/// asked ended, the host could not do it, or one this plugin does not
+/// know) is taken as one that may have applied all the same: keeping a
+/// secret too long costs nothing (it goes at its expiry), and erasing the
+/// secret of a request that was made cannot be undone.
+pub fn nothing_applied(failure: &Error) -> bool {
+    [
+        kind::CHAIN,
+        kind::DECLINED,
+        kind::NOT_SIGNED_IN,
+        kind::KEY_REPLACED,
+        kind::OUT_OF_FUEL,
+    ]
+    .contains(&failure.kind())
+}
+
+/// Erases every kept secret whose request has run out by the chain's own
+/// time. Every kept row is looked at, a page at a time: a secret whose
+/// request the chain does not list is among them.
+async fn forget_run_out(chain_time: u32) -> Result<()> {
+    let kept = Table::<Kept>::new();
+    let (mut gone, mut page) = (Vec::new(), Page::first(100));
+    loop {
+        let rows = kept.range(page).await?;
+        gone.extend(
+            rows.nodes()
+                .filter(|row| run_out(row, chain_time))
+                .map(|row| row.hash),
+        );
+        if !rows.page_info.has_next_page {
+            break;
+        }
+        page = Page::after(100, rows.page_info.end_cursor);
+    }
+    for hash in gone {
+        kept.erase(&hash).await?;
+    }
+    Ok(())
+}
 
 /// The words every view shows: worked out here, once.
 pub mod words {
@@ -152,8 +223,7 @@ fn plain(error: Error) -> Error {
         ("Account does not exist", "There is no such account."),
         ("Choose someone other than yourself", "Choose somebody other than yourself."),
         ("request already exists", "That request exists already. Try again."),
-        ("request not found", "There is no such request."),
-        ("belongs to someone else", "That request is somebody else's."),
+        ("request not found", "You have no such request: it may have been used or withdrawn already."),
         ("Choose an expiry within 30 days", "A request is good for at most 30 days."),
     ] {
         if text.contains(has) {
@@ -494,20 +564,17 @@ impl ApiHandler for Plugin {
 
     async fn requests(&self, page: Page) -> Result<Connection<Request>> {
         mine()?;
-        let (data, block) = ask(answers::requests(&page)).await?;
+        // The list and, in the same answer, the chain's own time at the
+        // block it was read at.
+        let (data, block) = ask(answers::requests_at_the_chains_time(&page)).await?;
         let mut page = answers::requests_of(&data, block)?;
-        let now = psibase_client_plugin::now_ms() / 1000;
+        // A secret that opens nothing any more is not kept: by the
+        // chain's time and by nothing else (see [`Kept`]).
+        forget_run_out(answers::the_settings(&data)?.server_time).await?;
         let kept = Table::<Kept>::new();
         for edge in &mut page.edges {
-            let request = &mut edge.node;
-            let Some(row) = kept.get(&request.hash).await? else {
-                continue;
-            };
-            if request.used || request.revoked || u64::from(request.expires_at) < now {
-                // A secret that opens nothing any more is not kept.
-                kept.erase(&request.hash).await?;
-            } else {
-                request.secret = Some(row.secret);
+            if let Some(row) = kept.get(&edge.node.hash).await? {
+                edge.node.secret = Some(row.secret);
             }
         }
         Ok(page)
@@ -708,8 +775,16 @@ impl ApiHandler for Plugin {
         // The secret: 32 bytes of the host's randomness. Its name is what the chain is given.
         let secret = random_bytes::<32>()?;
         let hash = favor::crypto::secret_hash(&secret);
-        // Kept BEFORE the transaction: a request whose secret was lost could not be used by anybody.
-        Table::<Kept>::new().put(&Kept { hash, secret }).await?;
+        // Kept BEFORE the transaction: a request whose secret was lost
+        // could not be used by anybody. With its expiry, the chain time
+        // the action is given: what erases it later is held against that.
+        Table::<Kept>::new()
+            .put(&Kept {
+                hash,
+                secret,
+                expires_at,
+            })
+            .await?;
         let action =
             Service::pack().create_request(hash, unit, amount, i64::from(expires_at), from);
         let asked = Change::Ask {
@@ -726,9 +801,20 @@ impl ApiHandler for Plugin {
                 secret,
                 expires_at,
             }),
-            Err(refused) => {
-                Table::<Kept>::new().erase(&hash).await?;
-                Err(refused)
+            Err(failed) => {
+                // Erased only where the failure says nothing was applied.
+                // After any other (no reply came: it may have applied) the
+                // secret STAYS, and the failure is passed on as it is: if
+                // the request is there after all its secret is still
+                // here, and if it never appears the secret goes when the
+                // chain's time is past its expiry (`requests`).
+                if nothing_applied(&failed) {
+                    // (Should the erasing itself fail, the failure the
+                    // person is told is still the submit's: the secret of
+                    // a request that was never made goes at its expiry.)
+                    let _ = Table::<Kept>::new().erase(&hash).await;
+                }
+                Err(failed)
             }
         }
     }
@@ -797,12 +883,60 @@ mod tests {
         let kept = Kept {
             hash: favor::crypto::secret_hash(&secret),
             secret,
+            expires_at: 1_800_003_600,
         };
         assert_ne!(kept.hash, kept.secret);
         assert_eq!(
             psio::from_pssz::<Kept>(&psio::to_pssz(&kept)).unwrap(),
             kept
         );
+    }
+
+    /// A kept secret runs out by the chain's time as its request does in
+    /// the service: good while its expiry is not behind that time.
+    #[test]
+    fn a_kept_secret_runs_out_when_the_chains_time_is_past_its_expiry() {
+        let kept = Kept {
+            expires_at: 1_800_003_600,
+            ..Kept::default()
+        };
+        assert!(!run_out(&kept, 0));
+        assert!(!run_out(&kept, 1_800_003_599));
+        assert!(!run_out(&kept, 1_800_003_600));
+        assert!(run_out(&kept, 1_800_003_601));
+        assert!(run_out(&kept, u32::MAX));
+    }
+
+    /// Which failures of a submit say that nothing was applied: these five
+    /// kinds and no other. A failure of any other kind, of a kind this
+    /// plugin does not know, or of none may have applied.
+    #[test]
+    fn only_these_failures_say_that_nothing_was_applied() {
+        let said = |kind: &str| nothing_applied(&Error::of(kind, "words"));
+        for kind in kind::ALL {
+            assert_eq!(
+                said(kind),
+                [
+                    kind::CHAIN,
+                    kind::DECLINED,
+                    kind::NOT_SIGNED_IN,
+                    kind::KEY_REPLACED,
+                    kind::OUT_OF_FUEL
+                ]
+                .contains(kind),
+                "{kind}"
+            );
+        }
+        assert!(!said(kind::UNKNOWN_OUTCOME) && !said(kind::INSTANCE_ENDED));
+        assert!(!said(kind::HOST) && !said(kind::PLUGIN));
+        assert!(!said("a-kind-of-tomorrow"));
+        assert!(!nothing_applied(&Error::new("words of no kind")));
+        assert!(!nothing_applied(&Error::timeout()));
+        // The chain's refusal keeps its kind when it is put in plain words.
+        assert!(nothing_applied(&plain(Error::of(
+            kind::CHAIN,
+            "favor: Payment request already exists"
+        ))));
     }
 
     /// The interface's own figures are the service's, and the units a
