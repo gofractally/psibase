@@ -12,6 +12,11 @@
 //   6. opened, its approving controls are IN THE WINDOW, with what public opens in view above them, at 1280x800 and
 //      at 390x844, at the top of the page and scrolled to its end, with a description many times the window long.
 // The words themselves come from the plugin (`describe`), whose tests are in ../../plugin/tests.
+// And, before all of that, of the People tab's field that takes who to add, which is nobody's sign-in:
+//   0. to this engine it says what the library has such a field say (common-lib quiet-field.ts), has no `name`, none
+//      of a password manager's words, and the rule that keeps Safari's own buttons out of it; and it is left as the
+//      tab changes. (The list a password manager draws is not something a headless engine has, and no engine here
+//      is Safari: what is held is what a manager reads.)
 //
 // WHERE THE PAGE IS. An app is used in Home, never at its own address (gofractally/psibase#2892): the walk's own
 // Home (`HOME_PAGE`: a frame of the app for the place its address names, as Home's page makes one) is where every
@@ -29,11 +34,15 @@
 //     card-approves     a card in the list has an approving control again
 //     not-held          the controls are not held to the window (they follow the description, as they did)
 //     caution-scrolls   what public opens is above the description, and scrolls away from the controls
+//     field-named       the field that takes who to add has a `name` again
+//     field-describes   its placeholder describes ("Add person: account name") instead of giving an example
+//     field-buttons     the stylesheet's rule that keeps Safari's buttons out of it is for another field
+//     field-stays       the field is not left as what is drawn goes
 import fs from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { appIn } from "../../../../user/Home/ui/e2e/in-home.mjs";
 
@@ -75,11 +84,20 @@ const PLANTS = {
     "no-caution-in-list": ["/main.js", "            cautionsOf(says),\n", ""],
     "card-approves": ["/main.js", "h(\"div\", { class: \"acts one\" }, go(\"Review\", \"\", {", "h(\"div\", { class: \"acts\" }, go(\"Approve\", \"\", { data: { do: \"approve\" }, onclick: () => hooks.approve(p.id) }), go(\"Review\", \"\", {"],
     "not-held": ["/page.css", ".decide { position: sticky; bottom: 0;", ".decide { position: static; bottom: 0;"],
+    "field-named": ["/main.js", "quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS);", "Object.assign(quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS), { name: \"account\" });"],
+    "field-describes": ["/main.js", "quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS);", "Object.assign(quietField(h(\"input\", { class: \"plain-input\", maxlength: \"18\" }), ADD_WORDS), { placeholder: \"Add person: account name\" });"],
+    "field-buttons": ["/base.css", "input[data-form-type=\"other\"]::-webkit-credentials-auto-fill-button,", "input[data-form-type=\"none\"]::-webkit-credentials-auto-fill-button,"],
+    "field-stays": ["/main.js", "import { account, leaveField, ownsTab, quietField } from \"/common/common-lib.js\";", "import { account, ownsTab, quietField } from \"/common/common-lib.js\";\nconst leaveField = () => false;"],
     "caution-scrolls": ["/main.js", "h(\"div\", { class: \"told\", data: { told: \"\" } },", "h(\"div\", { class: \"cautions\" }, cautionsOf(told)), h(\"div\", { class: \"told\", data: { told: \"\" } },"],
 };
 const plant = process.env.PLANT;
 if (plant && !PLANTS[plant]) throw new Error(`no plant named ${plant}: ${Object.keys(PLANTS).join(", ")}`);
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
+// A FIELD THAT IS NOBODY'S SIGN-IN is the library's (common-lib quiet-field.ts, which imports nothing): the page is
+// handed its own source with the types taken out, as the network's library hands it on, and the walk reads the same
+// file for what such a field says and for the words a password manager reads.
+const QUIET = path.resolve(here, "../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
+const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import(pathToFileURL(QUIET).href);
 const STUB = `export const account = { ready: Promise.resolve("carol"), current: "carol", on: () => {}, manage: () => {} };
 export const ownsTab = () => window.top === window;
 // (The hand-over, as the library makes it: the top of a tab goes to Home with this app at this place.)
@@ -89,6 +107,7 @@ export const onlyInHome = () => {
     location.replace(location.protocol + "//home." + host.slice(host.indexOf(".") + 1) + "/@" + host.slice(0, host.indexOf(".")) + location.pathname + location.search + location.hash);
     return true;
 };
+${stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8"))}
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already
 let long = false; // the sample account, with forty more people in it: a description many windows long
@@ -147,6 +166,51 @@ const open = async (hash, sel) => {
 };
 const toggle = 'button[role="switch"][aria-label="Public"]';
 
+// EVERY TEXT FIELD OF THE PEOPLE TAB IS NOBODY'S SIGN-IN, as this engine has it: what the library has such a field
+// say (its attributes), no `name`, none of a manager's words in its id, its placeholder or what labels it, and the
+// rule that keeps Safari's own two buttons out of it among the page's styles.
+const loud = () =>
+    page.evaluate(
+        ({ attributes, words }) => {
+            const reads = new RegExp(words, "i");
+            const faults = [];
+            const fields = [...document.querySelectorAll("#page input, #page textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
+            for (const field of fields) {
+                const what = field.id || field.tagName;
+                for (const [name, value] of Object.entries(attributes)) if (field.getAttribute(name) !== value) faults.push(`${what}: ${name} is ${field.getAttribute(name)}`);
+                if (field.hasAttribute("name")) faults.push(`${what}: has a name`);
+                if (field.type !== "text") faults.push(`${what}: is of type ${field.type}`);
+                const said = { id: field.id, placeholder: field.placeholder, "aria-label": field.getAttribute("aria-label") ?? "", title: field.title, label: [...(field.labels ?? [])].map((label) => label.textContent).join(" ") };
+                for (const [where, text] of Object.entries(said)) if (reads.test(text)) faults.push(`${what}: its ${where} says "${text}"`);
+                if (!said["aria-label"].trim()) faults.push(`${what}: nothing is said to a screen reader`);
+                if (!field.placeholder) faults.push(`${what}: no example`);
+            }
+            if (fields.length !== 1) faults.push(`${fields.length} text fields, not 1`);
+            const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.selectorText ?? "");
+            for (const button of ["credentials-auto-fill-button", "contacts-auto-fill-button"]) if (!rules.some((selector) => selector.includes(`input[data-form-type="other"]::-webkit-${button}`))) faults.push(`no style rule keeps Safari's ${button} out of a field`);
+            return faults;
+        },
+        { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source },
+    );
+await step("the field that takes who to add is nobody's sign-in to this engine, and is left as the tab changes", async () => {
+    await open("people", toggle);
+    const faults = await loud();
+    check(faults.length === 0, `a field a password manager would read as a sign-in's: ${faults.join("; ")}`);
+    // (Typed into as a person would; then the address goes to another tab with no press, as Back does. What is
+    // counted is the page itself taking the focus away: an engine's own blur of a field that is taken out of the
+    // page, which Chromium has and Safari has not, is not the page leaving it.)
+    const field = page.locator("#page input").first();
+    await field.click();
+    await field.pressSequentially("dav");
+    check(await field.evaluate((one) => document.activeElement === one && one.value === "dav"), "what was typed is not in the field, or the field is not the one in use");
+    await field.evaluate((one) => {
+        window.__leftByPage = 0;
+        one.blur = () => (window.__leftByPage++, HTMLElement.prototype.blur.call(one));
+    });
+    await page.evaluate(() => (location.hash = "#/acme-treasury/waiting"));
+    await page.waitForSelector('#tab[data-tab="waiting"]', { timeout: 15000 });
+    check((await page.evaluate(() => window.__leftByPage)) >= 1, "the tab changed and the page did not leave the field first");
+});
 await step("turned on, the switch says at once what public opens, before Save", async () => {
     await open("people", toggle);
     check((await page.locator(toggle).getAttribute("aria-checked")) === "false", "the sample account is public already");

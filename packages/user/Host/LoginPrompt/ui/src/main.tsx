@@ -9,6 +9,8 @@ import { ThemeProvider } from "@shared/components/theme-provider";
 import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
+import "./quiet.css";
+
 import Router from "./router";
 
 // THIS PAGE IS THE BODY OF THE SUPERVISOR'S OLD PROMPT (supervisor.<network>/prompt.html frames it), and is used

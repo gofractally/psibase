@@ -24,7 +24,9 @@
 //
 //   cd <a directory with node_modules/playwright-core> && node <this file> [site-dir]
 //   SHOTS=<dir> for the pictures; CHROME=<path> for another browser; CODEC=<path> for the names coder
-//   (packages/shared-ui/lib/account-codec.ts), where this file is not run from its place in the tree.
+//   (packages/shared-ui/lib/account-codec.ts) and QUIET=<path> for the library's field that is nobody's sign-in
+//   (packages/user/CommonApi/common/packages/common-lib/src/quiet-field.ts), where this file is not run from its
+//   place in the tree.
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import os from "node:os";
@@ -45,6 +47,9 @@ const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-pla
 /** The names coder: the tree's own, which the network's library exports to a page (node runs it as it is; a page is served it with its types taken out). */
 const CODEC = path.resolve(process.env.CODEC ?? path.join(here, "../../../shared-ui/lib/account-codec.ts"));
 const { accountName, accountNumber } = await import(pathToFileURL(CODEC).href);
+/** A field that is nobody's sign-in: the library's own source, which a page is served with its types taken out; what such a field says, and the words a password manager reads. */
+const QUIET = path.resolve(process.env.QUIET ?? path.join(here, "../../CommonApi/common/packages/common-lib/src/quiet-field.ts"));
+const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import(pathToFileURL(QUIET).href);
 
 // ---------------------------------------------------------------- the model
 
@@ -219,6 +224,7 @@ const visitor = async ({ width, scheme }) => {
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(here, "stub-common-lib.js")) });
         // (The names coder and the files beside it that it imports: the tree's own, the types taken out.)
         if (/^\/common\/account-[a-z]+\.ts$/.test(url.pathname) && fs.existsSync(path.join(path.dirname(CODEC), path.basename(url.pathname)))) return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(path.join(path.dirname(CODEC), path.basename(url.pathname)), "utf8")) });
+        if (url.pathname === "/common/quiet-field.ts") return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8")) });
         if (url.pathname === "/common/preferences.js") return route.fulfill({ contentType: "text/javascript", body: "" });
         const file = path.join(SITE, url.pathname === "/" ? "index.html" : url.pathname);
         if (!file.startsWith(SITE) || !fs.existsSync(file)) return problems.push(`not in the site: ${url.pathname}`), route.fulfill({ status: 404, body: "" });
@@ -250,6 +256,33 @@ const is = (got, want, what) => {
 const go = async (v, as, query) => ((model.user = as), await v.tab.goto(`${HOME}/@union-vote/${query}`), await v.app.shown(), await v.page.waitForSelector(".uv-body"));
 const shot = (v, name, look) => v.page.screenshot({ path: path.join(SHOTS, `social-unionvote-${name}-${look}.png`), fullPage: true });
 const text = (v) => v.page.locator("#page").innerText();
+// EVERY TEXT FIELD OF THE START PAGE IS NOBODY'S SIGN-IN, as the engine has it: what the library has such a field
+// say (its attributes), no `name`, none of a password manager's words in its id, its placeholder or what labels it,
+// and the rule that keeps Safari's own two buttons out of it among the page's styles. (The list a password manager
+// draws is not something a headless engine has, and this engine is not Safari: what is held is what a manager reads.)
+const loud = (v) =>
+    v.page.evaluate(
+        ({ attributes, words }) => {
+            const reads = new RegExp(words, "i");
+            const faults = [];
+            const fields = [...document.querySelectorAll("#page input, #page textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
+            for (const field of fields) {
+                const what = field.id || field.tagName;
+                for (const [name, value] of Object.entries(attributes)) if (field.getAttribute(name) !== value) faults.push(`${what}: ${name} is ${field.getAttribute(name)}`);
+                if (field.hasAttribute("name")) faults.push(`${what}: has a name`);
+                if (field.type !== "text") faults.push(`${what}: is of type ${field.type}`);
+                const said = { id: field.id, placeholder: field.placeholder, "aria-label": field.getAttribute("aria-label") ?? "", title: field.title, label: [...(field.labels ?? [])].map((label) => label.textContent).join(" ") };
+                for (const [where, text] of Object.entries(said)) if (reads.test(text)) faults.push(`${what}: its ${where} says "${text}"`);
+                if (!said["aria-label"].trim()) faults.push(`${what}: nothing is said to a screen reader`);
+                if (!field.placeholder) faults.push(`${what}: no example`);
+            }
+            if (fields.length !== 1) faults.push(`${fields.length} text fields, not 1`);
+            const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.selectorText ?? "");
+            for (const button of ["credentials-auto-fill-button", "contacts-auto-fill-button"]) if (!rules.some((selector) => selector.includes(`input[data-form-type="other"]::-webkit-${button}`))) faults.push(`no style rule keeps Safari's ${button} out of a field`);
+            return faults;
+        },
+        { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source },
+    );
 /** Words that are the plumbing's: shown only inside Details. */
 const PLUMBING = /auth service|rawData|checkAuthSys|runAs|pssz|00ff|::/i;
 
@@ -397,13 +430,13 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         is(await votesShown(), "17", "erin's votes after another account's change (the page was not read again)");
         is(await v.page.evaluate(() => window.__sinceLoad), 1, "the page was not loaded again");
         await go(v, "erin", "");
-        await v.page.locator('input[name="union"]').fill("trade");
+        await v.page.locator("#find-union").fill("trade");
         await v.page.evaluate(() => (document.querySelector(".uv-body").dataset.kept = "1"));
         await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
         await v.page.waitForTimeout(500);
-        is(await v.page.locator('input[name="union"]').inputValue(), "trade", "what was being typed");
+        is(await v.page.locator("#find-union").inputValue(), "trade", "what was being typed");
         is(await v.page.locator(".uv-body").getAttribute("data-kept"), "1", "the start page under typing was left alone");
-        await v.page.locator('input[name="union"]').fill("");
+        await v.page.locator("#find-union").fill("");
         await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
         await v.page.waitForFunction(() => document.querySelector(".uv-body") && !document.querySelector(".uv-body").dataset.kept, null, { timeout: 5000 });
         } finally {
@@ -411,6 +444,41 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             erin.votes = 16;
             behind.on = false;
         }
+    });
+
+    await step(`${look}: the field that takes a union to open is nobody's sign-in to the engine, opens the union its own example names, and is left before its page goes`, async () => {
+        for (const as of ["erin", null]) {
+            // (Signed in, and as a visitor: the start page has the one field either way.)
+            await go(v, as, "");
+            is(await loud(v), [], `what a password manager would read as a sign-in's (${as ?? "nobody signed in"})`);
+            await shot(v, as ? "start" : "start-visitor", look);
+        }
+        await go(v, "erin", "");
+        const find = v.page.locator("#find-union");
+        // (The page is drawn again with the field in use and nothing typed: the page leaves the field first. What is
+        // counted is the page itself taking the focus away: an engine's own blur of a field that is taken out of the
+        // page, which Chromium has and Safari has not, is not the page leaving it.)
+        await find.click();
+        await find.evaluate((one) => {
+            window.__leftByPage = 0;
+            one.blur = () => (window.__leftByPage++, HTMLElement.prototype.blur.call(one));
+        });
+        await v.page.evaluate(() => (document.querySelector(".uv-body").dataset.kept = "1"));
+        await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
+        await v.page.waitForFunction(() => document.querySelector(".uv-body") && !document.querySelector(".uv-body").dataset.kept, null, { timeout: 5000 });
+        is(await v.page.evaluate(() => window.__leftByPage), 1, "times the page left the field as the start page was drawn again");
+        // (Its example, typed as a person types it, and Enter: the union's page. As this page goes, the field is no longer the one in use.)
+        const example = await v.page.locator("#find-union").getAttribute("placeholder");
+        await v.page.locator("#find-union").click();
+        await v.page.locator("#find-union").pressSequentially(example);
+        await v.page.evaluate(() => {
+            sessionStorage.removeItem("in-field-as-it-went");
+            window.addEventListener("pagehide", () => sessionStorage.setItem("in-field-as-it-went", String(document.activeElement?.id === "find-union")));
+        });
+        await v.page.locator("#find-union").press("Enter");
+        await v.page.waitForSelector(".uv-top h1");
+        is([new URL(v.page.url()).search, await v.page.locator(".uv-top h1").innerText()], [`?union=${example}`, example], "where Open went with the field's own example");
+        is(await v.page.evaluate(() => sessionStorage.getItem("in-field-as-it-went")), "false", "whether the field was still the one in use as its page went");
     });
 
     await step(`${look}: in a role a send that became a proposal is said calmly as waiting, never as done or as refused, and nothing on the page moves`, async () => {

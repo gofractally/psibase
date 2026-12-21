@@ -17,6 +17,9 @@ export const dockOrigin = () => `${location.protocol}//home.${location.host.spli
 // THE NAMES CODER is not played: it is the tree's own (packages/shared-ui/lib/account-codec.ts, the one the network's
 // library exports), which the walk serves, with what it imports, with the types taken out.
 export { accountName, accountNumber } from "/common/account-codec.ts";
+// A FIELD THAT IS NOBODY'S SIGN-IN is not played either: the library's own source (common-lib quiet-field.ts, which
+// imports nothing), served by the walk with the types taken out.
+export { leaveField, quietField } from "/common/quiet-field.ts";
 export const getSupervisor = () => ({
     functionCall: async ({ service, plugin, intf, method, params }) => {
         const reply = await said("/__walk/plugin", { service, plugin, intf, method, params, user: who });
