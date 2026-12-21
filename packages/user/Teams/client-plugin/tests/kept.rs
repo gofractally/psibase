@@ -4192,6 +4192,39 @@ fn a_members_file_with_a_part_that_is_not_full_before_its_last_is_shown_whole() 
 }
 
 #[test]
+fn the_persons_own_file_with_a_part_that_is_not_full_before_its_last_is_whole_and_grows_at_its_end()
+{
+    each(|cast| {
+        let Scene {
+            world, me, team, ..
+        } = garden(cast);
+        // THE PERSON'S FILE AS TWO DEVICES OF THEIRS LEFT IT: a full part, a second that is not full, and
+        // a third after it.
+        fill(&world, cast.me, &team, 0..1);
+        world.rewrite_part(cast.me, &team, 1, |stored| {
+            stored.entries.push(short(cast.me, 1, "One"))
+        });
+        world.rewrite_part(cast.me, &team, 2, |stored| {
+            stored.entries.push(short(cast.me, 3, "Three"))
+        });
+        // THIS DEVICE LOOKS: every part its folder has is the person's file.
+        me.refresh(&team);
+        let first = format!("{}/0", cast.me);
+        assert_eq!(said(&me, &team), all(&[&first, "One", "Three"]));
+
+        // WHAT THEY WRITE NEXT GOES TO THE LAST PART, and not back to the one that is not full.
+        me.write(minute(20), &team, "general", says("Four"));
+        assert_eq!(
+            (
+                stored_in_part(&world, cast.me, &team, 1),
+                stored_in_part(&world, cast.me, &team, 2)
+            ),
+            (all(&["One"]), all(&["Three", "Four"]))
+        );
+    });
+}
+
+#[test]
 fn a_file_for_one_teammate_whose_first_part_the_network_undid_is_shown_again_once_it_has_a_first_part(
 ) {
     each(|cast| {
