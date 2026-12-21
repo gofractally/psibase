@@ -78,6 +78,14 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// What is held, for a test of a view of this plugin: it puts there what
+/// a read brings and gives the fold the service's events, and then
+/// answers the view's queries with [`crate::query::Root`].
+#[doc(hidden)]
+pub fn held<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    with(f)
+}
+
 /// What a reload of the module does to the picture: nothing is held.
 #[doc(hidden)]
 pub fn as_new() {

@@ -282,8 +282,9 @@ are only ever ones an earlier answer handed out. A connection:
 ### Reading
 
 These are single reads of the query service, each asked when it is called.
-They are what the page calls until it reads through `live` (see "Live
-queries"), which answers the same from what the plugin holds.
+They stay for the page, which still calls them, and go with the page's part
+(stage C): the terminal view reads through `live` (see "Live queries") and
+calls none of them.
 
 `people({"page": Page})` → a connection of `Tie`:
 
@@ -483,15 +484,36 @@ file. It is a view of the client plugin and nothing else.
 
 | Screen | Keys |
 | --- | --- |
-| People (opens here) | Up, Down; Enter: one tie; `e` extend good will; `f` record a favor; `t` a favor returned; `h` history; `q` requests; `s` settings; `m` more; `r` read again; Esc leave |
+| People (opens here) | Up, Down; Enter: one tie; `e` extend good will; `f` record a favor; `t` a favor returned; `h` history; `q` requests; `s` settings; Esc leave |
 | One tie | `e` change good will; `x` end it (asks `y`); `f` record a favor they showed you; `t` record a favor returned; Esc back |
-| History | Up, Down; `m` older; `r` read again; Esc back |
-| Requests | Up, Down; `n` new request; `v` revoke (asks `y`); `m` more; `r` read again; Esc back |
-| Settings | `o` request only on or off; `r` read again; Esc back |
+| History | Up, Down; `m` older; Esc back |
+| Requests | Up, Down; `n` new request; `v` revoke (asks `y`); Esc back |
+| Settings | `o` request only on or off; Esc back |
 | A form | type; Tab next; Enter go on; Esc back |
 | A quote | `y` record it; Esc back |
 
-Lists are read 25 rows at a time.
+WHAT IT SHOWS IT READS THROUGH LIVE QUERIES on the plugin (see "Live
+queries"), prepared when the view is built (`cli-view/src/queries.rs`,
+`pql_query!` against `client-plugin/api/schema.bin`: a query that no longer
+fits the schema does not build). One, of the people and the settings, is
+open for as long as the view is; the history's and the requests' are open
+while their screen is. Every answer is drawn as it comes, so a tie the other
+side changed, or a favor somebody recorded, is on the screen with no key
+pressed. The view reads nothing itself: not after a command (it says the
+command's sentence, and the open query's next answer has what changed), and
+not on a timer.
+
+- What the person just did and the chain has not yet said is drawn with
+  `(waiting for the chain)` after its row, and as it stands once the chain
+  says it.
+- The people and the requests come whole in one answer (the plugin's bounds:
+  500 and 200) and are scrolled. The history is the newest 50; `m` asks for
+  50 more (the query is opened for more, at most 200).
+- There is no "read again" while the plugin follows the chain. While it does
+  not, the view says "Not updating by itself right now. r reads again.", and
+  `r` opens the view's queries anew, which is when the plugin reads.
+- The time on the settings screen, and whether a request is said to have run
+  out, are from this device's clock: a hint. The chain decides.
 
 An amount is shown with its unit's places and letters (`3.50 HOUR`,
 `200 PSI`, `0.00000001 BTC`), from the plugin's list of units, which the
