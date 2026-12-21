@@ -5376,3 +5376,102 @@ fn a_push_service_that_refused_is_tried_with_one_wake_up(
     assert_eq!(service_row(&chain, "notify.windows.com")["refusals"], 0);
     Ok(())
 }
+
+/// AN ACCOUNT'S ADDRESSES THAT NEVER TOOK A WAKE-UP GO ONE AT A TIME, AND
+/// THE NEXT GOES AS SOON AS ONE IS TAKEN. On a node the answers come
+/// after the look: a person's second new browser is put off while the
+/// wake-up for the first is on its way (a minute at most). When a push
+/// service takes the first, the second is looked at at once, and not a
+/// minute after the first was decided: a person who turns notifications
+/// on in two browsers is not kept waiting by the rule that bounds dead
+/// addresses. (A simulated node opens no socket: the host is closed so
+/// that the first wake-up stays on its way, the test's door writes its
+/// socket's row, and the test makes the call the node's HTTP service
+/// makes when the answer comes.)
+#[psibase::test_case(packages("Tokens"))]
+fn a_second_new_browser_of_an_account_goes_as_soon_as_the_first_is_taken(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let people = set_up(&mut chain);
+    let secret = [1u8; 32];
+    // (An app nobody answers for: nothing waits for its words.)
+    let ghost = account!("ghost");
+    no_app_limit(&chain, json!({}));
+    for n in 1..=2 {
+        register(
+            &chain,
+            &people.alice,
+            &format!("https://a.notify.windows.com/w/{n}"),
+            &secret,
+            ghost,
+        );
+    }
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({ "closed": "a.notify.windows.com", "look": false })),
+    );
+    let trace = hand_as(
+        &chain,
+        AccountNumber::new(0),
+        100,
+        now(&chain),
+        vec![event(ghost, 0, &[ALICE], b"one")],
+    );
+    assert!(trace.error.is_none(), "{:?}", trace.error);
+    // One of the two is sent to, and stays on its way; the other is put
+    // off for as long as that may last.
+    assert!(look_ends(&chain));
+    let look = look_once(&chain);
+    assert!(look.error.is_none(), "{:?}", look.error);
+    let state = test(&chain);
+    let rows = state["devices"].as_array().unwrap();
+    let on_way = |row: &&Value| row["sending"].as_u64().unwrap() != 0;
+    let first = rows.iter().find(on_way).expect("one is on its way");
+    let second = rows.iter().find(|row| !on_way(row)).expect("one waits");
+    let trying = state["unproven"][0]["trying"].as_u64().unwrap();
+    assert_eq!(second["look"].as_u64().unwrap(), trying + 60_000, "{state}");
+    assert!(sent(&chain).is_empty());
+
+    // The push service takes the first (from here the host opens: the
+    // stand-in answers 201).
+    operator(
+        &chain,
+        "POST",
+        "/test",
+        Some(json!({
+            "closed": "",
+            "sending": { "socket": 7, "device": first["device"] },
+            "look": false,
+        })),
+    );
+    let taken = push_answer(&chain, 7, Some(201));
+    assert!(taken.error.is_none(), "{:?}", taken.error);
+    looks_now(&chain);
+    let state = test(&chain);
+    let wait = state["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["device"] == second["device"])
+        .map(|row| {
+            row["look"]
+                .as_u64()
+                .unwrap()
+                .saturating_sub(state["now"].as_u64().unwrap())
+        })
+        .unwrap();
+    assert!(
+        sent(&chain).len() == 1,
+        "when a push service took the wake-up for an account's first new browser, its second \
+         was sent {} wake-ups in the looks arranged then, and is looked at again in {wait} ms",
+        sent(&chain).len()
+    );
+    assert_eq!(sent(&chain)[0]["device"], second["device"]);
+    assert_eq!(figures(&chain)["delivered"], 2);
+    for row in test(&chain)["devices"].as_array().unwrap() {
+        assert!(row["takenUnder"].is_u64(), "{row}");
+    }
+    Ok(())
+}

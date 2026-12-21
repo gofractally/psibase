@@ -297,7 +297,9 @@ or a refusal for a time; or the device was removed with the wake-up on
 its way) is counted for the account, and none of the account's such
 addresses is sent to for a minute after it, a minute longer after each,
 fifteen at most. They go one at a time: while one is on its way the
-others wait. The count begins again an hour after the last such failure,
+others wait (a minute at most), and when a push service takes it they
+are looked at at once, so a person's second new browser is not kept
+waiting by this. The count begins again an hour after the last such failure,
 and by nothing else (not by another device of the account being woken).
 **So an account has at most 11 tries at addresses that never took a
 wake-up in an hour (minutes 0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55), and 4
@@ -410,6 +412,13 @@ such an address is tried is: "An account's new addresses".)
   that was to send it ended), the minute it took one of is over: it held
   one of the service's `serviceMinute`, and one of its app's part, for
   the rest of that minute and no longer.
+- A wake-up on its way to a device that is removed is given back in full,
+  as one that never left, though its request may have reached the push
+  service (nobody can tell at the removal). So a removal can keep one
+  request out of the service's minute and the app's count. A device that
+  is registered again is a new one, and its wake-ups are bound by the
+  account's back-off: 11 such removals an hour for an account at most,
+  beyond one for each device that took a wake-up before.
 - `marked` asks the chain's HTTP service who answers for an app
   (`getServer`) once for each distinct app of the block that has an event
   told to somebody here. That is a call in the hand-over, bounded by the

@@ -703,10 +703,13 @@ pub mod tables {
     /// removed while it was on its way), is counted here, and NONE OF
     /// THE ACCOUNT'S ADDRESSES THAT NEVER TOOK ONE IS SENT TO for a
     /// minute after it, a minute longer after each (a quarter of an
-    /// hour at most). The count begins again an hour after the last of
-    /// them, and by nothing else: not by a device of the account that
-    /// takes one (an account that keeps one live browser would have a
-    /// free try at a dead address each time). At most 11 such tries in
+    /// hour at most). THEY GO ONE AT A TIME: while a wake-up for one is
+    /// on its way the others wait (a minute at most), and when it is
+    /// taken they are looked at at once. The count begins again an hour
+    /// after the last of them, and by nothing else: not by a device of
+    /// the account that takes one (an account that keeps one live
+    /// browser would have a free try at a dead address each time). At
+    /// most 11 such tries in
     /// an hour for an account (after 0, 1, 3, 6, 10, 15, 21, 28, 36, 45
     /// and 55 minutes), 4 an hour kept up, whatever it registers and
     /// removes. A device a push service has taken a wake-up for is not
@@ -2170,6 +2173,26 @@ pub mod service {
                 rest(&mut device);
                 devices.put(&device).unwrap();
                 figures(now, |figures| figures.delivered += 1);
+                // THE ACCOUNT'S OTHER ADDRESSES THAT NEVER TOOK A WAKE-UP
+                // WAITED FOR THIS ONE (they go one at a time, and were
+                // put off for as long as it might be on its way): it was
+                // taken, so they are looked at now. (A person's second
+                // new browser is not kept a minute by the rule that
+                // bounds dead addresses. Whatever else holds one of them
+                // is found again when it is looked at.)
+                if unproven {
+                    for mut other in devices_of(account) {
+                        let waits = other.look > now && other.look != u64::MAX;
+                        if other.id != id
+                            && other.taken_under.is_none()
+                            && other.sending == 0
+                            && waits
+                        {
+                            other.look = now;
+                            devices.put(&other).unwrap();
+                        }
+                    }
+                }
             }
             // The push service no longer knows the device: it is gone.
             404 | 410 => {
