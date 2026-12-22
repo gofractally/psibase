@@ -1,7 +1,7 @@
 # One transaction that two apps' plugins add to: when the host signs it
 
 gofractally/psibase#2463. This is the rule that makes step 7 of "Asking another
-app for something" (`.claude/skills/psibase-app/SKILL.md`) work in a browser,
+app for something" (`.agents/skills/psibase-app/references/asking-another-app.md`) work in a browser,
 what it rests on, and what is left open.
 
 The owner's sentences it makes true: "bridge asks supervisor to ask

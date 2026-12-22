@@ -3,7 +3,10 @@
 //! answers given by the test (each read with the block it is as of), the
 //! wallet's and the relay's plugins played by the test, the bridge's UI
 //! events as a subscriber is sent them, and queries prepared against the
-//! schema the plugin publishes.
+//! schema the plugin publishes. The plugin's tables on the device are
+//! played here as EMPTY ones (the wallet's list of coins is read when
+//! this app's own view is shown a coin), unless a test plays them itself
+//! ([`play_tables`]; the wallet's tests do).
 #![allow(dead_code)]
 
 use ethereum_client_plugin::__dispatcher as plugin;
@@ -26,6 +29,22 @@ thread_local! {
     static ENDED: RefCell<BTreeMap<u64, String>> = RefCell::default();
     /// The block the node's reads are as of.
     static HEAD: Cell<u32> = const { Cell::new(30) };
+    /// The plugin's tables on the device are answered here, as empty.
+    static TABLES: Cell<bool> = const { Cell::new(true) };
+    /// How many reads of a table were answered here.
+    static TABLE_READS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Whether the plugin's tables on the device are answered here, as empty
+/// ones (so at a start), or left to the test.
+pub fn play_tables(here: bool) {
+    TABLES.with(|t| t.set(here));
+}
+
+/// How many reads of the plugin's tables on the device were answered here
+/// since the client started.
+pub fn table_reads() -> u32 {
+    TABLE_READS.with(Cell::get)
 }
 
 /// Runs the plugin until it waits, filing what it sent.
@@ -42,6 +61,26 @@ pub fn settle() {
 
 fn file(sent: Vec<Envelope>) {
     for e in sent {
+        if TABLES.with(Cell::get) && e.in_reply_to.is_none() {
+            // The plugin's tables on the device: empty ones.
+            let empty = psibase_client_plugin::store::Store::default();
+            let answer = match e.method.as_str() {
+                "table_get" => {
+                    let a: args::table_get = psio::from_pssz(&e.body).unwrap();
+                    Some(psio::to_pssz(&empty.get(&a.table, &a.key)))
+                }
+                "table_range" => {
+                    let a: args::table_range = psio::from_pssz(&e.body).unwrap();
+                    Some(psio::to_pssz(&empty.range(&a.table, &a.page).unwrap()))
+                }
+                _ => None,
+            };
+            if let Some(answer) = answer {
+                TABLE_READS.with(|n| n.set(n.get() + 1));
+                broker::reply(plugin, e.request, OK, answer);
+                continue;
+            }
+        }
         match (e.in_reply_to, e.method.as_str()) {
             (Some(request), NEXT) => {
                 let item = psio::from_pssz::<Live>(&e.body).expect("a live query's item");
@@ -69,12 +108,20 @@ pub fn take(method: &str) -> Vec<Envelope> {
 
 /// A new client with `user` signed in ("": a visitor), with nothing asked yet.
 pub fn start(user: &str) {
+    start_at(user, 1_000);
+}
+
+/// The same, at a time of the test's choosing (milliseconds since 1970).
+pub fn start_at(user: &str, now: u64) {
     broker::reset();
+    broker::set_now(now);
     ethereum_client_plugin::live::reset();
     OUT.with(|o| o.borrow_mut().clear());
     ITEMS.with(|i| i.borrow_mut().clear());
     ENDED.with(|x| x.borrow_mut().clear());
     HEAD.with(|h| h.set(30));
+    TABLES.with(|t| t.set(true));
+    TABLE_READS.with(|n| n.set(0));
     login(user);
 }
 
@@ -165,9 +212,17 @@ pub fn account(name: &str) -> psibase::AccountNumber {
     psibase::AccountNumber::from_exact(name).unwrap()
 }
 
-/// A text of an event, which is bounded.
-pub fn text<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
-    psio::pssz::BoundedString::try_from_string(text.to_string()).unwrap()
+/// Bytes of an event (an address: 20, a hash: 32), of their hex digits;
+/// of no digits, zeros (a block there is none of yet).
+pub fn bytes<const N: usize>(hex: &str) -> [u8; N] {
+    let mut bytes = [0; N];
+    if !hex.is_empty() {
+        assert_eq!(hex.len(), 2 * N, "{hex}");
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).unwrap();
+        }
+    }
+    bytes
 }
 
 /// This app's own view opens a live query, as request `request`.
@@ -273,6 +328,25 @@ pub fn wallet_says(request: u64, block: u32, followed: bool, token: u32, amount:
         pending: false,
         followed,
         answer: ethereum_client_plugin::live::wallet_answer(&[(token, 16, 0, amount)]),
+    };
+    reply(request, NEXT, psio::to_pssz(&item));
+}
+
+/// The wallet's next answer to the plugin's query `request`, whole: these
+/// rows of what is held (token, kind, tag, amount) and these tokens
+/// (number, name, label), as of `block`.
+pub fn wallet_says_all(
+    request: u64,
+    block: u32,
+    followed: bool,
+    rows: &[(u32, u8, u64, &str)],
+    tokens: &[(u32, &str, &str)],
+) {
+    let item = Live {
+        block,
+        pending: false,
+        followed,
+        answer: ethereum_client_plugin::live::wallet_answer_named(rows, tokens),
     };
     reply(request, NEXT, psio::to_pssz(&item));
 }

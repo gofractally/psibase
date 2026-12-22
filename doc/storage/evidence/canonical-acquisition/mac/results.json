@@ -18,7 +18,7 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-canonical-fetch",
+        "<home>/psibase-foundation-psitri/build-storage-canonical-fetch",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Debug",
@@ -33,7 +33,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-canonical-fetch",
+        "<home>/psibase-foundation-psitri/build-storage-canonical-fetch",
         "--parallel",
         "4"
       ],
@@ -45,7 +45,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-canonical-fetch",
+        "<home>/psibase-foundation-psitri/build-storage-canonical-fetch",
         "--verbose",
         "--output-on-failure"
       ],
@@ -57,7 +57,7 @@
       "argv": [
         "nm",
         "-C",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-canonical-fetch/storage_contract"
+        "<home>/psibase-foundation-psitri/build-storage-canonical-fetch/storage_contract"
       ],
       "exit_code": 0,
       "seconds": 0.02901591593399644
