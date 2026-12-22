@@ -191,6 +191,11 @@ if(DEFINED IS_WASM)
     # is a member of the user workspace, so it is built into that target
     # directory with the user suites.
     add_cargo_psibase_test(user XFiles local/XFiles/service/Cargo.toml)
+    # x-notify, the node-local service that wakes devices for marked
+    # events (gofractally/psibase#2854): in the user workspace as x-files
+    # is. Its wake-ups are written down and their signatures checked: the
+    # tester opens no socket.
+    add_cargo_psibase_test(user XNotify local/XNotify/service/Cargo.toml)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)

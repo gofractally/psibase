@@ -1124,6 +1124,17 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
+# The node-local service that wakes a person's devices for events an app
+# marked (gofractally/psibase#2854). Not one of a node's default services:
+# a node's owner who wants its people told installs it
+# (`psibase install --local XNotify`); until then the node hands nothing
+# over and contacts no push service.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XNotify.psi
+    PATH packages/local/XNotify/service
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Evaluations.psi
     PATH packages/user/Evaluations
