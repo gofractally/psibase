@@ -307,6 +307,22 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
 dialog{max-height:calc(100vh - 24px);overflow:auto}
 dialog .body{padding:4px 4px 0}
 dialog .sum{margin-bottom:4px}
+/* LINES THAT EACH SAY AN AMOUNT OF THE SAME TWO TOKENS (leaving a pool: what comes out, and the least of it) STAND ON
+   ONE GRID: the amounts end under one another, the coins begin under one another, and so do the names. The second token
+   stands under the first, its "+" before it, at every width: two amounts and two names in one line fit a sheet only
+   where all four are short, and a line that breaks where it must puts nothing under anything. Each line's figures are
+   three columns ("+", amount, token) that end where the sum's lines end; its two tokens are of the same columns. The
+   lines are of the same two tokens, so the token's column is as wide in one as in the other, and what ends against it
+   ends at one place. */
+.sum .both{align-items:baseline}
+.sum .both>span{white-space:nowrap}
+.sum .both>b{display:grid;grid-template-columns:auto auto auto;column-gap:4px;row-gap:3px;font-size:12px}
+.sum .both .of{grid-column:2/-1;display:grid;grid-template-columns:subgrid;align-items:center;margin-top:0}
+.sum .both .of:first-child{grid-row:1}
+.sum .both .of:last-child,.sum .both .plus{grid-row:2}
+.sum .both .plus{grid-column:1;justify-self:end}
+.sum .both .amt{justify-self:end}
+.sum .both .tok{justify-self:start}
 dialog .sum .mini{margin:-12px -10px}
 dialog #dmsg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
 .primary:disabled{background:var(--chip);color:var(--ink3);cursor:not-allowed}

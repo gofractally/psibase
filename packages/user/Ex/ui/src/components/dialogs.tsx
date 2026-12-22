@@ -190,13 +190,16 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
     const atLeast = { base: least(out.base, settings.tolerance), quote: least(out.quote, settings.tolerance) };
     const why = lost ?? (!shares ? null : shares > mine ? "More than your shares" : null);
     const send = () => hooks.exit_pool(id, shares, atLeast.base, atLeast.quote);
+    // (An amount of each of the two tokens, "<amount> <token> + <amount> <token>". The lines that say such a pair stand on
+    // ONE grid, ex.css `.sum .both`: amount under amount, coin under coin, name under name, at every width.)
+    const both = (of: { base: Quantity; quote: Quantity }) => <><Of><span className="amt">{px.base(of.base)}</span> {b}</Of> <span className="plus">+</span> <Of><span className="amt">{px.quote(of.quote)}</span> {q}</Of></>; // prettier-ignore
     return (
         <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} disabled={!shares} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={lost ? null : mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
-                <div><span>You receive</span><b id="x-out">{shares > 0n ? <><Of>{px.base(out.base)} {b}</Of> + <Of>{px.quote(out.quote)} {q}</Of></> : "—"}</b></div>
-                {shares > 0n && <div><span>At least</span><b id="x-least"><Of>{px.base(atLeast.base)} {b}</Of> + <Of>{px.quote(atLeast.quote)} {q}</Of></b></div>}
+                {shares > 0n ? <div className="both"><span>You receive</span><b id="x-out">{both(out)}</b></div> : <div><span>You receive</span><b id="x-out">—</b></div>}
+                {shares > 0n && <div className="both"><span>At least</span><b id="x-least">{both(atLeast)}</b></div>}
                 {features.stage2 && <div><span>Paid out</span><b>over 24 h</b></div>}
             </div>
         </Frame>

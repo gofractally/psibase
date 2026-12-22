@@ -726,6 +726,30 @@ async function stage1(context, narrow, scheme, tag) {
     const floor = least && pooled(await w.text("#x-least"), called);
     ok(!!floor && least.label === "At least" && least.inside && [0, 1].every((i) => num(floor[i]) < num(comes[i]) && num(floor[i]) > num(comes[i]) * 0.99), `the exit does not say the least it accepts right under what comes out, of each token just under it, within the window: ${JSON.stringify(least)}, "${floor}" under "${comes}"`);
     ok(!!floor && (await oneLineEach("#x-least")), "the exit's least: an amount and its token stand on two lines");
+    // THE TWO LINES STAND ON ONE GRID: the four amounts end under one another, the four coins begin under one another,
+    // and so do the four names; each token of each line is a line of its own, one under the other, and the second
+    // token's "+" stands before its amount. Read with shares that bring a little over 1,000 of the second token: the
+    // least of it is then under 1,000, a figure two digits shorter than the one over it, so that amounts which merely
+    // are as long as one another do not pass for a grid.
+    await w.type("#x-amt", (1002 / num(comes[1])).toFixed(8));
+    await w.until("what comes out of the second token a little over 1,000, and the least of it under 1,000", async () => {
+        const [out, under] = [pooled(await w.text("#x-out"), called), pooled(await w.text("#x-least"), called)];
+        return !!out && !!under && num(out[1]) >= 1000 && num(under[1]) < 1000;
+    });
+    const grid = await page.evaluate(() => {
+        const at = (e) => { const b = e.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; }; // prettier-ignore
+        const all = (selector) => ["#x-out", "#x-least"].flatMap((line) => [...document.querySelectorAll(`${line} ${selector}`)].map(at));
+        return { amounts: all(".amt"), coins: all(".tok > .coin"), names: all(".tok .nm"), plus: all(".plus") };
+    });
+    const apart = (boxes, edge) => Math.max(...boxes.map((b) => b[edge])) - Math.min(...boxes.map((b) => b[edge]));
+    const edges = (boxes, edge) => boxes.map((b) => Math.round(b[edge] * 10) / 10).join(", ");
+    ok(grid.amounts.length === 4 && apart(grid.amounts, "right") <= 1, `the exit's two lines: the four amounts do not end under one another (within 1 px): they end at ${edges(grid.amounts, "right")}`);
+    ok(grid.coins.length === 4 && apart(grid.coins, "left") <= 1, `the exit's two lines: the four coins do not begin under one another (within 1 px): they begin at ${edges(grid.coins, "left")}`);
+    ok(grid.names.length === 4 && apart(grid.names, "left") <= 1, `the exit's two lines: the four names do not begin under one another (within 1 px): they begin at ${edges(grid.names, "left")}`);
+    ok(grid.amounts.length === 4 && [1, 2, 3].every((i) => grid.amounts[i].top >= grid.amounts[i - 1].bottom - 0.5), `the exit's two lines: the four amounts are not four lines, one under the other: their tops are at ${edges(grid.amounts, "top")}, their bottoms at ${edges(grid.amounts, "bottom")}`);
+    ok(grid.plus.length === 2 && [0, 1].every((i) => grid.plus[i].right <= grid.amounts[2 * i + 1].left + 0.5 && grid.plus[i].top < grid.amounts[2 * i + 1].bottom && grid.plus[i].bottom > grid.amounts[2 * i + 1].top), `the exit's two lines: the "+" does not stand before the second token's amount, on its line: ${JSON.stringify(grid.plus)} before ${JSON.stringify([grid.amounts[1], grid.amounts[3]])}`);
+    await w.type("#x-amt", "1");
+    await w.until("the exit of one share again", async () => pooled(await w.text("#x-out"), called)?.join() === comes.join());
     await w.press("#ok");
     await w.toast("Exited pool");
     await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);
