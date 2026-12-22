@@ -10,6 +10,9 @@
 // ("Next page" turns it; where it is at is kept as the dock's desk keeps an app's place), and a close takes it away
 // and keeps nothing of where it was, so that the app opens at its first page again. What the mock
 // holds of each open app is noted on the page (`data-open`). The account's button is a picture: it opens nothing.
+// EACH STAND-IN HAS A FIELD IN A FRAME OF ITS OWN, as an app's page is in one: while a person types there the keyboard
+// is in a frame, and when the stand-in stops being shown the keyboard comes back to Home's own page (keys-back.ts), by
+// the same rule and at the same two places as in Home's page (`draw`; a frame taken away).
 //
 // ACTING IN THE BACKGROUND is here too, as Home will have it: the question's sheet (background.tsx) over the stage,
 // and the switches (background-settings.ts) in Home's own settings frame (settings.ts), section "Apps". The dummy
@@ -77,6 +80,7 @@ import { widthClass } from "./desk";
 import "./dock.css";
 import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
+import { groundOf, keysBack } from "./keys-back";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
@@ -257,11 +261,17 @@ const PAGE_TALL = 600;
 /** Where each app was, as the dock's desk keeps it for the next time the app is loaded (here: which page). A close keeps nothing of it. */
 const places = new Map<string, number>();
 const pageOf = (frame: HTMLElement) => Number(frame.dataset.page);
+/** A field of an app's page, in a frame of its own: a document that is not Home's, as an app's page is. */
+const FIELD_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="color-scheme" content="dark light" /><style>html, body { margin: 0; background: transparent; } input { box-sizing: border-box; width: 100%; height: 44px; padding: 0 12px; border: 1px solid #8a94a3; border-radius: 8px; background: none; color: inherit; font: 16px system-ui, sans-serif; }</style></head><body><input id="field" type="text" aria-label="A note" placeholder="Write a note" /></body></html>`;
+/** THE ONE PLACE A STAND-IN STOPS BEING SHOWN, as far as the keyboard goes (keys-back.ts), as in Home's page (main.ts `notShown`). */
+const notShown = keysBack<Element>({ at: () => document.activeElement, ground: groundOf($("stage")) });
 const turnTo = (frame: HTMLElement, page: number) => {
     const app = frame.dataset.frame ?? "";
     frame.dataset.page = String(page);
     places.set(app, page);
-    frame.replaceChildren(el("p", { class: "mock-page" }, `Page ${page}`), el("button", { class: "press quiet mock-next", type: "button" }, "Next page"));
+    // (The page's field stays as it is while the page is turned: what was typed in it, and the caret.)
+    if (!frame.firstChild) frame.append(el("p", { class: "mock-page" }), el("iframe", { class: "mock-field", title: "A note", srcdoc: FIELD_PAGE }), el("button", { class: "press quiet mock-next", type: "button" }, "Next page"));
+    (frame.firstChild as HTMLElement).textContent = `Page ${page}`;
     // (What a page says of itself, as an app's page says it to the dock.)
     books.titles.set(app, `Page ${page}`);
     books.heights.set(app, PAGE_TALL * page);
@@ -277,8 +287,9 @@ const load = (app: string) => {
 };
 const open = openApps<HTMLElement, { path: string }>({
     books,
-    // (A page of the mock's has nothing open through the dock, and nothing of the mock's is on top of the stage for an app.)
-    forget: () => undefined,
+    // (A page of the mock's has nothing open through the dock, and nothing of the mock's is on top of the stage for an
+    // app. What Home's page does first of all when a frame is taken away is done here too: the keyboard, keys-back.ts.)
+    forget: (frame) => notShown(frame),
     front,
     onTop: () => undefined,
     unkept: (app) => void places.delete(app),
@@ -518,7 +529,10 @@ const draw = () => {
     if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
     // (Of the open apps' pages the one in front is shown; each is as it was left. And the panel says which are open.)
     open.seen(front());
-    for (const [app, frame] of books.frames) frame.classList.toggle("on", app === view);
+    for (const [app, frame] of books.frames) {
+        if (app !== view) notShown(frame);
+        frame.classList.toggle("on", app === view);
+    }
     document.documentElement.dataset.open = JSON.stringify({
         list: open.list(),
         front: front() ?? null,
