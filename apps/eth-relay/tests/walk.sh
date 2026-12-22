@@ -192,16 +192,38 @@ step "the relay's state names that checkpoint and is not paused (getState)" star
 # network's schedule gains a fork a hundred epochs after its Gloas fork,
 # which does not begin during this walk. The relay keeps the schedule with
 # it, under a new hash, and nothing else of its state changes.
-name_fork() {
-    python3 - "$W" <<'PY' &&
-import json, sys
+# The caller says how many forks it holds to have begun, and the relay
+# counts its own by the chain's clock (here this computer's): both forks of
+# the test network have. The same action with one more is written too.
+fork_actions() {
+    python3 - "$W" <<'PY'
+import json, sys, time
 w = sys.argv[1]
 network = json.load(open(w + "/network.json"))
-ahead = {"epoch": network["forks"][-1]["epoch"] + 100, "version": "08000000", "electra": True, "gloas": True}
-json.dump([{"sender": "ethrelay", "service": "ethrelay", "method": "setForks", "data": {"forks_json": json.dumps([ahead])}}], open(w + "/set-forks.json", "w"))
-network["forks"].append(ahead)
+epoch = network["forks"][-1]["epoch"] + 100
+slot = (int(time.time()) - network["genesis_time"]) // 12
+begun = sum(1 for fork in network["forks"] if fork["epoch"] <= slot // 32)
+assert begun == len(network["forks"]) == 2, (begun, slot, network["forks"])
+# The action takes a typed fork (a version of four bytes, a layout by its
+# name); the relay writes it into its schedule as the network's file has one.
+def action(begun):
+    return [{"sender": "ethrelay", "service": "ethrelay", "method": "setForks",
+             "data": {"begun": begun, "forks": [{"epoch": epoch, "version": "08000000", "layout": "gloas"}]}}]
+json.dump(action(begun), open(w + "/set-forks.json", "w"))
+json.dump(action(begun + 1), open(w + "/set-forks-miscounted.json", "w"))
+network["forks"].append({"epoch": epoch, "version": "08000000", "electra": True, "gloas": True})
 json.dump(network, open(w + "/network-named.json", "w"))
 PY
+}
+miscounted() {
+    fork_actions || return 1
+    push "$(cat "$W/set-forks-miscounted.json")" > "$W/miscounted.err" 2>&1
+    local status=$?
+    cat "$W/miscounted.err" >&2
+    [ $status -ne 0 ] && grep -q "Forks that have begun: 2, not 3" "$W/miscounted.err" && [ "$(state)" = "$(cat "$W/state-1.json")" ]
+}
+step "a caller that holds one fork more to have begun than the relay counts is refused in the relay's words, and the relay is as it was" miscounted
+name_fork() {
     push "$(cat "$W/set-forks.json")" && state > "$W/state-named.json" &&
     python3 - "$W" <<'PY'
 import json, sys

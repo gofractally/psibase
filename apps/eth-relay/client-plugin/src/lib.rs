@@ -316,6 +316,11 @@ fn put(have: &mut Shown, event: RelayUi) -> Took {
             have.blocks.truncate(room(&have.relay));
             Took::Changed
         }
+        // THE RELAY'S FORK SCHEDULE: nothing a query here selects (the
+        // schema has no schedule). What is kept stays as it is, and stays
+        // known: this is an event the plugin knows, not one of a newer
+        // service (`took`).
+        RelayUi::Forks { .. } => Took::Nothing,
     }
 }
 
@@ -727,6 +732,42 @@ mod tests {
         );
         assert!(value_of(r#"{"errors":[{"message":"no"}]}"#).is_err());
         assert!(value_of("not json").is_err());
+    }
+
+    /// THE RELAY SAYS ITS FORK SCHEDULE when its own account changes the
+    /// forks still ahead (`setForks`). No query here selects a schedule,
+    /// so what is kept stays as it is and stays known.
+    ///
+    /// The faults this catches: the event read as one of a newer service
+    /// (what is kept would be dropped and read again each time); what is
+    /// kept changed by it.
+    #[test]
+    fn a_change_of_the_fork_schedule_changes_nothing_that_is_shown() {
+        let said = RelayUi::Forks {
+            network_hash: psio::pssz::BoundedString::try_from_string("ab".repeat(32)).unwrap(),
+            forks: psio::pssz::BoundedList(vec![
+                ethrelay::Fork {
+                    epoch: 0,
+                    version: [5, 0, 0, 0],
+                    layout: ethrelay::ForkLayout::Electra,
+                },
+                ethrelay::Fork {
+                    epoch: 282,
+                    version: [7, 0, 0, 0],
+                    layout: ethrelay::ForkLayout::Gloas,
+                },
+            ]),
+        };
+        // It is read as the event it is, by the reader `took` uses.
+        let type_bits = 1u64 << said.ui_event_bit();
+        assert_eq!(
+            RelayUi::decode(type_bits, &said.clone().into_data()),
+            Some(said.clone())
+        );
+        let mut have = value_of(SET_UP).unwrap();
+        let before = have.clone();
+        assert!(matches!(put(&mut have, said), Took::Nothing));
+        assert_eq!(have, before);
     }
 
     #[test]

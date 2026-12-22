@@ -8,18 +8,19 @@ use psibase::*;
 /// (gofractally/psibase#2583). The relay's own client plugin
 /// (../client-plugin) keeps what these say and answers whoever shows it.
 pub mod ui {
-    use psio::pssz::BoundedString;
+    use psio::pssz::{BoundedList, BoundedString};
 
     /// The bytes of a 32-byte hash as text: 64 lower-case hex digits, as
     /// the relay's rows hold a hash.
     pub const HASH: usize = 64;
     /// The most bytes of the sentence that says why the relay stopped.
     pub const MAX_REASON: usize = 160;
-    /// The most bytes of a `State`'s data, and of a `Header`'s: every
-    /// text at its bound. (A test packs both; an event's data may be
-    /// 2,048 bytes.)
+    /// The most bytes of a `State`'s data, of a `Header`'s and of a
+    /// `Forks`': every text at its bound, and sixteen forks. (A test packs
+    /// all three; an event's data may be 2,048 bytes.)
     pub const MAX_STATE_DATA: usize = 345;
     pub const MAX_HEADER_DATA: usize = 74;
+    pub const MAX_FORKS_DATA: usize = 310;
 
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +68,28 @@ pub mod ui {
             number: u64,
             hash: BoundedString<HASH>,
         },
+        /// THE RELAY'S FORK SCHEDULE IS NOW THIS, WHOLE: its own account
+        /// changed the forks still ahead (`setForks`). To everybody, one
+        /// for a call that changes the schedule, and none for a call that
+        /// leaves it as it was (the same list said again).
+        ///
+        /// `network_hash`: the hash of the network with this schedule.
+        /// Every `update` proof names the hash it was made under, and from
+        /// here on the relay takes only one that names this. `forks`: every
+        /// fork of the schedule in its order, those that have begun and
+        /// those still ahead.
+        ///
+        /// NOTHING IN THIS TREE READS IT YET. `State` does not say the
+        /// schedule, the query service does not answer it and the relay's
+        /// client plugin shows none, so the plugin lets it pass. It is said
+        /// so that no change of the relay's row is silent: whoever follows
+        /// the relay's events can know that proofs made under the schedule
+        /// as it was are no longer taken.
+        #[bit(2)]
+        Forks {
+            network_hash: BoundedString<HASH>,
+            forks: BoundedList<crate::Fork, { crate::MAX_FORKS }>,
+        },
     }
 }
 use ui::RelayUi;
@@ -104,9 +127,88 @@ pub struct Shown {
 /// The most headers `shownHeaders` answers.
 pub const MAX_SHOWN_HEADERS: u32 = 100;
 
-/// The most bytes of `setForks`' list. (A schedule has at most sixteen
-/// forks, and a fork written at its longest is under 90 bytes.)
-pub const MAX_FORKS_JSON: usize = 2048;
+/// The most forks a schedule has, so the most `setForks` takes and
+/// [`ui::RelayUi::Forks`] says.
+pub const MAX_FORKS: usize = 16;
+
+/// WHERE A FORK PUTS WHAT THE RELAY'S PROOFS POINT AT
+/// (`ethrelay_core::Layout`): Deneb's places are Deneb's; Electra's serve
+/// Electra and Fulu; Gloas's serve Gloas.
+///
+/// Its number in PSSZ; its name in JSON (`"deneb"`, `"electra"`,
+/// `"gloas"`). Any other number is no value of this type: an action that
+/// is sent one is refused before it runs.
+#[repr(u8)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ForkLayout {
+    Deneb = 0,
+    Electra = 1,
+    Gloas = 2,
+}
+
+/// A FORK, TYPED, as `setForks` takes it and [`ui::RelayUi::Forks`] says
+/// it: the epoch it begins at, the four bytes of the version validators
+/// sign under from then on, and its layout. (The relay's row keeps the
+/// schedule as text, `ethrelay_core::Fork`; the two are turned into each
+/// other here and nowhere else.)
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct Fork {
+    pub epoch: u64,
+    pub version: [u8; 4],
+    pub layout: ForkLayout,
+}
+impl From<&Fork> for eth::Fork {
+    /// The version's text is written by the core's one writer of it
+    /// (`Fork::new`): no text of a version is made here.
+    fn from(f: &Fork) -> Self {
+        Self::new(
+            f.epoch,
+            f.version,
+            match f.layout {
+                ForkLayout::Deneb => eth::Layout::Deneb,
+                ForkLayout::Electra => eth::Layout::Electra,
+                ForkLayout::Gloas => eth::Layout::Gloas,
+            },
+        )
+    }
+}
+impl From<&eth::Fork> for Fork {
+    /// Of a fork of a schedule `validate` took: its version is four bytes
+    /// written the one way.
+    fn from(f: &eth::Fork) -> Self {
+        Self {
+            epoch: f.epoch,
+            version: must(eth::plain(&f.version)),
+            layout: match f.layout {
+                eth::Layout::Deneb => ForkLayout::Deneb,
+                eth::Layout::Electra => ForkLayout::Electra,
+                eth::Layout::Gloas => ForkLayout::Gloas,
+            },
+        }
+    }
+}
 
 /// An execution header the relay holds as a page lists it: what
 /// [`ui::RelayUi::Header`] says, and what `shownHeaders` answers.
@@ -282,10 +384,18 @@ fn say_state(c: &Relay) {
     }
     .emit_public();
 }
+/// Says the relay's fork schedule as it is now, to everybody.
+fn say_forks(network_hash: &str, network: &eth::Network) {
+    RelayUi::Forks {
+        network_hash: said(network_hash),
+        forks: psio::pssz::BoundedList(network.forks.iter().map(Fork::from).collect()),
+    }
+    .emit_public();
+}
 /// What of the relay's row an action can change that a page shows. (The
 /// network's genesis root, the capacity and the two windows are set once,
 /// by `init`. `setForks` changes the forks still ahead, which no page
-/// shows and `State` does not say.)
+/// shows and `State` does not say: `Forks` says them.)
 type Seen = (u64, String, u64, u32, bool, String);
 fn seen(c: &Relay) -> Seen {
     (
@@ -437,14 +547,26 @@ pub mod service {
     /// moments (forks), and the relay takes proofs after one only if its
     /// schedule names it. Only the relay's own account sends this.
     ///
-    /// `forks_json`: a list of forks as `init`'s `network_json` has them
-    /// (`{"epoch", "version", "electra"}`, `"gloas": true` for a Gloas
-    /// fork), at most 2,048 bytes. Each begins after the slot of the
-    /// chain's clock. The schedule becomes: every fork that has begun by
-    /// the chain's clock, as it is; then this list. So it adds a fork,
-    /// changes one that has not begun, or (a list without it) takes one
-    /// back. A fork that has begun, the genesis root and the genesis time
-    /// are never changed: nothing here names them.
+    /// `begun`: how many forks of the relay's schedule the caller holds to
+    /// have begun. The relay counts its own by the chain's clock (a fork
+    /// has begun from its first slot on) and refuses when the two differ
+    /// ("Forks that have begun: 2, not 1"). Without it a caller whose
+    /// action lands a slot late would be answered as if its list had done
+    /// what it meant: a list that leaves out a fork that has just begun
+    /// takes nothing back, and one that names it at a later epoch adds a
+    /// second fork after it.
+    ///
+    /// `forks`: at most sixteen forks, typed ([`Fork`]): a longer list, a
+    /// version that is not four bytes and a layout the relay does not know
+    /// are no values of the argument's type, and such an action is refused
+    /// before it runs. Each fork begins after the slot of the chain's
+    /// clock. The schedule becomes: every fork that has begun, as it is;
+    /// then this list. So it adds a fork, changes one that has not begun,
+    /// or (a list without it) takes one back. A fork that has begun, the
+    /// genesis root and the genesis time are never changed: nothing here
+    /// names them. The schedule that results is one `init` would take
+    /// (`Network::validate`): at least one fork and at most sixteen with
+    /// those that have begun, the epochs rising, no layout put back.
     ///
     /// The relay never takes a proof of a slot after the clock's, so no
     /// proof it took was read by a fork this changes. The schedule is part
@@ -452,27 +574,34 @@ pub mod service {
     /// under the schedule as it was is refused from here on ("network
     /// mismatch") and is made again under the new one.
     ///
-    /// It says no event: nothing `State` says is changed. The schedule is
-    /// read with `getState` (`network`, `network_hash`).
+    /// A RELAY THAT STOPPED, or whose finalized block is too old for an
+    /// `update`, is told all the same: this reads no proof and moves no
+    /// finality, and it starts nothing again.
+    ///
+    /// A schedule that changed is said, whole, to everybody
+    /// ([`ui::RelayUi::Forks`]); the same list said again changes nothing
+    /// and says nothing. The schedule is read with `getState` (`network`,
+    /// `network_hash`).
     #[action]
-    fn setForks(forks_json: String) {
+    fn setForks(begun: u32, forks: psio::pssz::BoundedList<crate::Fork, { crate::MAX_FORKS }>) {
         assert_eq!(
             get_sender(),
             Wrapper::SERVICE,
             "Ethereum relay fork schedule authority"
         );
-        assert!(
-            forks_json.len() <= MAX_FORKS_JSON,
-            "Fork schedule size limit"
-        );
         let mut c = config();
-        let ahead: Vec<eth::Fork> =
-            serde_json::from_str(&forks_json).expect("Invalid Ethereum forks");
+        let ahead: Vec<eth::Fork> = forks.0.iter().map(eth::Fork::from).collect();
         let network: eth::Network = serde_json::from_str(&c.network).unwrap();
-        let network = must(network.with_forks_ahead(must(network.slot(now())), ahead));
+        let network =
+            must(network.with_forks_ahead(must(network.slot(now())), begun as usize, ahead));
+        let network_hash = network.root();
+        if network_hash == c.network_hash {
+            return;
+        }
         c.network = serde_json::to_string(&network).unwrap();
-        c.network_hash = network.root();
+        c.network_hash = network_hash;
         RelayTable::read_write().put(&c).unwrap();
+        say_forks(&c.network_hash, &network);
     }
     #[action]
     fn update(fact_json: String) {
