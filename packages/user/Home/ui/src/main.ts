@@ -85,6 +85,7 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
+import { rechecker, sendAfterRecheck } from "./recheck";
 import { roleAsked } from "./role-asked";
 import { submitAsked } from "./submit-asked";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -2792,7 +2793,7 @@ const hearMembers = () => {
         // (Read at the event's block or after: roles-core.ts `eventBlockOf`.)
         membersHeard.set(
             service,
-            hooks.members(service)((now) => void (now.data && roleAuth.includes(service) && reconfirm(now.data.block))),
+            hooks.members(service)((now) => void (now.data && roleAuth.includes(service) && reconfirm(now.data.block).catch(() => undefined))),
         );
     }
 };
@@ -2902,7 +2903,7 @@ const sayRole = async (atLeast?: number): Promise<void> => {
             roleUnreadSaid = true;
             roleNote("unread", cantConfirmWords(roles.nameOf(stack[stack.length - 1])));
         }
-        roleRetry = window.setTimeout(() => void (same() && !roleConfirmed && !roleLeft && confirmNow(atLeast)), nextWait(roleUnread - 1));
+        roleRetry = window.setTimeout(() => void (same() && !roleConfirmed && !roleLeft && confirmNow(atLeast).catch(() => undefined)), nextWait(roleUnread - 1));
         return;
     }
     roleRead();
@@ -2935,41 +2936,52 @@ const sayRole = async (atLeast?: number): Promise<void> => {
 /**
  * THE STACK IN USE IS CONFIRMED AGAIN BY THE FRAME (members changed, or a send is about to go out). The rungs that
  * still confirm are kept; where one is gone the apps are loaded afresh as the account now in use; where none
- * confirms the role is left with the blocking notice (`sayRole`). Resolves when the frame has answered.
+ * confirms the role is left with the blocking notice (`sayRole`). WHICH ASKING IS UNDER WAY, and what becomes of one
+ * that fails, is recheck.ts: it is given the page's state, the asking, and what the page does after it.
  */
-let reconfirming: Promise<void> | undefined;
-const reconfirm = (atLeast?: number): Promise<void> => {
-    // (A confirmation that is under way may have read before the event that now asks: this one follows it.)
-    if (reconfirming && atLeast !== undefined) return reconfirming.then(() => reconfirm(atLeast));
-    // (The stack waits to be asked again because it could not be read, and an event now asks: asked at once, at the event's block.)
-    if (who && rolePath.length && !roleConfirmed && roleUnread > 0 && atLeast !== undefined && !reconfirming) return confirmNow(atLeast);
-    if (!who || !rolePath.length || !roleConfirmed) return reconfirming ?? Promise.resolve();
-    return confirmNow(atLeast);
-};
+const rechecks = rechecker({
+    inRole: () => !!who && rolePath.length > 0,
+    confirmed: () => roleConfirmed,
+    unread: () => roleUnread > 0,
+    begin: (atLeast) => {
+        const as = who;
+        if (!as) return undefined;
+        const before = rolePath;
+        const front = active;
+        const at = front ? desk.routes[front] : undefined;
+        return {
+            ask: () => sayRole(atLeast),
+            after: () => {
+                if (who !== as || rolePath === before || roleLeft) return;
+                // (A rung is gone: no app goes on as the account that was in use.)
+                unloadAll();
+                active = undefined;
+                roleRows.forget();
+                sessionAuth.forget();
+                void readSessionAuth();
+                takeSettings();
+                draw();
+                drawDesktop();
+                readRoles();
+                if (front) show(front, at, false);
+            },
+        };
+    },
+    // (NOT CONFIRMED, AND NOTHING SET TO ASK AGAIN: asked again as a stack that could not be read is, each time after
+    // a longer wait, reach.ts `nextWait`. Until it is confirmed what an app sends is held, roles-core.ts `sendHold`.)
+    later: (atLeast) => {
+        const as = who;
+        const stack = rolePath.map((step) => step.account).join();
+        roleUnread++;
+        window.clearTimeout(roleRetry);
+        roleRetry = window.setTimeout(() => void (who === as && rolePath.map((step) => step.account).join() === stack && !roleConfirmed && !roleLeft && confirmNow(atLeast).catch(() => undefined)), nextWait(roleUnread - 1));
+    },
+    failed: (why) => console.debug(`dock: the role could not be confirmed again: ${String((why as Error | null)?.message ?? why)}`),
+});
+/** A send asks, or an event (`atLeast`: its block). Resolves when the frame has answered; fails where the asking failed. */
+const reconfirm = rechecks.recheck;
 /** The asking itself (`reconfirm`; and the asking again of a stack that could not be read, `sayRole`). */
-const confirmNow = (atLeast?: number): Promise<void> => {
-    const as = who;
-    if (!as) return Promise.resolve();
-    const before = rolePath;
-    const front = active;
-    const at = front ? desk.routes[front] : undefined;
-    const done = sayRole(atLeast).then(() => {
-        if (reconfirming === done) reconfirming = undefined;
-        if (who !== as || rolePath === before || roleLeft) return;
-        // (A rung is gone: no app goes on as the account that was in use.)
-        unloadAll();
-        active = undefined;
-        roleRows.forget();
-        sessionAuth.forget();
-        void readSessionAuth();
-        takeSettings();
-        draw();
-        drawDesktop();
-        readRoles();
-        if (front) show(front, at, false);
-    });
-    return (reconfirming = done);
-};
+const confirmNow = rechecks.now;
 const roleChanged = () => {
     // (In a role the person's figures are not asked for, `watchFigures`: they are watched again once the person acts as
     // themselves and the frame has said so, `confirmedRole`, `leftRoleSeen`.)
@@ -4391,10 +4403,12 @@ window.addEventListener("message", (event: MessageEvent) => {
     // the account since they entered it sends nothing as it.
     const app = m.app;
     const madeIn = rolePath.map((step) => step.account);
-    void reconfirm().then(() => {
-        const stopped = sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf);
-        if (stopped) return back({ role: true, done: true, ok: false, words: stopped });
-    askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
+    // (FROM HERE ON recheck.ts: a re-check that fails ends the send, and the frame is told so.)
+    void sendAfterRecheck({
+        recheck: () => reconfirm(),
+        stopped: () => sendAfterConfirm(madeIn, rolePath.map((step) => step.account), roleLeft ? roleLeft.name : null, roleConfirmed, roles.nameOf),
+        go: () => askRole(app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: answer.result === "proposed" ? proposedWords(roles.nameOf(sender)) : `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs),
+        back,
     });
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
