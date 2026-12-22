@@ -1,7 +1,7 @@
 // welcome-shots.mjs: PICTURES OF THE MOCK OF THE APP'S FIRST PAGE (mock-dist/welcome-mock.html, built by
 // `yarn mock:welcome`), opened from disk in a headless browser: no node, no network. Each state at a desk's width,
 // dark, and at a phone's, light:
-//   none, none with an "i" open, the making form (empty, with a name, with people, with a name the person has, with
+//   none, none with an "i" open, the making form (empty, with a name, with two owners, with a name the person has, with
 //   a name they cannot pay and one they can, and one that fits and that they cannot pay), an account made, two of
 //   the person's own, own and shared with things waiting (and with the strip's "i" open), one being made (and two),
 //   one refused, unread, loading, the write-up
@@ -10,7 +10,7 @@
 //
 // IT PRESSES WHAT A PERSON WOULD, AND ONLY WHAT IS IN THE WINDOW WHEN IT IS PRESSED (a RED where it is not): New
 // account, the name typed key by key (the price changes with it), Create account, and then the list at once with
-// the row being made, a second New account while the first is on its way, the row made; Add people and a person
+// the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
 // removed again; Edit and Remove of a refused one; a row, Accept, Refresh, the write-up's link and its way back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
 // It waits for what the page shows and on no clock.
@@ -133,6 +133,7 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const hash = () => page.evaluate(() => window.location.hash);
     const rows = () => page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account} ${row.dataset.state}`));
     const runs = (account) => page.locator(`#accounts [data-account="${account}"] [data-runs]`).textContent();
+    const owners = () => page.locator("#owners [data-owner]").evaluateAll((all) => all.map((one) => one.dataset.owner));
     const bars = () => page.locator('#accounts [role="progressbar"]').evaluateAll((all) => all.map((bar) => bar.getAttribute("aria-label")));
 
     // NONE YET: the welcome is the page. An "i" opens its two sentences, and closes them.
@@ -151,7 +152,11 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     // NEW ACCOUNT, THE PLAIN CASE: a name and nothing more. The price changes with each key.
     await press("#new", "New account");
     await page.waitForSelector("#new-account #handle");
-    held((await page.locator("#people, #needed, #add-person").count()) === 0 && (await page.locator("#add-people").count()) === 1, "the plain case has the name and a quiet Add people: nothing of people or approvals");
+    held(
+        (await owners()).join() === "alice1" && (await page.locator('#owners [data-owner="alice1"] button').count()) === 0 && (await page.locator('#owners [data-owner="alice1"]').innerText()).includes("You"),
+        "the Owners are there from the start, and the one row is the maker: You, with no remove",
+    );
+    held((await page.locator("#needed, #add-owner").count()) === 0 && (await page.locator("#owners #more-owners").innerText()).trim() === "Add owner", "the way to add another is in that group and says Add owner; nothing of approvals");
     held(await page.locator("#create").isDisabled(), "Create account is off with no name");
     held(!/\d of \d|approv/i.test(await page.locator("#new-account").innerText()), "nothing of the plain case reads as several people's");
     held((await shot("form")) === 1, "the plain case has one text field, and it is nobody's sign-in");
@@ -186,22 +191,23 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await press("#back", "the way back");
     await page.waitForSelector("#accounts");
 
-    // ADD PEOPLE: only then the People and the approvals needed; folded away again with the last of them removed.
+    // ADD OWNER: the added one joins the Owners, and only then the approvals needed; folded away again with the last of them removed.
     await press("#new", "New account");
     await page.waitForSelector("#new-account #handle");
     await typeName("Our Team 12");
-    await press("#add-people", "Add people");
-    await page.waitForSelector("#add-person");
+    await press("#more-owners", "Add owner");
+    await page.waitForSelector("#add-owner");
     await page.keyboard.type("Bob2");
-    held((await page.locator("#add-person").inputValue()) === "bob2", "a person's name is made a name as it is typed");
+    held((await page.locator("#add-owner").inputValue()) === "bob2", "an owner's name is made a name as it is typed");
     held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "@bob2 is not added yet.", "Create account is off while somebody is typed and not added, and says so");
     await press("#add", "Add");
-    await page.waitForSelector("#people");
-    held((await page.locator("[data-person]").evaluateAll((all) => all.map((one) => one.dataset.person))).join() === "alice1,bob2" && (await page.locator("#needed-count").textContent()) === "2 of 2", "with somebody added there are the People and the approvals needed");
-    held((await shot("form-people")) === 2, "with somebody added there are two text fields, and each is nobody's sign-in");
-    await press('[data-person="bob2"] button', "the remove of bob2");
-    await page.waitForSelector("#add-people");
-    held((await page.locator("#people, #needed, #add-person").count()) === 0, "with the last of them removed, both are folded away again");
+    await page.waitForSelector('#owners [data-owner="bob2"]');
+    held((await owners()).join() === "alice1,bob2" && (await page.locator('#owners [data-owner="bob2"] button').count()) === 1, "somebody added is the next row of the same Owners, with a remove");
+    held((await page.locator("#owners #needed-count").textContent()) === "2 of 2", "with two owners the group has the approvals needed");
+    held((await shot("form-owners")) === 2, "with somebody added there are two text fields, and each is nobody's sign-in");
+    await press('[data-owner="bob2"] button', "the remove of bob2");
+    await page.waitForSelector("#more-owners");
+    held((await owners()).join() === "alice1" && (await page.locator("#needed, #add-owner").count()) === 0, "with the last added one removed, the maker is the one owner again and the approvals are folded away");
 
     // A NAME THE PERSON HAS: off, with the reason.
     await page.locator("#handle").fill("savings2");

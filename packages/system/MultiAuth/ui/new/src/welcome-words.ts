@@ -58,7 +58,7 @@ export type Point = { id: string; drawing: string; title: string; more: string }
 /** THE PLAIN CASE FIRST: an account of the person's own. */
 export const POINTS: Point[] = [
     { id: "own", drawing: PERSON, title: "An account of your own", more: "A second name with its own tokens and apps. Only you run it." },
-    { id: "others", drawing: TWO_OF_THREE, title: "Or run it with others", more: "Add people and set how many must approve, such as 2 of 3." },
+    { id: "others", drawing: TWO_OF_THREE, title: "Or run it with others", more: "Add owners and set how many must approve, such as 2 of 3." },
     { id: "act", drawing: SWITCH, title: "Act as the account in any app", more: "Choose it in your account menu in Home. Every app then shows the account, not you." },
     { id: "fuel", drawing: DROP, title: "It pays for what it sends", more: "A send uses the account's own fuel, not yours." },
 ];
@@ -74,7 +74,7 @@ export const GUIDE: Section[] = [
         id: "own",
         title: "An account of your own",
         parts: [
-            "Besides the account you sign in with, you can make more. One you make without adding anybody is yours alone: what you do as it is sent at your own press, with nobody else to approve. Add people later on the account's page.",
+            "Besides the account you sign in with, you can make more. One you make without adding anybody is yours alone: what you do as it is sent at your own press, with nobody else to approve. Add owners later on the account's page.",
         ],
     },
     {

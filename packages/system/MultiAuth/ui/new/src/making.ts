@@ -3,9 +3,12 @@
 //
 // THE FORM, one primary action on it ("Create account"):
 //   the name first, and under it what a name must have that typing cannot give it, and WHAT THE NAME COSTS
-//   THE PLAIN CASE, an account of the person's own, needs nothing more: a quiet "Add people" is all there is besides
-//   ONCE SOMEBODY IS ADDED there are the People (the person first; each other with a remove) and "Approvals needed
-//   N of M". With the last of them removed both are folded away again: it is the plain case as before.
+//   then THE OWNERS, a group that is there from the start: its first row is whoever makes the account (their
+//   face, their handle, "You", and no remove), and in the group is the way to add another ("Add owner"). Somebody
+//   added is the next row of the same kind, with a remove: so the shape says that they own it together.
+//   THE PLAIN CASE, an account of the person's own, needs nothing more than the name
+//   ONCE THERE ARE TWO OWNERS the group also has "Approvals needed N of M". With the last added one removed that
+//   is folded away again: it is the plain case as before.
 //
 // WHAT THE NAME COSTS is what the hooks say for the name as it stands (`making.watchQuote`), asked anew at each key:
 // the figure, with its thousands commas, and the token by its coin and its name. The form holds no rule of prices.
@@ -32,7 +35,7 @@ import { type Amount, type Draft, type NameRule, type SharedHooks, why } from ".
 import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, marksOf, reasonOf } from "./page";
 import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
-import { PERSON } from "./welcome-words";
+import { MORE, PERSON } from "./welcome-words";
 
 // ---------------------------------------------------------------- what the page was asked to make
 
@@ -107,8 +110,8 @@ export const lacks = (cost: Amount | null, has: Amount | null): boolean => {
  * account" has them (quiet.ts); the example is an account of one's own.
  */
 export const CALLED = { ...CALLED_WORDS, example: "savings7" } as const satisfies FieldWords;
-/** Somebody to add to it. */
-export const ADDED = PERSON_WORDS;
+/** Another owner to add to it: an example of somebody, the field's id, and what a screen reader says. */
+export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "Add an owner" } as const satisfies FieldWords;
 /** Under the field: what a name must have, and what it costs. The field is described by it. */
 const FACTS_ID = `${CALLED.id}-facts`;
 
@@ -216,7 +219,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         // (With the last of them removed it is the plain case again: nothing of people is left open.)
         at = { ...at, people, adding: "", open: people.length > 1, needed: at.chosen ? clampNeeded(at.needed, people.length) : majority(people.length), chosen: at.chosen && people.length > 1 };
         draw();
-        card.querySelector<HTMLElement>(people.length > 1 ? `#${ADDED.id}` : "#add-people")?.focus();
+        card.querySelector<HTMLElement>(people.length > 1 ? `#${ADDED.id}` : "#more-owners")?.focus();
     };
     const addPerson = () => {
         if (!rule) return;
@@ -285,49 +288,48 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             el("h1", {}, "New account"),
             el("label", { class: "name-field", for: CALLED.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             facts(now),
-            shared
-                ? el(
-                      "div",
-                      { class: "people", id: "people", role: "group", "aria-labelledby": "people-title" },
-                      el("h2", { id: "people-title" }, "People"),
-                      ...at.people.map((person) =>
+            // THE OWNERS, from the start: whoever makes it first, then each one added, a row of the same kind.
+            el(
+                "div",
+                { class: "people owners", id: "owners", role: "group", "aria-labelledby": "owners-title" },
+                el("h2", { id: "owners-title" }, "Owners"),
+                ...at.people.map((person) =>
+                    el(
+                        "div",
+                        { class: "person", "data-owner": person },
+                        avatar(person, "large"),
+                        el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
+                        // (Whoever makes it owns it: theirs is the one row with no remove.)
+                        person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),
+                    ),
+                ),
+                shared || at.open
+                    ? el("div", { class: "name-field add-field" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding, add)
+                    : button(
+                          [icon(MORE, "tick"), "Add owner"],
+                          "more-owners",
+                          () => {
+                              at = { ...at, open: true };
+                              draw();
+                              card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
+                          },
+                          "quiet add-people",
+                      ),
+                shared
+                    ? el(
+                          "div",
+                          { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
+                          el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
                           el(
-                              "div",
-                              { class: "person", "data-person": person },
-                              avatar(person, "large"),
-                              el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
-                              // (Whoever makes it is in it: theirs is the one row with no remove.)
-                              person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),
+                              "span",
+                              { class: "stepper" },
+                              button("−", "fewer", () => step(-1), "icon-only", at.needed <= 1, "Fewer approvals"),
+                              el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
+                              button("+", "more", () => step(1), "icon-only", at.needed >= at.people.length, "More approvals"),
                           ),
-                      ),
-                  )
-                : null,
-            shared || at.open
-                ? el("div", { class: "name-field add-field" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding, add)
-                : button(
-                      [icon(PEOPLE, "tick"), "Add people"],
-                      "add-people",
-                      () => {
-                          at = { ...at, open: true };
-                          draw();
-                          card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
-                      },
-                      "quiet add-people",
-                  ),
-            shared
-                ? el(
-                      "div",
-                      { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
-                      el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
-                      el(
-                          "span",
-                          { class: "stepper" },
-                          button("−", "fewer", () => step(-1), "icon-only", at.needed <= 1, "Fewer approvals"),
-                          el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
-                          button("+", "more", () => step(1), "icon-only", at.needed >= at.people.length, "More approvals"),
-                      ),
-                  )
-                : null,
+                      )
+                    : null,
+            ),
             foot(now),
         );
         input.addEventListener("input", () => {

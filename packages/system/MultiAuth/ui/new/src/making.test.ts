@@ -43,11 +43,11 @@ const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edi
         await settle();
     };
     const add = async (person: string) => {
-        if (!q("#add-person")) await press("#add-people");
-        type("#add-person", person);
+        if (!q("#add-owner")) await press("#more-owners");
+        type("#add-owner", person);
         await press("#add");
     };
-    const people = () => [...root.querySelectorAll<HTMLElement>("[data-person]")].map((row) => row.dataset.person);
+    const people = () => [...root.querySelectorAll<HTMLElement>("#owners [data-owner]")].map((row) => row.dataset.owner);
     const create = () => q<HTMLButtonElement>("#create")!;
     const asked = () => makings.list().map((one) => `${one.draft.name}${one.refused === null ? "" : `: ${one.refused}`}`);
     return { root, hooks, makings, mounted, left, q, type, press, submit, add, people, create, asked };
@@ -56,12 +56,17 @@ const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edi
 beforeEach(() => document.body.replaceChildren());
 
 describe("the plain case, an account of the person's own", () => {
-    it("is a name and nothing of people: Create account is on with a name that fits", async () => {
+    it("is a name and its one owner, the maker: Create account is on with a name that fits", async () => {
         const page = await open();
-        expect.soft(page.q("#people")).toBeNull();
+        // The Owners are there from the start, and the one row is whoever makes it: "You", with no remove.
+        expect.soft(page.q("#owners h2")!.textContent).toBe("Owners");
+        expect.soft(page.people()).toEqual([ME]);
+        expect.soft(page.q('[data-owner="alice1"]')!.textContent).toBe("A@alice1You");
+        expect.soft(page.q('[data-owner="alice1"] button')).toBeNull();
         expect.soft(page.q("#needed")).toBeNull();
-        expect.soft(page.q("#add-person")).toBeNull();
-        expect.soft(page.q("#add-people")!.textContent).toBe("Add people");
+        expect.soft(page.q("#add-owner")).toBeNull();
+        // (The way to add another is in that group, and named for what it does.)
+        expect.soft([page.q("#more-owners")!.textContent, page.q("#more-owners")!.parentElement!.id]).toEqual(["Add owner", "owners"]);
         expect.soft(page.create().textContent).toBe("Create account");
         expect.soft(page.create().disabled).toBe(true);
         // (Nothing typed: the button is just off, and no line.)
@@ -117,9 +122,9 @@ describe("what is typed", () => {
         const page = await open();
         page.type("#handle", "Our Team 12!");
         expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("our-team-12");
-        await page.press("#add-people");
-        page.type("#add-person", "@BOB2");
-        expect.soft(page.q<HTMLInputElement>("#add-person")!.value).toBe("bob2");
+        await page.press("#more-owners");
+        page.type("#add-owner", "@BOB2");
+        expect.soft(page.q<HTMLInputElement>("#add-owner")!.value).toBe("bob2");
     });
 });
 
@@ -161,8 +166,8 @@ describe("why Create account is off", () => {
     it("is said in a line where somebody is typed and not added: the account is not made without them", async () => {
         const page = await open();
         page.type("#handle", "ourteam12");
-        await page.press("#add-people");
-        page.type("#add-person", "bob2");
+        await page.press("#more-owners");
+        page.type("#add-owner", "bob2");
         expect.soft(page.create().disabled).toBe(true);
         expect.soft(page.q("#why-off")!.textContent).toBe("@bob2 is not added yet.");
         await page.press("#add");
@@ -273,24 +278,28 @@ describe("the people", () => {
     it("are folded away until somebody is added, there with the approvals needed once somebody is, and folded away again with the last of them removed", async () => {
         const page = await open();
         page.type("#handle", "ourteam12");
-        await page.press("#add-people");
+        await page.press("#more-owners");
         // (The field to add somebody, and nothing else of people yet.)
-        expect.soft(page.q("#add-person")).not.toBeNull();
-        expect.soft([page.q("#people"), page.q("#needed"), page.q("#add-people")]).toEqual([null, null, null]);
+        expect.soft(page.q("#add-owner")).not.toBeNull();
+        expect.soft([page.people(), page.q("#needed"), page.q("#more-owners")]).toEqual([[ME], null, null]);
         await page.add("bob2");
+        // (Somebody added is the next row of the same list, of the same kind, with a remove.)
         expect.soft(page.people()).toEqual([ME, "bob2"]);
-        expect.soft(page.q('[data-person="alice1"]')!.textContent).toContain("You");
+        expect.soft([page.q('[data-owner="bob2"]')!.className, page.q('[data-owner="bob2"]')!.parentElement]).toEqual([page.q('[data-owner="alice1"]')!.className, page.q('[data-owner="alice1"]')!.parentElement]);
+        expect.soft(page.q('[data-owner="bob2"] button')!.getAttribute("aria-label")).toBe("Remove @bob2");
+        expect.soft(page.q("#needed")!.parentElement!.id).toBe("owners");
+        expect.soft(page.q('[data-owner="alice1"]')!.textContent).toContain("You");
         expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
         await page.add("carol3");
         expect.soft(page.people()).toEqual([ME, "bob2", "carol3"]);
         expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 3");
         // Whoever makes it is in it: theirs is the one row with no remove.
-        expect.soft(page.q('[data-person="alice1"] button')).toBeNull();
-        await page.press('[data-person="carol3"] button');
+        expect.soft(page.q('[data-owner="alice1"] button')).toBeNull();
+        await page.press('[data-owner="carol3"] button');
         expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
-        await page.press('[data-person="bob2"] button');
-        expect.soft([page.q("#people"), page.q("#needed"), page.q("#add-person")]).toEqual([null, null, null]);
-        expect.soft(page.q("#add-people")).not.toBeNull();
+        await page.press('[data-owner="bob2"] button');
+        expect.soft([page.people(), page.q("#needed"), page.q("#add-owner")]).toEqual([[ME], null, null]);
+        expect.soft(page.q("#more-owners")).not.toBeNull();
         expect.soft(page.create().disabled).toBe(false);
         await page.submit();
         expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
@@ -313,9 +322,9 @@ describe("the people", () => {
     it("are added on Enter in their own field, and that is not the form's press", async () => {
         const page = await open();
         page.type("#handle", "ourteam12");
-        await page.press("#add-people");
-        page.type("#add-person", "bob2");
-        page.q("#add-person")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await page.press("#more-owners");
+        page.type("#add-owner", "bob2");
+        page.q("#add-owner")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
         await settle();
         expect.soft(page.people()).toEqual([ME, "bob2"]);
         expect.soft(page.hooks.calls).toEqual([]);
@@ -391,7 +400,7 @@ describe("what the form's fields say to a browser", () => {
         expect.soft(fields(page.root).map((field) => field.id)).toEqual(["handle"]);
         expect.soft(loud(page.root)).toEqual([]);
         // The field somebody is added in, once it is there; and both with something typed and somebody added.
-        await page.press("#add-people");
+        await page.press("#more-owners");
         expect.soft(fields(page.root).length).toBe(2);
         expect.soft(loud(page.root)).toEqual([]);
         page.type("#handle", "ourteam12");
