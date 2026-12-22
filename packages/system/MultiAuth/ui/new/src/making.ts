@@ -2,7 +2,9 @@
 // make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else, as page.ts is.
 //
 // THE FORM, one primary action on it ("Create account"):
-//   the name first, and under it what a name must have that typing cannot give it, and WHAT THE NAME COSTS
+//   the name first, and under it what a name may be (`needsOf`: its characters, how long it may be) and WHAT THE
+//   NAME COSTS. WHERE THE RULE HAS NO SHORTEST LENGTH (names are bought by their length: a short one is dear, not
+//   forbidden) NO SHORTEST LENGTH IS DRAWN, and a short name's only gate is its price against what the person has
 //   then THE OWNERS, a group that is there from the start: its first row is whoever makes the account (their
 //   face, their handle, "You", and no remove), and in the group is the way to add another ("Add owner"). Somebody
 //   added is the next row of the same kind, with a remove: so the shape says that they own it together.
@@ -32,7 +34,7 @@
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, marksOf, reasonOf } from "./page";
+import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
 import { MORE, PERSON } from "./welcome-words";
@@ -114,6 +116,31 @@ export const CALLED = { ...CALLED_WORDS, example: "savings7" } as const satisfie
 export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "Add an owner" } as const satisfies FieldWords;
 /** Under the field: what a name must have, and what it costs. The field is described by it. */
 const FACTS_ID = `${CALLED.id}-facts`;
+
+// ---------------------------------------------------------------- what a name may be
+
+/** One thing a name may or must be, as the marks under the name say it. */
+export type Need = { id: "characters" | "length" | "digit" | "end"; label: string; met: boolean };
+
+/** The characters a name may have, in a person's words: "a–z, 0–9, hyphen". */
+const charactersOf = (allowed: string): string => [/[a-z]/.test(allowed) ? "a–z" : "", /[0-9]/.test(allowed) ? "0–9" : "", allowed.includes("-") ? "hyphen" : ""].filter(Boolean).join(", ");
+
+/**
+ * WHAT A NAME MAY BE, by the facts of the rule the hooks answer: the characters it may have, and how long it may
+ * be. A rule with no shortest length says only the longest ("up to 24 characters"): no floor is drawn where there
+ * is none. One that has a shortest says both.
+ */
+export const needsOf = (rule: NameRule, name: string): Need[] => {
+    const length = [...name].length;
+    const needs: Need[] = [
+        { id: "characters", label: charactersOf(rule.allowed), met: !!name },
+        { id: "length", label: rule.min <= 1 ? `up to ${rule.max} characters` : rule.min === rule.max ? `${rule.min} characters` : `${rule.min}–${rule.max} characters`, met: length >= rule.min && length <= rule.max },
+    ];
+    if (rule.digit) needs.push({ id: "digit", label: "a digit", met: /[0-9]/.test(name) });
+    // (Shown only when it is so: a name being typed passes through it.)
+    if (!rule.lastHyphen && name.endsWith("-")) needs.push({ id: "end", label: "ends with a letter or digit", met: false });
+    return needs;
+};
 
 // ---------------------------------------------------------------- whether it can be sent
 
@@ -242,7 +269,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         return el(
             "div",
             { class: "name-facts", id: FACTS_ID },
-            el("ul", { class: "marks", id: NEEDS_ID }, ...marksOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
+            el("ul", { class: "marks", id: NEEDS_ID }, ...needsOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
             total
                 ? el(
                       "div",

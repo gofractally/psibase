@@ -25,7 +25,7 @@
 //   #how                   the write-up, "How it works" (the page's own second view: welcome.ts `guide`)
 //   #new                   the making form (making.ts). `&name=<typed>` in the address: the form opens with that
 //                          typed into the name, as a person would type it (so that a name the person can pay, and
-//                          one they cannot, each have an address)
+//                          one they cannot, each have an address; a short one too: `?show=own&name=bobby#new`)
 //                          `&has=<psi>` in the address: what the person has, where it is not the sample's 1,000
 //                          psi (so that a name that fits, and costs more than they have, has an address too)
 //   #new/<name>            the making form, filled in with the refused one of that name (Edit)
@@ -34,7 +34,7 @@
 import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/coin";
 
 import type { Draft, Group, Invite, Live, Token } from "./hooks";
-import { type SampleGroup, makeDummy } from "./hooks-dummy";
+import { SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { CALLED, type Mounted, figure, makingsOf, mountMaking } from "./making";
 import { standInQuote } from "./name-price-stand-in";
 import { el } from "./page";
@@ -83,6 +83,9 @@ const dummy = makeDummy({
     user: ME,
     accounts: [...PEOPLE, ...MIXED.map((group) => group.account), REFUSED.name],
     groups: show === "none" ? [] : show === "mixed" || show === "unread" || show === "loading" ? MIXED : OWN,
+    // (THE RULE OF A NAME AS IT IS WITH A MARKET FOR NAMES: no shortest length. A short name is bought at its price.
+    // The longest is the real one, the client plugin's `name_rule()`.)
+    rule: { ...SAMPLE_RULE, min: 1 },
     quote: (name) => standInQuote(name, PAID),
     funds: HAS,
 });
@@ -154,7 +157,7 @@ document.body.append(
             "ol",
             {},
             el("li", {}, "Open: the app is named “Shared accounts”, and its first page is now for every account."),
-            el("li", {}, "The price is a stand-in for the rule (issue 2784, draft PR 2785): the proposed opening prices by length, plus up to 100% for likely letters by a simple measure of the mock's own. Nobody is charged them today: no market for names exists on any chain yet, and on the main branch a name of 8 letters and more is still made for free."),
+            el("li", {}, "The price is a stand-in for the rule (issue 2784, draft PR 2785): the proposed opening prices by length, plus up to 100% for likely letters by a simple measure of the mock's own. Nobody is charged them today: no market for names exists on any chain yet, and on the main branch a name of 8 letters and more is still made for free. A name under 8 letters cannot be made there today: that floor goes with the name market."),
             el("li", {}, "“Sent at your own press” (the write-up, “An account of your own”) is not on the main branch yet: draft PR 2626; PR 3056 is the same for a shared account whose one member alone satisfies it."),
             el("li", {}, "Not built yet: that adding a second person turns an account with one owner into a shared account, and back at one. In the sample data savings2 is the one kind and shop4 the other, and nothing drawn says which."),
         ),

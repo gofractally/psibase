@@ -2,7 +2,7 @@
 // `yarn mock:welcome`), opened from disk in a headless browser: no node, no network. Each state at a desk's width,
 // dark, and at a phone's, light:
 //   none, none with an "i" open, the making form (empty, with a name, with two owners, with a name the person has, with
-//   a name they cannot pay and one they can, and one that fits and that they cannot pay), an account made, two of
+//   a name they cannot pay and one they can, a short one they can, and one they cannot at 1 psi), an account made, two of
 //   the person's own, own and shared with things waiting (and with the strip's "i" open), one being made (and two),
 //   one refused, unread, loading, the write-up
 // and for each it says the smallest control it found (a RED under 44 px), whether anything is wider than the
@@ -217,12 +217,18 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     // WHAT A NAME COSTS, by address: one the person cannot pay (what they have is said at the price), and one they can.
     await open("own", "&name=shop#new");
     await page.waitForSelector('#price[data-short="true"]');
-    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").count()) === 1, `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You have 1,000 psi" && (await page.locator('#handle-needs [data-met="false"]').count()) === 0, `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price-short");
     await open("own", "&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="false"]');
     held((await page.locator("#why-off").count()) === 0 && (await page.locator("#create").isEnabled()), `a name the person can pay: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price");
+    // A short name the person can pay: no shortest length is drawn, and it can be made.
+    await open("own", "&name=bobby#new");
+    await page.waitForSelector('#price[data-short="false"]');
+    held((await page.locator('#handle-needs [data-mark="length"]').innerText()).trim() === "up to 24 characters" && !/\b8\b/.test(await page.locator("#handle-needs").innerText()), `no shortest length is drawn: ${(await page.locator("#handle-needs").innerText()).replace(/\s+/g, " ")}`);
+    held((await page.locator("#create").isEnabled()) && (await page.locator("#why-off").count()) === 0, `a short name the person can pay can be made: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    await shot("form-short");
     // And a name that fits, which the person cannot pay (here they have 1 psi): the price alone puts the press off.
     await open("own", "&has=1&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="true"]');

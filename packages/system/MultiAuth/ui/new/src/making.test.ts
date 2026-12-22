@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 
 import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
-import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
+import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { type MakingHooks, type Makings, figure, lacks, makingsOf, mountMaking, said } from "./making";
 
 const settle = async () => {
@@ -372,6 +372,42 @@ describe("what the page keeps of the accounts it was asked to make", () => {
         await page.submit();
         expect.soft(page.asked()).toEqual(["cafe-club7", "gift-box-3"]);
         expect.soft(page.left.times).toBe(1);
+    });
+});
+
+describe("where names are bought by their length: a rule with no shortest length", () => {
+    /** The rule of a name with a market for names: no floor, the longest as it is. */
+    const BOUGHT: NameRule = { ...SAMPLE_RULE, min: 1 };
+    const needs = (page: Awaited<ReturnType<typeof open>>) => [...page.root.querySelectorAll<HTMLElement>("#handle-needs [data-mark]")].map((mark) => `${mark.dataset.mark}: ${mark.textContent} (${mark.dataset.met})`);
+
+    it("draws no shortest length: what a name may be is its characters and its longest, and a short name the person can pay can be made", async () => {
+        const page = await open({ rule: BOUGHT, quote: priced, funds: psi(100_000) });
+        expect.soft(needs(page)).toEqual(["characters: a–z, 0–9, hyphen (false)", "length: up to 24 characters (false)"]);
+        page.type("#handle", "bobby");
+        expect.soft(needs(page)).toEqual(["characters: a–z, 0–9, hyphen (true)", "length: up to 24 characters (true)"]);
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.dataset.short]).toEqual(["10,000", "false"]);
+        expect.soft([page.create().disabled, page.q("#why-off")]).toEqual([false, null]);
+        await page.submit();
+        expect.soft(page.hooks.calls).toEqual(["create bobby [alice1] 1"]);
+    });
+
+    it("keeps a short name off only by its price: red where it stands, and what the person has at the button", async () => {
+        const page = await open({ rule: BOUGHT, quote: priced, funds: psi(5) });
+        page.type("#handle", "bobby");
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.dataset.short]).toEqual(["10,000", "true"]);
+        expect.soft([page.create().disabled, page.q("#why-off")!.textContent, page.q("#why-off")!.dataset.why]).toEqual([true, "You have 5 psi", "price"]);
+        expect.soft(needs(page).every((need) => need.endsWith("(true)"))).toBe(true);
+    });
+
+    it("still says the longest a name may be, and a rule that has a shortest says both", async () => {
+        const page = await open({ rule: BOUGHT });
+        page.type("#handle", "a-name-of-twenty-five-chr");
+        // (What is typed past the longest is not taken: nothing is the person's to fix.)
+        expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("a-name-of-twenty-five-ch");
+        expect.soft(needs(page)[1]).toBe("length: up to 24 characters (true)");
+        expect.soft(page.create().disabled).toBe(false);
+        const floor = await open();
+        expect.soft(needs(floor)[1]).toBe("length: 8–24 characters (false)");
     });
 });
 
