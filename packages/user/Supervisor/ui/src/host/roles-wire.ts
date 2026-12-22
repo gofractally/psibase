@@ -190,6 +190,42 @@ export const whyNotLeaving = (
     return undefined;
 };
 
+/**
+ * THE CODE OF THE FRAME'S ANSWER where a send of the dock's AS AN ACCOUNT THE PERSON ENTERED was refused by the node
+ * because THAT ACCOUNT, which is billed for what is sent as it, has no fuel. The dock goes by the code, never by words.
+ */
+export const OUT_OF_FUEL = "out-of-fuel";
+/**
+ * What the network's resource service says, after an account, of one that cannot pay for a transaction it is billed
+ * for (packages/system/VirtualServer/service/src/tx_cache/balance_cache.rs). It says the account as the text of its
+ * number: the name, for every name that is an account's.
+ */
+const NO_FUEL_WORDS = " has insufficient resource balance";
+/**
+ * WHETHER A SEND OF THE DOCK'S WAS REFUSED BECAUSE `sender`, WHICH IS BILLED FOR IT, HAS NO FUEL.
+ *
+ * THIS IS THE ONE PLACE IN THE HOST THAT READS THE WORDS. Neither the node's refusal nor the transaction plugin's
+ * error has a mark of its own for "the account that pays has no fuel". So it is told by the resource service's
+ * sentence, and only where the failure is the transaction plugin's own (`producer`: the node refused the push it
+ * made) and its words are EXACTLY that sentence about EXACTLY the account that sends: the same words about another
+ * account, the words inside a longer text, a text that was cut off, the words from any other plugin, and every
+ * other refusal are not it. Everything after this goes by the code (`OUT_OF_FUEL`).
+ */
+export const refusedForFuel = (sender: string, failure: unknown): boolean => {
+    const f = failure as { producer?: unknown; message?: unknown } | null | undefined;
+    return sender !== "" && f?.producer === "transact" && f.message === `${sender}${NO_FUEL_WORDS}`;
+};
+/** The failure of such a send, as `rolesSend` gives it to the frame: the code, and words that can be read as they are. */
+export const outOfFuel = (sender: string): Error => Object.assign(new Error(`roles: ${sender} is out of fuel`), { code: OUT_OF_FUEL });
+/**
+ * A FAILED SEND OF THE DOCK'S, AS THE FRAME ANSWERS IT (frame.ts `roles-send`): its words, cut at 300 characters, and
+ * the one code a send has (`OUT_OF_FUEL`) where the failure carries exactly it. No other code of a failure crosses.
+ */
+export const sendFailure = (failure: unknown): { ok: false; message: string; code?: typeof OUT_OF_FUEL } => {
+    const message = String((failure as Error)?.message ?? failure).slice(0, 300);
+    return (failure as { code?: unknown } | null)?.code === OUT_OF_FUEL ? { ok: false, code: OUT_OF_FUEL, message } : { ok: false, message };
+};
+
 /** A plugin's `wrap-answer` (the component's JS: `{ tag, val }`), as the dock is told it. Anything else: refused, in the host's words. */
 export const answerOf = (said: unknown): WireAnswer => {
     const not: WireAnswer = { kind: "refused", reason: "its auth plugin's answer could not be read" };

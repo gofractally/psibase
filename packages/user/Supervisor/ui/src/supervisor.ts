@@ -1,5 +1,5 @@
 import { entryFloor } from "./host/read-at-least";
-import { type Leaving, type WireAction, type WireAnswer, answerOf, whyNotLeaving, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
+import { type Leaving, type WireAction, type WireAnswer, answerOf, outOfFuel, refusedForFuel, whyNotLeaving, whyNotSent, whyNotWrapped, workingOf } from "./host/roles-wire";
 import { type Acting, answeredNo, failedBy, legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
@@ -713,7 +713,15 @@ export class Supervisor implements AppInterface {
         const { accountNumber, actionsOf, methodNumber, transactionOfSigned } = await import("./host/transaction");
         const leaving: Leaving = { sender, actions: actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })) };
         const sending = { ...leaving, as, left: 0, why: (signed: Uint8Array) => whyNotLeaving(leaving, () => actionsOf(transactionOfSigned(signed)), { account: accountNumber, method: methodNumber }) };
-        await this.ownCall(callerOrigin, getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []), sending);
+        try {
+            await this.ownCall(callerOrigin, getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []), sending);
+        } catch (e) {
+            // THE ACCOUNT THE PERSON ENTERED IS BILLED FOR WHAT IS SENT AS IT, AND HAS NO FUEL: said to the dock with a
+            // code of its own (host/roles-wire.ts `refusedForFuel`: the one place that reads the node's words). The
+            // person's own send (a proposal) is the person's to pay for, and is told as it came.
+            if (as !== undefined && refusedForFuel(as, e)) throw outOfFuel(as);
+            throw e;
+        }
         // (A send that pushed nothing was not sent: the legacy plugin answers as if all went well where nothing was added.)
         if (sending.left < 1) throw new Error("roles: nothing was sent");
     }

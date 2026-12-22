@@ -55,8 +55,10 @@ const AUTH: Record<string, string> = { alice: "auth-sig", "shop-2026": "auth-del
  * account the sender of every action added, asks THAT account's auth service for the claim (`claims`: who was asked),
  * has the key store sign, and posts the signed transaction through the supervisor's request hook.
  * `finish`: a transact plugin that does something else with what was added.
+ * `refuses`: THE NODE REFUSES THE PUSH in these words: the transaction's plugin fails as the real one does (its typed
+ * error of a push, with the refusal: Transact plugin admin `finish`), after the transaction left through the door.
  */
-const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[], refill?: { service: string }) => {
+const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[], refill?: { service: string }, refuses?: string) => {
     const supervisor = new Supervisor();
     const pushed: Added[][] = [];
     const claims: string[] = [];
@@ -101,6 +103,7 @@ const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[], 
                 const signature = supervisor.sign(new Uint8Array(32), KEY as unknown as string);
                 const body = packSignedTransaction(packTransaction(leaves, undefined, [{ service: accountNumber("verify-sig")!, data: KEY }]), [signature]);
                 supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: body } } as never);
+                if (refuses !== undefined) throw { code: 500, producer: { service: "transact", plugin: "admin" }, message: refuses, refusal: { cause: "service", trxId: new Uint8Array(32), bytes: new TextEncoder().encode(refuses), text: refuses } };
                 pushed.push(leaves);
             }
             return null;
@@ -236,6 +239,26 @@ describe("Supervisor.rolesSend", () => {
         await supervisor.entry(TOKENS, "page-call-2", { service: "tokens", plugin: "plugin", intf: "api", method: "credit", params: [] } as never);
         expect(pushed.map(said)).toEqual([["alice tokens::credit 5", "alice vserver::refill 8"]]);
         expect(new Set(refills)).toEqual(new Set(["auto-fill-gas-tank"]));
+    });
+
+    // FAULT: a send as an entered account that the node refuses because THAT ACCOUNT cannot pay is told to the dock
+    // like any other failure (the dock then cannot say why, short of reading the node's words itself); or the code is
+    // given for somebody else's fuel, for another refusal, or for the person's own send.
+    it("OUT OF FUEL: the node refuses a send as an entered account because that account cannot pay for it: the dock is told so by a code of its own, and nothing else is given that code", async () => {
+        const ended = (send: Promise<void>) => send.then(() => ({ sent: true }) as object, (e: unknown) => ({ code: (e as { code?: unknown }).code, message: String((e as Error)?.message ?? e) }));
+        const dry = supervisorWith(undefined, undefined, "shop-2026 has insufficient resource balance");
+        expect.soft(await ended(dry.supervisor.rolesSend(HOME, "alice", "shop-2026", [save], shop))).toEqual({ code: "out-of-fuel", message: "roles: shop-2026 is out of fuel" });
+        expect.soft(dry.pushed).toEqual([]);
+        // (Another account's fuel; the words in a longer text; another refusal: the failure as it came, and no code.)
+        for (const words of ["alice has insufficient resource balance", "profiles: shop-2026 has insufficient resource balance", "Missing required authority"]) {
+            const other = supervisorWith(undefined, undefined, words);
+            expect.soft(await ended(other.supervisor.rolesSend(HOME, "alice", "shop-2026", [save], shop)), words).toEqual({ code: undefined, message: words });
+        }
+        // (THE PERSON'S OWN SEND, a proposal: the person pays for it, and the person's fuel is not the account's.)
+        for (const words of ["alice has insufficient resource balance", "acme has insufficient resource balance"]) {
+            const own = supervisorWith(undefined, undefined, words);
+            expect.soft(await ended(own.supervisor.rolesSend(HOME, "alice", "acme", [propose], acme)), words).toEqual({ code: undefined, message: words });
+        }
     });
 
     it("THE ACCOUNT IS TOLD FOR THAT ONE SEND AND NO LONGER: the next send of the same frame, the person's own, is the person's", async () => {
