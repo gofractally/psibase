@@ -1801,6 +1801,21 @@ fn a_deposit_too_far_back_for_one_proof_takes_a_second_press() {
         said(&row_now),
         "Final on Ethereum, and further back than one proof reaches (128 blocks). Bring it over sends 128 proof steps in 16 transactions of this network. The relay is then 11 blocks short of the deposit's: read again and press again."
     );
+    // ITS RECEIPT IS NOT PROVEN HERE YET (the steps end short of its
+    // block): that this transaction made the deposit of this number is
+    // still her node's word. The bridge saying it credited a deposit of
+    // that number is therefore said of no row: hers is as it was.
+    let followed = subscription();
+    block(followed, 40, vec![]);
+    rig.host.pump();
+    block(
+        followed,
+        41,
+        vec![credited_said(USER, deposit.id, deposit.units)],
+    );
+    rig.host.pump();
+    let unproven = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(unproven, row_now, "a row said credited on her node's word");
     let ids = rig.bring(&deposit.hash).unwrap();
     assert_eq!(ids.len(), 16);
     assert!(rig
