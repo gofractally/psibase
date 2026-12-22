@@ -9,11 +9,21 @@
 //   <any app>.<made-up network> a made-up app's page, IN A REAL FRAME OF ANOTHER ORIGIN, which carries THE LIBRARY'S OWN
 //                               ACCOUNT MODULE as its build left it (common-lib `dist/account.js`, served as
 //                               `/common/account.js`; it holds the library's part of the dock, `dock.ts`). Every path
-//                               of the host is that page; it says where it is (`#at`) and has
-//                                 `#within`  a button that takes the page to another place of its own, as a page that
-//                                            moves within itself does (`history.pushState`)
-//                                 `#linked`  a plain link to another page of the app (the library asks the dock, and
-//                                            the dock loads it)
+//                               of the host is that page. IT DRAWS THE PLACE IT SHOWS (`#at`), what it kept for that
+//                               place when it went there (`#kept`), and how many keys it was given (`#keys`). THREE
+//                               KINDS, by the app's name (`KIND`):
+//                                 a router   the page moves within itself with `history.pushState` (`#within`,
+//                                            `#deeper`) and draws again when the browser says `popstate`, as a page
+//                                            built on a router does; `#tidy` writes another address for the place it
+//                                            is at (`history.replaceState`); `#flood` pushes three hundred times
+//                                 told       the page moves within itself the same way, hears no `popstate`, and
+//                                            told the library how it goes to a place (`dock.onRoute`); that handler
+//                                            itself pushes, as a page's own "go to" function does, and goes on
+//                                            from `/told` to `/told/inside` at once, as a page that redirects does
+//                                 told later the same, but its handler pushes a moment later (another turn of the
+//                                            page), as a router that settles a move after its own work does
+//                                 no views   every place is a document of its own: plain links (`#second`, `#third`)
+//                               Every kind has the plain links, and `#other`, a link to a place of ANOTHER app.
 //                               The page at Files' name does what Files' own page does at `/`: it puts the account's
 //                               own folder in its address, in place of the one it was opened at (`replaceState`).
 //
@@ -26,8 +36,22 @@
 // to the round trip of round-trip.mjs: the address AND what is in front after the press, after a reload at that
 // address, after Back, and after Forward.
 //
-//   1  an app's icon on the home screen
-//   2  THE APP STORE'S ICON: the store's own page, at the store's address, as every other icon opens its app
+//    1  an app's icon on the home screen
+//    2  THE APP STORE'S ICON: the store's own page, at the store's address, as every other icon opens its app; a page
+//       of one app inside it, and Back twice
+//    3  a page that moves within itself and follows the browser's Back (a router): in, in again, Back and Forward in
+//       the same document with what the page kept for each place, a reload, and Back three times: no Back does nothing
+//    4  the same for a page that is TOLD its place (`dock.onRoute`): by its handler, and by nothing else
+//    5  the same for a page whose handler goes to the place a moment later: no entry more for it
+//    6  the same for a page with no views (each place a document of its own)
+//    7  two apps, one after the other, each moved within: Back four times
+//    8  another app brought forward by the Network menu: Back shows the first app where it was
+//    9  a page that corrects its own address (Files; a `replaceState` at a press): no entry is added, Back never bounces
+//   10  a link in one app's page to a place of another: one entry, though the page told the place pushes in its
+//       handler, and goes on to a page inside it
+//   11  a page that floods the history: the dock goes on working
+//   12  Settings, and a section of it
+//   13  the keyboard, after Back or Forward brought a loaded app to the front
 //
 //   node e2e/address-views.mjs <chromium|webkit> [the played page's folder] [a folder for pictures | none]
 //
@@ -52,7 +76,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { addressOf, roundTrips, until } from "./round-trip.mjs";
+import { places } from "./address-places.mjs";
+import { roundTrips, until } from "./round-trip.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, distArg = path.join(here, "..", "played-dist"), shotsArg = "none"] = process.argv.slice(2);
@@ -95,34 +120,82 @@ const HOME = originOf("home");
 const WHO = "walker7";
 /** The auth service the made-up accounts service says that account has. */
 const AUTH = "auth-sig";
-/** The dummy hooks' sample, as the walk expects it (src/hooks-dummy.ts), written here on its own: three of the person's apps, and the store. */
+/** The dummy hooks' sample, as the walk expects it (src/hooks-dummy.ts), written here on its own: six of the person's apps, and the store. */
 const WALLET = "tokens";
+const CHAT = "chat";
+const PROFILE = "profiles";
+const CONTACTS = "contacts";
 const FILES = "ipfs";
 const STORE = "appstore";
-const NAMES = { [WALLET]: "Wallet", [FILES]: "Files", [STORE]: "App Store" };
+const NAMES = { [WALLET]: "Wallet", [CHAT]: "Chat", [PROFILE]: "Profile", [CONTACTS]: "Contacts", [FILES]: "Files", [STORE]: "App Store" };
+/** What kind of page each made-up app has (the header): any other name, a page with no views. */
+const KIND = { [WALLET]: "router", [STORE]: "router", [CHAT]: "told", [PROFILE]: "told later" };
 /** Where each made-up page goes when its `#within` is pressed: the store's, to its page of one app, as the store's own page does. */
 const WITHIN = { [STORE]: `/app/${WALLET}` };
 const withinOf = (app) => WITHIN[app] ?? "/within";
+const DEEPER = "/within/deeper";
+/** How many times `#flood` pushes. */
+const FLOOD = 300;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".txt": "text/plain" };
-/** A made-up app's page: the library, where it is, and its two ways to another place. */
+/** A made-up app's page: the library, the place it draws, and its ways to another place. */
 const appPage = (app) => `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="color-scheme" content="dark light" /><title>A made-up app</title></head><body>
-<p id="own">The page of the made-up app ${app}.</p><p>It is at <code id="at"></code></p>
-<p><button id="within" type="button">Another place of this page</button> <a id="linked" href="/linked">Another page of this app</a></p>
+<p id="own">The page of the made-up app ${app}.</p>
+<p>It shows the place <code id="at"></code>, and kept for it: <code id="kept"></code>. Keys it was given: <code id="keys">0</code></p>
+<p id="moves"><button id="within" type="button">Another place of this page</button> <button id="deeper" type="button">A place further in</button> <button id="tidy" type="button">Another address for this place</button> <button id="flood" type="button">Push ${FLOOD} times</button></p>
+<p><a id="second" href="/second">Another page of this app</a> <a id="third" href="/third">A third page of this app</a> <a id="other" href="${originOf(CHAT)}/told">A place of another app</a></p>
+<p><input id="field" aria-label="A field of this page" /></p>
 <script type="module">
-import { account } from "/common/account.js";
-const said = () => void (document.getElementById("at").textContent = location.pathname + location.search + location.hash);
-addEventListener("popstate", said);
-document.getElementById("within").addEventListener("click", () => {
-    history.pushState(null, "", ${JSON.stringify(withinOf(app))});
-    said();
-});
-said();
+import { account, dock } from "/common/account.js";
+const KIND = ${JSON.stringify(KIND[app] ?? "plain")};
+const $ = (id) => document.getElementById(id);
+// THE PAGE DRAWS WHERE IT IS, and what it kept for the place: a view, which follows the address only when the page draws again.
+const draw = () => {
+    $("at").textContent = location.pathname + location.search + location.hash;
+    $("kept").textContent = String(history.state?.kept ?? "nothing");
+};
+const go = (to) => {
+    history.pushState({ kept: "kept at " + to }, "", to);
+    draw();
+};
+let keys = 0;
+addEventListener("keydown", () => void ($("keys").textContent = String(++keys)), true);
+if (KIND === "plain") $("moves").remove();
+else {
+    $("within").addEventListener("click", () => go(${JSON.stringify(withinOf(app))}));
+    $("deeper").addEventListener("click", () => go(${JSON.stringify(DEEPER)}));
+    $("tidy").addEventListener("click", () => {
+        history.replaceState(history.state, "", "/tidied");
+        draw();
+    });
+    $("flood").addEventListener("click", () => {
+        let refused = 0;
+        for (let n = 0; n < ${FLOOD}; n++) {
+            try {
+                history.pushState(null, "", "/flood/" + n);
+            } catch {
+                refused++;
+            }
+        }
+        draw();
+        document.body.dataset.flooded = String(refused);
+    });
+}
+if (KIND === "router") addEventListener("popstate", draw);
+if (KIND === "told") {
+    // (The handler is the page's own "go to", which pushes: a push made while the page is told a place. A place it
+    // has a first page inside of, it goes on to at once, as a page that redirects does.)
+    dock.onRoute((path) => go(path === "/told" ? "/told/inside" : path));
+    addEventListener("popstate", () => void (document.body.dataset.popped = "1"));
+}
+// (And one whose "go to" pushes a moment later, as a router that settles a move after its own work does.)
+if (KIND === "told later") dock.onRoute((path) => void setTimeout(() => go(path), 0));
+draw();
 await account.ready;
 document.body.dataset.who = String(account.current);
 if (${JSON.stringify(app === FILES)} && location.pathname === "/" && account.current) {
     history.replaceState(null, "", "/@" + account.current + "/");
-    said();
+    draw();
 }
 </script></body></html>`;
 const EMPTY = `<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>nothing</title></head><body></body></html>`;
@@ -148,20 +221,6 @@ const need = (ok, what) => {
 };
 /** Something measured or seen that is no check: said as it is. */
 const say = (what) => console.log(`     ${where}: ${what}`);
-
-/** What Home's page draws now, as a person would read it: the bar's word for where they are, and what the stage shows. */
-const seen = (page) =>
-    page.evaluate(() => {
-        const drawn = (el) => !!el && !el.hidden && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
-        return {
-            bar: (document.getElementById("here")?.innerText ?? "").replace(/\s+/g, " ").trim(),
-            home: drawn(document.getElementById("launcher-root")) && !!document.querySelector("#track .slot"),
-            settings: drawn(document.getElementById("settings")),
-            cover: drawn(document.getElementById("cover")),
-            frames: [...document.querySelectorAll("#stage > iframe")].filter(drawn).map((frame) => frame.dataset.app),
-            entries: history.length,
-        };
-    });
 
 /** A person's browser on the made-up network, signed in as `WHO`, at `at` of Home. */
 const open = async (browser, { at = "/", tag }) => {
@@ -203,31 +262,8 @@ const open = async (browser, { at = "/", tag }) => {
     page.on("pageerror", (error) => errors.push(`a script of a page threw: ${String(error.message).slice(0, 200)}`));
     await page.goto(`${HOME}${at}`, { waitUntil: "domcontentloaded" });
 
-    /** The frame Home draws for `app`, if it draws one and shows its page (not one that waits for its page's first word). */
-    const frameOf = async (app) => {
-        const element = await page.$(`#stage > iframe.on[data-app="${app}"]:not([data-waiting])`);
-        return (await element?.contentFrame()) ?? undefined;
-    };
-    /** THE HOME SCREEN: the person's icons on the stage, the bar says Home, and no app's page, no settings, no cover. */
-    const home = {
-        address: "/",
-        what: "the home screen",
-        shown: async () => {
-            const now = await seen(page);
-            return now.home && !now.frames.length && !now.settings && !now.cover && now.bar.endsWith("Home");
-        },
-    };
-    /** AN APP'S PAGE AT `place` OF ITS OWN: the one frame drawn is that app's, its page says it is at `place`, and the bar names the app. */
-    const app = (name, place = "/") => ({
-        address: `/@${name}${place}`,
-        what: `${NAMES[name]}'s page at ${place}`,
-        shown: async () => {
-            const now = await seen(page);
-            if (now.home || now.settings || now.cover || now.frames.length !== 1 || now.frames[0] !== name || !now.bar.endsWith(NAMES[name])) return false;
-            const frame = await frameOf(name);
-            return !!frame && (await frame.locator("#at").innerText({ timeout: 1000 })) === place;
-        },
-    });
+    /** The places of Home's page (address-places.mjs); an app's page is there when IT DRAWS that it is. */
+    const { home, app, settings, seen, frameOf } = places(page, { names: NAMES, draws: (frame) => frame.locator("#at").innerText({ timeout: 1000 }) });
     /** A real press where the thing is drawn: on an icon of the home screen, on something of Home's own, on something of an app's page. */
     const press = async (target, what) => {
         const drawn = await until(() => target.isVisible(), T);
@@ -235,17 +271,34 @@ const open = async (browser, { at = "/", tag }) => {
         await target.click({ timeout: T });
         return true;
     };
+    /** A row of one of the bar's two menus: the menu is opened by its button, and the row pressed where it is drawn. */
+    const menu = async (button, row, what) => (await press(page.locator(button), `the bar's button for ${what}`)) && press(page.locator(row), what);
     const t = {
         page,
         home,
         app,
+        settings,
+        frameOf,
         trip: roundTrips({ page, check, need, wait: T }),
-        seen: () => seen(page),
+        /** The same, for a step where the browser itself may hold the address back for a while (a flood, in WebKit). */
+        patient: roundTrips({ page, check, need, wait: Math.max(T, 15000) }),
+        seen,
         icon: (name) => press(page.locator(`#track .slot[data-key="${name}"] .launch`), `the icon of ${NAMES[name]} on the home screen`),
         inPage: async (name, selector, what) => {
             const frame = await until(() => frameOf(name), T);
             return need(frame, `${NAMES[name]}'s page is not shown, so nothing in it can be pressed`) && press(frame.locator(selector), what);
         },
+        /** What the page of `name` says in `selector`, once it says `wanted` (or what it says when the wait is over). */
+        says: async (name, selector, wanted) => {
+            const read = async () => (await (await frameOf(name))?.locator(selector).innerText({ timeout: 1000 })) ?? "";
+            return (await until(async () => (await read()) === wanted, T)) ? wanted : await read().catch(() => "");
+        },
+        /** Something of the page of `name`, read in its own document. */
+        inside: async (name, read) => (await frameOf(name))?.evaluate(read),
+        menuHome: () => menu("#net", '#panel-net.open [data-do="desktop"]', "the Network menu's Home"),
+        menuApp: (name) => menu("#net", `#panel-net.open #net-open [data-open="${name}"]`, `the Network menu's row of ${NAMES[name]}`),
+        menuSettings: () => menu("#me", '#panel-me.open [data-do="me-settings"]', "the account menu's Settings"),
+        section: (id) => press(page.locator(`#settings [data-settings-go="${id}"]:not(.st-back)`), `the row of Settings' section "${id}"`),
         picture: async (name) => {
             if (!shots) return;
             await page.screenshot({ path: path.join(shots, `${engine}-${tag}-${name}.png`) }).catch(() => {});
@@ -266,6 +319,45 @@ const part = (name, options, steps) => async (browser) => {
     }
 };
 
+/**
+ * A PAGE WITH PLACES OF ITS OWN, HELD TO THE BROWSER'S BACK: from the home screen its icon, a place inside (`first`), a
+ * place further in (`second`), Back and Forward, a reload, and Back three times. At every stop the address AND what
+ * the page draws; no Back does nothing. `sameDocument`: the page moves within itself, so Back and Forward must not
+ * load it again. `keeps`: what the page kept for a place when it went there is there again when Back shows the place.
+ */
+const withPlaces = async (t, name, { first, second, sameDocument, keeps }) => {
+    const label = NAMES[name];
+    const [a, b] = [first.place, second.place];
+    if (!need((await t.trip.reaches(t.home)) && (await t.icon(name)), `${label}'s icon could not be pressed from the home screen`)) return;
+    await t.trip.at(`${label}, its icon`, t.app(name));
+    await t.inPage(name, first.press, `${label}'s way to ${a}`);
+    await t.trip.at(`${label}, a place inside`, t.app(name, a));
+    await t.inPage(name, second.press, `${label}'s way to ${b}`);
+    await t.trip.at(`${label}, a place further in`, t.app(name, b));
+    if (sameDocument) await t.inside(name, () => void (document.body.dataset.walk = "the same document"));
+    await t.trip.back();
+    await t.trip.at(`${label}, Back from the place further in`, t.app(name, a));
+    // FAULT CAUGHT: Back inside an app loads its page again.
+    if (sameDocument) check((await t.inside(name, () => document.body.dataset.walk)) === "the same document", `${label}, Back from the place further in: the page was not loaded again`);
+    // FAULT CAUGHT: the place is told with nothing of what the page kept for it.
+    if (keeps) {
+        const kept = await t.says(name, "#kept", `kept at ${a}`);
+        check(kept === `kept at ${a}`, `${label}, Back from the place further in: the page has what it kept for that place (it says "${kept}")`);
+    }
+    await t.trip.forward();
+    await t.trip.at(`${label}, Forward to the place further in`, t.app(name, b));
+    await t.trip.reload();
+    await t.trip.at(`${label}, the place further in loaded by itself (a reload)`, t.app(name, b));
+    await t.trip.back();
+    await t.trip.at(`${label}, Back after the reload`, t.app(name, a));
+    await t.trip.back();
+    await t.trip.at(`${label}, Back a second time after the reload`, t.app(name));
+    await t.trip.back();
+    await t.trip.at(`${label}, Back a third time after the reload`, t.home);
+    await t.trip.forward();
+    await t.trip.at(`${label}, Forward after the three`, t.app(name));
+};
+
 /** The parts of the walk: each a person's browser of its own, which starts at Home's own address. */
 const parts = [
     part("an app's icon", {}, async (t) => {
@@ -275,15 +367,123 @@ const parts = [
     part("the App Store's icon", {}, async (t) => {
         await t.trip.round("the App Store's icon", { from: t.home, to: t.app(STORE), open: () => t.icon(STORE) });
         await t.picture("store");
+        // (The page of one app inside the store, and Back twice: the store's front, then the home screen.)
+        await t.inPage(STORE, "#within", "the store's way to the page of one app");
+        await t.trip.at("the store's page of one app", t.app(STORE, withinOf(STORE)));
+        await t.trip.back();
+        await t.trip.at("the store's page of one app, then Back", t.app(STORE));
+        await t.trip.back();
+        await t.trip.at("the store's page of one app, then Back twice", t.home);
+    }),
+    part("a page that follows the browser's Back", {}, async (t) => {
+        await withPlaces(t, WALLET, { first: { press: "#within", place: withinOf(WALLET) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true, keeps: true });
+    }),
+    part("a page that is told its place", {}, async (t) => {
+        await withPlaces(t, CHAT, { first: { press: "#within", place: withinOf(CHAT) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true });
+        // FAULT CAUGHT: a page that told the library how it goes to a place is ALSO sent the browser's `popstate`.
+        check((await t.inside(CHAT, () => document.body.dataset.popped)) === undefined, "Chat, told its place: by the way it gave the library, and by no `popstate`");
+    }),
+    part("a page that is told its place and goes there a moment later", {}, async (t) => {
+        await withPlaces(t, PROFILE, { first: { press: "#within", place: withinOf(PROFILE) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true });
+    }),
+    part("a page with no views", {}, async (t) => {
+        await withPlaces(t, CONTACTS, { first: { press: "#second", place: "/second" }, second: { press: "#third", place: "/third" } });
+    }),
+    part("two apps, one after the other", {}, async (t) => {
+        if (!need((await t.icon(WALLET)) && (await t.inPage(WALLET, "#within", "the Wallet's way to a place inside")), "the Wallet could not be opened and moved")) return;
+        if (!need((await t.trip.reaches(t.app(WALLET, withinOf(WALLET)))) && (await t.menuHome()), "the walk could not go home from the Wallet")) return;
+        if (!need((await t.trip.reaches(t.home)) && (await t.icon(CHAT)) && (await t.inPage(CHAT, "#within", "Chat's way to a place inside")), "Chat could not be opened and moved")) return;
+        await t.trip.at("two apps: Chat moved within", t.app(CHAT, withinOf(CHAT)));
+        await t.trip.back();
+        await t.trip.at("two apps: Back, Chat's first page", t.app(CHAT));
+        await t.trip.back();
+        await t.trip.at("two apps: Back twice, the home screen", t.home);
+        await t.trip.back();
+        await t.trip.at("two apps: Back three times, the Wallet where it was", t.app(WALLET, withinOf(WALLET)));
+        await t.trip.back();
+        await t.trip.at("two apps: Back four times, the Wallet's first page", t.app(WALLET));
+    }),
+    part("another app by the menu", {}, async (t) => {
+        // (Chat is opened first, so that the menu has a row of it; then the Wallet, moved within.)
+        if (!need((await t.icon(CHAT)) && (await t.trip.reaches(t.app(CHAT))) && (await t.menuHome()), "Chat could not be opened and left for the home screen")) return;
+        if (!need((await t.trip.reaches(t.home)) && (await t.icon(WALLET)) && (await t.inPage(WALLET, "#within", "the Wallet's way to a place inside")), "the Wallet could not be opened and moved")) return;
+        if (!need((await t.trip.reaches(t.app(WALLET, withinOf(WALLET)))) && (await t.menuApp(CHAT)), "the menu's row of Chat could not be pressed")) return;
+        await t.trip.at("by the menu: Chat, from its row", t.app(CHAT));
+        await t.trip.back();
+        await t.trip.at("by the menu: Back, the Wallet where it was", t.app(WALLET, withinOf(WALLET)));
+        await t.trip.back();
+        await t.trip.at("by the menu: Back twice, the Wallet's first page", t.app(WALLET));
+        await t.trip.forward();
+        await t.trip.forward();
+        await t.trip.at("by the menu: Forward twice, Chat again", t.app(CHAT));
+    }),
+    part("a page that corrects its own address", {}, async (t) => {
+        // (Files opened at `/` writes the account's own folder in its address: the same place, and no entry of its own.)
+        await t.trip.round("Files' icon", { from: t.home, to: t.app(FILES, `/@${WHO}/`), open: () => t.icon(FILES) });
+        await t.trip.back();
+        if (!need((await t.trip.reaches(t.home)) && (await t.icon(WALLET)) && (await t.inPage(WALLET, "#tidy", "the Wallet's way to another address for the place it is at")), "the Wallet could not be opened and its address written again")) return;
+        await t.trip.at("another address for the place, written by the page", t.app(WALLET, "/tidied"));
+        await t.trip.back();
+        // FAULT CAUGHT: a page's `replaceState` is taken for a move, and adds an entry.
+        await t.trip.at("another address for the place, then Back", t.home);
+    }),
+    part("a link to a place of another app", {}, async (t) => {
+        if (!need((await t.icon(CHAT)) && (await t.trip.reaches(t.app(CHAT))) && (await t.menuHome()), "Chat could not be opened and left for the home screen")) return;
+        if (!need((await t.trip.reaches(t.home)) && (await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))), "the Wallet could not be opened")) return;
+        await t.inPage(WALLET, "#other", "the Wallet's link to a place of Chat");
+        // (Chat's page goes on from the place the link named to its first page inside it, while it is told the place.)
+        await t.trip.at("a link to another app: Chat at the place the link named, and on to its first page there", t.app(CHAT, "/told/inside"));
+        await t.trip.back();
+        // FAULT CAUGHT: the push Chat's page makes while it is told the place adds an entry of its own (Back then
+        // comes to the place the link named, and the page goes on from it again: a trap).
+        await t.trip.at("a link to another app, then Back", t.app(WALLET));
+    }),
+    part("a page that floods", {}, async (t) => {
+        if (!need((await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))) && (await t.inPage(WALLET, "#flood", "the Wallet's button that floods")), "the Wallet could not be opened and made to flood")) return;
+        const flooded = await until(async () => (await t.inside(WALLET, () => document.body.dataset.flooded)) ?? undefined, T);
+        if (!need(flooded !== undefined, "the page did not come to the end of its flood")) return;
+        say(`the page pushed ${FLOOD} times; its own browser refused ${flooded} of them`);
+        // FAULT CAUGHT (Chromium, which counts each frame's writes by itself): every push of a page is written to the
+        // tab's history, so that the browser drops the dock's own.
+        // FAULT CAUGHT (WebKit, which counts the whole tab's writes together, so that the page's own flood uses them
+        // up: the dock's move is refused for some seconds, the view changes at once, and the address is owed): what
+        // the browser refused is not tried again. (Hence the longer wait there.)
+        if (!need(await t.menuHome(), "the Network menu's Home could not be pressed after the flood")) return;
+        await (engine === "webkit" ? t.patient : t.trip).at("a flood, then the menu's Home", t.home);
+    }),
+    part("Settings", {}, async (t) => {
+        const wide = SIZE[0] >= 700;
+        // (Wide, the bare address shows the first section beside the list; on a phone, the list alone.)
+        const front = t.settings("", wide ? "general" : "");
+        await t.trip.round("Settings", { from: t.home, to: front, open: () => t.menuSettings() });
+        await t.trip.round("a section of Settings", { from: front, to: t.settings("apps"), open: () => t.section("apps") });
+    }),
+    part("the keyboard after Back and Forward", {}, async (t) => {
+        const keysOf = () => t.inside(WALLET, () => Number(document.getElementById("keys").textContent));
+        if (!need((await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))), "the Wallet could not be opened")) return;
+        await t.trip.back();
+        if (!need(await t.trip.reaches(t.home), "the walk is not at the home screen")) return;
+        await t.trip.forward();
+        if (!need(await t.trip.reaches(t.app(WALLET)), "the Wallet is not in front after Forward")) return;
+        let before = await keysOf();
+        await t.page.keyboard.press("k");
+        // FAULT CAUGHT: Forward brings a loaded app to the front and leaves the keyboard with the dock.
+        check(await until(async () => (await keysOf()) === before + 1, 3000), "the keyboard: after Forward to a loaded app, a key typed is the app's");
+        if (!need((await t.menuHome()) && (await t.trip.reaches(t.home)), "the walk could not go home by the menu")) return;
+        await t.trip.back();
+        if (!need(await t.trip.reaches(t.app(WALLET)), "the Wallet is not in front after Back")) return;
+        before = await keysOf();
+        await t.page.keyboard.press("k");
+        check(await until(async () => (await keysOf()) === before + 1, 3000), "the keyboard: after Back to a loaded app, a key typed is the app's");
     }),
 ];
 
 let browser;
 const tooLong = setTimeout(async () => {
-    console.log("\nFAIL the walk took more than eight minutes: stopped");
+    console.log("\nFAIL the walk took more than fourteen minutes: stopped");
     await browser?.close().catch(() => {});
     process.exit(1);
-}, 480_000);
+}, 840_000);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
 
 const from = Date.now();

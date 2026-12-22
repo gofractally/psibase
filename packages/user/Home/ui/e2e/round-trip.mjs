@@ -25,7 +25,8 @@
 // bounces forward again) is not at the place.
 //
 // `round` leaves the tab at `to`. The smaller steps (`at`, `back`, `forward`, `reload`) are there for a walk that
-// goes further than one press (a place inside a place, Back twice, Forward twice).
+// goes further than one press (a place inside a place, Back twice, Forward twice); `reaches(place)` answers the same
+// as `at` and counts no check, for a step the walk only stands on.
 
 /** The tab's address as a person reads it without the host: path, query and fragment. */
 export const addressOf = (page) => {
@@ -74,6 +75,8 @@ export const roundTrips = ({ page, check, need, wait = 15000 }) => {
     const reload = () => page.reload({ waitUntil: "domcontentloaded" });
     return {
         at,
+        /** Whether the tab comes to `place`, with `place` in front, and stays. NO CHECK: for what a walk only stands on (`need`). */
+        reaches: async (place) => (await arrived(place)).ok,
         back,
         forward,
         reload,

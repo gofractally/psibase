@@ -1328,6 +1328,60 @@ the app's name more than 16 names, a name of over 255 bytes, an encoded
 control character) is the node's "Not found" loaded by itself, and the
 dock's page from the worker.
 
+## The address decides the view (the owner, 2026-12-21)
+
+Every view a person can be at has its own address, and loading that address
+shows that view. A person's move adds ONE entry to the tab's history, so
+Back returns to where they were; only a correction of the same place (the
+path as the node serves it, a redirect, a page that tidied its own address)
+takes the entry's address without adding one. A menu, a sheet and a dialog
+are no places and have no address.
+
+- **One reader, one writer** (`ui/src/place.ts`). The tab's address is read
+  and its history written in that file only: `moved` (a person's move),
+  `corrected` (the same place), `followed` (what an app's page said of its
+  place), `stepped` (Back or Forward came to another entry). The package's
+  `eslint.config.mjs` refuses `history.pushState`, `replaceState`, `back`,
+  `state` and the parts of `location` that say where the tab is in every
+  other source of the page, so the build fails on a second writer.
+- **Every entry of the tab's history is the dock's.** A framed page gets no
+  entries of its own (they died when the tab was loaded again, and Back then
+  did nothing). Its library says each move within itself (`pushed`,
+  common-lib `dock.ts`, "The tab's history is the dock's") and the dock
+  makes the entry, at the app's own address for that place (`desk.ts`
+  `staysOwn`: a path a browser would read as another app's place, or the
+  dock's own page, is not taken). Back and Forward come to the dock, which
+  reads the app and the place from the address: another app, or one with no
+  frame, is shown there as a typed address is; the frame that made the
+  entry is told the place and its page is not loaded again; a frame made
+  since (the tab was loaded again) has the place loaded.
+- **A page that floods.** A browser refuses too many writes of the history
+  in a short time. Every write is in a `try`; what is written for apps'
+  pages has a budget of its own (sixty in thirty seconds), so the dock
+  keeps what it needs for the person's own moves; a write the browser
+  refused is tried again until it is taken. In a browser that counts the
+  whole tab together (WebKit) a page can still use the tab's writes up by
+  writing its own frame's history: the view changes at once and the
+  address follows some seconds later.
+- **The App Store** is the store's own page at `/@appstore/`, opened by its
+  icon as every app is; the dock draws no list of its own (decision 36).
+- **Settings**: `/#settings` and `/#settings/<section>`; choosing a section
+  is an entry, wide and on a phone.
+- **A page built with an older library** keeps entries of its own under this
+  dock, as before, with the fault after a reload: every page in the tree is
+  rebuilt with the library in the same landing.
+
+Held by `ui/src/place.test.ts`, `ui/e2e/address-views.mjs` (the dock's
+real page on the dummy hooks and three kinds of made-up app page in real
+frames; `address-faults.mjs` plants a fault for every check, in the page
+and in the library) and, on a node, `ui/e2e/address-node.mjs`. The round
+trip of a view (the press, a reload, Back, Forward) is `ui/e2e/round-trip.mjs`,
+which knows nothing of Home: any app's walk can hold its own views to it.
+
+NOT ADDRESS-DECIDED, AND LEFT SO: a new account's welcome (which step is
+shown is kept for the account on the device; the step stands at its app's
+own address), and the role a person acts in (who they are, not where).
+
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
