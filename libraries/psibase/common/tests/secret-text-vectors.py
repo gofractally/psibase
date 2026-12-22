@@ -123,11 +123,16 @@ def vectors():
     no_width = '\u200b\u200c\u200d\u200e\u200f\u2060\ufeff'
     whitespace = [
         {'name': 'newline-after', 'text': favor + '\n', 'kind': FAVOR_REQUEST, 'same_as': favor},
-        {'name': 'spaces-around', 'text': '  ' + favor + ' \t\r\n', 'kind': FAVOR_REQUEST, 'same_as': favor},
-        {'name': 'no-break-spaces-around', 'text': '\u00a0' + favor + '\u00a0', 'kind': FAVOR_REQUEST, 'same_as': favor},
-        {'name': 'every-other-space-around', 'text': spaces + favor + spaces[::-1], 'kind': FAVOR_REQUEST, 'same_as': favor},
-        {'name': 'a-zero-width-space-after', 'text': favor + '\u200b', 'kind': FAVOR_REQUEST, 'same_as': favor},
-        {'name': 'every-character-of-no-width-around', 'text': no_width + favor + no_width[::-1], 'kind': FAVOR_REQUEST, 'same_as': favor},
+        {'name': 'spaces-around',
+         'text': '  ' + favor + ' \t\r\n', 'kind': FAVOR_REQUEST, 'same_as': favor},
+        {'name': 'no-break-spaces-around',
+         'text': '\u00a0' + favor + '\u00a0', 'kind': FAVOR_REQUEST, 'same_as': favor},
+        {'name': 'every-other-space-around',
+         'text': spaces + favor + spaces[::-1], 'kind': FAVOR_REQUEST, 'same_as': favor},
+        {'name': 'a-zero-width-space-after',
+         'text': favor + '\u200b', 'kind': FAVOR_REQUEST, 'same_as': favor},
+        {'name': 'every-character-of-no-width-around',
+         'text': no_width + favor + no_width[::-1], 'kind': FAVOR_REQUEST, 'same_as': favor},
     ]
 
     key = secret_of('secret text vector key')
@@ -158,24 +163,31 @@ def vectors():
         ('a-litecoin-key-compressed', text(0xB0, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
         ('a-dogecoin-key-uncompressed', text(0x9E, key), FAVOR_REQUEST, 'private-key'),
         ('a-dash-key-compressed', text(0xCC, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
-        ('the-wiki-private-key', '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ', FAVOR_REQUEST, 'private-key'),
+        ('the-wiki-private-key',
+         '5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ', FAVOR_REQUEST, 'private-key'),
         ('a-key-of-a-wallet-that-is-not-listed', text(0x97, key), FAVOR_REQUEST, 'private-key'),
-        ('a-key-of-a-wallet-that-is-not-listed-compressed', text(0x97, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
+        ('a-key-of-a-wallet-that-is-not-listed-compressed',
+         text(0x97, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
         ('the-last-byte-there-is', text(0xFF, key), FAVOR_REQUEST, 'private-key'),
-        ('the-last-byte-there-is-compressed', text(0xFF, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
+        ('the-last-byte-there-is-compressed',
+         text(0xFF, key, b'\x01'), FAVOR_REQUEST, 'private-key'),
         # Below 0x80 it is no key: a code of some other kind, by its byte.
         ('a-kind-nobody-has', text(0x47, key), FAVOR_REQUEST, 'other:71'),
         ('the-last-byte-that-is-no-key', text(0x7F, key), FAVOR_REQUEST, 'other:127'),
-        ('the-last-byte-that-is-no-key-with-a-flag-byte', text(0x7F, key, b'\x01'), FAVOR_REQUEST, 'length'),
-        ('a-favor-secret-with-a-flag-byte', text(FAVOR_REQUEST, key, b'\x01'), FAVOR_REQUEST, 'length'),
+        ('the-last-byte-that-is-no-key-with-a-flag-byte',
+         text(0x7F, key, b'\x01'), FAVOR_REQUEST, 'length'),
+        ('a-favor-secret-with-a-flag-byte',
+         text(FAVOR_REQUEST, key, b'\x01'), FAVOR_REQUEST, 'length'),
         ('a-key-with-a-flag-that-is-not-01', text(0x80, key, b'\x02'), FAVOR_REQUEST, 'length'),
-        ('a-key-of-a-wallet-that-is-not-listed-with-a-flag-that-is-not-01', text(0x97, key, b'\x00'), FAVOR_REQUEST, 'length'),
+        ('a-key-of-a-wallet-that-is-not-listed-with-a-flag-that-is-not-01',
+         text(0x97, key, b'\x00'), FAVOR_REQUEST, 'length'),
         ('a-kind-nobody-has-with-a-flag-byte', text(0x47, key, b'\x01'), FAVOR_REQUEST, 'length'),
         # Asked for what is not a kind of secret, nothing is read: not a
         # private key's bytes where a key's byte is asked for, not a secret
         # where a key's is, not a text of a byte that has no line.
         ('a-private-key-where-a-key-is-asked-for', text(0x80, key), 0x80, 'asked:128'),
-        ('a-compressed-private-key-where-a-key-is-asked-for', text(0x80, key, b'\x01'), 0x80, 'asked:128'),
+        ('a-compressed-private-key-where-a-key-is-asked-for',
+         text(0x80, key, b'\x01'), 0x80, 'asked:128'),
         ('a-litecoin-key-where-a-litecoin-key-is-asked-for', text(0xB0, key), 0xB0, 'asked:176'),
         ('a-favor-secret-where-a-key-is-asked-for', favor, 0x80, 'asked:128'),
         ('a-kind-nobody-has-where-it-is-asked-for', text(0x47, key), 0x47, 'asked:71'),
@@ -183,7 +195,8 @@ def vectors():
         ('not-a-text-at-all-where-a-key-is-asked-for', 'O0Il', 0xEF, 'asked:239'),
         # What is trimmed at the ends is a wrong character inside.
         ('a-no-break-space-inside', favor[:20] + '\u00a0' + favor[20:], FAVOR_REQUEST, 'character'),
-        ('a-zero-width-space-inside', favor[:20] + '\u200b' + favor[20:], FAVOR_REQUEST, 'character'),
+        ('a-zero-width-space-inside',
+         favor[:20] + '\u200b' + favor[20:], FAVOR_REQUEST, 'character'),
     ]
     # Not the one way of writing it: a '1' in front is a zero byte in front,
     # and a longer text whose number is the same in the 312 bits a reader may
@@ -198,7 +211,8 @@ def vectors():
     # (With the zero byte in front the bytes are one more, and the check at
     # their end is not the check of all that is before it.)
     refused.append(('a-1-in-front-of-a-secret', '1' + favor, FAVOR_REQUEST, 'check'))
-    refused.append(('a-longer-text-of-the-same-number-in-312-bits', wrapped, FAVOR_REQUEST, 'length'))
+    refused.append(('a-longer-text-of-the-same-number-in-312-bits',
+                    wrapped, FAVOR_REQUEST, 'length'))
     # Two bytes more than a secret, with a check that fits them, in no more
     # characters than a key has: three zero bytes in front and a small one
     # after them.
@@ -210,9 +224,10 @@ def vectors():
     refused.append(('one-character-missing', one_missing, FAVOR_REQUEST, 'check-or-length'))
 
     return {
-        'description': 'Vectors for 32 secret bytes written as text (rust/psibase/src/secret_text.rs): '
-                       'base58(kind || secret || check). Written by secret-text-vectors.py beside this file, '
-                       'which shares no code with any implementation; the tests only read it. Do not edit by hand.',
+        'description': 'Vectors for 32 secret bytes written as text '
+                       '(rust/psibase/src/secret_text.rs): base58(kind || secret || check). '
+                       'Written by secret-text-vectors.py beside this file, which shares no code '
+                       'with any implementation; the tests only read it. Do not edit by hand.',
         'length': 51,
         'kinds': kinds,
         'valid': valid,
