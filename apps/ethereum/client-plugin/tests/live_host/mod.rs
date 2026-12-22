@@ -171,9 +171,17 @@ pub fn account(name: &str) -> psibase::AccountNumber {
     psibase::AccountNumber::from_exact(name).unwrap()
 }
 
-/// A text of an event, which is bounded.
-pub fn text<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
-    psio::pssz::BoundedString::try_from_string(text.to_string()).unwrap()
+/// Bytes of an event (an address: 20, a hash: 32), of their hex digits;
+/// of no digits, zeros (a block there is none of yet).
+pub fn bytes<const N: usize>(hex: &str) -> [u8; N] {
+    let mut bytes = [0; N];
+    if !hex.is_empty() {
+        assert_eq!(hex.len(), 2 * N, "{hex}");
+        for (at, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).unwrap();
+        }
+    }
+    bytes
 }
 
 /// This app's own view opens a live query, as request `request`.

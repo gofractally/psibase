@@ -2,8 +2,8 @@
 //! bridge, as ONE GraphQL schema served as pql and nothing else (see
 //! `graphql.rs`). What is one account's (its deposits, its withdrawals,
 //! what the bridge holds for it) is answered to that account and to nobody
-//! else; what is the bridge's own (terms, totals, signers, batches without
-//! their requests) is answered to anybody.
+//! else; what is the bridge's own (terms, coins with their counts, signers,
+//! batches without their requests) is answered to anybody.
 //!
 //! There is no REST path and no query text door of its own. Nothing here
 //! writes, builds a transaction or acts for an account.

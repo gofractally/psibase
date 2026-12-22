@@ -810,8 +810,8 @@ interface! {
         /// holds nothing of it.
         fn batch_call(nonce: u64) -> EthCall;
 
-        /// The call that collects what batches allocated to `recipient`
-        /// and the vault could not pay out at once.
+        /// The call that collects what batches kept of ETH for
+        /// `recipient`: what the vault could not pay out at once.
         fn claim_call(recipient: String) -> EthCall;
 
         // THE ACCOUNT'S OWN ETHEREUM WALLET. Of the intents below, SIX

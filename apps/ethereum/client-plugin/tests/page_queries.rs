@@ -14,7 +14,7 @@
 mod live_host;
 mod wallet_host;
 
-use ethbridge::ui::{batch_status, status, BridgeUi};
+use ethbridge::ui::{batch_status, status, BridgeUi, Payment};
 use live_host::*;
 use psibase_client_plugin::envelope::{ERROR, NEXT};
 use psibase_client_plugin::live::Live;
@@ -27,7 +27,11 @@ const RELAY: &str = include_str!("../../site/src/queries/relay.graphql");
 const WALLET: &str = include_str!("../../site/src/queries/wallet.graphql");
 const SERVERS: &str = include_str!("../../site/src/queries/servers.graphql");
 
+/// ETH's token here.
 const TOKEN: u32 = 7;
+/// Another coin the bridge has (an ERC20 coin), which this session never
+/// moves: the page's answers are as they are without it.
+const COIN: u32 = 9;
 const VAULT: &str = "00000000000000000000000000000000000000aa";
 const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
 /// The call that executes batch 0, as the query service says it (hex).
@@ -63,10 +67,12 @@ fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
     move |query| {
         Ok(if query.contains("bridge {") {
             format!(
-                r#""bridge":{{"token":{TOKEN},"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"reserve":0,"locked":0,"batch":null}},"batches":[]"#,
+                r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":1,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}},{{"token":{COIN},"contract":"{coin}","decimals":6,"places":6,"reserve":250000000,"locked":0}}],"batches":[]"#,
                 a = "11".repeat(20),
                 b = "22".repeat(20),
                 c = "33".repeat(20),
+                eth = "00".repeat(20),
+                coin = "c0".repeat(20),
             )
         } else if query.contains(r#"mine(owner: "alicesmith")"#) {
             r#""mine":{"held":0,"deposits":[],"withdrawals":[]}"#.to_string()
@@ -82,17 +88,22 @@ fn node(detail: &str) -> impl Fn(&str) -> Result<String, String> + '_ {
 
 /// Batch 0 as the query service says it: one payment of 0.008 to `TO`.
 fn detail(published: &str, call: &str) -> String {
+    let signatures = if call.is_empty() {
+        String::new()
+    } else {
+        format!(r#""{}","{}""#, "51".repeat(65), "52".repeat(65))
+    };
     format!(
-        r#""batch":{{"nonce":0,"payments":[{{"address":"{TO}","amount":800000}}],"digest":"{}","published":{published},"call":"{call}"}}"#,
-        "d1".repeat(32)
+        r#""batch":{{"batch":{{"nonce":0,"status":0,"gathered":0,"made":1700000700,"settled":0,"block":"{block}","digest":"{digest}","payments":[{{"token":{TOKEN},"receiver":"{TO}","units":800000}}],"signatures":[{signatures}]}},"published":{published},"call":"{call}"}}"#,
+        block = "00".repeat(32),
+        digest = "d1".repeat(32)
     )
 }
 
 fn terms(paused: bool) -> Vec<u8> {
     event(BridgeUi::Terms {
-        token: TOKEN,
         chain_id: 1337,
-        vault: text(VAULT),
+        vault: bytes(VAULT),
         paused,
         fee_bps: 10,
         publisher_bps: 5000,
@@ -100,19 +111,24 @@ fn terms(paused: bool) -> Vec<u8> {
         batch_size: 1,
         treasury: account("treasury"),
         provider_0: account("sigone"),
-        signer_0: text(&"11".repeat(20)),
+        signer_0: [0x11; 20],
         provider_1: account("sigtwo"),
-        signer_1: text(&"22".repeat(20)),
+        signer_1: [0x22; 20],
         provider_2: account("sigtri"),
-        signer_2: text(&"33".repeat(20)),
+        signer_2: [0x33; 20],
     })
 }
 
-fn totals(reserve: u64, locked: u64, batch: Option<u64>) -> Vec<u8> {
-    event(BridgeUi::Totals {
+/// ETH's coin as it is now: what is in the vault of it, and what of that
+/// is locked.
+fn totals(reserve: u64, locked: u64) -> Vec<u8> {
+    event(BridgeUi::Coin {
+        token: TOKEN,
+        contract: [0; 20],
+        decimals: 18,
+        places: 8,
         reserve,
         locked,
-        batch,
     })
 }
 
@@ -121,10 +137,15 @@ fn request(id: u64, amount: u64, state: u8, batch: Option<u64>) -> Vec<u8> {
     event(BridgeUi::Request {
         owner: account("alicesmith"),
         id,
-        address: text(TO),
+        token: TOKEN,
+        receiver: bytes(TO),
         amount,
         fee: 1000,
         created: 1_700_000_500,
+        finished: match state {
+            status::PAID | status::CANCELLED => 1_700_000_900,
+            _ => 0,
+        },
         status: state,
         batch,
     })
@@ -135,10 +156,24 @@ fn batch_said(state: u8, gathered: u8, ready: bool, block: &str) -> Vec<u8> {
         nonce: 0,
         status: state,
         gathered,
-        ready,
-        count: 1,
-        total: 800_000,
-        block: text(block),
+        made: 1_700_000_700,
+        settled: if state == batch_status::SETTLED {
+            1_700_000_900
+        } else {
+            0
+        },
+        block: bytes(block),
+        digest: [0xd1; 32],
+        payments: psio::pssz::BoundedList(vec![Payment {
+            token: TOKEN,
+            receiver: bytes(TO),
+            units: 800_000,
+        }]),
+        signatures: psio::pssz::BoundedList(if ready {
+            vec![[0x51; 65], [0x52; 65]]
+        } else {
+            vec![]
+        }),
     })
 }
 
@@ -201,14 +236,16 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
             event(BridgeUi::Credited {
                 owner: account("alicesmith"),
                 id: 1,
+                token: TOKEN,
                 amount: 1_000_000,
                 credited: 999_000,
                 fee: 1000,
                 bounty: 500,
                 publisher: account("publisher"),
-                block: text(&"e4".repeat(32)),
+                block: [0xe4; 32],
+                time: 1_700_000_600,
             }),
-            totals(1_000_000, 0, None),
+            totals(1_000_000, 0),
         ],
     );
     wallet_says(wallet, 41, true, TOKEN, "0.00999000");
@@ -259,7 +296,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         45,
         vec![
             request(1, 800_000, status::QUEUED, None),
-            totals(1_000_000, 801_000, None),
+            totals(1_000_000, 801_000),
         ],
     );
     wallet_says(wallet, 45, true, TOKEN, "0.00198000");
@@ -286,7 +323,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         vec![
             batch_said(batch_status::OUTSTANDING, 0, false, ""),
             request(1, 800_000, status::IN_BATCH, Some(0)),
-            totals(1_000_000, 801_000, Some(0)),
+            totals(1_000_000, 801_000),
         ],
     );
     let read = said(&public, p, "public.batch.answer");
@@ -345,7 +382,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         vec![
             batch_said(batch_status::SETTLED, 0b011, true, &"e7".repeat(32)),
             request(1, 800_000, status::PAID, Some(0)),
-            totals(200_000, 0, None),
+            totals(200_000, 0),
         ],
     );
     serve_with(&node(&detail("[true,true,false]", CALL)));
@@ -371,7 +408,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         53,
         vec![
             request(2, 50_000, status::QUEUED, None),
-            totals(200_000, 51_000, None),
+            totals(200_000, 51_000),
         ],
     );
     wallet_says(wallet, 53, true, TOKEN, "0.00147000");
@@ -395,7 +432,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         54,
         vec![
             request(2, 50_000, status::CANCELLED, None),
-            totals(200_000, 0, None),
+            totals(200_000, 0),
         ],
     );
     wallet_says(wallet, 54, true, TOKEN, "0.00198000");
@@ -499,7 +536,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     // a visitor.
     start("");
     let nobody = open(14, public.request("{}"));
-    serve_with(&|_| Ok(r#""bridge":null,"batches":[]"#.to_string()));
+    serve_with(&|_| Ok(r#""bridge":null,"coins":[],"batches":[]"#.to_string()));
     let item = items(nobody).pop().expect("not set up");
     assert!(!item.followed);
     let read = public.read(&item.answer);

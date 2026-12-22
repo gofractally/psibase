@@ -150,8 +150,16 @@ bridge_init() {
         submit "$W/b-init-bridge.json"
 }
 step "the bridge is bound to the vault: the vault's code hash and its Configured event, with the three derived signers, are proven in a finalized block" bridge_init
-bound() { answer eth eth getState '{}' > "$W/state-0.json" && [ "$(field vault < "$W/state-0.json")" = "$(fixture evm.vault)" ] && [ "$(field reserve < "$W/state-0.json")" = 0 ]; }
-step "the bridge's state names the vault and holds nothing yet (getState)" bound
+# (An address is 20 bytes in the bridge's rows: the command line writes it
+# as its hex digits or as a list of numbers, and either is the vault's.)
+bound() {
+    answer eth eth getState '{}' > "$W/state-0.json" && eth_coin > "$W/state-0-eth.json" &&
+        python3 -c 'import json,sys
+state, eth, vault = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3]
+hx = lambda v: v.lower() if isinstance(v, str) else bytes(v).hex()
+sys.exit(0 if hx(state["vault"]) == vault and (int(eth["reserve"]), int(eth["liability"]), int(eth["locked"])) == (0, 0, 0) and set(hx(eth["contract"])) == {"0"} else 1)' "$W/state-0.json" "$W/state-0-eth.json" "$(fixture evm.vault)"
+}
+step "the bridge's state names the vault (getState), and its coin of ETH holds nothing yet (coinOf)" bound
 
 # THE STORE: the app lists itself from its deployed folder (profile.json,
 # appstore/): a person adds it from there, and Home frames only what an

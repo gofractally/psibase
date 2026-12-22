@@ -9,7 +9,7 @@
 #
 #   side.sh fuel ACCOUNT        the treasury gives ACCOUNT fuel
 #   side.sh queries ACCOUNT     the three queries the bridge's client plugin asks, as it writes them (what is ACCOUNT's own; batch 0)
-#   side.sh state               the bridge's state (getState)
+#   side.sh state               ETH's coin in the bridge: its token, and what is in the vault, issued and locked of it (coinOf)
 #   side.sh update BLOCK        a beacon slot later, the test committee signs BLOCK (deposit | completed) as final; the publisher brings it to the relay
 #   side.sh deposit             the publisher proves the deposit's receipt
 #   side.sh credited            CHECK: reserve and what is issued are both 1000000 units
@@ -43,7 +43,7 @@ queries)
         "$PUBLIC_QUERY" "query { mine(owner: \"${2:?}\") $MINE_FIELDS }" "query { batch(nonce: 0) $BATCH_FIELDS }"
     ;;
 state)
-    answer eth eth getState '{}' || exit 1
+    eth_coin || exit 1
     ;;
 update)
     relay_update "${2:?}" >&2 || exit 1
@@ -54,7 +54,7 @@ deposit)
     ok
     ;;
 credited)
-    answer eth eth getState '{}' > "$W/state-1.json" && [ "$(field reserve < "$W/state-1.json")" = 1000000 ] && [ "$(field liability < "$W/state-1.json")" = 1000000 ] || exit 1
+    eth_coin > "$W/state-1.json" && [ "$(field reserve < "$W/state-1.json")" = 1000000 ] && [ "$(field liability < "$W/state-1.json")" = 1000000 ] || exit 1
     ok
     ;;
 deposit-again)
@@ -67,27 +67,33 @@ held)
     case "${2:-}" in
     deposit)
         held deposit >&2 <<'PY' || exit 1
-assert (bridge["vault"], int(bridge["chainId"]), int(bridge["reserve"]), int(bridge["locked"]), bridge["batch"]) == (f["evm"]["vault"], 1337, 1000000, 0, None), bridge
+assert (hx(bridge["vault"]), int(bridge["chainId"]), bridge["batch"]) == (f["evm"]["vault"], 1337, None), bridge
 assert (int(bridge["withdrawalFee"]), bridge["batchSize"], bridge["treasury"], bridge["paused"]) == (1000, 1, "treasury", False), bridge
-assert [(s["index"], s["provider"], len(s["address"])) for s in bridge["signers"]] == [(0, "sigone", 40), (1, "sigtwo", 40), (2, "sigtri", 40)], bridge
+assert [(s["index"], s["provider"], hx(s["address"])) for s in bridge["signers"]] == list(zip((0, 1, 2), ("sigone", "sigtwo", "sigtri"), f["evm"]["signer_addresses"])), bridge
+# The coins: ETH, of 18 decimals on Ethereum and 8 places here, and no other.
+assert coins == [eth] and (eth["decimals"], eth["places"], int(eth["reserve"]), int(eth["locked"])) == (18, 8, 1000000, 0), coins
 assert batches == [] and detail is None, (batches, detail)
 PY
         ;;
     batch)
         held batch "$TO" >&2 <<'PY' || exit 1
 to = args[0]
-assert (int(bridge["reserve"]), int(bridge["locked"]), int(bridge["batch"])) == (1000000, 801000, 0), bridge
+assert (int(eth["reserve"]), int(eth["locked"]), int(bridge["batch"])) == (1000000, 801000, 0), (eth, bridge)
 b, = batches
-assert (int(b["nonce"]), b["status"], b["gathered"], b["ready"], b["count"], int(b["total"]), b["block"]) == (0, 0, 3, True, 1, 800000, ""), b
-assert (int(detail["nonce"]), [(p["address"], int(p["amount"])) for p in detail["payments"]], detail["published"][:2]) == (0, [(to, 800000)], [True, True]), detail
-assert len(detail["digest"]) == 64 and len(detail["call"]) > 8, detail
+# Outstanding, signers 0 and 1 gathered, its two signatures said, no block yet; it pays 800000 units of ETH to that address.
+assert (int(b["nonce"]), b["status"], b["gathered"], [len(hx(s)) for s in b["signatures"]], set(hx(b["block"])) <= {"0"}, int(b["settled"])) == (0, 0, 3, [130, 130], True, 0), b
+assert [(p["token"], hx(p["receiver"]), int(p["units"])) for p in b["payments"]] == [(eth["token"], to, 800000)], b
+# What its signers signed and the call that executes it are the test evidence's vault's own.
+assert (hx(b["digest"]), hx(detail["call"])) == (f["evm"]["digest"], f["evm"]["calldata"]), (b, detail)
+assert (detail["batch"], detail["published"][:2]) == (b, [True, True]), detail
 PY
         ;;
     settled)
         held settled >&2 <<'PY' || exit 1
-assert (int(bridge["reserve"]), int(bridge["locked"]), bridge["batch"]) == (200000, 0, None), bridge
+assert (int(eth["reserve"]), int(eth["locked"]), bridge["batch"]) == (200000, 0, None), (eth, bridge)
 b, = batches
-assert (int(b["nonce"]), b["status"], b["gathered"], b["block"]) == (0, 1, 3, f["evm"]["completed"]["block"]["hash"]), b
+assert (int(b["nonce"]), b["status"], b["gathered"], hx(b["block"])) == (0, 1, 3, f["evm"]["completed"]["block"]["hash"]), b
+assert int(b["settled"]) >= int(b["made"]) > 0, b
 PY
         ;;
     *) echo "side.sh held: unknown name '${2:-}'" >&2; exit 2 ;;
@@ -103,15 +109,19 @@ import json, sys
 read, f, to, made = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], int(sys.argv[4])
 print(json.dumps(read))
 assert not read.get("errors"), read
+def hx(v):
+    return v.lower() if isinstance(v, str) else bytes(v).hex()
 own = read["data"]["mine"]
 assert int(own["held"]) == 116000, own
 d, = own["deposits"]
-assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], d["block"]) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
+assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], hx(d["block"])) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
 # (id, amount, state, batch): paid in batch 0; cancelled; in batch 1; waiting; and the terminal's, cancelled.
 want = [(1, 800000, 2, 0), (2, 50000, 3, None), (3, 50000, 1, 1), (4, 30000, 0, None), (5, 20000, 3, None)][:made]
 got = sorted((int(w["id"]), int(w["amount"]), w["status"], None if w["batch"] is None else int(w["batch"])) for w in own["withdrawals"])
 assert got == want, got
-assert all(w["address"] == to and int(w["fee"]) == 1000 for w in own["withdrawals"]), own
+assert all(hx(w["receiver"]) == to and int(w["fee"]) == 1000 for w in own["withdrawals"]), own
+# Each is of ETH: of the one coin her deposit was of.
+assert {w["token"] for w in own["withdrawals"]} == {d["token"]}, own
 PY
     ok
     ;;
@@ -122,10 +132,12 @@ too-much)
     # for what is missing first, which this walk does not walk). So it is
     # asked as `publisher`, for whom the bridge holds the bounty of the
     # deposit's proof (500 units): 500 and the fee of 1000 are more.
-    [ "$(answer eth eth getState '{}' | field liability)" = 1000000 ] || exit 1
-    ! push "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"address\":\"$TO\",\"amount\":500}}]" >&2 || exit 1
-    # (And it is the amount that is refused: nothing was locked.)
-    [ "$(answer eth eth getState '{}' | field escrow)" = 0 ] || exit 1
+    eth_coin > "$W/state-too-much.json" && [ "$(field liability < "$W/state-too-much.json")" = 1000000 ] || exit 1
+    ! push "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"token\":$(field token < "$W/state-too-much.json"),\"receiver\":\"$TO\",\"amount\":500}}]" >&2 || exit 1
+    # (And it is the amount that is refused, by the token service, in its
+    # words: nothing was locked.)
+    grep -q "insufficient balance" "$LOGS/walk-steps.log" || exit 1
+    [ "$(eth_coin | field locked)" = 0 ] || exit 1
     ok
     ;;
 batch)
@@ -143,8 +155,8 @@ complete)
     ok
     ;;
 settled)
-    answer eth eth getState '{}' > "$W/state-2.json" &&
-        python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if (int(s["reserve"]), int(s["liability"]), int(s["escrow"])) == (200000, 200000, 0) else 1)' "$W/state-2.json" || exit 1
+    eth_coin > "$W/state-2.json" &&
+        python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if (int(s["reserve"]), int(s["liability"]), int(s["locked"])) == (200000, 200000, 0) else 1)' "$W/state-2.json" || exit 1
     ok
     ;;
 complete-again)

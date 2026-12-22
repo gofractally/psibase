@@ -129,21 +129,27 @@ pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
     ))
 }
 
-/// The bridge's terms and totals: as they are kept for the open queries,
-/// or (nothing kept) by one read. None: the bridge is not set up.
-pub(crate) async fn bridge_now() -> Result<Option<queries::Bridge>> {
+/// The bridge's terms and ETH's totals: as they are kept for the open
+/// queries, or (nothing kept) by one read. None: the bridge is not set up.
+async fn eth_now() -> Result<Option<queries::OfEth>> {
     if live::public_kept() {
         return Ok(live::bridge_kept());
     }
     match read(&Need::Public, &host::user()).await?.0 {
-        Value::Public(public) => Ok(public.bridge),
+        Value::Public(public) => Ok(public.of_eth()),
         _ => Err(Error::new("the bridge's answer could not be read")),
     }
 }
 
+/// The bridge's terms, the same way (the wallet's part asks them for the
+/// Ethereum network the bridge is bound to).
+pub(crate) async fn bridge_now() -> Result<Option<queries::Bridge>> {
+    Ok(eth_now().await?.map(|bridge| bridge.terms))
+}
+
 /// What the plugin HOLDS of the bridge's terms: an Ethereum call is said
 /// from that, and nothing is read for it.
-fn bridge_held() -> Result<queries::Bridge> {
+fn bridge_held() -> Result<queries::OfEth> {
     live::bridge_kept().ok_or_else(|| {
         Error::new("nothing is known of the bridge yet: it is shown first, then this is asked")
     })
@@ -213,7 +219,7 @@ impl ApiHandler for Bridge {
             title: "ETH Bridge".to_string(),
             ..Default::default()
         };
-        match bridge_now().await? {
+        match eth_now().await? {
             None => card
                 .lines
                 .push("The bridge is not set up on this network".to_string()),
@@ -221,13 +227,13 @@ impl ApiHandler for Bridge {
                 card.lines.push(format!(
                     "{} in the vault  ·  Ethereum chain {}",
                     api::eth(bridge.reserve),
-                    bridge.chain_id
+                    bridge.terms.chain_id
                 ));
-                card.lines.push(match bridge.batch {
+                card.lines.push(match bridge.terms.batch {
                     None => "No batch is outstanding".to_string(),
                     Some(batch) => format!("Batch {batch} is outstanding"),
                 });
-                if bridge.paused {
+                if bridge.terms.paused {
                     card.notice = "The bridge is paused".to_string();
                 }
             }
@@ -246,23 +252,29 @@ impl ApiHandler for Bridge {
         if amount == 0 {
             return Err(Error::new("an amount is more than nothing"));
         }
-        let bridge = bridge_now()
+        let bridge = eth_now()
             .await?
-            .filter(|bridge| !bridge.paused)
+            .filter(|bridge| !bridge.terms.paused)
             .ok_or_else(|| Error::new("the bridge is not taking withdrawals now"))?;
+        let fee = bridge.terms.withdrawal_fee;
         let locked = amount
-            .checked_add(bridge.withdrawal_fee)
+            .checked_add(fee)
             .ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
         // What the bridge already holds for the user counts: only what is
         // missing is put in. (As it is known now; the service TAKES the
         // amount in the action that records the lock, so a figure that
         // moved in between fails the transaction and loses nothing.)
         let held = held_now(&user).await?;
-        let action = Service::pack().withdraw(address.clone(), amount);
+        // (ETH's token, and the address as its 20 bytes: the service's
+        // action takes no text.)
+        let receiver: [u8; 20] = logic::bytes_of(&address)
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or_else(|| Error::new("an Ethereum address is 0x and 40 hex digits"))?;
+        let action = Service::pack().withdraw(bridge.token, receiver, amount);
         let did = Did::Withdraw {
             address,
             amount,
-            fee: bridge.withdrawal_fee,
+            fee,
         };
         if held >= locked {
             return send_shown(action, did).await;
@@ -414,14 +426,16 @@ impl ApiHandler for Bridge {
         // It names the signed-in account (the deposit's recipient).
         own_view_only()?;
         let user = signed_in()?;
-        logic::deposit_call(&bridge_held()?, &user, amount)
+        logic::deposit_call(&bridge_held()?.terms, &user, amount)
     }
 
     async fn batch_call(&self, nonce: u64) -> Result<EthCall> {
         own_view_only()?;
         let bridge = bridge_held()?;
         match live::batch_kept(nonce) {
-            (Some(batch), Some(detail)) => logic::batch_call(&bridge, &batch, &detail),
+            (Some(batch), Some(detail)) => {
+                logic::batch_call(&bridge.terms, bridge.token, &batch, &detail)
+            }
             _ => Err(Error::new(format!(
                 "nothing is known of batch {nonce} yet: it is shown first, then this is asked"
             ))),
@@ -430,7 +444,7 @@ impl ApiHandler for Bridge {
 
     async fn claim_call(&self, recipient: String) -> Result<EthCall> {
         own_view_only()?;
-        logic::claim_call(&bridge_held()?, &recipient)
+        logic::claim_call(&bridge_held()?.terms, &recipient)
     }
 
     // THE ACCOUNT'S OWN ETHEREUM WALLET (`wallet.rs`). Each is for this

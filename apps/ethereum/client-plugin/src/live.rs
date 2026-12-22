@@ -22,17 +22,25 @@
 //! (`ethbridge::ui::BridgeUi`), which the plugin follows for a signed-in
 //! account, each put into what is kept WITH NO READ ([`took`]; the fold
 //! itself is `queries.rs`'s, which the service's tests run too):
-//! - `Terms`, `Totals` (to everybody): the bridge's terms and totals.
-//! - `Batch` (to everybody): the batch as it is now, first among the
-//!   batches or in place of what was held of it. What the batch pays and
-//!   the signers' published signatures are too much to say, and the
-//!   latter is the signing app's, which tells the bridge nothing: a
-//!   batch's detail (`batch(nonce)`) is READ EACH TIME A VIEW OPENS a
-//!   query that selects it, and read again at this word. Between the two
-//!   it is as of when it was read.
+//! - `Terms`, `Coin` (to everybody): the bridge's terms, and a coin as it
+//!   is now (what is in the vault of it, and what of that is locked).
+//! - `Batch` (to everybody): the batch as it is now, with what it pays,
+//!   first among the batches or in place of what was held of it. Whether
+//!   the signers have published their signatures is the signing app's,
+//!   which tells the bridge nothing: a batch's detail (`batch(nonce)`) is
+//!   READ EACH TIME A VIEW OPENS a query that selects it, and read again
+//!   at this word. Between the two it is as of when it was read.
 //! - `Credited` (to the account alone): the deposit, first among its
 //!   deposits.
 //! - `Request` (to the account alone): its withdrawal as it is now, whole.
+//!
+//! WHAT IS SHOWN IS ETH. The bridge has other coins too (any ERC20 coin
+//! the vault registered), and everything the service says of them is
+//! kept (`queries.rs`); the fields here answer ETH's: the bridge's totals
+//! are ETH's counts, the account's rows are its deposits and withdrawals
+//! of ETH, and a batch's count, sum and payments are its payments of
+//! ETH. A deposit, a withdrawal or a payment of another coin is not shown
+//! (never as if it were ETH).
 //! An event of a block that what is kept was read at or after says
 //! nothing new, and is dropped.
 //!
@@ -338,15 +346,15 @@ pub fn at_block(block: u32) {
     let _ = BLOCK.try_with(|b| b.set(b.get().max(block)));
 }
 
-/// The bridge's terms and totals as they are kept for the signed-in
+/// The bridge's terms and ETH's totals as they are kept for the signed-in
 /// account; `None`: nothing is kept of them (they are to be read), or
 /// the bridge is not set up.
-pub fn bridge_kept() -> Option<queries::Bridge> {
+pub fn bridge_kept() -> Option<queries::OfEth> {
     let user = host::user();
     KEPT.with(|kept| {
         let k = kept.borrow();
         (k.user == user)
-            .then(|| k.public().and_then(|public| public.bridge.clone()))
+            .then(|| k.public().and_then(|public| public.of_eth()))
             .flatten()
     })
 }
@@ -467,11 +475,20 @@ pub fn applied(key: u64, block: Option<u32>) {
 /// THE SERVICE SAID THE REQUEST `id` (as `state`, to `address` of
 /// `amount`): what the user did here about it is no longer pending. A
 /// request that was not held and waits for a batch is the one asked for
-/// here, where one of that address and amount was.
-fn said_request(k: &mut Kept, held: bool, id: u64, address: &str, amount: u64, state: u8) -> bool {
+/// here, where one of that address and amount was (`of_eth`: the request
+/// is of ETH, as every withdrawal asked for here is).
+fn said_request(
+    k: &mut Kept,
+    held: bool,
+    of_eth: bool,
+    id: u64,
+    address: &str,
+    amount: u64,
+    state: u8,
+) -> bool {
     let before = k.pending.len();
     k.pending.retain(|p| p.did != Did::Cancel { request: id });
-    if !held && state == status::QUEUED {
+    if !held && of_eth && state == status::QUEUED {
         if let Some(at) = k.pending.iter().position(|p| {
             matches!(&p.did, Did::Withdraw { address: a, amount: n, .. } if a == address && *n == amount)
         }) {
@@ -501,7 +518,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
             return false;
         };
         match &event {
-            BridgeUi::Terms { .. } | BridgeUi::Totals { .. } | BridgeUi::Batch { .. } => {
+            BridgeUi::Terms { .. } | BridgeUi::Coin { .. } | BridgeUi::Batch { .. } => {
                 // What is everybody's, where it is kept and was read
                 // BEFORE this event's block: the event changes it.
                 let mut changed = match k.reads.get_mut(&Need::Public) {
@@ -529,6 +546,10 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
             {
                 // What is the account's own, where it is kept and was
                 // read BEFORE this event's block: the event changes it.
+                // (Whether it is of ETH: by ETH's token, where the coins
+                // are kept; where they are not, it is taken to be.)
+                let eth = k.public().and_then(|public| public.eth()).map(|c| c.token);
+                let of_eth = |token: u32| eth.map_or(true, |eth| eth == token);
                 let wallet_says = k.wallet_held().is_some();
                 let fresh = match k.reads.get_mut(&Need::Mine) {
                     Some(Read {
@@ -546,21 +567,32 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 // (What is held moved, and the wallet does not say it:
                 // the account's rows are read again.)
                 let unsaid = is_fresh && !wallet_says;
+                // (What is held of ETH is what is shown: another coin's
+                // deposit or withdrawal does not move it.)
                 let moves = match &event {
-                    BridgeUi::Credited { .. } => {
+                    BridgeUi::Credited { token, .. } => {
                         changed |= k.credited.insert(*id, true) != Some(true);
-                        unsaid
+                        unsaid && of_eth(*token)
                     }
                     BridgeUi::Request {
-                        address,
+                        token,
+                        receiver,
                         amount,
                         status: state,
                         ..
                     } => {
-                        changed |= said_request(k, held, *id, address.as_str(), *amount, *state);
+                        changed |= said_request(
+                            k,
+                            held,
+                            of_eth(*token),
+                            *id,
+                            &queries::hex(receiver),
+                            *amount,
+                            *state,
+                        );
                         // (Asked, cancelled or paid: what is held moved.
                         // Put into a batch: it did not.)
-                        *state != status::IN_BATCH && unsaid
+                        *state != status::IN_BATCH && unsaid && of_eth(*token)
                     }
                     _ => false,
                 };
@@ -707,7 +739,7 @@ fn watch_wallet() {
     let token = KEPT.with(|kept| {
         let k = kept.borrow();
         (k.user == user)
-            .then(|| k.public().and_then(|public| public.bridge.as_ref()))
+            .then(|| k.public().and_then(|public| public.of_eth()))
             .flatten()
             .map(|bridge| bridge.token)
     });
@@ -961,7 +993,7 @@ fn withdrawal_shown(w: queries::Withdrawal) -> api::Withdrawal {
     api::Withdrawal {
         can_cancel: can_cancel(w.status),
         id: w.id,
-        address: w.address,
+        address: w.receiver,
         amount: w.amount,
         fee: w.fee,
         created: w.created,
@@ -971,14 +1003,17 @@ fn withdrawal_shown(w: queries::Withdrawal) -> api::Withdrawal {
     }
 }
 
-fn batch_shown(b: queries::Batch) -> api::Batch {
+/// A batch as it is shown: its payments of ETH counted and summed (`eth`:
+/// ETH's token).
+fn batch_shown(b: queries::Batch, eth: Option<u32>) -> api::Batch {
+    let (count, total) = eth.map_or((0, 0), |eth| b.of(eth));
     api::Batch {
         nonce: b.nonce,
         status: b.status,
         gathered: b.gathered,
-        ready: b.ready,
-        count: b.count,
-        total: b.total,
+        ready: b.ready(),
+        count,
+        total,
         block: b.block,
     }
 }
@@ -1007,19 +1042,23 @@ impl Root {
     /// set up and each time a deposit, a withdrawal, a cancellation or a
     /// batch moves a total (the service says its terms and its totals to
     /// everybody, whole; no read).
+    //
+    // (The token and the totals are ETH's: the bridge's other coins are
+    // not shown here yet.)
     fn bridge(&self) -> std::result::Result<Option<api::Bridge>, String> {
         Ok(match self.get(Need::Public)? {
-            Some(Value::Public(public)) => public.bridge.map(|b| api::Bridge {
+            Some(Value::Public(public)) => public.of_eth().map(|b| api::Bridge {
                 token: b.token,
-                chain_id: b.chain_id,
-                vault: b.vault,
-                paused: b.paused,
-                fee_bps: b.fee_bps,
-                publisher_bps: b.publisher_bps,
-                withdrawal_fee: b.withdrawal_fee,
-                batch_size: b.batch_size,
-                treasury: b.treasury,
+                chain_id: b.terms.chain_id,
+                vault: b.terms.vault,
+                paused: b.terms.paused,
+                fee_bps: b.terms.fee_bps,
+                publisher_bps: b.terms.publisher_bps,
+                withdrawal_fee: b.terms.withdrawal_fee,
+                batch_size: b.terms.batch_size,
+                treasury: b.terms.treasury,
                 signers: b
+                    .terms
                     .signers
                     .into_iter()
                     .map(|s| api::Signer {
@@ -1030,7 +1069,7 @@ impl Root {
                     .collect(),
                 reserve: b.reserve,
                 locked: b.locked,
-                batch: b.batch,
+                batch: b.terms.batch,
             }),
             _ => None,
         })
@@ -1054,8 +1093,12 @@ impl Root {
         }
         // (What is held is a row of the bridge's token, which the wallet
         // is asked to follow: the token is the bridge's to say. A failure
-        // of that read is the bridge field's, not this one's.)
-        let _ = self.get(Need::Public);
+        // of that read is the bridge field's, not this one's. The rows
+        // shown are those of ETH, by its token: of another coin, none.)
+        let eth = match self.get(Need::Public) {
+            Ok(Some(Value::Public(public))) => public.eth().map(|coin| coin.token),
+            _ => None,
+        };
         Ok(match self.get(Need::Mine)? {
             Some(Value::Mine(mine)) => {
                 let (held, pending) = KEPT.with(|kept| {
@@ -1070,6 +1113,7 @@ impl Root {
                     deposits: mine
                         .deposits
                         .into_iter()
+                        .filter(|d| Some(d.token) == eth)
                         .map(|d| api::Deposit {
                             id: d.id,
                             amount: d.amount,
@@ -1080,7 +1124,12 @@ impl Root {
                             block: d.block,
                         })
                         .collect(),
-                    withdrawals: mine.withdrawals.into_iter().map(withdrawal_shown).collect(),
+                    withdrawals: mine
+                        .withdrawals
+                        .into_iter()
+                        .filter(|w| Some(w.token) == eth)
+                        .map(withdrawal_shown)
+                        .collect(),
                 };
                 // What the user did here and the chain has not said yet,
                 // oldest first: the newest asked for ends up first.
@@ -1133,7 +1182,14 @@ impl Root {
     fn batches(&self) -> std::result::Result<Option<Vec<api::Batch>>, String> {
         Ok(match self.get(Need::Public)? {
             Some(Value::Public(public)) => {
-                Some(public.batches.into_iter().map(batch_shown).collect())
+                let eth = public.eth().map(|coin| coin.token);
+                Some(
+                    public
+                        .batches
+                        .into_iter()
+                        .map(|batch| batch_shown(batch, eth))
+                        .collect(),
+                )
             }
             _ => None,
         })
@@ -1162,18 +1218,25 @@ impl Root {
                 k.reads.remove(&need);
             }
         });
+        // (Its payments of ETH are shown: which they are, the coins say.)
+        let eth = match self.get(Need::Public) {
+            Ok(Some(Value::Public(public))) => public.eth().map(|coin| coin.token),
+            _ => None,
+        };
         Ok(match self.get(need)? {
             Some(Value::Batch(detail)) => detail.map(|d| api::BatchDetail {
-                nonce: d.nonce,
+                nonce: d.batch.nonce,
                 payments: d
+                    .batch
                     .payments
                     .into_iter()
+                    .filter(|p| Some(p.token) == eth)
                     .map(|p| api::Payment {
-                        address: p.address,
-                        amount: p.amount,
+                        address: p.receiver,
+                        amount: p.units,
                     })
                     .collect(),
-                digest: d.digest,
+                digest: d.batch.digest,
                 published: d.published,
                 call: d.call,
             }),

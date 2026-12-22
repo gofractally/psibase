@@ -68,7 +68,8 @@ fn each_receipt_of_a_block_is_proven_and_a_failed_one_is_not_a_fact() {
         let word = |n: u64| format!("{n:064x}");
         assert_eq!(
             fact.data,
-            word(id as u64 + 1) + &word(recipient) + &word(amount)
+            // (The coin is ETH: the zero address.)
+            word(id as u64 + 1) + &word(recipient) + &word(0) + &word(amount)
         );
         assert_eq!(fact.transaction_index, transaction as u64);
     }

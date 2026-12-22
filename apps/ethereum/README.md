@@ -1,8 +1,13 @@
 # Ethereum bridge
 
-`eth`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
-deposit and payment proven through the Ethereum relay; and the account's
-own Ethereum wallet, whose keys are in the user's vault on the device.
+`eth`: ETH, and any ERC20 coin the vault registered, held in a 2-of-3
+vault on Ethereum, each a token here, every registration, deposit and
+payment proven through the Ethereum relay; and the account's own Ethereum
+wallet, whose keys are in the user's vault on the device.
+
+**Coins: the vault, the rules, the service and the query service take any
+ERC20 coin. The client plugin holds every coin and the views show ETH
+only** (the end says what is left).
 
 Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
@@ -16,10 +21,10 @@ account. Such a chain needs a fresh boot.
 ```
 apps/ethereum/
   psibase.json  profile.json  terms-of-service.md  appstore/
-  service/            eth: deposits, withdrawals, batches         -> server/service.wasm
+  service/            eth: coins, deposits, withdrawals, batches  -> server/service.wasm
     src/tests.rs        tests on a simulated chain, with the relay and signing beside it
   query/              eth+1: one GraphQL schema, served as pql     -> server/query.wasm
-  core/               amounts, the EIP-712 digest, calldata
+  core/               the vault's four events, amounts, the EIP-712 digest, calldata
     fixtures/           vault-fixture.json: the Ethereum test evidence (see below)
   client-plugin/      the client plugin: holds the bridge, answers live queries -> client/client-plugin.wasm.br
     api/                its interface, and the schema a view's queries are prepared against
@@ -41,8 +46,11 @@ apps/ethereum/
                         own pages: one place each
     src/screens/        Wallet, Bridge, Relay, Settings, About
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
-                      TestCoin.sol, TetherLike.sol: two TEST coins for the development node, and their build records
+                      TestCoin.sol, TetherLike.sol: two TEST coins for the development node and the
+                        test evidence; TestHostileCoin.sol, TestHostileReceiver.sol: a coin and a
+                        receiver that misbehave, for the vault's own tests; and their build records
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
+    tests/vault_rules.rs  the vault's rules, held in that EVM against the hostile coin and receiver
   offchain/devnode/   a TEST TOOL: a development Ethereum node in memory, for the wallet's tests and walk
                       (a member of that workspace; native, NOT deployed, built only by ./build.sh devnode)
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
@@ -66,7 +74,7 @@ the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (2), the test evidence (19), the development node (14), the plugin (55), the page (92), the terminal view (8), 5 tests on a simulated chain
+./build.sh test                   # the rules (5), the test evidence (27), the development node (14), the plugin (56), the page (92), the terminal view (8), 9 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
@@ -81,24 +89,29 @@ read because time passed, and no view decides when to read again.
 ### What the service says
 
 `eth` emits five UI events (`service/src/lib.rs`, `ui::BridgeUi`), each
-the whole of what changed, in the order the changes happened. They
-replace the four history events the service had; no action, table or rule
-changed.
+the whole of what changed, in the order the changes happened. The service
+stores no history event and uses no SQL: what must be found again is a
+table row.
 
 | Event | To | Said by | Says |
 |---|---|---|---|
-| `Terms` | everybody | `init` | the token, the Ethereum chain and vault, paused, the fees, the batch size, the treasury, the three providers and their signer addresses |
-| `Totals` | everybody | `init`; `deposit`, `withdraw`, `cancel`, `makeBatch`, `complete` when one moved | what is in the vault, what is locked for withdrawals, the outstanding batch (none: null). Never by `gather` |
-| `Credited` | the owner | `deposit` | the deposit: the vault's id, the amount, what was credited, the fee, the publisher's bounty and who published, the Ethereum block |
-| `Request` | the owner | `withdraw`, `cancel`, `makeBatch` and `complete` (each request) | the withdrawal as it is now: id, address, amount, fee, when asked, status (0 queued, 1 in a batch, 2 paid, 3 cancelled), its batch |
-| `Batch` | everybody | `makeBatch`, `gather`, `complete` | the batch as it is now: nonce, status (0 outstanding, 1 settled), which signers' signatures are gathered (bits), whether its call can be sent, how many payments and their sum, the block that settled it |
+| `Terms` | everybody | `init` | the Ethereum chain and vault, paused, the fees, the batch size, the treasury, the three providers and their signer addresses |
+| `Coin` | everybody | `init` (ETH), `register` (another coin); `deposit`, `withdraw`, `cancel`, `complete` for each coin whose counts moved | the coin as it is now: its token, its contract (all zeros: ETH), the contract's decimals, the token's places, what is in the vault of it and what of that is locked. Never by `makeBatch` or `gather` |
+| `Credited` | the owner | `deposit` | the deposit: the vault's id, the coin's token, the amount, what was credited, the fee, the publisher's bounty and who published, the Ethereum block, when |
+| `Request` | the owner | `withdraw`, `cancel`, `makeBatch` and `complete` (each request) | the withdrawal as it is now: id, the coin's token, the receiver, amount, fee, when asked and when finished, status (0 queued, 1 in a batch, 2 paid, 3 cancelled), its batch |
+| `Batch` | everybody | `makeBatch`, `gather`, `complete` | the batch as it is now: nonce, status (0 outstanding, 1 settled), which signers' signatures are gathered (bits), when made and settled, the block that settled it, its digest, its payments (token, receiver, units; never the request or whose) and, once two are gathered, the two signatures the vault is called with |
 
-An action that is refused says nothing. A text has its most bytes (an
-address 40, a block hash 64), so each event's data is bounded: the
-largest, `Terms`, is 226 bytes of the 2,048 an event may be
-(`ui::MAX_*_DATA`, held by a test). What the bridge holds for an account
-is a row of the token service and is NOT in these events: the wallet's
-plugin says it.
+An action that is refused says nothing. An address is 20 bytes and a hash
+32, not text, and a batch has at most 32 payments and two signatures, so
+each event's data is bounded: `Terms` 138 bytes, `Coin` 43, `Credited`
+101, `Request` 83, and the largest, a `Batch` of 32 payments with both
+signatures, 1,346 of the 2,048 an event may be (`ui::MAX_*_DATA`, held by
+a test; a payment is 35 bytes of it, a signature 65). Each is sent to one
+account or to everybody. The bridge's one outstanding batch is the `Batch`
+that is not settled: no event of its own says it. What the bridge holds
+for an account is a row of the token service and is NOT in these events:
+the wallet's plugin says it. So is a coin's name. And what is REMOVED is
+not said (below).
 
 ### What the query service answers
 
@@ -108,17 +121,29 @@ path and never writes.
 
 | Field | To | Answers |
 |---|---|---|
-| `bridge` | anybody | the terms and the totals; null before `init` |
-| `mine(owner)` | that account, signed in on the bridge's own host | what the bridge holds for it, its deposits (the newest 50) and its withdrawals (the newest 50) |
-| `batches` | anybody | the newest 20 batches, without their requests |
-| `batch(nonce)` | anybody | the batch's payments (address and amount, never whose), its digest, for each signer whether its provider has published its signature (asked of the signing app, as of the read), and the call once two are gathered |
-| `credited(ids)` | anybody | for each of at most 32 of the vault's deposit ids, whether it is credited |
+| `bridge` | anybody | the terms, the three signers and the outstanding batch; null before `init` |
+| `coins(after)`, `coin(token)` | anybody | the coins by their tokens, at most 50 at a time (`after`: the last token of the page before), and one coin: token, contract, decimals, places, what is in the vault and what of it is locked |
+| `mine(owner)` | that account, signed in on the bridge's own host | what the bridge holds for it of ETH, its deposits (the newest 50) and its withdrawals (the newest 50), each with its coin's token |
+| `held(owner, tokens)` | that account, the same way | what the bridge holds for it of each of at most 50 coins |
+| `batches` | anybody | the newest 20 batches, each with its payments and without their requests |
+| `batch(nonce)` | anybody | the batch (as `batches` answers it), for each signer whether its provider has published its signature (asked of the signing app, as of the read), and the call once two are gathered |
+| `credited(ids)` | anybody | for each of at most 32 of the vault's deposit ids, whether it is credited (from the guard, so also for a deposit whose row is gone) |
 
-`mine` asked by another account, by nobody, through another app's host or
-through `/proxy/` is refused in the same words. A batch's payments are
-public because the providers must see what they sign and the call that
-anybody may send to Ethereum carries them; the request ids are not in it,
-so nothing links a payment to an account but the owner's own withdrawal.
+`mine` and `held` asked by another account, by nobody, through another
+app's host or through `/proxy/` are refused in the same words. A batch's
+payments are public because the providers must see what they sign and the
+call that anybody may send to Ethereum carries them; the request ids are
+not in it, so nothing links a payment to an account but the owner's own
+withdrawal.
+
+An address, a hash, a signature and a call are BYTES in the schema: four
+scalars (`Address` 20 bytes, `Hash` 32, `Signature` 65, `Bytes`), which
+pql carries as their bytes. psio's GraphQL has no answer for a plain
+`[u8; 20]` member (`the trait bound [u8; 20]: psio::graphql::Output is not
+satisfied`), so each is a type declared a scalar, as the token service's
+`TransferData` is. JSON has no bytes: a door that writes an answer as JSON
+writes a list of numbers or hex digits, and a reader takes either (the
+client plugin and the walk do).
 
 ### What the client plugin holds
 
@@ -129,7 +154,12 @@ it is answered at once and again whenever what it selects changed
 
 - It reads the query service once (what is everybody's; what is the
   account's own), keeps what it read for every open query, and puts each
-  `BridgeUi` event into it with no read (`src/queries.rs`: the fold).
+  `BridgeUi` event into it with no read (`src/queries.rs`: the fold). It
+  holds EVERY coin, each deposit and withdrawal with its coin's token and
+  each batch with all its payments. WHAT IT ANSWERS A VIEW IS ETH: the
+  bridge's totals are ETH's counts, `mine` lists the deposits and
+  withdrawals of ETH, and a batch's count, sum and payments are those of
+  ETH. Nothing of another coin is shown as ETH, and none is shown yet.
 - Its schema is the query service's fields, and: `user` (who is signed
   in); `relay`, the Ethereum relay as the relay's own plugin says it (a
   live query of `ethrelay`'s plugin; null until it answered, the field's
@@ -146,7 +176,7 @@ it is answered at once and again whenever what it selects changed
   everything is read again, once.
 
 What the user does is an intent, in the token's units, answering the
-transaction's id: `withdraw(address, amount)` (when the bridge holds too
+transaction's id: `withdraw(address, amount)` (of ETH; when the bridge holds too
 little, the wallet's plugin adds exactly what is missing to the same
 transaction), `cancel(request)`, `make_batch()`, `gather(batch, signer)`,
 `prove(steps)`. A withdrawal asked for or cancelled here shows at once,
@@ -155,7 +185,11 @@ is refused. Three calls are for the user's own Ethereum wallet and are
 never sent from here: `deposit_call(amount)`, `batch_call(nonce)`,
 `claim_call(recipient)` answer an `EthCall` (chain id, the vault, the
 value in wei, the data as bytes, and what it does in words), from what
-the plugin holds; with nothing held they are refused. The plugin holds
+the plugin holds; with nothing held they are refused. A batch's call is
+the bridge's own and whole, whatever coins it pays; its words say the sum
+of ETH and, plainly, to how many recipients it pays other coins.
+`claim_call` is the vault's `claimFor(coin, recipient)` for ETH (the coin
+of all zeros). The plugin holds
 no Ethereum key. The bridge's part of it reaches nothing outside its
 host; the wallet's part (below) asks an Ethereum node, through the
 client's `outside` call and only inside a call a page made.
@@ -224,14 +258,16 @@ terminal view reads the steps from a file the user names.
 | Service action | Plugin intent | Terminal screen, key | Page |
 |---|---|---|---|
 | (Ethereum) `vault.deposit(account)` | `deposit_call(amount)`: shown, not sent | Deposit (2) `d` | Bridge, Move in |
+| `register(block, fact)` with its evidence: anybody proves a coin's registration | | | |
 | `deposit(block, fact)` with its evidence | `prove(steps)` | Relay (6) `p`, a file's path | |
-| `withdraw(address, amount)` | `withdraw(address, amount)` | Withdraw (3) `w` | Bridge, Move out |
+| `withdraw(token, receiver, amount)` | `withdraw(address, amount)`: of ETH | Withdraw (3) `w` | Bridge, Move out |
 | `cancel(request)` | `cancel(request)` | Activity (4) `c` | Bridge, a row's Cancel |
 | `makeBatch()` | `make_batch()` | Relay (6) `m` | |
 | `gather(batch, signer)` | `gather(batch, signer)` | a batch on Explorer (5), `g` | |
 | (Ethereum) `vault.execute(...)` | `batch_call(nonce)`: shown, not sent | a batch, `x` | Bridge, a row's batch |
-| (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: shown, not sent | Relay (6) `c` | |
+| (Ethereum) `vault.claimFor(coin, recipient)` | `claim_call(recipient)`: of ETH; shown, not sent | Relay (6) `c` | |
 | `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` | |
+| `clean(n)`: anybody removes up to 64 expired records | | | |
 | `requestKeys`, `init` | the service account's own, once: not a user's | | |
 
 ## The account's own Ethereum wallet
@@ -418,10 +454,18 @@ in text, with Copy, and no picture.
   validator (`isVerify`); see that app's README.
 - **`apps/signing`** (`signhash`): the three providers' keys and signatures.
   Each provider runs `apps/signing/offchain/daemon`.
-- **`tokens`**: the bridge's token, named `eth`: the token service writes a
-  token `issuer.name`, and the name alone where it is its issuer's account
-  name, so this one is `eth`. What the bridge credits is HELD FOR the
-  account by the bridge (`eth.<account>.16`), which the account may
+- **`tokens`**: the bridge's tokens, one a coin, each made by the bridge
+  (8 decimal places for ETH; for another coin the places the vault fixed
+  when it registered it: the coin's decimals where they are 8 or fewer,
+  else 8, and fewer where the coin's supply would not fit a quarter of 64
+  bits at that). The token service writes a token `issuer.name`, and the
+  name alone where it is its issuer's account name: ETH's token is named
+  `eth` by `init`. Another coin's token has no name until the `eth`
+  account gives it one (the token service's own action: the bridge has no
+  naming action, and what a contract says its name is is never taken), so
+  it is `eth.#<number>` until then and `eth.<name>` after. What the bridge
+  credits is HELD FOR the account by the bridge (`<token>.<account>.16`,
+  of each coin's token), which the account may
   withdraw into its own balance once it has accepted the token. A
   withdrawal's allowance is taken out of what is held; where that is not
   enough, the client plugin ASKS the wallet's plugin for the difference
@@ -438,11 +482,23 @@ in text, with Copy, and no picture.
 
 ## ETH custody and accounting
 
-`offchain/contracts/EthVault.sol` is a minimal Solidity 0.8.30 vault. It has no owner sweep,
-upgrade, key rotation, arbitrary-call authority or gas reimbursement mechanism.
+`offchain/contracts/EthVault.sol` is a minimal Solidity 0.8.30 vault for ETH and
+any ERC20 coin. It has no owner sweep, upgrade, key rotation, arbitrary-call
+authority or gas reimbursement mechanism.
 Three independent providers use the signing app (`signhash`, `apps/signing`).
 `eth` owns a distinct key from each provider and uses child path `[0,0]`.
 The daemon only sees Psibase key/hash requests and needs no Ethereum RPC.
+
+**A coin is untrusted.** Anybody registers one on the vault
+(`register(coin)`: the vault reads its decimals once and fixes the unit, and
+says `Registered`); anybody proves that event to the bridge (`register(block,
+fact)`), which makes the coin's token and its row. The bridge has no list of
+good coins and takes nothing a contract says of itself but its decimals, as the
+vault recorded them. A deposit of a coin counts what the VAULT RECEIVED (its
+balance after less its balance before), in whole units, so a coin that keeps a
+fee on a transfer is counted as it arrived. Each coin is counted apart: a batch
+can never pay out more units of a coin than were deposited of it. Not supported:
+a coin whose balances change without a transfer (a rebasing coin).
 
 Initialization requires a finalized account proof of the **compiled runtime code
 hash** and the constructor's `Configured` event in the same authenticated block.
@@ -451,44 +507,80 @@ bridge-owned derived public keys. The exact Solidity build settings, ABI,
 bytecode and runtime hash are retained in `offchain/contracts/EthVault.json` and
 `offchain/contracts/runtime.keccak`.
 
-Deposit via `vault.deposit(uint64 recipient)` with an integral number of 10-gwei token units.
+Deposit ETH via `vault.deposit(uint64 recipient)` with an integral number of 10-gwei token units,
+and a coin via `vault.depositToken(coin, amount, recipient)` after approving the vault.
 The recipient is the exact Psibase account number, not the proof publisher or an
 Ethereum address. Plain ETH sends are rejected. A finalized successful deposit
-receipt mints once, with the default 0.10% deposit fee split equally between the
-treasury and first valid proof publisher. All units and fees are integers.
+receipt mints once, of the coin's own token, with the default 0.10% deposit fee
+(in that coin) split equally between the treasury and first valid proof
+publisher. All units and fees are integers. A deposit of a coin whose
+registration the bridge has not been shown is refused, in words that say to
+prove its registration first; nothing is lost: it is credited when it is
+proven again after that.
+
+**Credited once, for good.** That a deposit of the vault's was credited is one
+bit of a table of its own (`Credited`: 256 of the vault's deposit numbers a row,
+40 bytes; a million deposits are 3,907 rows, 156,280 bytes), which is never
+removed: a deposit whose history row is long gone is still refused as credited.
 
 The native token uses **8 decimals**, Psibase’s supported maximum, so one unit is 10 gwei. An 18-decimal u64
 token would hold at most about 18.446744 ETH in total units. The vault rejects
 deposits finer than 10 gwei; the bridge never truncates wei silently.
 
-Withdrawals escrow principal plus the initialized service fee. Queued requests
-can be cancelled only by their owner. Batches select request IDs in order after
-five minutes or the initialized request threshold (1–32). Only one batch is
-outstanding at a time. The contract constructs the exact payments and EIP-712
-digest, binding chain ID, vault address, deployment identity, nonce and ordered
-address/amount pairs. Signers authorize only finalized generic hash requests.
-Two signatures are converted to canonical Ethereum form and ordered by recovered
-address; anyone may broadcast the resulting calldata and pay Ethereum gas.
+`withdraw(token, receiver, amount)` escrows the principal, and for ETH the
+initialized service fee as well: the flat `withdrawal_fee` is in units of `eth`
+and is charged on withdrawals of `eth` ONLY (a withdrawal of another coin costs
+nothing here). The receiver is 20 bytes; the zero address and the vault itself
+are refused. Queued requests can be cancelled only by their owner. Batches select
+request IDs in order, whatever their coins, after five minutes or the initialized
+request threshold (1–32). Only one batch is outstanding at a time. The service
+constructs the exact payments and the EIP-712 digest (domain version 2), binding
+chain ID, vault address, deployment identity, nonce and the ordered coin,
+receiver and amount of each payment. Signers authorize only finalized generic
+hash requests. Two signatures are converted to canonical Ethereum form and
+ordered by recovered address; anyone may broadcast the resulting calldata and
+pay Ethereum gas.
 
-The vault **allocates** signed payments to recipient-specific claimable balances.
-Anyone can call `claimFor(recipient)` to deliver those funds to that exact address.
-A rejecting recipient leaves its own allocation claimable and cannot block the
-whole batch. After a finalized `BatchExecuted` proof, Psibase burns paid principal
-and transfers the already backed service fee. There are no timeout refunds of
-committed withdrawals. Claim gas is paid by the caller, not taken from reserves.
+The vault **sends each signed payment at once**, with a fixed allowance of gas
+(150,000), reading no more than one word of what a coin answers.
+A payment that fails (a receiver that refuses ETH, a coin that refuses or
+answers false) is **kept** by the vault for that receiver, and the batch goes on:
+no receiver and no coin can block a batch. Anyone can call `claimFor(coin,
+recipient)` to deliver what was kept to that exact address. A kept payment is
+PAID all the same for the bridge: after a finalized `BatchExecuted` proof,
+Psibase burns the paid principal and transfers the already backed service fee.
+There are no timeout refunds of committed withdrawals. Claim gas is paid by the
+caller, not taken from reserves.
 
-The checked accounting invariants are:
+The accounting is each coin's own (its row: `reserve`, `liability`, `locked`),
+and every action that changes a coin's counts checks, FOR EACH COIN IT TOUCHED,
+before it ends:
 
 ```
-tracked unallocated reserve = bridge-issued liability
-native withdrawal subaccount = sum of locked request allowances
-native token current supply <= bridge-issued liability
+the coin's reserve = the coin's bridge-issued liability
+what the bridge holds in the coin's withdrawal subaccount = the coin's locked allowances
+the coin's token's current supply <= the coin's liability
 ```
 
-Allocated ETH is a direct obligation to the signed Ethereum recipient and no
-longer backs a Psibase token. The vault's `allocated` counter prevents a later
-batch from reusing it. Sparse proofs are not a complete balance/deposit-history
-audit. Custody/governance trust remains comparable to the BTC 2-of-3 design.
+A coin whose count is wrong stops every action on that coin, and no other coin
+(a test makes one coin's row wrong and sees it). `gather` changes no count and
+checks none; `makeBatch` checks the coins of the batch it makes.
+
+**History is removed after 548 days.** A credited deposit, a finished request
+(paid or cancelled) and a settled batch are history: each is kept 548 days from
+when it was credited, finished or settled (the block's time, on the row, with an
+index by it). Each NEW record of history of a kind (a deposit credited; a
+request cancelled or paid; a batch settled) removes up to 2 expired records of
+that kind, oldest first; `clean(n)` removes up to 64 more of any kind (deposits,
+then requests, then batches) for whoever calls. An open request and an
+outstanding batch never expire. Removing emits nothing, as in the token
+service: a client that has followed the events for that long holds rows a new
+reader is no longer answered. Every loop has a stated bound; nothing collects a
+table.
+
+What the vault keeps for a receiver is a direct obligation to that Ethereum
+address and no longer backs a Psibase token. Sparse proofs are not a complete
+balance/deposit-history audit. Custody/governance trust remains comparable to the BTC 2-of-3 design.
 The token retains bridge mint administration and is unrecallable; do not describe
 it as an immutable-admin margin asset.
 
@@ -509,9 +601,16 @@ chain of its own, chain ID 1337:
 
 - block 1: the vault is created for the three test providers' addresses
   (seeds `01..`, `02..`, `03..`; the signing app's keys 1, 2, 3; child 0/0);
-- block 2: `deposit` of 1,000,000 units for `alicesmith`, named by the number
-  the account has today (computed by `psibase_names`);
-- block 3: `execute` of batch 0, 800,000 units, signed by providers 1 and 2.
+  the two test coins and a receiver that refuses ETH are created; both
+  coins are registered on the vault;
+- block 2: three deposits for `alicesmith`, named by the number the account
+  has today (computed by `psibase_names`): 1,000,000 units of ETH,
+  500,000,000 of TestCoin and 250,000,000 of TetherLike (each coin approved
+  first);
+- block 3: `execute` of three batches, each signed by providers 1 and 2:
+  batch 0, 800,000 units of ETH; batch 1, ETH and both coins to two
+  receivers; batch 2, ETH to the refusing receiver (KEPT by the vault) and
+  a coin.
 
 Every transaction is signed. Every block has a Shanghai header whose hash
 is the keccak-256 of its RLP. Its `state_root`, `transactions_root` and
@@ -527,8 +626,16 @@ its TEST beacon chain (one known key, 512 times). That part is synthetic.
 
 `./build.sh test` fails when a checked-in file is not, byte for byte, what
 its generator writes now, and when `offchain/contracts/runtime.keccak` is
-not the keccak-256 of the checked-in `runtime`. It also asks the vault's
-code for its rules (deposit units, who may sign, replay, claims).
+not the keccak-256 of the checked-in `runtime`. It also holds the vault's
+rules in that EVM (`offchain/fixtures/tests/vault_rules.rs`), against a
+coin and a receiver written to misbehave (`TestHostileCoin.sol`,
+`TestHostileReceiver.sol`): a coin that keeps a fee, answers false, answers
+nothing, answers too much, burns all its gas, or calls the vault back; a
+receiver that refuses, burns all its gas or calls back. One of them pins
+the least gas `execute` needs for a batch of 32 payments that are all
+hostile, in four mixes (6,272,422; 6,218,347; 5,932,653; 6,253,217), each
+below 150,000 + 240,000 a payment and, doubled, below the 16,777,216 a
+transaction may use.
 
 `revm` is linked into `offchain/fixtures` only: a workspace of its own,
 with its own lock file. The service, the query service, the client plugin
@@ -587,10 +694,15 @@ node offchain/contracts/compile.mjs <soljson.js> --check            # every cont
 node offchain/contracts/compile.mjs <soljson.js> TestCoin           # prints one record anew
 ```
 
-The check was run on 20 December 2026 for all three: the compiler makes
-each checked-in `bytecode` and `runtime` byte for byte. The development
-node's tests hold what is at each coin's address to its record's
-`runtime`.
+The check was run on 21 December 2026 for all five records of the folder
+(the vault, the two test coins, the hostile coin and the hostile
+receiver): the compiler makes each checked-in `bytecode` and `runtime`
+byte for byte. The development node's tests hold what is at each coin's
+address to its record's `runtime`.
+
+`TestHostileCoin.sol` and `TestHostileReceiver.sol` are for the vault's
+own tests and nothing else: neither is in the test evidence's blocks, in
+the development node or in anything deployed.
 
 ## The development Ethereum node: a test tool
 
@@ -662,6 +774,25 @@ which starts and stops its own node on a free port.
 
 ## What is not done, and what was not run
 
+- **Coins other than ETH are not in the views yet.** The vault, the rules,
+  the service and the query service take any ERC20 coin (tests: the whole
+  life of ETH and of two coins on a simulated chain). The client plugin
+  holds every coin and shows ETH: its schema, the page and the terminal
+  view have no coin but ETH, no intent withdraws another coin, no call is
+  made for depositing one (`depositToken`), `claim_call` is for ETH, and
+  `mine.held` is of ETH. A deposit, a withdrawal or a payment of another
+  coin is not listed (never as ETH); a batch's call says in words that it
+  pays other coins. The walk moves ETH only and registers no coin on its
+  chain. A coin has no name here until the `eth` account names its token.
+- **Removed history is not said.** After 548 days a client that followed
+  the events holds rows a new reader is not answered (above).
+- **On the simulated chain no deposit or batch can be proven 548 days
+  later** (the relay's trust period is far shorter), so the removal of
+  two expired deposits by a new deposit, and of two settled batches by a
+  newly settled one, is tested with rows the test itself puts in the
+  chain's state with times in 1970; requests are removed by a real
+  `cancel` 548 days on, and `clean` there removes real rows of all three
+  kinds.
 - **Rows older than the bounds are not served.** The query service
   answers an account's newest 50 deposits and 50 withdrawals and the
   newest 20 batches; there is no paging to older ones, in the schema or

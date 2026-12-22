@@ -329,6 +329,19 @@ impl Chain {
         value: U256,
         data: Vec<u8>,
     ) -> Result<ExecutionResult, String> {
+        self.simulate_with(from, to, value, data, BLOCK_GAS)
+    }
+
+    /// [`Chain::simulate`], with `gas` as the transaction's limit: what it
+    /// would do if it brought that much and no more.
+    pub fn simulate_with(
+        &self,
+        from: Address,
+        to: Option<Address>,
+        value: U256,
+        data: Vec<u8>,
+        gas: u64,
+    ) -> Result<ExecutionResult, String> {
         let head = self.head();
         let (mut db, chain_id) = (self.db.clone(), self.chain_id);
         let mut evm = Context::mainnet()
@@ -349,7 +362,7 @@ impl Chain {
                     .data(Bytes::from(data))
                     .nonce(self.nonce(from))
                     .chain_id(Some(chain_id))
-                    .gas_limit(BLOCK_GAS)
+                    .gas_limit(gas)
                     .max_fee_per_gas(0)
                     .gas_priority_fee(Some(0))
                     .build()

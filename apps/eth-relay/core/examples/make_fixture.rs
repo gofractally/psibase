@@ -203,7 +203,19 @@ pub(crate) fn build(evm: Value) -> String {
         result["proofs"][name] =
             json!({"witness":witness,"fact":fact,"claim":hex(fact.commitment())});
     }
-    for name in ["account", "config", "deposit", "completed"] {
+    // The vault's account, and every log the bridge's generator proved:
+    // each member of its file that has a `witness` (`config`, `deposit`,
+    // `completed`, and those of the coins and of the other batches).
+    let mut names = vec!["account".to_string()];
+    names.extend(
+        result["evm"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, member)| member.get("witness").is_some())
+            .map(|(name, _)| name.clone()),
+    );
+    for name in &names {
         let witness: Witness = serde_json::from_value(if name == "account" {
             result["evm"][name].clone()
         } else {

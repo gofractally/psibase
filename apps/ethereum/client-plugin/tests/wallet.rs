@@ -2090,10 +2090,15 @@ fn nothing_is_asked_of_the_vault_or_an_outside_host_outside_the_intents_that_may
     let subscription = subscription();
     block(subscription, 40, vec![]);
     for number in 41..60u32 {
-        let said = event(BridgeUi::Totals {
+        // (ETH's coin as it is now: the event that says the bridge's
+        // totals since the bridge has coins.)
+        let said = event(BridgeUi::Coin {
+            token: TOKEN,
+            contract: [0; 20],
+            decimals: 18,
+            places: 8,
             reserve: 1_000_000 + number as u64,
             locked: 0,
-            batch: None,
         });
         block(subscription, number, vec![said]);
     }

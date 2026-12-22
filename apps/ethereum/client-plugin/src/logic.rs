@@ -27,8 +27,9 @@ pub fn address(text: &str) -> Result<String> {
 
 /// The selector of the vault's `deposit(uint64)`.
 pub const DEPOSIT_SELECTOR: [u8; 4] = [0x13, 0x76, 0x58, 0x38];
-/// The selector of the vault's `claimFor(address)`.
-pub const CLAIM_SELECTOR: [u8; 4] = [0xdd, 0xea, 0xe0, 0x33];
+/// The selector of the vault's `claimFor(address,address)`: the coin (all
+/// zeros: ETH) and the recipient.
+pub const CLAIM_SELECTOR: [u8; 4] = [0xb4, 0xba, 0x9e, 0x11];
 
 fn open(bridge: &queries::Bridge) -> Result<()> {
     if bridge.paused {
@@ -65,9 +66,11 @@ pub fn deposit_call(bridge: &queries::Bridge, user: &str, units: u64) -> Result<
 }
 
 /// `vault.execute(...)` for a batch that has two signatures: the call the
-/// bridge itself made of them (`call`, hex).
+/// bridge itself made of them (`call`, hex). `eth`: ETH's token, by which
+/// the batch's payments of ETH are told for the words.
 pub fn batch_call(
     bridge: &queries::Bridge,
+    eth: u32,
     batch: &queries::Batch,
     detail: &queries::BatchDetail,
 ) -> Result<EthCall> {
@@ -80,30 +83,45 @@ pub fn batch_call(
     }
     let data =
         bytes_of(&detail.call).ok_or_else(|| Error::new("the batch's call could not be read"))?;
+    let (count, total) = batch.of(eth);
+    let recipients = |count: usize| {
+        if count == 1 {
+            "recipient"
+        } else {
+            "recipients"
+        }
+    };
+    // (What it pays of another coin is said plainly, as a count: its
+    // amounts are the coin's own units, which are not shown here yet.)
+    let others = batch.payments.len() - count as usize;
+    let mut text = format!(
+        "Execute batch {}: {} to {count} {}",
+        batch.nonce,
+        crate::api::eth(total),
+        recipients(count as usize)
+    );
+    if others > 0 {
+        text.push_str(&format!(
+            ", and other coins to {others} {}",
+            recipients(others)
+        ));
+    }
     Ok(EthCall {
         chain_id: bridge.chain_id,
         to: bridge.vault.clone(),
         value_wei: "0".to_string(),
         data,
-        text: format!(
-            "Execute batch {}: {} to {} {}",
-            batch.nonce,
-            eth(batch.total),
-            batch.count,
-            if batch.count == 1 {
-                "recipient"
-            } else {
-                "recipients"
-            }
-        ),
+        text,
     })
 }
 
-/// `vault.claimFor(address recipient)`.
+/// `vault.claimFor(address coin, address recipient)` for ETH (the coin of
+/// all zeros): what batches kept of ETH for the recipient.
 pub fn claim_call(bridge: &queries::Bridge, recipient: &str) -> Result<EthCall> {
     open(bridge)?;
     let recipient = address(recipient)?;
     let mut data = CLAIM_SELECTOR.to_vec();
+    data.extend_from_slice(&[0; 32]);
     data.extend_from_slice(&[0; 12]);
     data.extend_from_slice(&bytes_of(&recipient).expect("forty hex digits"));
     Ok(EthCall {
@@ -111,7 +129,7 @@ pub fn claim_call(bridge: &queries::Bridge, recipient: &str) -> Result<EthCall> 
         to: bridge.vault.clone(),
         value_wei: "0".to_string(),
         data,
-        text: format!("Collect what batches allocated to 0x{recipient}"),
+        text: format!("Collect what batches kept of ETH for 0x{recipient}"),
     })
 }
 
@@ -391,7 +409,6 @@ mod tests {
 
     fn bridge() -> queries::Bridge {
         queries::Bridge {
-            token: 3,
             chain_id: 1337,
             vault: "ab".repeat(20),
             paused: false,
@@ -401,8 +418,6 @@ mod tests {
             batch_size: 1,
             treasury: "treasury".to_string(),
             signers: vec![],
-            reserve: 0,
-            locked: 0,
             batch: None,
         }
     }
@@ -414,7 +429,7 @@ mod tests {
             DEPOSIT_SELECTOR
         );
         assert_eq!(
-            ethrelay_core::keccak(b"claimFor(address)")[..4],
+            ethrelay_core::keccak(b"claimFor(address,address)")[..4],
             CLAIM_SELECTOR
         );
     }
@@ -449,51 +464,79 @@ mod tests {
     fn collecting_and_executing_are_calls_anybody_may_send() {
         let claim = claim_call(&bridge(), &format!("0x{}", "CD".repeat(20))).unwrap();
         assert_eq!(claim.value_wei, "0");
+        // (The coin, which is ETH: all zeros; then the recipient.)
+        assert_eq!(claim.data.len(), 4 + 32 + 32);
         assert_eq!(claim.data[..4], CLAIM_SELECTOR);
-        assert_eq!(claim.data[4..16], [0; 12]);
-        assert_eq!(claim.data[16..], [0xcd; 20]);
+        assert_eq!(claim.data[4..48], [0; 44]);
+        assert_eq!(claim.data[48..], [0xcd; 20]);
         assert!(claim_call(&bridge(), "0x12").is_err());
 
+        // (ETH's token is 7 here; 9 is another coin's.)
+        let pays = |token: u32, units: u64| queries::Payment {
+            token,
+            receiver: "cd".repeat(20),
+            units,
+        };
         let batch = queries::Batch {
             nonce: 4,
             status: 0,
             gathered: 0b011,
-            ready: true,
-            count: 2,
-            total: 800_000,
+            made: 1_700_000_000,
+            settled: 0,
             block: String::new(),
+            digest: "11".repeat(32),
+            payments: vec![pays(7, 300_000), pays(7, 500_000)],
+            signatures: vec!["51".repeat(65), "52".repeat(65)],
         };
         let detail = queries::BatchDetail {
-            nonce: 4,
-            payments: vec![],
-            digest: "11".repeat(32),
+            batch: batch.clone(),
             published: vec![true, true, false],
             call: "00ff10".to_string(),
         };
-        let call = batch_call(&bridge(), &batch, &detail).unwrap();
+        let call = batch_call(&bridge(), 7, &batch, &detail).unwrap();
         assert_eq!(
             (call.data, call.value_wei.as_str()),
             (vec![0, 0xff, 0x10], "0")
         );
         assert_eq!(call.text, "Execute batch 4: 0.00800000 ETH to 2 recipients");
         let one = queries::Batch {
-            count: 1,
+            payments: vec![pays(7, 800_000)],
             ..batch.clone()
         };
         assert_eq!(
-            batch_call(&bridge(), &one, &detail).unwrap().text,
+            batch_call(&bridge(), 7, &one, &detail).unwrap().text,
             "Execute batch 4: 0.00800000 ETH to 1 recipient"
+        );
+        // What it pays of another coin is not in ETH's sum (its units are
+        // the coin's own), and is said plainly.
+        let mixed = queries::Batch {
+            payments: vec![pays(9, 5_000_000), pays(7, 800_000), pays(9, 1)],
+            ..batch.clone()
+        };
+        assert_eq!(
+            batch_call(&bridge(), 7, &mixed, &detail).unwrap().text,
+            "Execute batch 4: 0.00800000 ETH to 1 recipient, and other coins to 2 recipients"
+        );
+        let none_of_eth = queries::Batch {
+            payments: vec![pays(9, 5_000_000)],
+            ..batch.clone()
+        };
+        assert_eq!(
+            batch_call(&bridge(), 7, &none_of_eth, &detail)
+                .unwrap()
+                .text,
+            "Execute batch 4: 0.00000000 ETH to 0 recipients, and other coins to 1 recipient"
         );
         // Not two signatures yet, and settled already: refused.
         let unsigned = queries::BatchDetail {
             call: String::new(),
             ..detail.clone()
         };
-        assert!(batch_call(&bridge(), &batch, &unsigned).is_err());
+        assert!(batch_call(&bridge(), 7, &batch, &unsigned).is_err());
         let settled = queries::Batch {
             status: 1,
             ..batch.clone()
         };
-        assert!(batch_call(&bridge(), &settled, &detail).is_err());
+        assert!(batch_call(&bridge(), 7, &settled, &detail).is_err());
     }
 }

@@ -329,13 +329,16 @@ pub struct Played {
 /// What the node answers of the bridge: one that is bound to `chain_id`.
 pub fn bridge_says(chain_id: u64) -> String {
     if chain_id == 0 {
-        return r#""bridge":null,"batches":[]"#.to_string();
+        return r#""bridge":null,"coins":[],"batches":[]"#.to_string();
     }
+    // (As the query service answers since the bridge has coins: its terms,
+    // and ETH's coin with the token and the counts.)
     format!(
-        r#""bridge":{{"token":{TOKEN},"chainId":{chain_id},"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"reserve":1000000,"locked":0,"batch":null}},"batches":[]"#,
+        r#""bridge":{{"chainId":{chain_id},"vault":"{VAULT_ADDRESS}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":1000000,"locked":0}}],"batches":[]"#,
         a = "11".repeat(20),
         b = "22".repeat(20),
         c = "33".repeat(20),
+        eth = "00".repeat(20),
     )
 }
 
