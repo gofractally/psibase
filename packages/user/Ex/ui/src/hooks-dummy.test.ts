@@ -157,11 +157,18 @@ describe("the mock-up's margin account", () => {
     it("a move of more than its account holds is refused with the most the move can move: the one figure its quote says as the most, as the plugin's does", async () => {
         const d = dummy({ margin: "long" });
         // (out of an account whose loan most of its funds carry: of the 0.1 held, a part can leave)
-        const out = (await now(d.margin_move(1, 3, 10_000_000_000n, "SPOT")))!;
+        const out = (await now(d.margin_move(1, 3, 10_000_000_000n, "MARGIN", "SPOT")))!;
         expect([out.refusal?.kind, out.most !== null && out.most > 0n && out.most < 10_000_000n, out.refusal?.most]).toEqual(["INSUFFICIENT", true, out.most]);
         // (into it from the exchange balance: all of that balance can come, and that is the most)
-        const into = (await now(d.margin_move(1, 2, 10n ** 15n, "MARGIN")))!;
+        const into = (await now(d.margin_move(1, 2, 10n ** 15n, "SPOT", "MARGIN")))!;
         expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, readRows(await now(d.balances([2])))[0].spot]);
+        // (the same amount from the wallet: it is taken to arrive, as the plugin takes it; it pays the whole loan, and the
+        // most is the wallet's to say)
+        const owed = readRows(await now(d.positions(1)))[0].owes!;
+        const arrives = (await now(d.margin_move(1, 2, 10n ** 15n, "WALLET", "MARGIN")))!;
+        expect([owed.token, arrives.refused, arrives.refusal, arrives.most, arrives.repays, arrives.owes_after]).toEqual([2, null, null, null, owed.amount, 0n]);
+        // (two places that are no move of a margin account)
+        for (const [from, to] of [["WALLET", "SPOT"], ["SPOT", "WALLET"], ["MARGIN", "MARGIN"]] as const) expect((await now(d.margin_move(1, 2, 1n, from, to)))!.refused).toBe("bad target");
     });
 
     it("`margin: \"wide\"` is a short of dust with every amount of its row at its widest: 0.00004623 BTC owed, 4.4 USD and 0.00001234 BTC held, both tokens by labels of the person's own, the base token's longer than names are shown", async () => {
@@ -854,7 +861,7 @@ describe("the contract's shape", () => {
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
         expect(await now(d.features)).toEqual({ stage2: false, lending: false });
-        expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "SPOT"))]).toEqual([null, null, [], null]);
+        expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, null, [], null]);
         expect(await now(d.order_extras)).toEqual([]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
@@ -865,7 +872,7 @@ describe("the contract's shape", () => {
         const d = dummy({ stage2: true });
         expect(await now(d.features)).toEqual({ stage2: true, lending: true });
         expect([(await now(d.lending_market(1)))?.id, (await now(d.orders(null))).some((o) => o.kind === "LEND"), (await now(d.stops(null))).length]).toEqual([1, true, 1]);
-        expect([await now(d.margin_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "SPOT"))]).toEqual([null, [], null]);
+        expect([await now(d.margin_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "MARGIN", "SPOT"))]).toEqual([null, [], null]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
     });
@@ -873,7 +880,7 @@ describe("the contract's shape", () => {
         // (0.1 BTC held against 4,000 USD owed: what is over 1.25 times the loan may leave, and no more)
         const d = dummy({ margin: "long" });
         const held = async () => readRows(await now(d.positions(1)))[0].held.base;
-        const had = await held(), movable = (await now(d.margin_move(1, BTC, 1n, "SPOT")))!.most!; // prettier-ignore
+        const had = await held(), movable = (await now(d.margin_move(1, BTC, 1n, "MARGIN", "SPOT")))!.most!; // prettier-ignore
         expect(movable).toBeGreaterThan(0n);
         expect(movable).toBeLessThan(had);
         expect(await d.to_spot(1, BTC, movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });

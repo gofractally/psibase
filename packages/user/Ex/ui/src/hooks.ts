@@ -586,8 +586,12 @@ export interface MarginQueries {
     margin_market(market: MarketId): Live<MarginMarket | null>;
     /** `market` null: every market in which the person owes or holds. Nobody signed in: none. `Unread`: a signed-in person's accounts could not be read. */
     positions(market: MarketId | null): Live<Position[] | Unread>;
-    /** Null: no answer (nobody signed in, the market is not known). */
-    margin_move(market: MarketId, token: TokenId, amount: Quantity, to: MoveTo): Live<MoveQuote | null>;
+    /**
+     * What a move between two of the person's places would do, one of them the market's margin account (`from`, `to`).
+     * FROM THE WALLET the amount is taken to arrive: what the wallet holds is the wallet's to say, and `most` is null.
+     * Any other pair of places is refused. Null: no answer (nobody signed in, the market is not known).
+     */
+    margin_move(market: MarketId, token: TokenId, amount: Quantity, from: MoveTo, to: MoveTo): Live<MoveQuote | null>;
     /**
      * MOCK-UP ONLY (`Features.order_most`; the plugin says the most in a refusal): the most an order of this side can
      * be now at this price, base atoms; `taking`: a market order, the price its worst. Absent: the page offers no Max.

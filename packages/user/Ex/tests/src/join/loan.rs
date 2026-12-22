@@ -272,25 +272,25 @@ const LOAN_PAGE: [(&str, &str, &str); 9] = [
     (
         "move in",
         MARGIN_MOVE,
-        r#"{"market":1,"token":Q,"amount":"100000","to":"MARGIN"}"#,
+        r#"{"market":1,"token":Q,"amount":"100000","from":"SPOT","to":"MARGIN"}"#,
     ),
     // More than her exchange balance has.
     (
         "move in, too much",
         MARGIN_MOVE,
-        r#"{"market":1,"token":Q,"amount":"2000000000","to":"MARGIN"}"#,
+        r#"{"market":1,"token":Q,"amount":"2000000000","from":"SPOT","to":"MARGIN"}"#,
     ),
     // Out of margin: collateral the loan does not need.
     (
         "move out",
         MARGIN_MOVE,
-        r#"{"market":1,"token":B,"amount":"1000","to":"SPOT"}"#,
+        r#"{"market":1,"token":B,"amount":"1000","from":"MARGIN","to":"SPOT"}"#,
     ),
     // Collateral the loan needs.
     (
         "move out, too much",
         MARGIN_MOVE,
-        r#"{"market":1,"token":B,"amount":"150000","to":"SPOT"}"#,
+        r#"{"market":1,"token":B,"amount":"150000","from":"MARGIN","to":"SPOT"}"#,
     ),
     // A purchase on a larger loan, and a sale that pays part back.
     (

@@ -1289,7 +1289,7 @@ for (const engine of ENGINES) {
             const answered = async (page) => {
                 await page.evaluate(async () => {
                     const first = (live) => new Promise((said) => { const stop = live((v) => { said(v); queueMicrotask(() => stop()); }); }); // prettier-ignore
-                    await first(globalThis.exMock.margin_move(1, 2, 0n, "MARGIN"));
+                    await first(globalThis.exMock.margin_move(1, 2, 0n, "SPOT", "MARGIN"));
                     await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
                 });
                 return (await dialog(page)) ?? NONE;

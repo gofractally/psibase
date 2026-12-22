@@ -1216,13 +1216,14 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     const opened = useRef<TokenInfo | undefined>(undefined);
     const t = margin && m ? tokenOf(m, token) : (row?.token ?? (opened.current?.id === token ? opened.current : undefined) ?? [m?.base, m?.quote, open?.base, open?.quote].find((x) => x?.id === token));
     const v = t ? parseAmount(text, t.precision) : 0n;
-    const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${to}`, margin && m && page.user ? () => hooks.margin_move(m.id, token, v, to) : null);
+    const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${from}:${to}`, margin && m && page.user ? () => hooks.margin_move(m.id, token, v, from, to) : null);
     const refusal = useRefusal(m, t);
     if (!t || (anchor === "MARGIN" && !m)) return null;
     if (!margin) opened.current = t;
-    // (from the wallet into a margin account the move's quote says what the deposit does to the account; what the wallet has is the wallet's to say)
+    // (from the wallet into a margin account the move's quote says what the deposit does to the account, the amount taken
+    // to arrive; what the wallet has is the wallet's to say, and whether it is enough is judged here, where it is known)
     const available: Quantity | null = unknown || asking ? null : from === "WALLET" ? wallet : from === "SPOT" ? spot : (quote?.most ?? null);
-    const no = margin && quote && from !== "WALLET" ? refusal(quote.refused, quote.refusal) : null;
+    const no = margin && quote ? refusal(quote.refused, quote.refusal) : null;
     const under = owes && !owes.holds ? `Margin level under ${times(needed)}` : null;
     // NOTHING TO TRANSFER: what the From place is known to hold of what could go from it (null: not known). Of a margin
     // account, of either of its market's two tokens; between the wallet and Spot, of the dialog's token. (Spot has a
@@ -1240,8 +1241,9 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
         (from === "MARGIN" && under ? under
         : none ? none
         : v === 0n ? null
-        : from === "WALLET" ? (wallet !== null && v > wallet ? "Not enough in wallet" : null)
+        : from === "WALLET" && wallet !== null && v > wallet ? "Not enough in wallet"
         : margin ? (no?.says ?? null)
+        : from === "WALLET" ? null
         : v > spot ? "Not enough balance" : null); // prettier-ignore
     const does = margin && quote && !quote.refused && v > 0n ? quote : null, owed = m && owes ? tokenOf(m, owes.token) : null; // prettier-ignore
     const send = () =>

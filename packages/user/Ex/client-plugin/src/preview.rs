@@ -798,31 +798,48 @@ pub fn quote(
     out
 }
 
-/// What moving `amount` of `token` would do now: `to` MARGIN (from the
-/// exchange balance into the margin account of the market), SPOT (out of
-/// it into the exchange balance) or WALLET (out of it into the person's
-/// own balance). The action itself, run on what is pictured.
-pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> MoveQuote {
+/// What moving `amount` of `token` between two of the person's places
+/// would do now, one of them the margin account of the market: `from` and
+/// `to`, each WALLET (the person's own balance), SPOT (the exchange
+/// balance) or MARGIN (the margin account of the market). The action
+/// itself, run on what is pictured.
+/// FROM THE WALLET the amount is taken to arrive (funds apart): what the
+/// wallet holds is the wallet's to say, at its own question, and `most` is
+/// then not known. Any other pair of places: refused, `bad target`.
+pub fn margin_move(
+    open: &Open,
+    token: u32,
+    amount: u64,
+    from: &str,
+    to: &str,
+    me: &Me,
+) -> MoveQuote {
     let m = &open.market;
     let id = m.id;
-    let action = |amount: u64| match to {
-        "MARGIN" => Some(Action::ToMargin {
+    let action = |amount: u64| match (from, to) {
+        ("WALLET" | "SPOT", "MARGIN") => Some(Action::ToMargin {
             market: id,
             token,
             amount,
         }),
-        "SPOT" => Some(Action::ToSpot {
+        ("MARGIN", "SPOT") => Some(Action::ToSpot {
             market: id,
             token,
             amount,
         }),
-        "WALLET" => Some(Action::WithdrawMargin {
+        ("MARGIN", "WALLET") => Some(Action::WithdrawMargin {
             market: id,
             token,
             amount,
         }),
         _ => None,
     };
+    // (From the wallet: the exchange balance of the dry run is ample.)
+    let arrives = Me {
+        spot: None,
+        ..me.clone()
+    };
+    let me = if from == "WALLET" { &arrives } else { me };
     let now = as_of(open);
     let run = |amount: u64| match action(amount) {
         Some(action) => model(open, me).step(now, ME, &action),
@@ -839,11 +856,11 @@ pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> M
     let mut out = MoveQuote::default();
     // The most this move can move now: of what the account it leaves holds, the largest
     // amount the action is not refused.
-    let has = match (to, token == m.base, token == m.quote) {
-        ("MARGIN", true, _) => me.spot.map(|s| s.0),
-        ("MARGIN", _, true) => me.spot.map(|s| s.1),
-        ("SPOT" | "WALLET", true, _) => Some(me.margin.0),
-        ("SPOT" | "WALLET", _, true) => Some(me.margin.1),
+    let has = match (from, token == m.base, token == m.quote) {
+        ("SPOT", true, _) => me.spot.map(|s| s.0),
+        ("SPOT", _, true) => me.spot.map(|s| s.1),
+        ("MARGIN", true, _) => Some(me.margin.0),
+        ("MARGIN", _, true) => Some(me.margin.1),
         _ => None,
     };
     out.most = has.map(|has| math::largest(has, |a| a == 0 || run(a).is_ok()));

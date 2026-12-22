@@ -212,10 +212,10 @@ export const hooks: H.ExHooks = {
     // ---- margin: the plugin's own
     margin_market: (market) => live<H.MarginMarket | null>(marginMarketQuery, { market }, "marginMarket", null),
     positions: (market) => rows<H.Position>(positionsQuery, { market }, "positions"),
-    margin_move: (market, token, amount, to) => (handler) =>
+    margin_move: (market, token, amount, from, to) => (handler) =>
         watch<object, { marginMove?: unknown }, H.MoveQuote | null>(
             marginMoveQuery,
-            { market, token, amount: u64(amount), to },
+            { market, token, amount: u64(amount), from, to },
             (data) => (data.marginMove === undefined || data.marginMove === null ? undefined : (shape(data.marginMove) as H.MoveQuote)),
             handler,
             undefined,

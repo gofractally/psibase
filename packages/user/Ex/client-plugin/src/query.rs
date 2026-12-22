@@ -930,23 +930,28 @@ impl Root {
         Ok(rows)
     }
 
-    /// What moving `amount` of `token` into or out of the person's margin
-    /// account of `market` would do now, and the most that can be moved:
-    /// `to` MARGIN (from the exchange balance: `to_margin`), SPOT (out,
-    /// into the exchange balance: `to_spot`) or WALLET (out, into the
-    /// person's own balance: `withdraw_margin`). Null: not held yet.
+    /// What moving `amount` of `token` between two of the person's places
+    /// would do now, one of them the margin account of `market`, and the
+    /// most that can be moved. `from` and `to`, each WALLET (the person's
+    /// own balance), SPOT (the exchange balance) or MARGIN: WALLET to
+    /// MARGIN (`deposit` with the target MARGIN), SPOT to MARGIN
+    /// (`to_margin`), MARGIN to SPOT (`to_spot`), MARGIN to WALLET
+    /// (`withdraw_margin`). From the WALLET the amount is taken to arrive:
+    /// what the wallet holds is the wallet's to say, and `most` is null.
+    /// Any other pair: refused, `bad target`. Null: not held yet.
     fn margin_move(
         &self,
         market: u32,
         token: u32,
         amount: u64,
+        from: String,
         to: String,
     ) -> Result<Option<MoveQuote>, String> {
         self.signed_in()?;
         let found = self.open(market, |w, open| {
             Ok::<_, String>(self.me_in(w, open)?.map(|me| {
                 self.joins(w, open);
-                preview::margin_move(open, token, amount, &to, &me)
+                preview::margin_move(open, token, amount, &from, &to, &me)
             }))
         })?;
         // (Where the wallet could not say the person's rows the move is not "not held yet": it fails, in the

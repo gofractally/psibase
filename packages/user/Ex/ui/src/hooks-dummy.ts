@@ -728,10 +728,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             claimable: { base: sum("BUY", (o) => o.claimable), quote: sum("SELL", (o) => o.claimable) }, owes: owesOf(macct(), m),
         }]; // prettier-ignore
     };
-    /** What a move would do now (`to` MARGIN: from the exchange balance). */
-    const marginMove = (market: MarketId, token: TokenId, amount: Quantity, to: MoveTo): MoveQuote | null => {
+    /** What a move between two places would do now, one of them the margin account. From the wallet the amount is taken to arrive, as the plugin takes it. */
+    const marginMove = (market: MarketId, token: TokenId, amount: Quantity, from: MoveTo, to: MoveTo): MoveQuote | null => {
         if (!user || !marginShow || market !== MARGIN_MARKET) return null;
-        const m = M_(market), a = macct(), P = poolPrice(m), into = to === "MARGIN"; // prettier-ignore
+        const m = M_(market), a = macct(), P = poolPrice(m), into = to === "MARGIN", arrives = from === "WALLET"; // prettier-ignore
         const said = (after: Acct, repays: number, most: Quantity | null, refused: string | null, refusal: Partial<Refusal> | null): MoveQuote => {
             const owes = owesOf(after, m), lv = levelOf(after, P); // prettier-ignore
             return {
@@ -740,11 +740,13 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 level_after: isFinite(lv) ? Math.round(lv * 1e6) : null,
             }; // prettier-ignore
         };
+        if ((from === "MARGIN") === into) return said(a, 0, null, "bad target", null);
         if (token !== m.base && token !== m.quote) return said(a, 0, null, "not this market", { kind: "NOT_THIS_MARKET" });
-        const has = into ? get(spot, token) : get(margin, token), most = into ? has : movableOf(token); // prettier-ignore
+        // (what the wallet holds is the wallet's to say: no most, and no judging of it)
+        const has = arrives ? null : into ? get(spot, token) : get(margin, token), most = has === null ? null : into ? has : movableOf(token); // prettier-ignore
         // (as the plugin's: a refusal names the most this move can move, the quote's own `most`)
-        if (amount > has) return said(a, 0, most, "insufficient funds", { kind: "INSUFFICIENT", most });
-        if (amount > most) return said(a, 0, most, "collateral in use", { kind: "COLLATERAL_IN_USE", most });
+        if (has !== null && amount > has) return said(a, 0, most, "insufficient funds", { kind: "INSUFFICIENT", most });
+        if (most !== null && amount > most) return said(a, 0, most, "collateral in use", { kind: "COLLATERAL_IN_USE", most });
         const does = movedBy(a, token === m.base ? "base" : "quote", N(amount) / unit(token), into, P, RULES);
         return said(does.after, does.repays, most, null, null);
     };
@@ -1437,7 +1439,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             return { market: id, open: true, open_margin_ppm: Math.round(NEEDED * 1e6), base: side(m.base, m.borrowed.base, m.rate.base), quote: side(m.quote, m.borrowed.quote, m.rate.quote), as_of: now() };
         }), // prettier-ignore
         positions: (market) => open<Position[] | Unread>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => { const why = lost(); return why !== null ? { unread: why } : marginPositions(market); }), // prettier-ignore
-        margin_move: (market, token, amount, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => (lost() !== null ? null : marginMove(market, token, amount, to))),
+        margin_move: (market, token, amount, from, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => (lost() !== null ? null : marginMove(market, token, amount, from, to))),
         order_most: (market, side, limit, taking) => open<Quantity>(["POSITIONS", "BALANCES", "POOL", "BOOK", "ORDERS", "SESSION"], () => orderMost(market, side, limit, taking)),
 
         // ------------------------------------------------------------- stage 2 (the mock-up's alone)

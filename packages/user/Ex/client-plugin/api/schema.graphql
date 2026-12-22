@@ -67,13 +67,17 @@ type Query {
   """
   positions(market: Int): [Position!]
   """
-  What moving `amount` of `token` into or out of the person's margin
-  account of `market` would do now, and the most that can be moved:
-  `to` MARGIN (from the exchange balance: `to_margin`), SPOT (out,
-  into the exchange balance: `to_spot`) or WALLET (out, into the
-  person's own balance: `withdraw_margin`). Null: not held yet.
+  What moving `amount` of `token` between two of the person's places
+  would do now, one of them the margin account of `market`, and the
+  most that can be moved. `from` and `to`, each WALLET (the person's
+  own balance), SPOT (the exchange balance) or MARGIN: WALLET to
+  MARGIN (`deposit` with the target MARGIN), SPOT to MARGIN
+  (`to_margin`), MARGIN to SPOT (`to_spot`), MARGIN to WALLET
+  (`withdraw_margin`). From the WALLET the amount is taken to arrive:
+  what the wallet holds is the wallet's to say, and `most` is null.
+  Any other pair: refused, `bad target`. Null: not held yet.
   """
-  marginMove(market: Int!, token: Int!, amount: UInt64!, to: String!): MoveQuote
+  marginMove(market: Int!, token: Int!, amount: UInt64!, from: String!, to: String!): MoveQuote
   "The person's stops on this device, newest first, at most 100."
   stops(market: Int): [Stop!]
   """

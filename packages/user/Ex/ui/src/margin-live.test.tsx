@@ -1147,7 +1147,7 @@ describe("a refusal is a kind with figures: the one table", () => {
 });
 
 describe("a transfer, on a network", () => {
-    /** What the plugin is asked for a move's quote (the last asking: market, token, amount, where to), answered with its answer `name`. */
+    /** What the plugin is asked for a move's quote (the last asking: market, token, amount, from where, where to), answered with its answer `name`. */
     let asked: unknown[] = [];
     const moving = (name: string) => ({ margin_move: (...args: unknown[]) => ((asked = args), (h: (v: MoveQuote) => void) => (h(said<MoveQuote>(name, "marginMove")), () => undefined)) }) as unknown as Partial<ExHooks>; // prettier-ignore
     /**
@@ -1187,13 +1187,13 @@ describe("a transfer, on a network", () => {
         // TURNED ROUND: out of the account, to the place that was chosen; what was typed is gone, and the quote asked is of that way
         await type("#mv-amt", "40");
         await settle();
-        expect(asked).toEqual([1, 1, 400_000n, "MARGIN"]);
+        expect(asked).toEqual([1, 1, 400_000n, "SPOT", "MARGIN"]);
         await press("#mv-swap");
         await settle();
         expect([rows(), (document.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([[["MARGIN", "SPOT"], "Margin issuer.#1/issuer.#2", ["Wallet", "Spot*"]], ""]);
         await type("#mv-amt", "40");
         await settle();
-        expect(asked).toEqual([1, 1, 400_000n, "SPOT"]);
+        expect(asked).toEqual([1, 1, 400_000n, "MARGIN", "SPOT"]);
         await press('#mv-place [data-v="WALLET"]');
         await press("#mv-swap");
         await settle();
@@ -1230,7 +1230,7 @@ describe("a transfer, on a network", () => {
         await settle();
         expect([text("#mv-repays"), text("#mv-owed"), text("#mv-avail"), text("#mv-after b")]).toEqual([`≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), figure(5_000_000n, 1), times(pays.level_after!)]);
         expect(pays.level_after).not.toBe(owes.level);
-        expect(asked).toEqual([1, 1, 400_000n, "MARGIN"]);
+        expect(asked).toEqual([1, 1, 400_000n, "SPOT", "MARGIN"]);
         await press("#ok");
         await settle();
         expect([calls, calls.words]).toEqual([[["to_margin", 1, 1, 400_000n]], ["Transferred"]]);
@@ -1240,6 +1240,8 @@ describe("a transfer, on a network", () => {
         await type("#mv-amt", "40");
         await settle();
         expect(text("#mv-avail")).toBe(figure(900_000n, 1));
+        // (the plugin is asked for a move FROM THE WALLET, and what it says the move repays is drawn as for any other)
+        expect([asked, text("#mv-repays"), text("#mv-owed"), text("#mv-after b")]).toEqual([[1, 1, 400_000n, "WALLET", "MARGIN"], `≈ ${coin(pays.repays, 1)} of your loan`, "≈ " + coin(pays.owes_after, 1), times(pays.level_after!)]);
         await press("#ok");
         await settle();
         expect([calls, calls.words]).toEqual([[["deposit", 1, 400_000n, "MARGIN", 1, false]], ["Transferred"]]);
@@ -1248,13 +1250,13 @@ describe("a transfer, on a network", () => {
         calls = await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2));
         await type("#mv-amt", "5000");
         await settle();
-        expect([text("#mv-avail"), asked]).toEqual([figure(out.most!, 2), [1, 2, 500_000n, "SPOT"]]);
+        expect([text("#mv-avail"), asked]).toEqual([figure(out.most!, 2), [1, 2, 500_000n, "MARGIN", "SPOT"]]);
         await press("#ok");
         await settle();
         await press('#mv-place [data-v="WALLET"]');
         await type("#mv-amt", "5000");
         await settle();
-        expect(asked).toEqual([1, 2, 500_000n, "WALLET"]);
+        expect(asked).toEqual([1, 2, 500_000n, "MARGIN", "WALLET"]);
         await press("#ok");
         await settle();
         expect([calls, calls.words]).toEqual([[["to_spot", 1, 2, 500_000n], ["withdraw_margin", 1, 2, 500_000n]], ["Transferred", "Transferred"]]); // prettier-ignore
@@ -1265,7 +1267,7 @@ describe("a transfer, on a network", () => {
         const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
         await press("#mv-max");
         await settle();
-        expect([typed(), asked]).toEqual(["500", [1, 1, 5_000_000n, "MARGIN"]]);
+        expect([typed(), asked]).toEqual(["500", [1, 1, 5_000_000n, "SPOT", "MARGIN"]]);
         await press('#mv-place [data-v="WALLET"]');
         expect(typed()).toBe("");
         await press("#mv-max");
@@ -1294,6 +1296,17 @@ describe("a transfer, on a network", () => {
         await type("#mv-amt", "90");
         await settle();
         expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
+        // (from the wallet, an amount the wallet has, and a move the exchange would refuse: off, in the plugin's words;
+        // more than the wallet has is said before that, as the page's own)
+        calls = await mount("", LIVE, moving("move-in-use"), sheet("in", 1, "WALLET"));
+        await type("#mv-amt", "40");
+        await settle();
+        expect([asked.slice(3), ok().disabled, text("#dmsg")]).toEqual([["WALLET", "MARGIN"], true, "Your collateral is backing your loan"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+        await type("#mv-amt", "90.0001");
+        await settle();
+        expect(text("#dmsg")).toBe("Not enough in wallet");
     });
 
     /** The press between From and To; the amount's field; what the dialog says of its From place: the figure, whether Max can be pressed, the button off, and the line. */
@@ -1301,7 +1314,7 @@ describe("a transfer, on a network", () => {
     const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
     const stands = () => [text("#mv-avail"), !(document.querySelector("#mv-max") as HTMLButtonElement | null)?.disabled, ok().disabled, text("#dmsg")];
     /** The plugin's answers of a move: into the account as its play has it; out of it, that nothing can leave now. */
-    const nothingLeaves = { margin_move: (_market: number, _token: number, _amount: bigint, to: string) => (h: (v: MoveQuote) => void) => (h(to === "MARGIN" ? said<MoveQuote>("move-in-repays", "marginMove") : { ...said<MoveQuote>("move-to-wallet", "marginMove"), most: 0n }), () => undefined) } as unknown as Partial<ExHooks>; // prettier-ignore
+    const nothingLeaves = { margin_move: (_market: number, _token: number, _amount: bigint, _from: string, to: string) => (h: (v: MoveQuote) => void) => (h(to === "MARGIN" ? said<MoveQuote>("move-in-repays", "marginMove") : { ...said<MoveQuote>("move-to-wallet", "marginMove"), most: 0n }), () => undefined) } as unknown as Partial<ExHooks>; // prettier-ignore
     const account = (of: Position) => ({ positions: () => (h: (v: Position[]) => void) => (h([of]), () => undefined) }) as unknown as Partial<ExHooks>;
 
     it("out of an account whose funds do not carry its loan nothing can go: the press between From and To is there all the same and turns the two round, and then Available says what can leave, the button is off and its line says why, typed or not; opened that way it is the same; into it a transfer goes", async () => {

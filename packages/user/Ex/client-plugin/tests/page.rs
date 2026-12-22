@@ -67,7 +67,7 @@ fn margin_cases() -> Vec<(&'static str, Value)> {
         ("positions", json!({ "market": null })),
         (
             "margin-move",
-            json!({ "market": 1, "token": QUOTE, "amount": "1000000", "to": "SPOT" }),
+            json!({ "market": 1, "token": QUOTE, "amount": "1000000", "from": "MARGIN", "to": "SPOT" }),
         ),
     ]
 }
@@ -500,12 +500,17 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         fixture.insert(name.to_string(), case);
     }
     let quote = |mode: &str, side: &str, amount: u64, limit: (u64, u64), at_least: Option<u64>| json!({ "market": 1, "mode": mode, "side": side, "amount": amount.to_string(), "limitQuote": limit.0.to_string(), "limitBase": limit.1.to_string(), "kind": "STANDARD", "atLeast": at_least.map(|a| a.to_string()) });
-    let moved = |token: u32, amount: u64, to: &str| json!({ "market": 1, "token": token, "amount": amount.to_string(), "to": to });
+    let moved = |token: u32, amount: u64, from: &str, to: &str| json!({ "market": 1, "token": token, "amount": amount.to_string(), "from": from, "to": to });
     let held = host
         .chain
         .model
         .ledger
         .balance(&Address::margin("alice", 1), QUOTE);
+    let spot = host
+        .chain
+        .model
+        .ledger
+        .balance(&Address::spot("alice"), BASE);
     for (name, file, variables) in [
         ("orders-margin", "orders", json!({ "market": null })),
         (
@@ -559,18 +564,30 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         (
             "move-in-repays",
             "margin-move",
-            moved(BASE, 400_000, "MARGIN"),
+            moved(BASE, 400_000, "SPOT", "MARGIN"),
         ),
         (
             "move-to-wallet",
             "margin-move",
-            moved(QUOTE, 500_000, "WALLET"),
+            moved(QUOTE, 500_000, "MARGIN", "WALLET"),
         ),
-        ("move-in-use", "margin-move", moved(QUOTE, held, "SPOT")),
+        ("move-in-use", "margin-move", moved(QUOTE, held, "MARGIN", "SPOT")),
         (
             "move-insufficient",
             "margin-move",
-            moved(QUOTE, held + 1, "WALLET"),
+            moved(QUOTE, held + 1, "MARGIN", "WALLET"),
+        ),
+        // More of the token owed than the exchange balance holds: from that balance it is refused; from
+        // the wallet the amount is taken to arrive, and the move pays the loan.
+        (
+            "move-over-spot",
+            "margin-move",
+            moved(BASE, spot + 400_000, "SPOT", "MARGIN"),
+        ),
+        (
+            "move-from-wallet",
+            "margin-move",
+            moved(BASE, spot + 400_000, "WALLET", "MARGIN"),
         ),
     ] {
         fixture.insert(name.into(), answer_of(&mut host, file, variables));

@@ -623,7 +623,7 @@ const PAGE: [(&str, &str, &str, &str); 27] = [
     page!(
         "margin-move",
         "margin-move",
-        r#"{"market":1,"token":1,"amount":"1000","to":"MARGIN"}"#
+        r#"{"market":1,"token":1,"amount":"1000","from":"SPOT","to":"MARGIN"}"#
     ),
     page!("positions", "positions", "{}"),
     page!("positions of a market", "positions", r#"{"market":1}"#),

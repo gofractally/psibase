@@ -111,9 +111,9 @@ fn quote(
         .clone()
 }
 
-fn move_quote(host: &mut Host, token: u32, amount: u64, to: &str) -> Value {
+fn move_quote(host: &mut Host, token: u32, amount: u64, from: &str, to: &str) -> Value {
     host.now(&format!(
-        "{{ marginMove(market: 1, token: {token}, amount: {amount}, to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
+        "{{ marginMove(market: 1, token: {token}, amount: {amount}, from: \"{from}\", to: \"{to}\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
     ))["marginMove"]
         .clone()
 }
@@ -817,7 +817,7 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
         token: QUOTE,
         amount,
     };
-    let all = move_quote(&mut host, QUOTE, held, "SPOT");
+    let all = move_quote(&mut host, QUOTE, held, "MARGIN", "SPOT");
     assert_eq!(
         chain_would(&host, "alice", &out(held)).unwrap_err(),
         margin::text::IN_USE
@@ -850,7 +850,7 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     );
     // Funds of the token owed that come in pay the loan first: said before the press, and so.
     let owes = owed(&host, "alice");
-    let pays = move_quote(&mut host, BASE, 400_000, "MARGIN");
+    let pays = move_quote(&mut host, BASE, 400_000, "SPOT", "MARGIN");
     let would = chain_would(
         &host,
         "alice",
@@ -865,6 +865,73 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     assert_eq!(n(&pays["repays"]), lent(&would).1, "{pays}");
     assert!(n(&pays["repays"]) > 399_000, "{pays}");
     assert!(n(&pays["owesAfter"]) < owes, "{pays}");
+    // FROM THE WALLET, more than her exchange balance holds: the amount is taken to arrive (what the
+    // wallet holds is the wallet's to say, at its own question), and the figures are the chain's own
+    // for that deposit: a copy of the chain on which the amount has arrived. From her exchange balance
+    // the same amount is refused, and the most that can go from there is what it holds.
+    let spot = host
+        .chain
+        .model
+        .ledger
+        .balance(&Address::spot("alice"), BASE);
+    let (more, over) = (300_000, spot + 300_000);
+    let short = move_quote(&mut host, BASE, over, "SPOT", "MARGIN");
+    assert_eq!(
+        (short["refused"].as_str(), n(&short["most"]), n(&short["repays"])),
+        (Some("insufficient funds"), spot, 0),
+        "{short}"
+    );
+    let arrives = move_quote(&mut host, BASE, over, "WALLET", "MARGIN");
+    let mut funded = chain_as_pictured(&host);
+    funded
+        .model
+        .ledger
+        .issue(&Address::spot("alice"), BASE, more, terms::SPOT)
+        .unwrap();
+    let would = funded
+        .act(
+            "alice",
+            &Action::ToMargin {
+                market: 1,
+                token: BASE,
+                amount: over,
+            },
+        )
+        .unwrap();
+    assert!(
+        lent(&would).1 > 0
+            && !funded
+                .model
+                .s2
+                .margin
+                .positions
+                .contains_key(&("alice".to_string(), 1)),
+        "this play pays the whole loan with it"
+    );
+    assert!(arrives["refused"].is_null(), "{arrives}");
+    assert_eq!(n(&arrives["repays"]), lent(&would).1, "{arrives}");
+    assert_eq!(n(&arrives["owesAfter"]), 0, "{arrives}");
+    assert_eq!(
+        pair(&arrives["heldAfter"]),
+        (
+            funded.model.ledger.balance(&Address::margin("alice", 1), BASE),
+            funded.model.ledger.balance(&Address::margin("alice", 1), QUOTE)
+        ),
+        "{arrives}"
+    );
+    no_level(
+        &arrives["levelAfter"],
+        &arrives["holdsAfter"],
+        &funded,
+        "all paid from the wallet",
+    );
+    // (the wallet's figure is the wallet's: the plugin says no most for it)
+    assert!(arrives["most"].is_null(), "{arrives}");
+    // A pair of places that is no move of a margin account is refused, whatever the amount.
+    for (from, to) in [("WALLET", "SPOT"), ("SPOT", "WALLET"), ("MARGIN", "MARGIN"), ("WALLET", "WALLET")] {
+        let none = move_quote(&mut host, BASE, 1, from, to);
+        assert_eq!(none["refused"].as_str(), Some("bad target"), "{from} to {to}: {none}");
+    }
     let receipt = moved(&mut host, "to_spot", QUOTE, held);
     assert_eq!(
         (receipt.state.as_str(), receipt.kind.as_deref()),
@@ -974,7 +1041,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
     };
 
     // NOTHING IS OWED: there is no level after a move, nor after a purchase the account pays for itself.
-    let q = move_quote(&mut host, QUOTE, 100_000, "SPOT");
+    let q = move_quote(&mut host, QUOTE, 100_000, "MARGIN", "SPOT");
     no_level(
         &q["levelAfter"],
         &q["holdsAfter"],
@@ -1056,7 +1123,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
         "the price against her",
     );
     // More collateral in: the move's quote says the level after it.
-    let q = move_quote(&mut host, QUOTE, 100_000, "MARGIN");
+    let q = move_quote(&mut host, QUOTE, 100_000, "SPOT", "MARGIN");
     let mut after = chain_as_pictured(&host);
     let more = |amount: u64| Action::ToMargin {
         market: 1,
@@ -1073,7 +1140,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
     );
     // A move that is refused says the account as it stands: the level it has.
     let held = row(&host, "alice", QUOTE);
-    let q = move_quote(&mut host, QUOTE, held, "SPOT");
+    let q = move_quote(&mut host, QUOTE, held, "MARGIN", "SPOT");
     assert_eq!(
         (&q["levelAfter"], &q["holdsAfter"]),
         (&json!(under), &json!(false)),
@@ -1083,7 +1150,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
     // THE PRICE COMES BACK, and she pays part of the loan: the level after the payment.
     host.act("carol", take(1, 1, 3_000_000, 1, 1_000)).unwrap();
     host.block();
-    let q = move_quote(&mut host, BASE, 50_000, "MARGIN");
+    let q = move_quote(&mut host, BASE, 50_000, "SPOT", "MARGIN");
     let mut after = chain_as_pictured(&host);
     after.act("alice", &pays(50_000)).unwrap();
     level_is(
@@ -1095,7 +1162,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
     );
     // All of it paid: nothing is owed after, and no level is said.
     let all = 2 * owed(&host, "alice");
-    let q = move_quote(&mut host, BASE, all, "MARGIN");
+    let q = move_quote(&mut host, BASE, all, "SPOT", "MARGIN");
     let mut after = chain_as_pictured(&host);
     after.act("alice", &pays(all)).unwrap();
     no_level(&q["levelAfter"], &q["holdsAfter"], &after, "all paid");
@@ -1103,7 +1170,7 @@ fn the_margin_level_is_how_far_the_chains_own_test_holds() {
     // NEARLY ALL OF IT PAID, and collateral thousands of times what is left: the level is the largest
     // figure the test takes, which stands for it.
     let nearly = owed(&host, "alice") - 100;
-    let q = move_quote(&mut host, BASE, nearly, "MARGIN");
+    let q = move_quote(&mut host, BASE, nearly, "SPOT", "MARGIN");
     let mut after = chain_as_pictured(&host);
     after.act("alice", &pays(nearly)).unwrap();
     assert_eq!(
@@ -3507,7 +3574,7 @@ fn fails_unread_and_is_true_once_read(who: &str, text: &str, field: &str) {
 /// What moving some of the collateral out of the margin account would do.
 fn move_out() -> String {
     format!(
-        "{{ marginMove(market: 1, token: {BASE}, amount: 10000, to: \"SPOT\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
+        "{{ marginMove(market: 1, token: {BASE}, amount: 10000, from: \"MARGIN\", to: \"SPOT\") {{ repays heldAfter {{ base quote }} owesAfter holdsAfter levelAfter most refused refusal {{ kind token most leastOrder }} }} }}"
     )
 }
 

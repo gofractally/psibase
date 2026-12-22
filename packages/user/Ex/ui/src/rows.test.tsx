@@ -96,7 +96,7 @@ describe("the mock's state: the wallet could not say the person's rows", () => {
         // (the SAME open queries say it: nothing was asked anew)
         expect([said.b, said.p, said.live.at(-1), (await first(d.stamp)).live]).toEqual([{ unread: "the wallet's words" }, { unread: "the wallet's words" }, false, false]);
         const order = { market: 1, mode: "MARGIN" as const, side: "BUY" as const, amount: 1_000_000n, limit: { quote: 64_000n, base: 10_000n }, kind: "STANDARD" as const, expires: null, auto: false };
-        const [q, e, move, list] = [await first(d.quote(order, 0n)), await first(d.pool_entry(1, 1_000n, 0n)), await first(d.margin_move(1, 2, 1n, "SPOT")), await first(d.wallet_tokens)];
+        const [q, e, move, list] = [await first(d.quote(order, 0n)), await first(d.pool_entry(1, 1_000n, 0n)), await first(d.margin_move(1, 2, 1n, "MARGIN", "SPOT")), await first(d.wallet_tokens)];
         expect([q.refused, q.unread, e.refused, e.unread, e.shares, move]).toEqual(["not read", "the wallet's words", "not read", "the wallet's words", 0n, null]);
         // (its own list of the person's tokens the wallet still says, unless that is lost with them)
         expect(list === null).toBe(false);

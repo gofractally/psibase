@@ -1430,9 +1430,15 @@ now and the forced-cover price. How the service files a loan is in
   rate now and the least loan. `positions(market)`: the person's margin
   account, one a market: `held` (the WALLET's figure, live), `inOrders`
   and `claimable` (of their margin orders of the market), `owes` (null:
-  nothing is owed). `marginMove(market, token, amount, to)`: what a move
-  to MARGIN, SPOT or WALLET would do now, and the most that can be
-  moved. `orders` says of each order its `mode` and, of a margin order
+  nothing is owed). `marginMove(market, token, amount, from, to)`: what
+  a move between two of the person's places would do now, one of them
+  the margin account (`from` and `to`, each WALLET, SPOT or MARGIN), and
+  the most that can be moved. From the WALLET the amount is taken to
+  arrive: what the wallet holds is the wallet's to say at its own
+  question, so the move is judged with funds apart and `most` is null;
+  a page that was let read the wallet judges the wallet's figure itself.
+  Two places that are no move of a margin account: refused, `bad
+  target`. `orders` says of each order its `mode` and, of a margin order
   where the person owes, `cancelRepays` and `claimRepays`. `quote` says
   the `surcharge` (the pool's protection, in `atMost`), a `refusal` (a
   kind and its figures) and, of a MARGIN order that would be accepted,

@@ -113,7 +113,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         "parse-price": () => hooks.parse_price(1, "SELL", "205.5"),
         "margin-market": () => hooks.margin_market(1),
         positions: () => hooks.positions(null),
-        "margin-move": () => hooks.margin_move(1, 2, 1_000_000n, "SPOT"),
+        "margin-move": () => hooks.margin_move(1, 2, 1_000_000n, "MARGIN", "SPOT"),
     };
 
     it("answers every query file there is", () => {
@@ -135,6 +135,12 @@ describe("each query of the contract is one prepared live query, and its answer 
             expect(plain(names.filter((k) => !(name === "stamp" && k === "live")))).toEqual(plain(said));
         });
     }
+
+    it("a move's quote is asked with both of its places: the one the fixture was asked, and each other pair of places is another asking", () => {
+        const asks = (from: H.MoveTo, to: H.MoveTo) => answered("margin-move", hooks.margin_move(1, 2, 1_000_000n, from, to)).request;
+        expect(asks("MARGIN", "SPOT")).toBe(cases["margin-move"].request);
+        expect(new Set([asks("MARGIN", "SPOT"), asks("MARGIN", "WALLET"), asks("SPOT", "MARGIN"), asks("WALLET", "MARGIN")]).size).toBe(4);
+    });
 
     it("the stamp: the block the plugin says, and live as the answer's own `followed` says", () => {
         const host = play();
@@ -394,11 +400,15 @@ describe("the margin side, as the plugin says it", () => {
     });
 
     it("a move's quote: what it repays, what is held and owed after, the most that can move; a refused one says its kind and figures", () => {
-        for (const name of ["margin-move", "move-in-repays", "move-to-wallet", "move-in-use", "move-insufficient"]) expect(heard(name, hooks.margin_move(1, 2, 1n, "SPOT"))).toEqual(said(data(name).marginMove));
-        const pays = heard("move-in-repays", hooks.margin_move(1, 1, 400_000n, "MARGIN"))!, held = heard("move-in-use", hooks.margin_move(1, 2, 1n, "SPOT"))!; // prettier-ignore
+        for (const name of ["margin-move", "move-in-repays", "move-to-wallet", "move-in-use", "move-insufficient", "move-over-spot", "move-from-wallet"]) expect(heard(name, hooks.margin_move(1, 2, 1n, "MARGIN", "SPOT"))).toEqual(said(data(name).marginMove));
+        const pays = heard("move-in-repays", hooks.margin_move(1, 1, 400_000n, "SPOT", "MARGIN"))!, held = heard("move-in-use", hooks.margin_move(1, 2, 1n, "MARGIN", "SPOT"))!; // prettier-ignore
         expect([pays.repays, pays.refused, typeof pays.owes_after]).toEqual([400_000n, null, "bigint"]);
         expect([held.refusal!.kind, held.refusal!.token, held.refusal!.most === held.most, typeof held.most]).toEqual(["COLLATERAL_IN_USE", 2, true, "bigint"]);
-        expect(heard("move-insufficient", hooks.margin_move(1, 2, 1n, "WALLET"))!.refusal!.kind).toBe("INSUFFICIENT");
+        expect(heard("move-insufficient", hooks.margin_move(1, 2, 1n, "MARGIN", "WALLET"))!.refusal!.kind).toBe("INSUFFICIENT");
+        // (more of the token owed than the exchange balance holds: from that balance it is refused and repays nothing;
+        // from the wallet the amount is taken to arrive, the loan is paid, and the most is the wallet's to say)
+        const short = heard("move-over-spot", hooks.margin_move(1, 1, 1n, "SPOT", "MARGIN"))!, arrives = heard("move-from-wallet", hooks.margin_move(1, 1, 1n, "WALLET", "MARGIN"))!; // prettier-ignore
+        expect([short.refusal!.kind, short.repays, typeof short.most, arrives.refused, arrives.most, arrives.repays > 0n, arrives.owes_after]).toEqual(["INSUFFICIENT", 0n, "bigint", null, null, true, 0n]);
     });
 
     it("an order says its account, and a margin order what a cancel and a claim would repay now; a spot order says neither", () => {
@@ -470,7 +480,7 @@ describe("the margin side, as the plugin says it", () => {
         const host = play("");
         const seen: unknown[] = [];
         hooks.positions(null)((v) => seen.push(v));
-        hooks.margin_move(1, 2, 1n, "SPOT")((v) => seen.push(v));
+        hooks.margin_move(1, 2, 1n, "MARGIN", "SPOT")((v) => seen.push(v));
         hooks.balances(null)((v) => seen.push(v));
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
         expect(seen).toEqual([[], null, []]);
