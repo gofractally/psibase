@@ -1956,8 +1956,9 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
         })
     })
     .await;
-    wallet::still(&user)?;
     tell();
+    // (Where another account signed in meanwhile `wallet::ask` ended
+    // saying so, and nothing waits between it and here.)
     let (node, said, _) = found.map_err(Error::new)?;
     // WHICH CALLS, IN ORDER. A coin: where the vault may already take
     // exactly this amount, the deposit alone; where it may take nothing,

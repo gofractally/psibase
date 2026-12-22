@@ -73,6 +73,9 @@ const TRUSTED: u64 = 600_000;
 const MOVES_QUERY: &str = "{ moves { chainId kept deposits { hash started token units account added state block steps transactions short said bringing } reading said } }";
 const BEACONS_QUERY: &str =
     "{ beacons { chainId servers { address own picked allowed answering said answered } own next } }";
+/// What is said of every node of both lists.
+const NODES_SAID_QUERY: &str =
+    "{ servers { servers { address answering said } } beacons { servers { address answering said } } }";
 
 /// THE DEVELOPMENT NODE'S CLOCK, which the tests move themselves (its
 /// `--clock <file>`): the seconds the file says. No test here waits for
@@ -3227,7 +3230,8 @@ const OTHER: &str = "bobjones";
 /// comes: the call ASKS NOTHING MORE (but what is kept on the device,
 /// where it was reading that: see below), hands the node nothing more,
 /// ends saying that another account signed in, and the other account is
-/// shown nothing of it.
+/// shown nothing of it: no deposit, no word of a read, and nothing of any
+/// node (her call's node is not his node "not answering").
 ///
 /// `passed_on`: the call's last wait is a write on the device whose
 /// answer is the call's own; nothing follows it that could be done in
@@ -3316,6 +3320,24 @@ fn another_account_at_each_wait(
             (&json!([]), &json!(""), &json!(false)),
             "{what}: after {wait} ({at})"
         );
+        // NOR IS ANYTHING SAID OF A NODE IN HIS NAME: the node her call
+        // was asking when he signed in was not asked by him, and is not
+        // his node "not answering".
+        let mut nodes = Shown::open(&mut rig.host, 2_900 + at as u64, NODES_SAID_QUERY);
+        let now = nodes.now(&mut rig.host);
+        assert_eq!(now["errors"], json!(null), "{what}: {now}");
+        for list in ["servers", "beacons"] {
+            let listed = now["data"][list]["servers"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{what}: no list of {list}: {now}"));
+            for node in listed {
+                assert_eq!(
+                    (&node["answering"], &node["said"]),
+                    (&json!(null), &json!("")),
+                    "{what}: after {wait} ({at}), of {list}: {node}"
+                );
+            }
+        }
     }
 }
 
