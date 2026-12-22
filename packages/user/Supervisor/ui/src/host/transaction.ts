@@ -250,27 +250,6 @@ export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
         return undefined;
     }
 };
-/**
- * The file store's `grant(app, quota)` (packages/user/Ipfs/service/src/lib.rs): the sender lets `app` keep up to
- * `quota` bytes in the folder `apps/<app>` of the sender's files.
- */
-const GrantArgs = record("grant", { app: account, quota: u64 });
-export type Grant = { app: bigint; quota: bigint };
-/** The file store's `grant` arguments from their bytes; undefined: not exactly those. */
-export const grantOf = (data: Uint8Array): Grant | undefined => {
-    try {
-        if (!GrantArgs.validate(data).ok) return undefined;
-        const a = GrantArgs.decode(data);
-        const again = GrantArgs.encodeChecked(a);
-        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
-        return { app: BigInt(a.app), quota: BigInt(a.quota) };
-    } catch {
-        return undefined;
-    }
-};
-/** The same arguments packed (what `grantOf` reads). */
-export const packGrant = (a: Grant): Uint8Array => GrantArgs.encodeChecked({ app: a.app, quota: a.quota });
-
 /** The same arguments packed (what `setAppPathOf` reads). */
 export const packSetAppPath = (a: SetAppPath): Uint8Array => SetAppPathArgs.encodeChecked({ app: a.app, path: a.path, id: a.id });
 
