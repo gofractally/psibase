@@ -1236,6 +1236,15 @@ impl Book {
                 .to_u128()
                 .ok_or_else(alarm)?
         };
+        // PLANTED (CaManyUnitFewer): a unit under it, where it answers for more than one
+        // cover. PLANTED (CaUnitOver): a unit over it.
+        let x = if behind && covers - p.seen > 1 && f.has(Fault::CaManyUnitFewer) {
+            x.saturating_sub(1)
+        } else if behind && f.has(Fault::CaUnitOver) {
+            x + 1
+        } else {
+            x
+        };
         if x > units_left {
             return Err(alarm());
         }
@@ -1243,8 +1252,14 @@ impl Book {
         if behind {
             now.covers = covers - p.seen;
             (now.seq, now.time) = (seq, time);
-            now.repaid = part_of(p.units, bought, p.bought, p.kept);
-            now.charge = part_of(p.units, charged, p.charged, p.kept);
+            // PLANTED (CaPartOver): an atom over. PLANTED (CaManyPartUnder): for more than
+            // one cover, an atom under.
+            now.repaid = (part_of(p.units, bought, p.bought, p.kept)
+                + f.has(Fault::CaPartOver) as u64)
+                .saturating_sub((now.covers > 1 && f.has(Fault::CaManyPartUnder)) as u64);
+            // PLANTED (CaChargePartOver): an atom over.
+            now.charge = part_of(p.units, charged, p.charged, p.kept)
+                + f.has(Fault::CaChargePartOver) as u64;
         }
         match live {
             Some(_) => {
@@ -1262,10 +1277,35 @@ impl Book {
                         .and_then(|u| counted(u, ratio))
                         .and_then(|c| c.checked_add(p.allow))
                         .ok_or("overflow")?;
+                    // PLANTED (CaAtomBack): an atom more than its units count. PLANTED
+                    // (CaAtomTaken, CaTwoAtomsTaken): one, two fewer.
+                    let counts = if f.has(Fault::CaAtomBack) {
+                        counts + 1
+                    } else if f.has(Fault::CaAtomTaken) {
+                        counts.saturating_sub(1)
+                    } else if f.has(Fault::CaTwoAtomsTaken)
+                        || covers - p.seen > 1 && f.has(Fault::CaManyAtomsTaken)
+                    {
+                        counts.saturating_sub(2)
+                    } else {
+                        counts
+                    };
                     now.keeps = counts.min(p.held);
                     let paid = p.units.saturating_sub(x);
                     now.principal -= paid_part(p.principal, paid, p.units, f);
                     now.cost -= paid_part(p.cost, paid, p.units, f);
+                    // PLANTED (CaPrincipalOver, CaCostLower, CaManyPrincipalLower): an atom
+                    // of principal more; an atom of cost fewer; for more than one cover,
+                    // two atoms of principal fewer.
+                    if behind && f.has(Fault::CaPrincipalOver) {
+                        now.principal += 1;
+                    }
+                    if behind && f.has(Fault::CaCostLower) {
+                        now.cost = now.cost.saturating_sub(1);
+                    }
+                    if covers - p.seen > 1 && f.has(Fault::CaManyPrincipalLower) {
+                        now.principal = now.principal.saturating_sub(2);
+                    }
                     now.units = x;
                 }
             }
@@ -1282,6 +1322,14 @@ impl Book {
                         .to_u64()
                         .ok_or_else(alarm)?
                         .min(c.left)
+                };
+                // PLANTED (CaLeftOver, CaLeftUnder): an atom more, an atom fewer.
+                let part = if f.has(Fault::CaLeftOver) {
+                    part + 1
+                } else if f.has(Fault::CaLeftUnder) {
+                    part.saturating_sub(1)
+                } else {
+                    part
                 };
                 now.keeps = part.min(p.held);
                 (now.units, now.principal, now.cost) = (0, 0, 0);

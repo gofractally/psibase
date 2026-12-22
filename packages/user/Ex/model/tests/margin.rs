@@ -2861,6 +2861,15 @@ fn the_figures_of_the_plays() {
             done.map(|_| w.position("ann").unwrap().step)
         };
         let most = largest(600_000_000, |n| posts(n).is_ok());
+        if most == 0 {
+            // (Since the grid far from the average: a sale resting at 200 beside a pool
+            // at 150 is on no grid there.)
+            println!(
+                "a step with collateral {times} times the loan: no amount is accepted: {:?}",
+                posts(1).err()
+            );
+            continue;
+        }
         println!(
             "a step with collateral {times} times the loan: at most {most} base atoms of {X} in the pool, at step {:?}; one atom more: {:?}",
             posts(most).ok(),

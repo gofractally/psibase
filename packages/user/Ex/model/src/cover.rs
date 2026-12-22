@@ -589,8 +589,10 @@ pub struct StepCover {
     pub written: W,
     /// The atoms of the token owed the cover bought for the group.
     pub bought: u64,
-    /// The group's `locked` before the cover; what the cover cost it and its charge.
+    /// The group's `locked` before the cover, and the atoms of it the cover before kept for
+    /// its members' roundings; what the cover cost it and its charge.
     pub locked: u64,
+    pub slack: u64,
     pub cost: u64,
     pub charge: u64,
     /// A whole cover: what it left of the group's collateral, for its members.
@@ -1147,6 +1149,8 @@ impl Run {
             } else {
                 (st.members as u128).saturating_sub(1).saturating_sub(spare)
             };
+            // PLANTED (CaSpareOver): one more.
+            let top = top + f.has(Fault::CaSpareOver) as u128;
             let covered = mul_div(st.units, num as u128, GRAIN as u128).saturating_sub(top);
             if covered == 0 {
                 return no(PART);
@@ -1191,6 +1195,7 @@ impl Run {
         let price = if d == 0 { (spot.1, spot.0) } else { spot };
         let (mut collected, mut charged, mut dust, mut accounts) = (0u64, 0u64, 0u64, 0u32);
         let mut owed = 0i128;
+        let mut stray = 0u64;
         for p in &parts {
             let cost = self.cost(p.debt, sold, want, price);
             let pen = self.charge(cost, pen_ppm);
@@ -1209,6 +1214,8 @@ impl Run {
                 (p.st.allow, p.st.extra)
             };
             let base = p.st.locked.saturating_sub(p.st.slack).saturating_sub(aside);
+            // PLANTED (CaStartTwoUnder): two atoms a member under it.
+            let base = base.saturating_sub(2 * n * f.has(Fault::CaStartTwoUnder) as u64);
             if cost as u128 + pen as u128 + n as u128 >= base as u128 {
                 return no(PART);
             }
@@ -1242,8 +1249,14 @@ impl Run {
                 .and_then(|c| c.checked_add(aside))
                 .ok_or("overflow")?;
             // (Only with a fault planted is the bound more than is left.)
-            dust += (rest + aside).checked_sub(locked).ok_or("overflow")?
-                + (p.st.locked - base - aside);
+            dust += (rest + aside).checked_sub(locked).ok_or("overflow")?;
+            // What an earlier cover kept in the group's count for its members' roundings.
+            // PLANTED (CaDustElsewhere): to the fee pot.
+            if f.has(Fault::CaDustElsewhere) {
+                stray += p.st.locked - base - aside;
+            } else {
+                dust += p.st.locked - base - aside;
+            }
             owed += p.st.locked as i128 - locked as i128;
             let mut st = p.st.clone();
             // PLANTED (CaPartsNotKept): the running sums stay where they were.
@@ -1251,7 +1264,9 @@ impl Run {
                 st.bought = st.bought.add(a_unit(p.debt, st.kept, st.units));
                 st.charged = st.charged.add(a_unit(pen, st.kept, st.units));
             }
-            (st.units, st.locked, st.slack) = (p.keep, locked, n - 1);
+            // PLANTED (CaSlackOver): one atom more is marked as kept for roundings.
+            (st.units, st.locked, st.slack) =
+                (p.keep, locked, n - 1 + f.has(Fault::CaSlackOver) as u64);
             (st.kept, st.spare) = (p.kept, p.spare);
             // PLANTED (CvRatioNotWritten): the step keeps its number's figure.
             st.ratio = if f.has(Fault::CvRatioNotWritten) {
@@ -1273,6 +1288,7 @@ impl Run {
                 written: ratio,
                 bought: p.debt,
                 locked: p.st.locked,
+                slack: p.st.slack,
                 cost,
                 charge: pen,
                 surplus: 0,
@@ -1284,7 +1300,7 @@ impl Run {
             self.m.s2.margin.steps.insert((mk, td, p.step), st);
         }
         self.owe(mk, tc, owed);
-        self.cover_books(mk, d, fee, charged, collected, sold, dust)?;
+        self.cover_books(mk, d, fee, charged + stray, collected, sold, dust)?;
         self.pay_fills(mk, d, &b.fills)?;
         let seq = self.cover_seq();
         for p in &parts {
@@ -1532,6 +1548,7 @@ impl Run {
                     written: W::default(),
                     bought: lv.debt,
                     locked: st.locked,
+                    slack: st.slack,
                     cost,
                     charge: pen,
                     surplus,
@@ -1648,6 +1665,8 @@ impl Run {
                 };
                 if test(GRAIN - 1) {
                     let x = self.least(mk, &sets, least_fraction(&|x| x == GRAIN || test(x)));
+                    // PLANTED (CaPartSmaller): one part of `GRAIN` less than the least.
+                    let x = x - (x > 1 && f.has(Fault::CaPartSmaller)) as u64;
                     let mut t = self.clone();
                     if x < GRAIN && t.cover_frac(mk, &sets, x, cause, now).is_ok() {
                         *self = t;
@@ -1753,6 +1772,8 @@ impl Run {
             };
             if holds(GRAIN - 1) {
                 let x = self.least(mk, &sets, least_fraction(&|x| x == GRAIN || holds(x)));
+                // PLANTED (CaPartSmaller): one part of `GRAIN` less than the least.
+                let x = x - (x > 1 && self.f().has(Fault::CaPartSmaller)) as u64;
                 let mut t = self.clone();
                 if x < GRAIN && t.cover_frac(mk, &sets, x, INTEREST, at).is_ok() {
                     *self = t;

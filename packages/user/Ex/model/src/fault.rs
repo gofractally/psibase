@@ -332,6 +332,25 @@ faults! {
     JnExtraLocked = "", "no step is free: only a loan joins a group in use; a take-out of what he holds beyond his group's count is refused";
     JnQuoteFreeStep = "", "the forced-cover price quoted before he confirms is worked out as if a step were free, not for the group he would join";
     CaRefusalCollects = "", "an action refused because the pool's row is owed collateral keeps the hand-overs its collection made: a refused action changes the state";
+    CaManyUnitFewer = "", "a position brought to date for more than one cover stands one unit under what the one arithmetic gives";
+    CaUnitOver = "", "a position brought to date for a cover stands one unit over what the one arithmetic gives";
+    CaAtomBack = "", "a covered row keeps one atom of collateral more than its units count: an atom is handed to a member";
+    CaAtomTaken = "", "a covered row keeps one atom of collateral fewer than its units count";
+    CaTwoAtomsTaken = "", "a covered row keeps two atoms of collateral fewer than its units count";
+    CaPartOver = "", "a hand-over says its part of what the covers bought one atom over";
+    CaSpareOver = "", "a cover in part keeps one spare unit more than one a member but one";
+    CaDustElsewhere = "", "the atoms a cover finds kept for its members' roundings go to the fee pot, not to the pool's rounding";
+    CaManyAtomsTaken = "", "a row brought to date for more than one cover keeps two atoms of collateral fewer than its units count";
+    CaPrincipalOver = "", "a position brought to date for a cover keeps one atom of principal more than a payment of the units covered leaves";
+    CaCostLower = "", "a position brought to date for a cover keeps one atom of cost fewer than a payment of the units covered leaves";
+    CaManyPrincipalLower = "", "a position brought to date for more than one cover keeps two atoms of principal fewer";
+    CaManyPartUnder = "", "a hand-over for more than one cover says its part of what the covers bought one atom under";
+    CaChargePartOver = "", "a hand-over says its part of what the covers charged one atom over";
+    CaLeftOver = "", "a member of a group covered whole keeps one atom more than his part of what the cover left";
+    CaLeftUnder = "", "a member of a group covered whole keeps one atom fewer than his part of what the cover left";
+    CaStartTwoUnder = "", "a cover in part starts from two atoms a member under what its group holds for certain";
+    CaPartSmaller = "", "a cover in part takes one part of 2^20 less than the least that holds";
+    CaSlackOver = "", "a cover in part marks one atom more of its group's count as kept for roundings than one a member but one";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

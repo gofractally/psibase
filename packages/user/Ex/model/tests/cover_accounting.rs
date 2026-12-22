@@ -31,7 +31,7 @@ use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
 
 #[path = "common/per_borrower.rs"]
 mod per_borrower;
-use per_borrower::{Reference, Seen};
+use per_borrower::{Ahead, Reference, Seen};
 
 const BASE: u32 = 1;
 const QUOTE: u32 = 2;
@@ -640,6 +640,188 @@ fn a_hand_over_leaves_a_borrower_where_the_member_by_member_way_would() {
             ),
         ],
     );
+}
+
+// ----- a group of several covered again before all have handed over ----------------------
+
+/// Three on one step, of the sizes given. NOBODY COLLECTS and the line is raised twice:
+/// the second cover finds a group none of whose members has handed over. Then the
+/// collection is set to `sweep` an action and the line is raised eight times more: after
+/// each raise that many of the three are handed over for, so that every cover finds one
+/// or two of them behind, and what the cover before left them under the tested design's
+/// line is carried into the next start. THEN EVERYBODY IS HANDED OVER FOR, and the line is
+/// raised once more: that cover starts from the members' sum, to the atom, and the carry
+/// has ended. Every cover and every hand-over is held to the reference (`World::adopt`):
+/// the start of each cover against the members' sum, each member against the tested
+/// design's member-by-member line, the pool's rounding. Answers what the reference saw.
+fn covered_again(f: Faults, sizes: [u64; 3], sweep: u32) -> Result<Seen, String> {
+    let people = names(&["m1", "m2", "m3"]);
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.sweep = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip(sizes) {
+        w.lend(who, size, 18 * size)?;
+    }
+    let group = w.step_of("m1");
+    check(
+        "the play",
+        people.iter().all(|who| w.step_of(who) == group),
+        || "the three do not stand on one step".into(),
+    )?;
+    for ppm in [120_000, 135_000] {
+        w.now += 600;
+        w.line("the line is raised", ppm)?;
+    }
+    w.params("the collection", |p| p.cover.sweep = sweep)?;
+    for i in 0..8 {
+        w.now += 600;
+        w.line("the line is raised", 150_000 + 15_000 * i)?;
+    }
+    w.collect_all("the collection")?;
+    let carried = w.reference.seen;
+    check(
+        "the play",
+        w.reference.settled() && carried.again >= 8 && carried.rounding_held > 0,
+        || format!("the play does not reach what it is there for: {carried:?}"),
+    )?;
+    // Everybody has handed over: the next cover of the group is not one that starts
+    // under (the reference holds it to the members' sum, and each member to the atom).
+    w.now += 600;
+    w.line("the line is raised", 270_000)?;
+    let seen = w.reference.seen;
+    check(
+        "the play",
+        seen.parts - carried.parts > seen.again - carried.again && w.step_of("m1") == group,
+        || format!("no cover of the group after everybody had handed over: {seen:?}"),
+    )?;
+    w.collect_all("the collection")?;
+    Ok(w.reference.seen)
+}
+
+/// Three of nearly one size.
+fn three_covered_again(f: Faults) -> Play {
+    let seen = covered_again(f, [1_000_003, 1_100_001, 977_777], 2)?;
+    check(
+        "the play",
+        seen.start_under > 0 && seen.under_most > 0,
+        || format!("no cover started under the members' sum: {seen:?}"),
+    )
+}
+
+/// One of the three holds four fifths of the group: his part of the atoms a cover starts
+/// under the members' sum is more than one.
+fn one_holds_most(f: Faults) -> Play {
+    let seen = covered_again(f, [8_000_003, 1_000_001, 977_777], 1)?;
+    check(
+        "the play",
+        seen.start_under > 0 && seen.under_most > 1,
+        || format!("the largest member never stood two atoms under: {seen:?}"),
+    )
+}
+
+#[test]
+fn a_group_covered_again_before_all_handed_over_is_held_to_the_tested_designs_start() {
+    let member = "a cover leaves each member what the tested design's would from the members' sum";
+    let row = "his row keeps what the member-by-member way leaves it, never more";
+    let faults = [
+        // Two atoms taken from each member at a cover: the figure the cover writes.
+        (Fault::CaStartTwoUnder, member),
+        // An atom handed to a member; an atom, two atoms taken from one: the hand-over.
+        (Fault::CaAtomBack, row),
+        (Fault::CaAtomTaken, row),
+        (Fault::CaTwoAtomsTaken, row),
+        // The atoms booked anywhere but the pool's rounding.
+        (
+            Fault::CaDustElsewhere,
+            "what a cover takes beyond what it sold and charged is the pool's rounding",
+        ),
+        // One atom more kept out of the next cover's start than one a member but one.
+        (
+            Fault::CaSlackOver,
+            "a cover starts from the members' sum, or under it by the atoms kept for roundings",
+        ),
+    ];
+    red("three covered again", three_covered_again, &faults);
+    red("one holds most", one_holds_most, &faults[..1]);
+}
+
+/// THE MEASUREMENT (printed; run with `--ignored --nocapture`): how far under the tested
+/// design's start the covers of a group of several come, and what it leaves its members,
+/// for groups of three of several shapes; and for every stream and play of the vectors
+/// with the allowance at nothing and at its defaults, with it how much earlier and larger
+/// the covers came than from the members' sum.
+#[test]
+#[ignore = "prints the measurement"]
+fn how_far_under_the_tested_designs_start_a_cover_comes() {
+    let line = |name: &str, s: &Seen| {
+        println!(
+            "{name}: covers in part {}, of them {} of a group of several before all had handed \
+             over; such a cover started at most {} atoms under the members' sum ({} times over \
+             it, at most {}); a member stood at most {} atoms under the tested design's line \
+             after a cover, the members of one group together {}; a hand-over wrote a row at \
+             most {} under it ({} hand-overs did), for at most {} such covers; the pool's \
+             rounding held in {} actions",
+            s.parts,
+            s.again,
+            s.start_under,
+            s.start_over_times,
+            s.start_over,
+            s.under_most,
+            s.under_group,
+            s.under_handed,
+            s.under_times,
+            s.again_most,
+            s.rounding_held
+        );
+    };
+    for sizes in [
+        [1_000_003u64, 1_100_001, 977_777],
+        [1_000_003, 2_500_001, 777_777],
+        [5_000_003, 2_500_001, 2_477_777],
+        [6_000_003, 2_000_001, 1_977_777],
+        [8_000_003, 1_000_001, 977_777],
+        [18_000_003, 1_000_001, 977_777],
+        [977_777, 1_000_001, 8_000_003],
+        [1_000_001, 8_000_003, 977_777],
+    ] {
+        for sweep in [1, 2] {
+            match covered_again(Faults::NONE, sizes, sweep) {
+                Ok(seen) => line(&format!("three of {sizes:?}, sweep {sweep}"), &seen),
+                Err(t) => println!("three of {sizes:?}, sweep {sweep}: {t}"),
+            }
+        }
+    }
+    for (what, set) in [
+        (
+            "the allowance at nothing",
+            &[("roundingAtoms", 0), ("roundingDebt", 0)][..],
+        ),
+        ("the allowance at its defaults", &[][..]),
+    ] {
+        for sweep in [1u64, 2, 0] {
+            let mut set = set.to_vec();
+            set.push(("sweep", sweep));
+            let (mut all, mut far) = (Seen::default(), Ahead::default());
+            for (name, world, ops) in the_streams() {
+                match walked_far(&world, &ops, Faults::NONE, &set) {
+                    Ok((seen, ahead, _)) => {
+                        if seen.again > 0 {
+                            line(&format!("{name}, {what}, sweep {sweep}"), &seen);
+                            println!("    {ahead:?}");
+                        }
+                        all.add(&seen);
+                        far.add(&ahead);
+                    }
+                    Err(t) => println!("{name}, {what}, sweep {sweep}: {t}"),
+                }
+            }
+            line(&format!("IN ALL, {what}, sweep {sweep}"), &all);
+            println!("    {far:?}");
+        }
+    }
 }
 
 // ----- what the roundings leave of a group's units ----------------------------------------
@@ -1514,43 +1696,28 @@ fn the_work_of_one_cover_is_the_same_for_3_members_and_for_3000() {
 
 // ----- the streams and the plays of the vectors --------------------------------------------
 
-/// One stream walked in its world with the reference beside it and every invariant; then
-/// everybody is handed over for (pokes). The first check that fails; or what was seen, and
-/// how many actions were refused because the pool's row is owed collateral (a
-/// measurement).
+/// One stream walked in its world with the reference beside it, every invariant, and each
+/// covering action against the same action from the members' sum
+/// (`per_borrower::walk_held`); then everybody is handed over for (pokes). The first check
+/// that fails; or what was seen, how far ahead of the members' sum its covers came, and
+/// how many actions were refused because the pool's row is owed collateral (measurements).
 fn walked(
     world: &StreamWorld,
     stream: &[StreamOp],
     f: Faults,
     set: &[(&'static str, u64)],
 ) -> Result<(Seen, u64), String> {
-    let mut reference: Option<Reference> = None;
-    let mut failed: Option<String> = None;
-    let mut owed = 0u64;
-    let (mut m, now) = scenarios2::walk(world, stream, f, set, &mut |m, time, who, a, done| {
-        if failed.is_some() {
-            return;
-        }
-        let r = reference.get_or_insert_with(|| Reference::read(m, MK));
-        match done {
-            Ok((next, out)) => {
-                let held = r.follow(m, next, who, out).and_then(|_| {
-                    check_invariants(m, who, a, next, out).map_err(|t| format!("[invariants] {t}"))
-                });
-                if let Err(t) = held {
-                    failed = Some(format!("{t} (at {time}: {who} {a:?})"));
-                }
-            }
-            Err(t) if t.starts_with("fault:") => {
-                failed = Some(format!("[an alarm] {t} (at {time}: {who} {a:?})"));
-            }
-            Err(t) => owed += (t == ex_model::cover::text::OWED) as u64,
-        }
-    });
-    if let Some(t) = failed {
-        return Err(t);
-    }
-    let mut r = reference.unwrap_or_else(|| Reference::read(&m, MK));
+    walked_far(world, stream, f, set).map(|(seen, _, owed)| (seen, owed))
+}
+
+fn walked_far(
+    world: &StreamWorld,
+    stream: &[StreamOp],
+    f: Faults,
+    set: &[(&'static str, u64)],
+) -> Result<(Seen, Ahead, u64), String> {
+    let done = per_borrower::walk_held(world, stream, f, set, MK)?;
+    let (mut m, now, mut r) = (done.m, done.now, done.reference);
     // Everybody is handed over for at the end. (With `sweep` 0 nobody collects: it is set.)
     if m.s2.markets[&MK].params.cover.sweep == 0 {
         let mut params = m.s2.markets[&MK].params;
@@ -1579,7 +1746,7 @@ fn walked(
         r.settled(),
         || "the pokes ended and somebody is behind".into(),
     )?;
-    Ok((r.seen, owed))
+    Ok((r.seen, done.ahead, done.owed))
 }
 
 /// Every stream and play of the vectors: (its name, its world, its steps).
@@ -1640,29 +1807,93 @@ fn the_streams_and_the_plays_end_where_the_member_by_member_way_ends() {
             all.short_times, all.short_atoms, all.short_most
         );
     }
-    // No vanity: with a fault planted in the hand-over's arithmetic a stream is red at the
-    // reference, by name.
-    for (f, label) in [
+    // No vanity: with a fault planted in the hand-over's arithmetic, or in a cover's, a
+    // stream is red at the reference, by name. (The last three: the plays with three in a
+    // group; the atoms kept for roundings are found by a cover only where nobody collects.)
+    for (f, set, label) in [
         (
             Fault::CaUnitsRoundDown,
+            &[][..],
             "[his units are the member-by-member way's, rounded once]",
         ),
         (
             Fault::CaCountedAtLadder,
+            &[][..],
             "[his row keeps what the member-by-member way leaves it, never more]",
         ),
         (
             Fault::CaPartsNotKept,
+            &[][..],
             "[his part of what the covers bought and charged]",
+        ),
+        (
+            Fault::CaStartTwoUnder,
+            &[][..],
+            "[a cover leaves each member what the tested design's would from the members' sum]",
+        ),
+        (
+            Fault::CaSlackOver,
+            &[][..],
+            "[a cover starts from the members' sum, or under it by the atoms kept for roundings]",
+        ),
+        (
+            Fault::CaDustElsewhere,
+            &[("sweep", 0)][..],
+            "[what a cover takes beyond what it sold and charged is the pool's rounding]",
         ),
     ] {
         let found = the_streams()
             .into_iter()
-            .find_map(|(_, world, ops)| walked(&world, &ops, Faults::one(f), &[]).err());
+            .find_map(|(_, world, ops)| walked(&world, &ops, Faults::one(f), set).err());
         let text = found.unwrap_or_else(|| panic!("{f:?} is planted and every stream is green"));
         assert!(
             text.starts_with(label),
             "{f:?} is planted and another check is red: {text}"
+        );
+    }
+}
+
+/// NO LATER, NO SMALLER, with a fault planted. A play in which a clock step every hour
+/// finds the group of three covered again with one of them behind: each such action is
+/// made from its own state by a model that covers LATER (a cover due inside the gap is
+/// made at its end) and by one that covers SMALLER (one part of 2^20 less than the least
+/// that holds), and held against the same action from the members' sum: red, by name.
+#[test]
+fn a_cover_later_or_smaller_than_from_the_members_sum_is_seen() {
+    let label = "[a cover comes no later and is no smaller than from the members' sum]";
+    let (_, world, ops) = the_streams()
+        .into_iter()
+        .find(|s| s.0 == "play-sale-3p6-hourly")
+        .expect("the play");
+    let done = per_borrower::walk_held(&world, &ops, Faults::NONE, &[], MK)
+        .unwrap_or_else(|t| panic!("{t}"));
+    assert!(
+        !done.sent.is_empty() && done.ahead.covers > 0,
+        "the play has no covering action to make a second time"
+    );
+    for fault in [Fault::CvGapIgnored, Fault::CaPartSmaller] {
+        let said: Vec<String> = done
+            .sent
+            .iter()
+            .map(|(m, time, who, a)| {
+                let mut ahead = Ahead::default();
+                let there = per_borrower::from_the_members_sum(m, MK, &mut ahead)
+                    .expect("a group of several, not all handed over");
+                let mut planted = m.clone();
+                planted.faults = Faults::one(fault);
+                match (planted.step(*time, who, a), there.step(*time, who, a)) {
+                    (Ok((_, real)), Ok((_, there))) => {
+                        per_borrower::no_later_no_smaller(&real, &there, MK, &mut ahead)
+                            .err()
+                            .unwrap_or_else(|| "green".into())
+                    }
+                    (real, there) => format!("refused: {:?}, {:?}", real.err(), there.err()),
+                }
+            })
+            .collect();
+        assert!(
+            said.iter().any(|t| t.starts_with(label)),
+            "{fault:?} is planted and no covering action is red: {said:?}"
         );
     }
 }
