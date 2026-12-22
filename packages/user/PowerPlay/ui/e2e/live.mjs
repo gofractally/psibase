@@ -15,8 +15,9 @@
 //      round's target, and what they are worth as the round stands;
 //   5. a phone's width: nothing of the page is wider than the window.
 // WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
-//   6. the round closes: Collect can be pressed by itself (nothing loaded again); pressed, nothing is left
-//      earned or in open rounds, and what the Wallet's own page then says of the account is printed.
+//   6. the round closes: Collect can be pressed by itself (nothing loaded again); pressed, what closed is
+//      paid, and again when a second round closes (the walk's proofs can be in two rounds); then nothing is
+//      left earned or in open rounds, and what the Wallet's own page then says of the account is printed.
 // WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
 // without Home's own bar, 1280 x 800, each at most 262,144 bytes): the machine at rest, a proof found,
 // and Rewards. They go in `listing/appstore/img/screenshot-<n>.jpg`.
@@ -334,19 +335,26 @@ if (shots) await home.screenshot({ path: path.join(shots, "phone.png") });
 await home.setViewportSize({ width: VW, height: VH });
 say(`5. a phone's width: the page is ${wide.width} wide`);
 
-// 6. the round closes; Collect
+// 6. the rounds close; Collect. (This walk's proofs can be in two rounds: the one it began in and the next.
+// Collect pays what has closed; what is in a round still open waits and is collected when that one closes.)
 if (process.env.WALK_LATER === "1") {
     await panel("Rewards");
     const claim = view.locator("dialog[open] .claim");
     const waitFrom = Date.now();
-    say("6. waiting for the round to close (up to fifteen minutes; nothing is pressed or loaded again)...");
-    await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 2000);
-    const waited = ((Date.now() - waitFrom) / 60000).toFixed(1);
-    const before = await figures();
-    await claim.click();
-    const paid = await until("nothing left earned or in open rounds", async () => { if (await answerHome()) asked += 1; const f = await figures(); return amountOf(f["Earned"]) === 0 && amountOf(f["In open rounds"]) === 0 && !(await claim.isEnabled()) ? f : undefined; }, 60000, 250);
-    check("Collect could be pressed once the round closed, by itself", true, `after ${waited} min; it showed Earned ${before["Earned"]}, In open rounds ${before["In open rounds"]}`);
-    check("collected: nothing is left earned or in open rounds", amountOf(paid["Earned"]) === 0 && amountOf(paid["In open rounds"]) === 0, `Earned ${paid["Earned"]}; In open rounds ${paid["In open rounds"]}`);
+    say("6. waiting for the round to close (up to fifteen minutes, and seven more for a second round; nothing is pressed or loaded again)...");
+    const presses = [];
+    let left = NaN;
+    for (let press = 0; press < 3 && left !== 0; ++press) {
+        await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 2000);
+        const waited = ((Date.now() - waitFrom) / 60000).toFixed(1);
+        const before = await figures();
+        await claim.click();
+        const paid = await until("what the closed round paid to be collected", async () => { if (await answerHome()) asked += 1; const f = await figures(); return amountOf(f["Earned"]) === 0 && amountOf(f["In open rounds"]) < amountOf(before["Earned"]) + amountOf(before["In open rounds"]) ? f : undefined; }, 60000, 250);
+        left = amountOf(paid["In open rounds"]);
+        presses.push(`after ${waited} min: Earned ${before["Earned"]}, In open rounds ${before["In open rounds"]}; pressed: Earned ${paid["Earned"]}, In open rounds ${paid["In open rounds"]}`);
+    }
+    check("Collect could be pressed once a round closed, by itself", presses.length > 0, presses[0]);
+    check("collected: nothing is left earned or in open rounds", left === 0, `${presses.length} press(es): ${presses.join(" | ")}`);
     const alert = words(await view.locator("dialog[open] [role=alert]").innerText().catch(() => ""));
     check("no refusal is said", alert === "", alert);
     if (shots) await home.screenshot({ path: path.join(shots, "collected.png") });
