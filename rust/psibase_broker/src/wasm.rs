@@ -37,6 +37,20 @@
 //!                                      read, what waited is refused and the host is asked again
 //!                                      the next time
 //!   listen(app)                        a view of `app` is attached: its events come out
+//!   events_as(app, forms) -> taken     THE FORMS THE VIEWS OF `app` TAKE ITS EVENTS IN, from here
+//!                                      on (app: ptr, len of text; forms: a number): 1, as JSON,
+//!                                      bytes as hex text in it; 2, IN KIND, the byte values
+//!                                      beside the JSON as a reply to `call_beside` has them; 3,
+//!                                      both: each event then comes out twice, once in each form;
+//!                                      0, none: its events do not come out. A host says it again
+//!                                      whenever the forms its pages of the app take change (a
+//!                                      page with the library takes in kind, a caller with none
+//!                                      takes JSON), and hands each entry to the pages of its
+//!                                      form. An app nobody said this of is 1, and so is every
+//!                                      app of a host that never calls this. taken: 1, or 0 for
+//!                                      any other number (nothing changes) and before `start`.
+//!                                      It gives no outcome, and what the last one pointed at
+//!                                      stays valid
 //!   call(app, method, json, now) -> out    a view of `app` calls its own app's plugin;
 //!                                      `request` in the outcome is the number its reply carries.
 //!                                      A plugin of contract 2 may answer more than once: each
@@ -55,8 +69,15 @@
 //!                                      `reflect`, BYTE VALUES BESIDE THE JSON). Its reply has
 //!                                      `beside`: `{ "marker", "bytes": [{ "ptr", "len" }] }`, the
 //!                                      result's byte values in this module's memory, valid until
-//!                                      the next call, and their markers in `json`. At most 8 MiB
-//!                                      together, each way
+//!                                      the next call, and their markers in `json`. A CALL holds
+//!                                      at most 64 byte values, of at most 8 MiB together. A
+//!                                      REPLY holds as many as the plugin answered, 65 or
+//!                                      thousands: NO COUNT bounds it, and two sizes do: its byte
+//!                                      values together (8 MiB: 8388608 bytes) and its `json`
+//!                                      with the markers in it (16 MiB: 16777216 bytes). A
+//!                                      result over either is answered "error" with the words
+//!                                      that name the figure and the bound; whoever carries a
+//!                                      reply on holds it to these two sizes and to no count
 //!   cancel(app, request, now) -> out   the view of `app` lets go of the request `call` or `live`
 //!                                      numbered `request`: nothing more comes for it, and the
 //!                                      plugin that serves it is told
@@ -110,6 +131,24 @@
 //! `outside` is what goes to a page: a reply
 //! (`method` "ok" with the result as JSON, or "error" with the text) or an
 //! event (`inReplyTo` null; `method` its name; `json` its arguments).
+//!
+//! AN EVENT'S ENTRY SAYS ITS FORM BY `beside` (`events_as`). `beside` null:
+//! the entry is for the pages that take JSON, and bytes are hex text in
+//! `json`. `beside` an object, `{ "marker", "bytes": [{ "ptr", "len" }] }`:
+//! the entry is for the pages that take events IN KIND; it is there for
+//! every such entry, also where the event has no byte value (`bytes` is
+//! then empty); each byte value of the arguments is `bytes[n]`, in this
+//! module's memory and valid until the next call that gives an outcome, and
+//! at its place `json` holds `marker` and then n as 8 hex digits, as in a
+//! reply to `call_beside`. No byte value of such an entry is text. The host
+//! copies the bytes out before it calls again and frees nothing: this
+//! module keeps and drops them. Such an entry is bounded as a reply to
+//! `call_beside` is: by no count, by its byte values together (8 MiB) and
+//! by its `json` with the markers in it (16 MiB). An event that cannot be
+//! given in kind (it is over one of the two, or its packed arguments are
+//! not read by the plugin's schema) has `json` "null" and empty `bytes` in
+//! that entry, and `log` says why; its JSON entry, where that form is taken
+//! too, is as ever.
 //! Envelopes between modules are packed (pssz) and pass through untouched;
 //! everything the host itself reads or writes is JSON, so it needs no
 //! packing code of its own.
@@ -120,7 +159,7 @@
 
 use crate::broker::{Broker, HostCall, ModuleIo, Outside, Submit, SUBMIT};
 use crate::live::{LiveCalls, LiveOut};
-use crate::reflect::{quoted, Reflect};
+use crate::reflect::{are_event_forms, event_args, quoted, Reflect, EVENTS_AS_JSON};
 use psibase_client_plugin::envelope::{view_address, Envelope, ERROR, NEXT};
 use psibase_client_plugin::host;
 use psibase_client_plugin::names::AccountNumber;
@@ -188,6 +227,9 @@ struct State {
     /// The open calls whose reply carries its byte values beside its JSON
     /// (`call_beside`).
     beside: HashSet<u64>,
+    /// The forms the views of an app take its events in (`events_as`), for
+    /// the apps a host said it of.
+    events_as: HashMap<String, u32>,
 }
 
 #[derive(Default, JsonText)]
@@ -231,12 +273,14 @@ struct OutsideOut {
     json: String,
     /// An answer of a live query (`live`): then `method` is "next".
     live: Option<LiveItemOut>,
-    /// The byte values of a reply to `call_beside`.
+    /// The byte values of a reply to `call_beside`, or of an event for the
+    /// pages that take events in kind (`events_as`).
     beside: Option<BesideOut>,
 }
 
-/// A reply's byte values: what their markers in its JSON begin with, and
-/// where each one's bytes are in this module's memory, until the next call.
+/// A reply's byte values, or an event's: what their markers in its JSON
+/// begin with, and where each one's bytes are in this module's memory,
+/// until the next call.
 #[derive(Default, JsonText)]
 #[psio(rename_all = "camelCase")]
 struct BesideOut {
@@ -272,6 +316,25 @@ struct Outcome {
     outside: Vec<OutsideOut>,
     log: Vec<String>,
     next_deadline: u64,
+}
+
+/// `bytes` kept until the next call (`ANSWERS`), and where each is.
+fn kept(marker: String, bytes: Vec<Vec<u8>>) -> BesideOut {
+    let bytes = ANSWERS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        bytes
+            .into_iter()
+            .map(|value| {
+                kept.push(value);
+                let value = kept.last().unwrap();
+                BytesAt {
+                    ptr: value.as_ptr() as u32,
+                    len: value.len() as u32,
+                }
+            })
+            .collect()
+    });
+    BesideOut { marker, bytes }
 }
 
 fn host_schema() -> Reflect {
@@ -359,7 +422,9 @@ impl State {
         }
     }
 
-    fn outside(&mut self, message: Outside) -> OutsideOut {
+    /// What goes to a page for `message`, onto `outside`: one entry, or for
+    /// an event one for each form the app's views take it in (`events_as`).
+    fn outside(&mut self, message: Outside, outside: &mut Vec<OutsideOut>) {
         if let Some(out) = self.live.out(&mut self.broker, &message) {
             let (method, json, live) = match out {
                 LiveOut::Item(live) => {
@@ -381,7 +446,7 @@ impl State {
                 LiveOut::End(None) => ("ok".to_string(), "null".to_string(), None),
                 LiveOut::End(Some(why)) => (ERROR.to_string(), quoted(&why), None),
             };
-            return OutsideOut {
+            outside.push(OutsideOut {
                 to: message.to,
                 from: message.from,
                 in_reply_to: message.in_reply_to,
@@ -389,7 +454,8 @@ impl State {
                 json,
                 live,
                 beside: None,
-            };
+            });
+            return;
         }
         let app = psibase_client_plugin::envelope::app_of(&message.to).to_string();
         let mut beside = None;
@@ -422,25 +488,7 @@ impl State {
                         .unwrap_or_else(|| Err(anyhow::anyhow!("its plugin is gone")));
                     match found {
                         Ok(found) => {
-                            let bytes = ANSWERS.with(|kept| {
-                                let mut kept = kept.borrow_mut();
-                                found
-                                    .bytes
-                                    .into_iter()
-                                    .map(|value| {
-                                        kept.push(value);
-                                        let value = kept.last().unwrap();
-                                        BytesAt {
-                                            ptr: value.as_ptr() as u32,
-                                            len: value.len() as u32,
-                                        }
-                                    })
-                                    .collect()
-                            });
-                            beside = Some(BesideOut {
-                                marker: found.marker,
-                                bytes,
-                            });
+                            beside = Some(kept(found.marker, found.bytes));
                             (message.method, found.json)
                         }
                         Err(e) => (ERROR.to_string(), quoted(&format!("{e:#}"))),
@@ -460,13 +508,60 @@ impl State {
                 }
             }
             None => {
-                let json = self.plugins.get(&app).map_or("null".to_string(), |p| {
-                    p.event_args_json(&message.method, &message.body)
-                });
-                (message.method, json)
+                // AN EVENT, ONCE FOR EACH FORM THE APP'S VIEWS TAKE IT IN (the
+                // crate's `reflect`, EVENTS IN KIND): as JSON where nobody
+                // said (`events_as`), which is all that was ever done.
+                let forms = self.events_as.get(&app).copied();
+                let args = event_args(
+                    self.plugins.get(&app),
+                    &message.method,
+                    &message.body,
+                    forms.unwrap_or(EVENTS_AS_JSON),
+                );
+                if let Some(why) = args.refused {
+                    self.broker
+                        .log
+                        .push(format!("{app}: an event is not given in kind: {why}"));
+                }
+                let event = |to, from, method, json, beside| OutsideOut {
+                    to,
+                    from,
+                    in_reply_to: None,
+                    method,
+                    json,
+                    live: None,
+                    beside,
+                };
+                let in_kind = args.in_kind;
+                if let Some(json) = args.json {
+                    if in_kind.is_none() {
+                        outside.push(event(message.to, message.from, message.method, json, None));
+                        return;
+                    }
+                    outside.push(event(
+                        message.to.clone(),
+                        message.from.clone(),
+                        message.method.clone(),
+                        json,
+                        None,
+                    ));
+                }
+                if let Some(found) = in_kind {
+                    // (Its byte values stay bytes, beside its JSON; the
+                    // entry has `beside` also where there is none.)
+                    let beside = Some(kept(found.marker, found.bytes));
+                    outside.push(event(
+                        message.to,
+                        message.from,
+                        message.method,
+                        found.json,
+                        beside,
+                    ));
+                }
+                return;
             }
         };
-        OutsideOut {
+        outside.push(OutsideOut {
             to: message.to,
             from: message.from,
             in_reply_to: message.in_reply_to,
@@ -474,7 +569,7 @@ impl State {
             json,
             live: None,
             beside,
-        }
+        });
     }
 
     /// Carries messages until every module waits, and says what came of it.
@@ -488,8 +583,7 @@ impl State {
                 break;
             }
             for message in said {
-                let out = self.outside(message);
-                outcome.outside.push(out);
+                self.outside(message, &mut outcome.outside);
             }
             // (What was ended here on the way is told to whoever served it.)
             calls.extend(self.broker.pump());
@@ -554,6 +648,7 @@ pub unsafe extern "C" fn start(
             presenting: HashMap::new(),
             live: LiveCalls::default(),
             beside: HashSet::new(),
+            events_as: HashMap::new(),
         })
     });
 }
@@ -695,6 +790,23 @@ pub unsafe extern "C" fn listen(app: *const u8, app_len: usize) {
             state.broker.listen(&app);
         }
     });
+}
+
+/// The forms the views of `app` take its events in, from here on: see the
+/// module's text.
+#[no_mangle]
+pub unsafe extern "C" fn events_as(app: *const u8, app_len: usize, forms: u32) -> u32 {
+    let app = text(app, app_len);
+    if !are_event_forms(forms) {
+        return 0;
+    }
+    STATE.with(|state| match state.borrow_mut().as_mut() {
+        Some(state) => {
+            state.events_as.insert(app, forms);
+            1
+        }
+        None => 0,
+    })
 }
 
 #[no_mangle]
