@@ -46,7 +46,9 @@ use psio::IJson as Json;
 // 20 bytes; the place may take exactly 4, exactly 36, or at most 8. So the
 // TEXT of such a call, and of such a result, is read and written by a form
 // of the schema in which every bytes place takes any count (`any_count`),
-// and that form is for the text alone. What is packed is packed by the
+// and that form is for the text alone. It is a copy of the whole schema, so
+// it is made ONCE FOR AN INTERFACE, when the interface is read (`Reflect`
+// keeps it), and never for a call. What is packed is packed by the
 // schema as it is, and what was packed is read by it: THE PLACE'S OWN RULE
 // IS JUDGED ON THE BYTES THAT CAME, and never on a marker. A value its
 // place does not take is refused in words that say the place, its rule and
@@ -173,17 +175,16 @@ fn loosen(schema: &Schema, ty: &mut AnyType) {
     }
 }
 
-/// THE FORM OF `schema`, AND OF ITS TYPE `ty`, IN WHICH EVERY BYTES PLACE
-/// TAKES ANY COUNT: for the text of a call or of a result whose byte values
-/// are beside it, where a marker stands at the place. Nothing is packed or
-/// unpacked by it.
-fn any_count(schema: &Schema, ty: &AnyType) -> (Schema, AnyType) {
-    let (mut loose, mut root) = (schema.clone(), ty.clone());
+/// THE FORM OF `schema` IN WHICH EVERY BYTES PLACE TAKES ANY COUNT: for the
+/// text of a call or of a result whose byte values are beside it, where a
+/// marker stands at the place. Nothing is packed or unpacked by it. (A copy
+/// of the whole schema: `Reflect` makes it once and keeps it.)
+fn any_count(schema: &Schema) -> Schema {
+    let mut loose = schema.clone();
     for named in &mut loose.types {
         loosen(schema, &mut named.r#type);
     }
-    loosen(schema, &mut root);
-    (loose, root)
+    loose
 }
 
 /// What a bytes place takes, by its own rule.
@@ -458,7 +459,11 @@ fn marker_bytes(n: u32) -> [u8; 16] {
 /// A module's interface, by its schema.
 pub struct Reflect {
     pub service: String,
+    /// The schema as the module gave it. It is read, and never changed
+    /// after `of`: `any_count` is its form as it was then.
     pub schema: Schema,
+    /// `schema` with every bytes place taking any count (see `any_count`).
+    any_count: Schema,
 }
 
 impl Reflect {
@@ -475,8 +480,19 @@ impl Reflect {
             .map_err(|e| anyhow!("{service}: its schema: {e}"))?;
         Ok(Reflect {
             service: service.to_string(),
+            any_count: any_count(&schema),
             schema,
         })
+    }
+
+    /// For the text of a call or of a result whose byte values are beside
+    /// it: the kept form of the schema, and the form of `ty` (one method's
+    /// arguments or its result), in which every bytes place takes any
+    /// count. Only `ty` is copied here.
+    fn any_count(&self, ty: &AnyType) -> (&Schema, AnyType) {
+        let mut root = ty.clone();
+        loosen(&self.schema, &mut root);
+        (&self.any_count, root)
     }
 
     /// The method or event `name`, and the interface it is of.
@@ -537,8 +553,8 @@ impl Reflect {
         let ty = self.arguments(interface, method)?;
         // (The text is read with every bytes place taking any count: a
         // marker is 20 bytes, whatever its place takes.)
-        let (loose, read_as) = any_count(&self.schema, ty);
-        let mut value = json_to_value::<Json>(&loose, &read_as, json.as_bytes())
+        let (loose, read_as) = self.any_count(ty);
+        let mut value = json_to_value::<Json>(loose, &read_as, json.as_bytes())
             .map_err(|e| of(anyhow!("{e}")))?;
         let mut beside: Vec<Option<Vec<u8>>> = bytes.into_iter().map(Some).collect();
         each_leaf(&mut value, &mut |leaf| {
@@ -629,17 +645,17 @@ impl Reflect {
         // the markers for the bytes, and written with them as the text they
         // are; both by the form in which a bytes place takes any count (a
         // marker is 20 bytes, whatever its place takes).
-        let (loose, write_as) = any_count(&self.schema, result);
+        let (loose, write_as) = self.any_count(result);
         let mut marker_of = |n: usize| -> std::result::Result<Vec<u8>, PsszError> {
             let mut mark = chosen.to_vec();
             mark.extend_from_slice(&(n as u32).to_be_bytes());
             Ok(mark)
         };
         let (marked, _) =
-            json_to_value_beside::<Json>(&loose, &write_as, text.as_bytes(), None, &mut marker_of)
+            json_to_value_beside::<Json>(loose, &write_as, text.as_bytes(), None, &mut marker_of)
                 .map_err(|e| of(anyhow!("{e}")))?;
         let json =
-            value_to_json::<Json>(&loose, &write_as, &marked).map_err(|e| of(anyhow!("{e}")))?;
+            value_to_json::<Json>(loose, &write_as, &marked).map_err(|e| of(anyhow!("{e}")))?;
         Ok(Beside {
             json,
             marker: upper_hex(&chosen),
