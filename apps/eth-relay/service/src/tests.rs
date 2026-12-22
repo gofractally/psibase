@@ -65,6 +65,11 @@ fn at(chain: &Chain, slot: u64) {
     at_second(chain, slot * 12);
 }
 /// The chain's clock `seconds` after that chain began: slot `seconds / 12`.
+/// It opens a block at that time, and every push that follows goes into
+/// that block (`psibase::Chain::push` starts a block only when none is
+/// open), so each runs at exactly this second until the clock is set again
+/// or `ui_events` is asked (which ends the block and opens the next, a
+/// second later). Reading the relay's row moves nothing.
 fn at_second(chain: &Chain, seconds: u64) {
     chain.start_block_at(
         psibase::block_time_from_seconds((1_700_000_000 + seconds) as i64).unwrap(),
@@ -852,7 +857,7 @@ fn said_forks(f: &Value, ahead: &[Fork]) -> RelayUi {
     let mut network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
     network.forks = forks.iter().map(eth::Fork::from).collect();
     RelayUi::Forks {
-        network_hash: psio::pssz::BoundedString::try_from_string(network.root()).unwrap(),
+        network_hash: eth::json_hash(&network),
         forks: psio::pssz::BoundedList(forks),
     }
 }
@@ -948,7 +953,7 @@ fn the_relays_own_account_names_a_fork_ahead_and_the_relay_crosses_it(
     assert_eq!(
         told,
         RelayUi::Forks {
-            network_hash: text(&proof("signed_across")["network"]),
+            network_hash: eth::plain(proof("signed_across")["network"].as_str().unwrap()).unwrap(),
             forks: psio::pssz::BoundedList(vec![first_fork(&f), gloas_fork(&f)]),
         }
     );
@@ -1242,7 +1247,9 @@ fn only_the_relays_own_account_sets_forks_and_only_the_ones_ahead(
 
     // THE LAST SECOND OF SLOT 9023 is still before the fork: a caller that
     // holds the Gloas fork to have begun is a second early and is refused,
-    // and the fork is named.
+    // and the fork is named. (All three pushes run in the one block opened
+    // at this second: see `at_second`. Nothing between them asks for the
+    // events.)
     at_second(&chain, 9024 * 12 - 1);
     for forks in [vec![], vec![gloas.clone()]] {
         let refusal = refused_forks(&chain, 2, &forks);
@@ -1465,7 +1472,7 @@ fn the_largest_event_is_as_large_as_its_declaration_says() {
     assert!(psio::try_to_pssz(&many(crate::MAX_FORKS as u64)).is_ok());
     assert!(psio::try_to_pssz(&many(crate::MAX_FORKS as u64 + 1)).is_err());
     let forks = RelayUi::Forks {
-        network_hash: full(),
+        network_hash: [0xff; 32],
         forks: many(crate::MAX_FORKS as u64),
     };
     assert_eq!(

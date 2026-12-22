@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn a_change_of_the_fork_schedule_changes_nothing_that_is_shown() {
         let said = RelayUi::Forks {
-            network_hash: psio::pssz::BoundedString::try_from_string("ab".repeat(32)).unwrap(),
+            network_hash: [0xab; 32],
             forks: psio::pssz::BoundedList(vec![
                 ethrelay::Fork {
                     epoch: 0,

@@ -158,8 +158,10 @@ A longer list and a layout that is none of the three are no values of the
 argument: such an action is refused as its arguments are read ("invalid
 argument encoding for setforks", with "BoundedList overflow" or "value is
 not an enumerator"), before the relay runs. A version is exactly four
-bytes: the packed form has no room for another length. A fork has begun when the chain's clock is at the first
-second of its first slot (`epoch * 32`) or past it. The schedule becomes
+bytes: the packed form has no room for another length.
+
+A fork has begun when the chain's clock is at the first second of its
+first slot (`epoch * 32`) or past it. The schedule becomes
 every fork that has begun, as it is, followed by the list. One call
 therefore adds a fork, changes one that has not begun (its epoch, version
 or layout), or, with a list that leaves it out, takes one back that was
@@ -281,7 +283,7 @@ The service SAYS what changed, to everybody (`service/src/lib.rs`, `ui::RelayUi`
 |---|---|---|---|
 | `State` | `network` (text, 64), `slot`, `root` (text, 64), `time`, `period`, `kept`, `capacity`, `stale_at`, `expires_at`, `paused`, `reason` (text, 160) | 345 | the relay was set up, finality moved on, it holds one header more, or it stopped. The state whole. At most one for an action, and none when nothing in it changed (a proof sent again) |
 | `Header` | `number`, `hash` (text, 64) | 74 | the relay took this execution header (`init`, `update`, `backfill`). One for each header taken, before that action's `State`. None for a header it holds already |
-| `Forks` | `network_hash` (text, 64), `forks` (at most 16, each `epoch`, `version` of 4 bytes, `layout`) | 310 | the relay's own account changed the forks still ahead (`setForks`): the whole schedule and the network's new hash. None when the schedule stays as it was. Nothing here reads it yet: the client plugin lets it pass |
+| `Forks` | `network_hash` (32 bytes), `forks` (at most 16, each `epoch`, `version` of 4 bytes, `layout`) | 276 | the relay's own account changed the forks still ahead (`setForks`): the whole schedule and the network's new hash. None when the schedule stays as it was. Nothing here reads it yet: the client plugin lets it pass |
 
 - `network` is the genesis validators root. `slot`, `root` and `time` are
   the finalized beacon block and its slot's time. `kept` of at most

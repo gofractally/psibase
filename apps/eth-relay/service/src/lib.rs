@@ -20,7 +20,7 @@ pub mod ui {
     /// all three; an event's data may be 2,048 bytes.)
     pub const MAX_STATE_DATA: usize = 345;
     pub const MAX_HEADER_DATA: usize = 74;
-    pub const MAX_FORKS_DATA: usize = 310;
+    pub const MAX_FORKS_DATA: usize = 276;
 
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,9 +73,11 @@ pub mod ui {
         /// for a call that changes the schedule, and none for a call that
         /// leaves it as it was (the same list said again).
         ///
-        /// `network_hash`: the hash of the network with this schedule.
-        /// Every `update` proof names the hash it was made under, and from
-        /// here on the relay takes only one that names this. `forks`: every
+        /// `network_hash`: the hash of the network with this schedule, its
+        /// 32 bytes (the relay's row, `State` and a proof write the same
+        /// hash as 64 hex digits). Every `update` proof names the hash it
+        /// was made under, and from here on the relay takes only one that
+        /// names this. `forks`: every
         /// fork of the schedule in its order, those that have begun and
         /// those still ahead.
         ///
@@ -87,7 +89,7 @@ pub mod ui {
         /// as it was are no longer taken.
         #[bit(2)]
         Forks {
-            network_hash: BoundedString<HASH>,
+            network_hash: [u8; 32],
             forks: BoundedList<crate::Fork, { crate::MAX_FORKS }>,
         },
     }
@@ -360,11 +362,13 @@ pub fn shown(c: &Relay) -> Shown {
         reason: c.reason.clone(),
     }
 }
-/// A text as an event says it: one that is too long is said empty (none
-/// the relay stores is that long).
+/// A text as an event says it. One that is over its bound stops the
+/// action: an event never says less than the relay holds. (No test makes
+/// one: every text said here is a hash the relay wrote, 64 hex digits, or
+/// one of its own fixed sentences for why it stopped.)
 fn said<const N: usize>(text: &str) -> psio::pssz::BoundedString<N> {
     psio::pssz::BoundedString::try_from_string(text.to_string())
-        .unwrap_or_else(|_| psio::pssz::BoundedString::new())
+        .unwrap_or_else(|_| abort_message("Ethereum relay event text over its bound"))
 }
 /// Says the relay as it is now, to everybody.
 fn say_state(c: &Relay) {
@@ -387,7 +391,7 @@ fn say_state(c: &Relay) {
 /// Says the relay's fork schedule as it is now, to everybody.
 fn say_forks(network_hash: &str, network: &eth::Network) {
     RelayUi::Forks {
-        network_hash: said(network_hash),
+        network_hash: must(eth::plain(network_hash)),
         forks: psio::pssz::BoundedList(network.forks.iter().map(Fork::from).collect()),
     }
     .emit_public();
