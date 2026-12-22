@@ -20,7 +20,7 @@ apps/signing/
 
 ```sh
 ./build.sh                       # the two services, then signing.app/
-./build.sh test                  # core's test, the daemon's 5, and 5 tests on a simulated chain
+./build.sh test                  # core's test, the daemon's 5, and 6 tests on a simulated chain
 ../../tools/check-app signing    # the four checks, on a fresh chain
 ```
 
@@ -69,6 +69,11 @@ the Bitcoin library and does not contact Bitcoin nodes or explorers.
    requested private key, signs exactly that digest, and calls `publishSig`.
 5. The service verifies the ECDSA signature against the derived public key and
    requested digest before storing it. Any participant can relay a valid result.
+6. An owner that asked to be told (`tellOwner(key, true)`) is then CALLED, in
+   that same transaction: `sigPublished(request)` (`owner/`, the interface an
+   owner implements). So an owner need not be asked again and again whether
+   its signatures are there. (Built to a proposal the project's owner has not
+   ruled on yet.)
 
 Version 1 supports **secp256k1 ECDSA prehash signing**, canonical low-S signatures
 encoded as 64-byte `r || s`. The application supplies protocol-specific hash
@@ -90,9 +95,32 @@ application's hardened branch. No private key is published on chain.
 | `newKey(provider) -> u32` | an app | asks a provider for a key the app owns |
 | `publishKey(key, public_root)` | that provider, once the request is final | the key's public half; it cannot be replaced |
 | `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest |
-| `publishSig(request, signature)` | anyone relaying it | stored only if it verifies |
+| `publishSig(request, signature)` | anyone relaying it | stored only if it verifies; then the key's owner is told, if it asked to be |
+| `tellOwner(key, on)` | the key's owner | whether the owner's `sigPublished(request)` is called when a signature under this key is published. Off unless asked for |
 | `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
 | `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
+
+### An owner that is told
+
+`owner/` is the interface (`signing_owner`, one action:
+`sigPublished(request)`); an owner declares that action and checks that its
+sender is this service. Three things follow from the call being made in the
+publisher's transaction, and an owner must know them:
+
+- **The owner must not abort there.** An abort undoes the publication it was
+  told of, and the signature stays unpublished for as long as the owner
+  aborts. What it cannot do then it leaves for later.
+- **The publisher pays for what the owner does there**, so the owner does
+  little: the call is made only for keys whose owner asked, and never for
+  another owner's.
+- **The owner may call back into this service** in that action (to read the
+  request, or to ask for more signatures): `publishSig` allows that one
+  re-entry, after it has stored the signature and written nothing more.
+
+The daemon does not stop at a publication that was refused: it goes on to
+its other requests, tries the refused one again after 1, 2, 4 … up to 64
+of its looks, and ends a single pass (`once`) with the first refusal as its
+error.
 
 ## Security boundary
 
@@ -148,7 +176,8 @@ command (and, with `cli_proxy`, the node's own socket for it), the provider's ac
 of its psibase account key (`auth_key_path`), the deployment identity and
 the journal's path. Publication is signed with the provider's own account
 key. The configuration holds no Bitcoin or Ethereum setting: the daemon
-signs digests and knows nothing of what they are for.
+signs digests and knows nothing of what they are for. `poll_seconds` (3
+unless set) is how often `watch` looks.
 
 ## A daemon that signs in (not built)
 

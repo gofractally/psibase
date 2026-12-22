@@ -5,6 +5,8 @@ import { loadOwnProofs, saveOwnProofs } from "./prefs";
 import {
     type ProofState,
     type Sends,
+    batchKey,
+    batchStateText,
     depositStep,
     lastShared,
     missingHeaders,
@@ -153,6 +155,25 @@ describe("a person's own payment out, once two have signed it", () => {
         expect(payoutStateText(undefined, false)).toBe("waiting for you to send it to Bitcoin");
         expect(payoutStateText({ kind: "waiting", why: "Sent to Bitcoin, waiting for a block." }, true)).toBe("Sent to Bitcoin, waiting for a block");
         expect(payoutStateText({ kind: "failed", why: "bad-txns-inputs-missingorspent" }, true)).toBe("it failed: bad-txns-inputs-missingorspent");
+    });
+});
+
+describe("a withdrawal that waits for its batch", () => {
+    const at = (seconds: number) => `t${seconds}`;
+
+    // THE FAULTS THIS CATCHES: "having it made is next" said before the time the bridge named (the bridge would
+    // refuse); nothing said of when; a refusal shown as if it were still on its way; a batch that waits for the
+    // person's press not saying so, or not saying that it is on their fuel.
+    it("says from when the batch can be made, and then how far having it made is", () => {
+        expect(batchStateText(undefined, true, 900, false, at)).toBe("from t900");
+        expect(batchStateText(undefined, true, 900, true, at)).toBe("having it made is next");
+        // (Where the person did not switch the page's part on, it waits for them, and says what it costs.)
+        expect(batchStateText(undefined, false, 900, true, at)).toBe("waiting for you to start it (uses your fuel)");
+        expect(batchStateText({ kind: "working", what: "having the batch made…" }, true, 900, true, at)).toBe("having the batch made…");
+        expect(batchStateText({ kind: "failed", why: "Withdrawal batch is not due" }, true, 900, true, at)).toBe(
+            "it could not be made: Withdrawal batch is not due",
+        );
+        expect(batchKey(7n)).toBe("batch:7");
     });
 });
 

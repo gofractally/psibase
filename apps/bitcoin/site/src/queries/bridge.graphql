@@ -8,6 +8,6 @@
   mine {
     held
     addresses { index address }
-    withdrawals { id address amount maxFee serviceFee status batch signed txid canCancel }
+    withdrawals { id address amount maxFee serviceFee status batch signed txid due canCancel }
   }
 }

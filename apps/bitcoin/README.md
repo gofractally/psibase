@@ -195,9 +195,33 @@ where the relay's headers and a person's part in it were. Since then:
   sending by itself; "Look again" only looks. It is looked
   for again when the wallet saw another Bitcoin block, the relay said
   one, or the bridge said the payment was signed: no clock. The page
-  works on the account's oldest signed batch first. WHAT IS STILL
-  SOMEBODY ELSE'S: making the batch (`makeBatch`), asking the signers
-  (`requestSigs`) and gathering their signatures (`gather`).
+  works on the account's oldest signed batch first.
+- **A payment out is started from the person's page, and nobody gathers
+  anything.** (BUILT TO A PROPOSAL THE OWNER HAS NOT RULED ON YET; see
+  "The signers are asked and heard by the bridge itself" below.) A
+  withdrawal that waits for its batch says FROM WHEN THE BRIDGE WILL MAKE
+  ONE (`Request.due`: at once when the queue is full, otherwise
+  `batch_seconds` after it was asked for). From then the line says
+  "waiting for you to start it (uses your fuel)" with "Start it now",
+  and the press sends `make_batch`. WHERE THE PERSON SWITCHED "SEND MY
+  PROOFS WITHOUT ASKING" ON, the page of whoever asked sends it itself:
+  at once if the time has come, otherwise at that time. THAT IS THE ONE
+  TIMER IN THE BRIDGE HALF OF THE PAGE: it is set once, to the time the
+  bridge named, and it reads nothing. When it fires the line changes,
+  and with the switch on the page sends the one intent. (A timer of the
+  page's own does not board as it is: the ways without it are in pull
+  request 2706, for the owner to choose.) `makeBatch` fixes the payment and asks all
+  three signers for their signatures in that same transaction. Each
+  provider's daemon signs once its request is final and publishes the
+  signature at the signing app, which tells the bridge in the provider's
+  own transaction; when a signer has published one for every input the
+  bridge checks them and keeps them, and with two signers the payment is
+  whole. The line says "waiting for the next batch, from 14:05" (then
+  "waiting for you to start it (uses your fuel)" with "Start it now",
+  or "having it made is next" where the page does it), then "batch 12,
+  signed 0 of 3", and from "signed 2 of 3" the page's own part above.
+  WHAT IS STILL SOMEBODY ELSE'S, and must be: the signing. Two of the
+  three providers' daemons have to be running.
 
 What else was chosen (each is small to change):
 
@@ -311,8 +335,9 @@ What else was chosen (each is small to change):
 - **A Bitcoin server each person chooses** (the wallet's own, in
   Settings), from which the page brings the headers and the proofs of the
   account's own deposits and payments out, and to which it sends a signed
-  payment out. For a payment out, somebody must still make the batch and
-  ask for and gather the signatures. Anyone can.
+  payment out. A payment out needs nobody else but the signers: the page
+  has the batch made, and the bridge asks them and hears of each
+  signature itself.
 
 ## Custody and signing
 
@@ -325,11 +350,51 @@ good; whoever proves a deposit never chooses who is credited.
 
 The bridge determines the whole unsigned transaction: inputs by
 (confirmation height, txid, output), payments by request number, version,
-lock time, sequences, fee rate and change. `requestSigs` computes each
-input's BIP143 digest and asks for it under the provider's key; the
-daemons sign finalized digests only; `gather` checks their signatures
-against the transaction and, with two signers, assembles it. A fee
-replacement (`bump`) keeps every input and payment and reduces change.
+lock time, sequences, fee rate and change. `makeBatch` computes each
+input's BIP143 digest and asks for it under each provider's key; the
+daemons sign finalized digests only; the bridge checks a signer's
+signatures against the transaction and, with two signers, assembles it. A
+fee replacement (`bump`) keeps every input and payment and reduces change,
+and asks the signers again.
+
+### The signers are asked and heard by the bridge itself
+
+BUILT TO A PROPOSAL THE OWNER HAS NOT RULED ON YET. Before it, three open
+actions had to be sent by somebody for every payment out (`makeBatch`,
+`requestSigs` for each signer, `gather` for each signer), and `gather`
+failed until the signer had signed every input: whoever sent it could
+only ask again and again. Now:
+
+- **`makeBatch` and `bump` ask the signers** in their own transaction: up
+  to 16 signatures (`ASK_AT_ONCE`; a payment that spends 5 coins needs
+  15). `requestSigs(batch, rev, signer, max)` is still there, for whoever
+  wants the rest of a larger payment asked for at once; it asks for
+  nothing twice.
+- **The signing app tells the bridge of each signature.** At `createKeys`
+  the bridge asks to be told (`signhash.tellOwner(key, true)`; an
+  installation from before sends `followSigs` once, as its own account).
+  `signhash.publishSig` then calls the bridge's `sigPublished(request)`
+  after it has stored a signature, IN THE TRANSACTION OF WHOEVER PUBLISHED
+  IT (a provider's daemon). The bridge takes that call from the signing
+  app only.
+- **`sigPublished` never aborts**, because an abort there would undo the
+  provider's own publication. What it cannot do now it leaves: the bridge
+  or the relay is stopped, the batch is settled or its fee was raised,
+  the signer has not signed every input yet, the signatures are not
+  final enough or do not verify. It asks for up to 4 more signatures of
+  the batch that are not asked for yet (`ASK_WHEN_TOLD`: how a payment
+  of more than 5 coins gets the rest asked for, a few at each
+  publication), and when the signer has one for every input it checks
+  them and keeps them exactly as `gather` does.
+- **`gather(batch, rev, signer)` is still there** and still anybody's:
+  it does at any later time what `sigPublished` left (for instance what
+  was published while the bridge was stopped).
+- **What a provider pays for:** the bridge's part runs in the provider's
+  transaction (one read of the request, and for a signer's last input the
+  check of its signatures and, with two, the assembly). The signing app
+  makes that call only for keys whose owner asked for it, and a provider's
+  daemon that is refused goes on to its other requests and tries the
+  refused one again later, less and less often.
 
 ## Accounting
 
@@ -357,6 +422,7 @@ held for the owner, and the service fee to what is held for the treasury.
   `findHeader`, `findAt`; `signhash.findRequest`; `tokens.getToken`). What
   the bridge holds for an account is answered to that account only
   (`heldFor`, added); an account's balance is no longer answered here at all.
+- (Later: `followSigs` and `sigPublished`, "Custody and signing" above.)
 - Two read actions added: `getState` (the bridge's state) and
   `findRevision(batch, rev)` (a batch's plan and, once signed, its
   complete transaction): what whoever broadcasts and proves a batch needs,
@@ -401,20 +467,21 @@ held for the owner, and the service fee to what is held for the treasury.
   of any account (`/snapshot?owner=`), as it did; the page no longer uses
   it. The pql door answers an account its own rows only.
 - **The relay's `protect` is called by this account by name.**
-- **A payment out still needs somebody else for its first half.** Once
-  two have signed, the page sends the payment to Bitcoin and proves it.
-  Before that, making the batch, asking the signers and gathering their
-  signatures are nobody's in the page, and nobody is paid for them. All
-  three are open actions, so a page could send them; what is missing is
-  that THE BRIDGE DOES NOT LEARN WHEN A SIGNER HAS SIGNED: a signature is
-  published at the signing app (`signhash.publishSig`), and the bridge
-  has it only when somebody calls `gather`, which fails until every input
-  is signed. A page could only ask again and again. Proposed, not built:
-  the signing app tells the key's owner when a signature is published
-  (the bridge then gathers in the signer's own transaction), and
-  `makeBatch` asks the signers itself; then the person's page makes the
-  batch when it is due and everything after follows from the signers'
-  own transactions.
+- **The first half of a payment out is built to a proposal, not to a
+  decision.** The batch is made from the page (at a press, or by the
+  page where the person switched that on), the bridge asks its signers
+  and is told of each signature by the signing app ("Custody and
+  signing"). Three things in it are for the owner to rule on: that the
+  signing app CALLS a key's owner in the publisher's transaction (a new
+  kind of door between two apps: an owner that aborts there stops its own
+  signatures from being published); that the page sets ONE timer, to the
+  time the bridge named, at which a switched-on page sends `make_batch`;
+  and that whoever starts a batch pays for one that also pays others. Nobody is
+  paid for making a batch, and if nobody's page is open when one is due
+  it waits until somebody's is (or anyone sends `makeBatch`).
+- **A fee that was raised is not sent by the page.** `bump` is still
+  somebody's to send by hand; the page then sends and proves the new
+  transaction as it does the first.
 - **An upgrade of the plugin does not reach a browser that has the
   network open.** The host of client plugins is one SharedWorker for a
   person, shared by every tab of the network, and it starts an app's

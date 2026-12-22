@@ -100,6 +100,7 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
                 batch: 3,
                 signed: 1,
                 txid: "cd".repeat(32),
+                due: 0n,
                 canCancel: false,
             },
         ]);

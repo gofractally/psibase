@@ -21,13 +21,15 @@ use psibase_client_plugin::live::Live;
 use serde_json::json;
 
 const BRIDGE: &str = "{ bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt } }";
-const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid canCancel } } }";
+const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid due canCancel } } }";
 const PAYOUT: &str = "query($batch: Int!) { payout(batch: $batch) }";
 const HELD: &str = "{ user mine { held } }";
 const CREDITED: &str = "query($outpoints: [String!]!) { credited(outpoints: $outpoints) }";
 const RELAY_SHOWN: &str = "{ relay { current network height time required first paused reason blocks { height id time confirmations provable } } }";
 
 const TOKEN: u32 = 7;
+/// From when a queued withdrawal's batch may be made, as the bridge says it.
+const DUE: u64 = 1_766_000_300;
 const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 fn bridge_says(ready: bool) -> String {
@@ -47,8 +49,9 @@ fn txid_of(batch: u32) -> String {
 
 fn withdrawal_says(id: u64, state: u8, batch: u32, signed: u8) -> String {
     format!(
-        r#"{{"id":{id},"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":{state},"batch":{batch},"signed":{signed},"txid":"{}"}}"#,
-        txid_of(batch)
+        r#"{{"id":{id},"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":{state},"batch":{batch},"signed":{signed},"txid":"{}","due":{}}}"#,
+        txid_of(batch),
+        if state == status::QUEUED { DUE } else { 0 }
     )
 }
 
@@ -115,6 +118,7 @@ fn request_of(owner: &str, id: u64, state: u8, batch: u32) -> Vec<u8> {
         status: state,
         batch,
         txid: text(""),
+        due: if state == status::QUEUED { DUE } else { 0 },
     })
 }
 
@@ -194,6 +198,8 @@ fn a_withdrawal_is_followed_from_asked_to_paid_with_no_read_and_a_block_going_by
         (&json!(TO), &json!(0), &json!(0), &json!(true)),
         "{said}"
     );
+    // (From when its batch may be made: the bridge's word, kept as said.)
+    assert_eq!(said[0]["due"], json!(DUE), "{said}");
     // The same event again changes nothing: it says what the row is.
     block(subscription, 43, vec![request(9, status::QUEUED, 0)]);
     assert!(items(m).is_empty(), "an event taken twice says nothing new");
@@ -216,6 +222,11 @@ fn a_withdrawal_is_followed_from_asked_to_paid_with_no_read_and_a_block_going_by
         ),
         (&json!(1), &json!(3), &json!(0), &json!(false)),
         "{said}"
+    );
+    assert_eq!(
+        said[0]["due"],
+        json!(0),
+        "in a batch nothing is due: {said}"
     );
     assert_eq!(
         said[0]["txid"],

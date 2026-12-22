@@ -28,6 +28,33 @@ struct Config {
     auth_key_path: PathBuf,
     deployment: String,
     journal: PathBuf,
+    /// Seconds between two looks at the chain under `watch`; 3 if not given.
+    #[serde(default)]
+    poll_seconds: Option<u64>,
+}
+/// Requests whose signature the chain refused, and for how many cycles
+/// each is left alone before it is offered again (doubling, to 64). A
+/// refusal is one request's: where its key's owner is told of a signature
+/// and aborts, that owner's signatures wait, and nobody else's.
+#[derive(Default)]
+struct Refused {
+    requests: BTreeMap<u64, (u32, u32)>,
+}
+impl Refused {
+    /// Whether `id` is left alone this cycle.
+    fn waits(&mut self, id: u64) -> bool {
+        match self.requests.get_mut(&id) {
+            Some((_, left)) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn refused(&mut self, id: u64) {
+        let times = self.requests.get(&id).map_or(0, |(times, _)| *times) + 1;
+        self.requests.insert(id, (times, 1u32 << times.min(6)));
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Secret {
@@ -183,9 +210,9 @@ fn snapshot(c: &Config) -> Result<String> {
     }
     Ok(body)
 }
-fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
+fn once(c: &Config, secret: &Secret, journal: &mut Journal, refused: &mut Refused) -> Result<()> {
     let body = snapshot(c)?;
-    pass(c, &body, secret, journal, &mut |method, data| {
+    pass(c, &body, secret, journal, refused, &mut |method, data| {
         submit(c, method, data)
     })
 }
@@ -210,6 +237,7 @@ fn pass(
     body: &str,
     secret: &Secret,
     journal: &mut Journal,
+    refused: &mut Refused,
     publish: &mut dyn FnMut(&str, Value) -> Result<()>,
 ) -> Result<()> {
     let s: Value = serde_json::from_str(body)?;
@@ -248,11 +276,15 @@ fn pass(
             return Err("Published public key differs from local custody key".into());
         }
     }
+    let mut first_refusal = None;
     for request in s["requests"].as_array().ok_or("Missing signing requests")? {
         if number(request, "requested_block")? > number(&s, "commit_num")? {
             continue;
         }
         let id = number(request, "id")?;
+        if refused.waits(id) {
+            continue;
+        }
         let key = u32::try_from(number(request, "key")?)?;
         let k = keys
             .iter()
@@ -284,10 +316,20 @@ fn pass(
         journal.requests.insert(id, request.clone());
         store(&c.journal, journal)?;
         let signature = signing_core::sign(&secret.seed, key, &path, hash)?;
-        publish("publishSig", json!({"request":id,"signature":signature}))?;
+        // A refusal is this request's alone: the others are still signed.
+        if let Err(e) = publish("publishSig", json!({"request":id,"signature":signature})) {
+            eprintln!("Signature for request {id} was not taken: {e}");
+            refused.refused(id);
+            first_refusal.get_or_insert(format!("request {id}: {e}"));
+            continue;
+        }
+        refused.requests.remove(&id);
         println!("Published signature for request {id}, key {key}");
     }
-    Ok(())
+    match first_refusal {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -329,15 +371,16 @@ fn run() -> Result<()> {
     } else {
         Journal::default()
     };
+    let mut refused = Refused::default();
     loop {
         if args[1] == "once" {
-            once(&c, &secret, &mut journal)?;
+            once(&c, &secret, &mut journal, &mut refused)?;
             return Ok(());
         }
-        if let Err(e) = once(&c, &secret, &mut journal) {
+        if let Err(e) = once(&c, &secret, &mut journal, &mut refused) {
             eprintln!("Signing cycle withheld: {e}");
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(Duration::from_secs(c.poll_seconds.unwrap_or(3).max(1)));
     }
 }
 fn main() {
@@ -359,7 +402,7 @@ mod tests {
 
     /// A provider `sigone` with the secret MINE and an empty journal in a
     /// directory of this test's own.
-    fn provider() -> (Config, Secret, Journal) {
+    fn provider() -> (Config, Secret, Journal, Refused) {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "signing-daemon-test-{}-{}",
@@ -379,12 +422,13 @@ mod tests {
             auth_key_path: dir.join("account.key"),
             deployment: "d".into(),
             journal: dir.join("journal.json"),
+            poll_seconds: None,
         };
         let secret = Secret {
             deployment: "d".into(),
             seed: MINE.into(),
         };
-        (c, secret, Journal::default())
+        (c, secret, Journal::default(), Refused::default())
     }
     /// The service's snapshot for `sigone`: key 1, whose published key is
     /// derived from `key_seed`, and one final request for a signature of
@@ -409,12 +453,19 @@ mod tests {
     }
     /// One pass over `body`: how it ended, and what it published.
     fn passed(body: &str) -> (Result<()>, Vec<(String, Value)>, Journal, Config) {
-        let (c, secret, mut journal) = provider();
+        let (c, secret, mut journal, mut refused) = provider();
         let mut published = vec![];
-        let ended = pass(&c, body, &secret, &mut journal, &mut |method, data| {
-            published.push((method.to_string(), data));
-            Ok(())
-        });
+        let ended = pass(
+            &c,
+            body,
+            &secret,
+            &mut journal,
+            &mut refused,
+            &mut |method, data| {
+                published.push((method.to_string(), data));
+                Ok(())
+            },
+        );
         (ended, published, journal, c)
     }
 

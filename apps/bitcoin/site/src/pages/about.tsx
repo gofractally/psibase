@@ -115,9 +115,9 @@ export const AboutPage = () => {
                 <p>
                     <Term>Moving out.</Term> You name a Bitcoin address and an amount. The amount, the bridge&apos;s fee and
                     the most you will pay in Bitcoin fees are set aside. The bridge pays in batches, and two signers sign
-                    each one. Once yours is signed, you send it to Bitcoin from this page and, when Bitcoin has confirmed
-                    it, bring the proof that settles it here: a press each. Until it is in a batch you can cancel it;
-                    after that nobody can.
+                    each one. From the time the bridge allows it you have your batch made from this page; once it is
+                    signed you send it to Bitcoin and, when Bitcoin has confirmed it, bring the proof that settles it
+                    here: a press each. Until it is in a batch you can cancel it; after that nobody can.
                 </p>
                 <p>
                     <Term>It can stop.</Term> If the relay stops, or somebody proves the bridge&apos;s wallet was spent
@@ -147,11 +147,12 @@ export const AboutPage = () => {
                     <Term>Nobody&apos;s word is needed, and nobody&apos;s help.</Term> Anyone may bring a header or a proof,
                     and each is checked the same whoever brings it. You bring your own proofs from this page, with any
                     headers the relay lacks, read from your wallet&apos;s Bitcoin servers: a deposit&apos;s, and a
-                    payment out&apos;s once two signers have signed it, which this page also sends to Bitcoin. Each
-                    is a transaction signed as you, on your fuel, and waits for your press on the Bridge screen. On
-                    the Relay screen you can switch on that this page sends them without asking each time, while it
-                    is open. Making a batch and gathering the signers&apos; signatures is not this page&apos;s
-                    yet.
+                    payment out&apos;s once two signers have signed it, which this page also sends to Bitcoin. Having
+                    the batch of your payment out made, when the bridge allows it, is yours too. Each is a
+                    transaction signed as you, on your fuel, and waits for your press on the Bridge screen. On the
+                    Relay screen you can switch on that this page sends them without asking each time, while it is
+                    open. The one part that is somebody else&apos;s is the signing: two of the three signers must
+                    sign.
                 </p>
             </Part>
 

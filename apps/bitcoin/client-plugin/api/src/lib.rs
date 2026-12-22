@@ -136,6 +136,10 @@ pub struct Withdrawal {
     /// Empty: in no batch yet. With two signatures the transaction is
     /// whole (`payout`), and anybody may send it to Bitcoin.
     pub txid: String,
+    /// While it waits for a batch (status 0): from when (seconds since
+    /// 1970) its batch may be made, by anybody (`make_batch`). The bridge
+    /// says it; 0 otherwise.
+    pub due: u64,
     /// The signed-in account may still cancel it: it is in no batch.
     pub can_cancel: bool,
 }
@@ -304,6 +308,14 @@ interface! {
         /// `siblings`. Anybody may prove it. Answers a sentence saying
         /// what was done.
         fn prove_payout(headers: Vec<String>, raw: String, block: String, siblings: Vec<String>, position: u32) -> String;
+
+        /// HAS THE NEXT BATCH OF WITHDRAWALS MADE (ONE transaction, the
+        /// bridge's `makeBatch`): the bridge fixes the Bitcoin transaction
+        /// that pays the withdrawals that are due and asks its signers
+        /// for it; everything after follows from the signers' own
+        /// transactions. Anybody may send it once a batch is due (a
+        /// withdrawal's `due`); before that the bridge refuses it.
+        fn make_batch() -> String;
 
         // THE WALLET'S KEYS: this app's own sub-seeds in the account's
         // vault (`psibase_client_plugin::host::vault_sign` says what they

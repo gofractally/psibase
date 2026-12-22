@@ -3054,6 +3054,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signing-core",
+ "signing-owner",
 ]
 
 [[package]]
@@ -3063,6 +3064,16 @@ dependencies = [
  "bip32",
  "hex",
  "k256",
+]
+
+[[package]]
+name = "signing-owner"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase_macros",
+ "psio",
+ "serde",
 ]
 
 [[package]]

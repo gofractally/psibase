@@ -74,8 +74,9 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                 <InfoNote label="About your part" more="/about#relay" testId="your-part-info">
                     <p>
                         When a deposit of yours is deep enough on Bitcoin, you prove it here yourself, with any headers the
-                        relay lacks, in one transaction signed as you. A payment out that two signers have signed you send to
-                        Bitcoin and prove the same way. Neither waits for anybody&apos;s relayer.
+                        relay lacks, in one transaction signed as you. A payment out you start from here as soon as the
+                        bridge allows (its batch is made), and once two signers have signed you send it to Bitcoin and prove
+                        it the same way. None of it waits for anybody&apos;s relayer.
                     </p>
                     <p>
                         Each waits for your press on the Bridge screen, and each transaction uses your fuel. Switched on,

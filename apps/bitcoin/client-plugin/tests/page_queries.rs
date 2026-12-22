@@ -129,6 +129,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
             status: status::PAID,
             batch: 3,
             txid: text(&"cd".repeat(32)),
+            due: 0,
         })],
     );
     wallet_says(wallet, 43, true, 7, "0.01007800");

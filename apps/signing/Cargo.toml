@@ -8,7 +8,7 @@
 
 [workspace]
 resolver = "2"
-members = ["service", "query", "core"]
+members = ["service", "query", "core", "owner"]
 exclude = ["offchain/daemon"]
 
 [workspace.package]

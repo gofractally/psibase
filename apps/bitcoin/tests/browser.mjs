@@ -18,10 +18,12 @@
 //     this script: the wallet's requests are answered below from that same
 //     chain, the coin this script says the wallet was paid, and what the
 //     wallet broadcasts.
-//   - WHOEVER MAKES THE BATCH AND GATHERS THE SIGNERS' SIGNATURES (anyone
-//     may) is side.sh, as the account `publisher`. NOBODY brings a header
-//     or a proof for the person, and nobody sends the signed payment to
-//     Bitcoin: the page does each itself.
+//   - NOBODY makes the batch, asks the signers, gathers their signatures,
+//     brings a header or a proof for the person, or sends the signed
+//     payment to Bitcoin: the page has the batch made, the bridge asks its
+//     signers and takes each signature as it is published, and the page
+//     does the rest itself. side.sh only runs two of the providers' real
+//     daemons (the third is away), as their operators would keep them.
 // What is NOT played: the chain (a real node), the relay's check of every
 // header, the bridge's check of every proof, the three providers (their
 // real daemons, each with a secret of its own), the vault (it signs the
@@ -103,7 +105,7 @@ const txs = [];
 /**
  * Coins of BEFORE THIS RUN: outputs the bridge held when the walk began, on a chain that stays up (what an earlier
  * walk left it), which a payout may spend beside this run's deposit. Their values are the bridge's own plan's
- * (side.sh gather); a real Esplora knows every coin, and says no transaction's fee without them.
+ * (side.sh sign); a real Esplora knows every coin, and says no transaction's fee without them.
  */
 const before = new Map();
 const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout] ?? before.get(`${txid}:${vout}`);
@@ -527,13 +529,28 @@ await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the p
     return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
-await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
+/** Switches the account's own part (the Relay screen's "Your part") on or off, and comes back to the Bridge screen. */
+const ownPart = async (on) => {
+    const f = app();
+    await f.getByTestId("tab-relay").click();
+    const part = f.getByTestId("own-proofs");
+    await part.waitFor({ timeout: T });
+    if (((await part.getAttribute("aria-checked")) === "true") !== on) await part.click();
+    await shows(`"Your part" switched ${on ? "on" : "off"}`, () => part.getAttribute("aria-checked"), String(on));
+    await f.getByTestId("tab-bridge").click();
+};
+
+await step(a, 'a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again. NOTHING HAS ITS BATCH MADE WITH NOBODY PRESSING: the line says that it waits for the person to start it and what that costs them. (With "Your part" on, the page itself would have its batch made as soon as the bridge allows: here a batch takes one request, so at once. It is off, as a person who never chose has it.)', async () => {
+    await ownPart(false);
     const f = app();
     await f.getByTestId("move-out").click();
     await f.getByTestId("move-out-amount").fill("0.002");
     await f.getByTestId("move-out-ask").click();
     await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
-    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"], false);
+    // FAULT CAUGHT: the time the bridge names for the batch does not reach the page (the line never says the batch
+    // waits for the person), or the page has it made although its part is not switched on (the line would name a batch).
+    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch, waiting for you to start it (uses your fuel)"], false);
+    check((await text(app().getByTestId("make-batch"))) === "Start it now", `the withdrawal's line offers "${await text(app().getByTestId("make-batch"))}"`);
     await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} btc`);
     // FAULT CAUGHT: Cancel sends another request's number, or what the chain said of it does not reach the page: the line
     // stays, or what is held stays short.
@@ -561,20 +578,27 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     // refuses and the screen says "The bridge did not take it".
     await shows("what was done", () => text(f.getByTestId("move-out-done")), (have) => have.startsWith(`Asked the bridge to pay 0.005 bitcoin to ${to}, with at most 0.0001 in network fees.`), 90000);
     payout = { to };
-    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"], false);
+    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch, waiting for you to start it (uses your fuel)"], false);
     // Less 500,000 + 10,000 + 100.
     await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} btc`);
 });
 
-await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
-    const { batch } = side("batch");
-    // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
-    // signing REQUESTS, which is 2 as soon as they are asked for).
+await step(a, 'NOBODY ELSE STARTS A PAYMENT OUT: with "Your part" switched on the page itself has the batch made (the bridge fixes the payment and asks its three signers in that one transaction); the line names its batch and its signatures, "batch 1, signed 0 of 3". SWITCHED OFF AGAIN, as a person who never chose has it: when two providers\' daemons have signed, the bridge has their signatures with nobody gathering them, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN', async () => {
+    // FAULT CAUGHT: nobody makes the batch (the withdrawal waits for ever: no step of this walk sends makeBatch or
+    // requestSigs); the batch or the count of signatures is not read from the chain (a fixed text, or the count of
+    // signing REQUESTS, which is 3 as soon as the batch is made). NOTHING IS PRESSED after the switch.
+    await ownPart(true);
+    const line = await shows("the withdrawal, in a batch the page had made", async () => (await inProgress())[0] ?? "", (have) => /^Withdraw 0\.005 batch \d+, signed 0 of 3$/.test(have), 90000);
+    const batch = Number(/batch (\d+)/.exec(line)[1]);
+    // (Off again before anybody signs: what follows is a person's who did not switch the page's part on.)
+    await ownPart(false);
     await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
     const sentBefore = posted.length;
-    const gathered = side("gather");
+    // (The providers' daemons, one pass each until two signers' signatures are the bridge's. No gather is sent:
+    // the signing app tells the bridge of each signature in the provider's own transaction.)
+    const gathered = side("sign", String(batch));
     payout.raw = gathered.raw;
     payout.batch = batch;
     payout.txid = txidOf(btc.Transaction.fromRaw(hex.decode(gathered.raw), PARSE));

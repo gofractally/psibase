@@ -106,6 +106,9 @@ pub struct MyWithdrawal {
     /// batch (the batch's transaction as it is now: a raised fee makes it
     /// another). Empty: in no batch yet.
     pub txid: String,
+    /// While it waits for a batch (status 0): from when (seconds since
+    /// 1970) anybody may have the batch made (`makeBatch`). Otherwise 0.
+    pub due: u64,
 }
 
 /// What is one account's own.
@@ -207,6 +210,7 @@ impl Query {
                     .as_ref()
                     .and_then(|b| planned_txid(b.id, b.current_revision))
                     .unwrap_or_default();
+                let due = if r.status == 0 { btcbridge::due(&r) } else { 0 };
                 MyWithdrawal {
                     id: r.id,
                     address: r.address,
@@ -217,6 +221,7 @@ impl Query {
                     batch: r.batch,
                     signed,
                     txid,
+                    due,
                 }
             })
             .collect();
