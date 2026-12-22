@@ -85,6 +85,7 @@ describe("a send in a role, the dock's own sheet", () => {
     it("the sheet's body: the sentence, the line that says whose naming follows, and each action SET APART AS THE APP'S OWN, as text, its argument behind Details", () => {
         const sheet = sheetOf([act("profiles", "setProfile", "01"), act("tokens", "<b>credit</b>", "")]);
         expect(approvalBody(el, sheet)).toEqual([
+            { tag: "p", attrs: { class: "said", id: "ask-approve-sender" }, kids: ["Sent by The Shop"] },
             { tag: "p", attrs: { id: "ask-approve-says" }, kids: [sheet.says] },
             { tag: "small", attrs: { id: "ask-approve-named" }, kids: ["What the app asked to send, as it named it:"] },
             {

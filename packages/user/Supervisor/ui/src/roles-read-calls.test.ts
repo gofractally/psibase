@@ -17,6 +17,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { packSignedTransaction, packTransaction } from "./host/transaction";
 import { ROLES_HOOK } from "./plugin/roles-host";
 
 vi.mock("./plugin/plugin-loader", () => ({
@@ -66,6 +67,8 @@ const PEOPLE = [
 
 /** One action as the played transaction plugin holds it: who sends it, whose it is, which. */
 type Added = { sender: string; service: string; method: string };
+/** What each action was added with, by the action as it is held: for the bytes that leave. */
+const ARGUMENTS = new WeakMap<Added, Uint8Array>();
 
 /**
  * WHAT A PLAYED PLUGIN DOES WHILE IT IS MERELY ASKED: nothing; or it ADDS an action of its own service to the open
@@ -155,9 +158,12 @@ const made = (person: string, tries: Tries) => {
             if (method === "start-tx") open = [];
             if (method === "finish-tx" && open.length > 0) {
                 // (The vault signs: asked the first time, the call is cut off and made again with its answer there.)
-                supervisor.sign(new Uint8Array(32), KEY as unknown as string);
-                // (And the signed transaction leaves through the door every request of a plugin passes.)
-                supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: new Uint8Array([0]) } } as never);
+                const signature = supervisor.sign(new Uint8Array(32), KEY as unknown as string);
+                // (And the signed transaction leaves through the door every request of a plugin passes: THE BYTES OF
+                // WHAT WAS ADDED, as the real plugin packs them, since a send of the dock's is read there and held to
+                // what it named. host/roles-wire.ts `whyNotLeaving`)
+                const body = packSignedTransaction(packTransaction(open.map((a) => ({ ...a, data: ARGUMENTS.get(a) ?? new Uint8Array() })), undefined, [{ service: accountNumber("verify-sig"), data: KEY }]), [signature]);
+                supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: body } } as never);
                 pushed.push(open.map((a) => ({ ...a })));
             }
             return null;
@@ -165,7 +171,11 @@ const made = (person: string, tries: Tries) => {
         // (As the real one: the action is the CALLER's service's, the sender who is signed in; nobody is checked.)
         plugin("transact", "plugin", (intf, method, params) => {
             reached.push(`${intf}.${method}`);
-            if (method === "add-action-to-transaction") open.push({ sender: person, service: callerNow() ?? "", method: params[0] as string });
+            if (method === "add-action-to-transaction") {
+                const added: Added = { sender: person, service: callerNow() ?? "", method: params[0] as string };
+                ARGUMENTS.set(added, params[1] as Uint8Array);
+                open.push(added);
+            }
             return method === "get-query-token" ? "a-token" : method === "graphql" ? "{}" : null;
         }),
         plugin(

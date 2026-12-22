@@ -137,9 +137,10 @@ export type Legacy = {
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
      */
     preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
-    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the bottom layer signs (supervisor.ts). Optional. */
+    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the layer that answered keys sends (supervisor.ts). Optional. */
     rolesWrap?(origin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<unknown>;
-    rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
+    /** `acting`: the stack this frame confirmed for `person` (`roles-use`), or none: who may send is ./roles-wire.ts `whyNotSent`. */
+    rolesSend?(origin: string, person: string, account: string, actions: WireAction[], acting: Acting | undefined): Promise<void>;
     /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
     rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
     /** Whether `account` keeps an action waiting, by its own auth plugin's `working-on`; undefined: it could not be asked. */
@@ -787,7 +788,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     ]);
                     if (page.closed || page.user !== user) return;
                     why = stackVerdict(own, rungs);
-                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))]);
+                    if (!why && !own.failed) next = actingOf(user, stack, [own.read, ...rungs.map((rung) => (rung.failed ? undefined : rung.read?.service))], rungs.map((rung) => (rung.failed ? undefined : rung.read?.level)));
                     if (!why && !next) why = { code: "refused", message: "not a role the host can read" };
                     // IT COULD NOT BE READ: NOTHING IS CONCLUDED AND NOTHING CHANGES HERE. What was in use stays in use
                     // (a page that is up goes on being told what it was told, never the person in place of a role);
@@ -805,8 +806,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         }
         if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render" || request.action === "roles-working") {
             // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
-            // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
-            // is signed in as.
+            // the sending of what the layer that answered keys signs (by the person, or by an account of the stack
+            // confirmed here: `acting`, as it is NOW). TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it is
+            // signed in as.
             const fail = (message: string) => post({ kind: "roles", id: request.id, ok: false, message: message.slice(0, 300) });
             const user = page.host ? page.user : undefined;
             // (WHO MAY ASK, for all four: ./roles-wire.ts `whyNotTheDocks`.)
@@ -826,7 +828,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                       ? legacy.rolesRender?.(page.origin, actions[0]).then((said) => said ?? null)
                       : request.action === "roles-working"
                         ? legacy.rolesWorking?.(page.origin, account, actions[0]).then((said) => said ?? null)
-                      : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
+                      : legacy.rolesSend?.(page.origin, user, account, actions, acting).then(() => true);
             if (!doing) return fail("this frame does not unwind sends");
             const said = await doing.then(
                 (value) => ({ ok: true as const, value }),
