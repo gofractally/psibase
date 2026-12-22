@@ -547,12 +547,20 @@ fn new_passphrase() -> Result<String> {
 /// key's file, then kept and put aside) is said to the user, on the
 /// terminal: not only in the developer's log.
 fn forget_account_of(home: &Home, session: &Session) {
-    said_at_sign_out(&keep::sign_out_session(
-        &keep::Keep::locate(home),
+    said_at_sign_out(&signed_out(&keep::Keep::locate(home), home, session));
+}
+
+/// [`forget_account_of`] with the store of kept passphrases GIVEN, and
+/// what there is to say handed back: so that a test, which must never
+/// reach the system's store, runs everything else of the sign-out as the
+/// command does.
+fn signed_out(keep: &keep::Keep, home: &Home, session: &Session) -> Vec<String> {
+    keep::sign_out_session(
+        keep,
         &VaultClient::new(home),
         session,
         &networks::signed_in(home),
-    ));
+    )
 }
 
 fn said_at_sign_out(said: &[String]) {
