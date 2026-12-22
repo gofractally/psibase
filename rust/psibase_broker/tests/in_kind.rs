@@ -46,6 +46,11 @@ pub struct Filled {
 interface! {
     pub trait Api = "kind" {
         fn kinds(v: Kinds) -> Kinds;
+        // No bytes place in the arguments; one that may be absent; no
+        // arguments.
+        fn plain(n: u32, text: String) -> Kinds;
+        fn maybe(v: Option<Vec<u8>>, w: Option<[u8; 4]>, n: u32) -> Kinds;
+        fn none() -> Kinds;
         fn list(count: u32) -> Vec<Vec<u8>>;
         fn ids(count: u32) -> Vec<[u8; 36]>;
         fn filled(count: u32) -> Filled;
@@ -432,4 +437,54 @@ fn an_event_over_the_json_bound_is_null_in_kind_and_says_why() {
              its 100000 byte values, is more than is handed over (16777216 bytes)"
         )
     );
+}
+
+// ---------------------------------------------------------------------
+// A call with no byte value of its own, asked in kind: a marker, and no
+// value beside. (WHICH call is answered in kind is the host's to say, at
+// the wasm boundary: one made with `call_beside`, whatever it hands. What
+// such a call is packed as, and what its result is given as, is this.)
+
+const MARK: &str = "00112233445566778899AABBCCDDEEFF";
+
+#[test]
+fn a_call_with_a_marker_and_no_values_is_taken_and_packed_as_the_plain_call_is() {
+    let reflect = reflect();
+    let absent = psio::to_pssz(&(None::<Vec<u8>>, None::<[u8; 4]>, 1u32));
+    for (method, json, packed) in [
+        // No bytes place in the arguments.
+        (
+            "plain",
+            "{\"n\":5,\"text\":\"said\"}",
+            psio::to_pssz(&(5u32, "said".to_string())),
+        ),
+        // A bytes place that is absent: said so, and left out.
+        ("maybe", "{\"v\":null,\"w\":null,\"n\":1}", absent.clone()),
+        ("maybe", "{\"n\":1}", absent),
+        // No arguments: as an empty object, and as no text at all.
+        ("none", "{}", reflect.request_body("none", "{}").unwrap()),
+        ("none", "", reflect.request_body("none", "").unwrap()),
+    ] {
+        let body = reflect
+            .request_body_beside(method, json, MARK, Vec::new())
+            .map_err(|e| format!("{e:#}"));
+        assert_eq!(body, Ok(packed), "{method} called with {json:?}");
+    }
+}
+
+#[test]
+fn the_result_of_a_call_that_handed_no_bytes_has_its_byte_values_beside() {
+    let reflect = reflect();
+    let v = kinds();
+    let values = values_of(&v);
+    let body = psio::to_pssz(&v);
+    for method in ["plain", "maybe", "none"] {
+        let plain = reflect.result_json(method, &body).unwrap();
+        let out = reflect.result_json_beside(method, &body).unwrap();
+        assert_eq!(
+            (out.json.as_str(), &out.bytes),
+            (marked(&plain, &out.marker, &values).as_str(), &values),
+            "the result of {method}"
+        );
+    }
 }
