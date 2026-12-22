@@ -222,11 +222,13 @@
 //   every non-fuel action is the file store's;
 //   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
 //     APP (an app's page reaches its own folder and no other app's);
-//   FIRST, at most ONE `grant(app, quota)` with app = `p` and quota =
-//     `APP_FOLDER_FIRST_GRANT` exactly (gofractally/psibase#2624: the first
-//     write of an app the account added carries its own grant; no other
-//     amount and no other app's grant is ever signed here, and a grant
-//     with no write after it is not this shape);
+//   FIRST, at most ONE `grantFirst(app)` with app = `p` (gofractally/
+//     psibase#2624: an app's first write carries its own first grant. The
+//     action names no amount: the chain gives its own figure, only where
+//     the account decided nothing about the app, and otherwise does
+//     nothing. The plain `grant`, which sets a quota, is never signed
+//     here; nor is another app's `grantFirst`, or one with no write
+//     after it);
 //   before it at most `APP_FOLDER_CHUNK_ACTIONS` actions, each `putChunks`
 //     (the file's bytes, stored in the same transaction: if the write is
 //     refused nothing of it stays, and the quota bounds all an app can make
@@ -281,7 +283,8 @@ import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./backgro
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, grantOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import * as psio from "../../../../../../external/psio/js/src/index";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -495,26 +498,40 @@ export const FILES_APP = "ipfs";
 /** The most `putChunks` actions before the `setAppPath` of a write into an app's folder. */
 export const APP_FOLDER_CHUNK_ACTIONS = 1;
 /**
- * THE ONE GRANT THAT MAY LEAD A WRITE INTO AN APP'S FOLDER (gofractally/psibase#2624): what the file store gives
- * an app the account ADDED the first time the app uses the account's files, with no question (the file store's
- * `ADDED_QUOTA`, packages/user/Ipfs/service/src/apps.rs). Exactly this many bytes, to exactly the page's own app.
+ * The file store's `grantFirst(app)` (packages/user/Ipfs/service/src/lib.rs), THE ONE ACTION THAT MAY LEAD A WRITE
+ * INTO AN APP'S FOLDER (gofractally/psibase#2624): its one argument, the app, from its bytes; undefined: not exactly
+ * that. What it gives, and whether it gives anything, is the chain's own rule and is not read here: the service's
+ * figure, only where the account decided nothing about the app (no grant, nothing ended), and otherwise nothing.
  */
-export const APP_FOLDER_FIRST_GRANT = 262144n;
+const GrantFirstArgs = psio.record("grantFirst", { app: psio.u64 });
+export const grantFirstOf = (data: Uint8Array): bigint | undefined => {
+    try {
+        if (!GrantFirstArgs.validate(data).ok) return undefined;
+        const a = GrantFirstArgs.decode(data);
+        const again = GrantFirstArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        return BigInt(a.app);
+    } catch {
+        return undefined;
+    }
+};
+/** The same argument packed (what `grantFirstOf` reads). */
+export const packGrantFirst = (app: bigint): Uint8Array => GrantFirstArgs.encodeChecked({ app });
 
 /** Why `rest` is not a write into `page`'s own folder in the pinned shape; undefined: it is. From the bytes alone. */
 const appFolderShape = (rest: PackedAction[], page: string): string | undefined => {
     const files = number(FILES_APP);
     const app = number(page);
     if (files === undefined || app === undefined) return "the file store or the page's app is not an account";
-    // THE FIRST WRITE of an app the account added: ONE `grant` may lead, of exactly the fixed amount, to exactly the
-    // page's own app. Then the write is held to the same shape as any other. (That the account added the app is the
-    // file store's plugin's word, as `under` is, and it asks the app store's plugin for it; what THIS check holds
-    // is what such a word can ever have signed: 262,144 bytes, for the app whose page the account is looking at.)
-    if (rest.length > 0 && rest[0].service === files && rest[0].method === methodNumber("grant")) {
-        const grant = grantOf(rest[0].data);
-        if (!grant) return "grant's arguments are not the grant that leads an app's first write";
-        if (grant.app !== app) return `a page of ${page} is granted ${page}'s own folder, not another app's`;
-        if (grant.quota !== APP_FOLDER_FIRST_GRANT) return `the grant that leads an app's first write is ${APP_FOLDER_FIRST_GRANT} bytes, no other amount`;
+    // THE FIRST WRITE of an app: ONE `grantFirst(app)` may lead, for exactly the page's own app. It names no amount:
+    // the chain gives its own figure, and only where the account decided nothing about the app; where the account
+    // has a grant (of any size) or ended one, on this device or another, it does nothing and is no error. So what a
+    // leading `grantFirst` can ever have signed is the chain's own first grant for the app whose page the account
+    // is looking at, once. Then the write is held to the same shape as any other.
+    if (rest.length > 0 && rest[0].service === files && rest[0].method === methodNumber("grantFirst")) {
+        const granted = grantFirstOf(rest[0].data);
+        if (granted === undefined) return "grantFirst's argument is not an app";
+        if (granted !== app) return `a page of ${page} is granted ${page}'s own folder, not another app's`;
         rest = rest.slice(1);
     }
     if (rest.length < 1 || rest.length > APP_FOLDER_CHUNK_ACTIONS + 1) return `a write into an app's folder is at most ${APP_FOLDER_CHUNK_ACTIONS} putChunks and one setAppPath`;
