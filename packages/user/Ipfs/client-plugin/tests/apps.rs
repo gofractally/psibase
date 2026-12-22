@@ -2221,3 +2221,56 @@ fn of_two_writers_that_read_the_same_id_the_second_is_answered_changed_reads_aga
         Some(&b"whoever writes last"[..])
     );
 }
+
+/// THE BYTES THE HOST IS HANDED for `setAppPathIf`, as this plugin packs
+/// them (`apps::set_app_path_if_args`, the function the write itself
+/// uses), for one fixed example with `was` an id and with none: kept in a
+/// file beside the host's reader of those bytes, which is written in
+/// another language and has its own test over the same file (Supervisor
+/// `ui/src/host/set-app-path-if.vectors.json`, `consent.test.ts`). This
+/// test COMPARES the file with what is packed now, so neither side can
+/// change what it packs or reads without the other; with `UPDATE_VECTORS`
+/// set it writes the file instead.
+#[test]
+fn the_bytes_of_a_conditional_write_are_the_ones_the_hosts_reader_is_held_to() {
+    let app = "shop";
+    let path = "settings.dat";
+    let id = Cid::of_chunk(b"the file as it is written");
+    let was = Cid::of_chunk(b"the file as it was read");
+    let number = AccountNumber::from_exact(app).unwrap();
+    let hex = |bytes: Vec<u8>| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let some = hex(ipfs_client_plugin::apps::set_app_path_if_args(
+        number,
+        path,
+        &id,
+        Some(&was),
+    ));
+    let none = hex(ipfs_client_plugin::apps::set_app_path_if_args(
+        number, path, &id, None,
+    ));
+    assert_ne!(some, none);
+    let text = format!(
+        r#"{{
+ "_": "Packed by Rust: the arguments of ipfs.setAppPathIf(app, path, id, was) exactly as the Files client plugin sends them (packages/user/Ipfs/client-plugin/src/apps.rs, set_app_path_if_args). Written and compared by that crate's test tests/apps.rs (UPDATE_VECTORS=1 writes); read by consent.test.ts. Not edited by hand.",
+ "app": "{app}",
+ "path": "{path}",
+ "id": "{id}",
+ "some": {{ "was": "{was}", "hex": "{some}" }},
+ "none": {{ "was": null, "hex": "{none}" }}
+}}
+"#
+    );
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../Supervisor/ui/src/host/set-app-path-if.vectors.json"
+    );
+    if std::env::var("UPDATE_VECTORS").is_ok() {
+        std::fs::write(file, &text).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(file).expect("the vectors file is there");
+    assert_eq!(
+        kept, text,
+        "what the plugin packs for setAppPathIf is not what the host's reader is held to"
+    );
+}

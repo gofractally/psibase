@@ -388,15 +388,31 @@ async fn write_actions(
         ),
         Some(was) => (
             "setAppPathIf".to_string(),
-            psio::to_pssz(&(
-                app_number,
-                names.join("/"),
-                cid.to_string(),
-                was.map(|was| was.to_string()),
-            )),
+            set_app_path_if_args(app_number, &names.join("/"), &cid, was.as_ref()),
         ),
     });
     Ok((cid, actions))
+}
+
+/// THE BYTES OF `setAppPathIf`'s ARGUMENTS as this plugin sends them: the
+/// one place they are packed. A client's host reads these very bytes
+/// before it signs the write unasked (Supervisor `host/transaction.ts`,
+/// `setAppPathIfOf`), in another language: what is packed here for one
+/// fixed example, with `was` an id and with none, is kept as a file that
+/// both sides are held to (`set-app-path-if.vectors.json` beside that
+/// reader; this crate's test `tests/apps.rs` writes or compares it).
+pub fn set_app_path_if_args(
+    app: AccountNumber,
+    path: &str,
+    id: &Cid,
+    was: Option<&Cid>,
+) -> Vec<u8> {
+    psio::to_pssz(&(
+        app,
+        path.to_string(),
+        id.to_string(),
+        was.map(|was| was.to_string()),
+    ))
 }
 
 /// Whether a failure of the transaction of a conditional write is THE

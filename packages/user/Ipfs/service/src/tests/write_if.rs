@@ -265,3 +265,83 @@ fn an_accounts_own_path_is_set_only_where_it_is_what_the_writer_read(
     every_count_is_exact(&chain, "after conditional writes of an account's own paths");
     Ok(())
 }
+
+/// One `setAppPathIf` sent with `hex` as its packed arguments: the error
+/// it ended with ("" for none). (`nth`: each sending is a transaction of
+/// its own, though its action is the same bytes as another's.)
+fn raw(chain: &Chain, sender: AccountNumber, hex: &str, nth: u32) -> String {
+    let data: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let mut transaction = Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            sender,
+            service: IPFS,
+            method: MethodNumber::from("setAppPathIf"),
+            rawData: data.into(),
+        }],
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut transaction, 2 + nth);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    trace
+        .error
+        .map(|error| error.to_string())
+        .unwrap_or_default()
+}
+
+/// THE BYTES THE CLIENT PLUGIN PACKS for `setAppPathIf` (a tuple, with
+/// `was` an id and with none; kept as the vectors file the plugin's own
+/// test writes and compares, and the client's host reads) ARE READ BY THE
+/// SERVICE AS THOSE ARGUMENTS: with none the write creates and is refused
+/// over a file; with the id it replaces exactly the file of that id.
+#[psibase::test_case(packages("Ipfs"))]
+fn the_bytes_the_client_plugin_packs_are_read_as_what_the_writer_read(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../Supervisor/ui/src/host/set-app-path-if.vectors.json"
+    ))?;
+    let (some, none) = (
+        vectors["some"]["hex"].as_str().unwrap(),
+        vectors["none"]["hex"].as_str().unwrap(),
+    );
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    assert_eq!(vectors["app"], "shop");
+    a.grant(SHOP, 4000).get()?;
+    let id = store(&chain, alice, b"the file as it is written");
+    let was = store(&chain, alice, b"the file as it was read");
+    assert_eq!(vectors["id"], id.to_string());
+    assert_eq!(vectors["some"]["was"], was.to_string());
+    assert!(vectors["none"]["was"].is_null());
+    let file = format!("/apps/shop/{}", vectors["path"].as_str().unwrap());
+
+    // `was` an id, where nothing is: refused in the fixed words.
+    let said = raw(&chain, alice, some, 0);
+    assert!(said.contains(core::CHANGED_SINCE_READ), "{said}");
+    // None: creates.
+    assert_eq!(raw(&chain, alice, none, 1), "");
+    assert_eq!(id_at(&chain, alice, &file), Some(id));
+    // None over the file: refused. The id that was read, where another file is: refused.
+    let said = raw(&chain, alice, none, 2);
+    assert!(said.contains(core::CHANGED_SINCE_READ), "{said}");
+    let said = raw(&chain, alice, some, 3);
+    assert!(said.contains(core::CHANGED_SINCE_READ), "{said}");
+    // The file the vector says was read is there: replaced.
+    a.setAppPath(
+        SHOP,
+        vectors["path"].as_str().unwrap().into(),
+        was.to_string(),
+    )
+    .get()?;
+    let id = store(&chain, alice, b"the file as it is written");
+    assert_eq!(raw(&chain, alice, some, 4), "");
+    assert_eq!(id_at(&chain, alice, &file), Some(id));
+    Ok(())
+}
