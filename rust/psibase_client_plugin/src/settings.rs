@@ -24,9 +24,15 @@
 //!   ([`Refused::Version`]); of a longer one it says that it is too
 //!   large, since the size is judged before anything is read ([`get`]).
 //!   Raised INTO THE NEXT CLASS, an older build does not find the `v`
-//!   where it looks: the bytes are no record to it (psio's refusal), and
-//!   it cannot say that they are a newer version's. Lowered, a build
-//!   would refuse what was written under the higher cap.
+//!   where it looks (it reads the upper half of the wider header, which
+//!   is 0), and it cannot say that the bytes are a newer version's. FROM
+//!   TWO BYTES TO FOUR they are never a record to it: psio refuses the
+//!   frame, whose first slot it finds even where an odd number is due.
+//!   FROM ONE BYTE TO TWO psio refuses nearly all. The record of `v` 3
+//!   with the slot of its first optional member alone does make a frame
+//!   to the older build, which answers as for version 0's
+//!   ([`Refused::Version`]). Lowered, a build would refuse what was
+//!   written under the higher cap.
 //! - IT GROWS AT ITS END, by members that are optional (pssz: a reader
 //!   that does not know a member skips it, and a record without it reads
 //!   as none). So a build may be handed what a LATER build wrote: [`get`]

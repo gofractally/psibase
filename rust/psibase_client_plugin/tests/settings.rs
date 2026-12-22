@@ -370,6 +370,7 @@ fn under_a_raised_cap_and_a_new_v_an_older_build_says_another_version_or_too_lar
 
 /// `First` under a cap of the next class, as a later build might declare
 /// it: two bytes for its header and each offset, where `First` has one.
+/// (A record of its own too: what reads the class after it.)
 #[derive(Debug, Clone, PartialEq, PsszPack, PsszUnpack)]
 #[pssz(max_dynamic_data = 256)]
 struct NextClass {
@@ -377,21 +378,67 @@ struct NextClass {
     tag: Option<String>,
     note: Option<String>,
 }
+impl Record for NextClass {
+    const V: u8 = 2;
+    fn v(&self) -> u8 {
+        self.v
+    }
+}
+
+/// `NextClass` under a cap of the class after its own: four bytes.
+#[derive(Debug, Clone, PartialEq, PsszPack, PsszUnpack)]
+#[pssz(max_dynamic_data = 65536)]
+struct ClassAfter {
+    v: u8,
+    tag: Option<String>,
+    note: Option<String>,
+}
 
 #[test]
-fn a_cap_of_the_next_class_is_another_layout_of_which_no_version_is_read() {
-    // With nothing set and with a note: the older build does not find the
-    // `v` where it looks, and the bytes are no record to it.
-    for note in [None, Some("n".to_string())] {
-        let theirs = psio::to_pssz(&NextClass {
-            v: 2,
-            tag: None,
-            note,
-        });
-        assert!(
-            matches!(get::<First>(&theirs), Err(Refused::Pssz(_))),
-            "{theirs:?}"
-        );
+fn under_a_cap_of_the_next_class_the_older_build_does_not_read_the_writers_v() {
+    // Every `v` from 1 to 5, with nothing set, the tag, the note, and both.
+    let fillings = [
+        (None, None),
+        (Some("t"), None),
+        (None, Some("n")),
+        (Some("t"), Some("n")),
+    ];
+    let text = |of: Option<&str>| of.map(str::to_string);
+    // FROM ONE BYTE TO TWO: psio refuses the frame the older build makes
+    // of the bytes, but for one. `v` 3 with the slot of the first optional
+    // member alone is a frame to it, and the `v` it reads there is the
+    // upper half of the header: 0.
+    for v in 1..=5u8 {
+        for (tag, note) in fillings {
+            let theirs = psio::to_pssz(&NextClass {
+                v,
+                tag: text(tag),
+                note: text(note),
+            });
+            let answer = get::<First>(&theirs);
+            if (v, tag, note) == (3, Some("t"), None) {
+                assert!(
+                    matches!(answer, Err(Refused::Version { found: 0, known: 1 })),
+                    "{theirs:?}"
+                );
+            } else {
+                assert!(matches!(answer, Err(Refused::Pssz(_))), "{theirs:?}");
+            }
+        }
+    }
+    // FROM TWO BYTES TO FOUR: none is a frame.
+    for v in 1..=5u8 {
+        for (tag, note) in fillings {
+            let theirs = psio::to_pssz(&ClassAfter {
+                v,
+                tag: text(tag),
+                note: text(note),
+            });
+            assert!(
+                matches!(get::<NextClass>(&theirs), Err(Refused::Pssz(_))),
+                "{theirs:?}"
+            );
+        }
     }
 }
 
