@@ -1036,7 +1036,7 @@ impl Server {
 }
 
 /// A key's name, as a file's: nothing that is a path.
-fn key_name(name: &str) -> Result<&str> {
+pub(crate) fn key_name(name: &str) -> Result<&str> {
     if name.is_empty()
         || !name
             .bytes()
@@ -3291,6 +3291,44 @@ mod tests {
             "{said:?}"
         );
         let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`) is a sign-out like the home's own: the
+    /// session beside the home's own goes, and the vault forgets that network's account. A network nobody
+    /// is signed in on: nothing is removed and nothing forgotten.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the session's file removed and
+    /// the vault not told, as before; a sign-out answered where no session was there to remove.
+    #[test]
+    fn signing_out_of_another_network_forgets_that_networks_account_in_the_vault() {
+        use crate::networks;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-out-side-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("side", "alice", &alices);
+        let home = crate::config::Home(dir.clone());
+        let client = super::VaultClient::within(&home, server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        let alice = crate::config::Session {
+            api: Some("https://side.example".into()),
+            user: Some("alice".into()),
+            key: Some("alice".into()),
+            ..Default::default()
+        };
+        networks::save_side(&home, "side.example", &alice).unwrap();
+        assert!(crate::keep::sign_out_side(&home, "other.example", &keep, &client).is_none());
+        let out = crate::keep::sign_out_side(&home, "side.example", &keep, &client);
+        assert!(
+            matches!(&out, Some((was, said)) if was.user == alice.user && said.is_empty()),
+            "{:?}",
+            out.map(|(_, said)| said)
+        );
+        assert!(networks::side(&home, "side.example").is_none());
+        assert_eq!(answered_for(&mut inside(&client), "alice", &alices), never);
+        assert_eq!(answered_for(&mut inside(&client), "bob", &bobs), bob);
+        for made in ["networks", "passphrases"] {
+            let _ = std::fs::remove_dir(dir.join(made));
+        }
         tidy(&dir);
     }
 

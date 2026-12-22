@@ -537,7 +537,8 @@ fn new_passphrase() -> Result<String> {
     Ok(passphrase)
 }
 
-/// The signed-in account is signed out of this home ([`keep::sign_out`]):
+/// The home's own session is signed out of this home
+/// ([`keep::sign_out_session`], as another network's is):
 /// the vault forgets it (its key roots and its unlocked signing key),
 /// the passphrase clpsi kept for its key is removed, and the key it
 /// opened, which nobody can open any more, is deleted from the vault. A
@@ -545,9 +546,17 @@ fn new_passphrase() -> Result<String> {
 /// on this machine (a store that did not let go of the passphrase; the
 /// key's file, then kept and put aside) is said to the user, on the
 /// terminal: not only in the developer's log.
-fn forget_key_of(home: &Home, key: Option<&str>) {
-    let Some(key) = key else { return };
-    for line in keep::sign_out(&keep::Keep::locate(home), &VaultClient::new(home), key) {
+fn forget_account_of(home: &Home, session: &Session) {
+    said_at_sign_out(&keep::sign_out_session(
+        &keep::Keep::locate(home),
+        &VaultClient::new(home),
+        session,
+        &networks::signed_in(home),
+    ));
+}
+
+fn said_at_sign_out(said: &[String]) {
+    for line in said {
         eprintln!("clpsi: {line}");
     }
 }
@@ -956,13 +965,20 @@ async fn run(cli: Cli) -> Result<()> {
             != Some(network.as_str()) =>
         {
             let home = Home::locate()?;
-            match networks::remove_side(&home, &network) {
-                // (The key stays in the vault: the person imported it, and
-                // another network's session may name it.)
-                Some(session) => println!(
-                    "signed out of {network} (was {})",
-                    session.user.unwrap_or_default()
-                ),
+            // (The vault forgets that network's account as it does the home's own.)
+            match keep::sign_out_side(
+                &home,
+                &network,
+                &keep::Keep::locate(&home),
+                &VaultClient::new(&home),
+            ) {
+                Some((session, said)) => {
+                    said_at_sign_out(&said);
+                    println!(
+                        "signed out of {network} (was {})",
+                        session.user.unwrap_or_default()
+                    )
+                }
                 None => println!("nobody was signed in on {network}"),
             }
             Ok(())
@@ -970,7 +986,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Logout { .. } => {
             let home = Home::locate()?;
             let mut session = Session::load(&home);
-            forget_key_of(&home, session.key.as_deref());
+            forget_account_of(&home, &session);
             session.user = None;
             session.token = None;
             session.key = None;
@@ -1724,7 +1740,7 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 then = crate::signin::take_then();
             }
             tui::Outcome::Switch(None) => {
-                forget_key_of(&context.home, context.session.key.as_deref());
+                forget_account_of(&context.home, &context.session);
                 context.session.user = None;
                 context.session.token = None;
                 context.session.key = None;

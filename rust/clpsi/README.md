@@ -402,6 +402,14 @@ protects the key at rest, not a session that is open.
   that may be the user's own, and are the user's to delete. The vault process forgets a key
   that is put aside AT ONCE: its unlocked signing key goes from the vault module with the
   account's key roots, and nothing signs with it from then on.
+  SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`) is the same sign-out, of that
+  network's session: the vault forgets its account, what is kept for its key goes, and the
+  key with it by the rules above. An account is in the vault under its key's name and under
+  its own (its key roots), and both are signed out. The vault's names carry no network: where
+  ANOTHER session of this home is in the vault under the same name, the vault has forgotten
+  it too, and that is said ("the session on <network> is in this terminal's vault under the
+  name `<name>` too: the vault forgot it with this one, and it signs and opens nothing until
+  it signs in again").
   Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
   in the vault, and what is kept for its key is what opens it when the user switches back.
 - SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`

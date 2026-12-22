@@ -583,10 +583,16 @@ passkey, not from the signing key, and publishing the same passkey's roots
 again gives the same keys. Taking it back needs roots that are NOT these
 (another passkey for the account, or a root derivation with a counter,
 which the suite does not have) and every peer re-sealing: neither is
-built. Signing out of the terminal forgets the secret and what was derived from it.
+built. Signing out of the terminal forgets the secret and what was derived from it,
+and the account's unlocked signing key with them: by every way out (`clpsi logout`,
+the terminal's own sign-out, a view's, `clpsi logout <network>`), with the terminal's
+vault locked or not, and whether the key's file stays or goes. Nobody is asked for
+anything. From then on the terminal's vault answers for the account as one it never
+signed in on; what was sealed is not deleted, and the next sign-in with the same
+passkey gives the same roots and opens it.
 
 **Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
-(2), `rust/clpsi/src/vaultd.rs` (the secret and the roots are in no file of the home and in no answer), `rust/psibase_vault/tests/sealing.rs`, `ui/src/cli-login/terminal-secret.test.ts`, and end to end
+(2), `rust/clpsi/src/vaultd.rs` (the secret and the roots are in no file of the home and in no answer; the sign-outs), `rust/clpsi/src/keep.rs` (the sign-out), `rust/psibase_vault/tests/forget.rs`, `rust/psibase_vault/tests/sealing.rs`, `ui/src/cli-login/terminal-secret.test.ts`, and end to end
 `KeyNotes/e2e/key-roots-terminal.mjs` (the terminal told the account, its
 code typed into the page; the note sealed in the browser read in the
 terminal, and back).

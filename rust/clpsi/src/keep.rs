@@ -606,6 +606,62 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
     said
 }
 
+/// A SESSION IS SIGNED OUT OF THIS HOME, the home's own or another
+/// network's: every name the vault can hold something of it under is
+/// signed out ([`sign_out`]). That is its key's name and its account's:
+/// the account's key roots are held under the account's name, and a
+/// sign-in through the browser makes a key of that name. `places`: the
+/// sessions of this home ([`crate::networks::signed_in`]). ANOTHER one
+/// that is in the vault under a name signed out here is said: the vault
+/// forgot it too, and it signs and opens nothing until it signs in again.
+pub fn sign_out_session(
+    keep: &Keep,
+    keys: &dyn Keys,
+    session: &crate::config::Session,
+    places: &[crate::networks::Place],
+) -> Vec<String> {
+    let own = session.api.as_deref().map(crate::networks::address_of);
+    let mut names: Vec<&str> = Vec::new();
+    for name in [session.key.as_deref(), session.user.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        // (An account's name that can be no key's: the vault holds nothing under it.)
+        if crate::vaultd::key_name(name).is_ok() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut said = Vec::new();
+    for name in names {
+        said.extend(sign_out(keep, keys, name));
+        for place in places {
+            let named = |other: &Option<String>| other.as_deref() == Some(name);
+            if Some(&place.address) != own.as_ref()
+                && (named(&place.session.key) || named(&place.session.user))
+            {
+                said.push(format!("the session on {} is in this terminal's vault under the name `{name}` too: the vault forgot it with this one, and it signs and opens nothing until it signs in again", place.address));
+            }
+        }
+    }
+    said
+}
+
+/// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`): the session
+/// beside the home's own for `address` is removed, and the vault forgets
+/// its account as at every sign-out ([`sign_out_session`]). The session
+/// that was there, and what is said to the user; none: nobody was signed
+/// in on that network.
+pub fn sign_out_side(
+    home: &crate::config::Home,
+    address: &str,
+    keep: &Keep,
+    keys: &dyn Keys,
+) -> Option<(crate::config::Session, Vec<String>)> {
+    let session = crate::networks::remove_side(home, address)?;
+    let said = sign_out_session(keep, keys, &session, &crate::networks::signed_in(home));
+    Some((session, said))
+}
+
 #[cfg(target_os = "macos")]
 fn system_store(home: &crate::config::Home) -> Option<Box<dyn Store>> {
     if !keychain::usable() {
@@ -1293,6 +1349,54 @@ mod tests {
             aside[0].as_str(),
         ] {
             assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+    }
+
+    fn place(address: &str, user: &str, key: &str) -> crate::networks::Place {
+        crate::networks::Place {
+            address: address.to_string(),
+            session: crate::config::Session {
+                api: Some(format!("https://{address}")),
+                user: Some(user.to_string()),
+                key: Some(key.to_string()),
+                ..Default::default()
+            },
+            home: false,
+        }
+    }
+
+    /// A SESSION'S SIGN-OUT is of every name the vault can hold something of it under: its key's and its
+    /// account's, each once; an account's name that can be no key's is not asked of the vault. Another
+    /// session of the home that is in the vault under such a name is said, with its network; the session
+    /// itself and a session under other names are not.
+    #[test]
+    fn a_session_is_signed_out_under_its_keys_name_and_its_accounts_and_who_else_went_is_said() {
+        let scratch = Scratch::new("session");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["mine", "alice", "bob"], "typed");
+        let places = [
+            place("one.example", "alice", "mine"),
+            place("two.example", "alice", "other"),
+            place("three.example", "carol", "mine"),
+            place("four.example", "bob", "bob"),
+        ];
+        let said = sign_out_session(&keep, &files, &places[0].session, &places);
+        assert_eq!(
+            files.forgot(),
+            vec![("mine".to_string(), false), ("alice".to_string(), false)]
+        );
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0].contains("the session on three.example is in this terminal's vault under the name `mine` too")
+                && said[1].contains("the session on two.example is in this terminal's vault under the name `alice` too"),
+            "{said:?}"
+        );
+        // One name for both: once. An account whose name is no key's name: its key's alone.
+        for user in ["bob", "#lahl5g6q6hxia"] {
+            let session = place("five.example", user, "bob").session;
+            let said = sign_out_session(&keep, &files, &session, &[]);
+            assert!(said.is_empty(), "{user}: {said:?}");
+            assert_eq!(files.forgot(), vec![("bob".to_string(), false)], "{user}");
         }
     }
 
