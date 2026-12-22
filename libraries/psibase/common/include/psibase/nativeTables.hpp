@@ -43,6 +43,8 @@ namespace psibase
    // its package directory (rust/psibase native_tables.rs, LocalBuildRow).
    // No service reads or writes it.
    static constexpr NativeTableNum localBuildTable = 28;  // subjective
+   // Whether the node hands marked UI events to x-notify (MarkedOutletRow)
+   static constexpr NativeTableNum markedOutletTable = 29;  // subjective
 
    static constexpr uint8_t nativeTablePrimaryIndex = 0;
 
@@ -1008,6 +1010,27 @@ namespace psibase
    };
    using AdminSocketTable = Table<AdminSocketRow, &AdminSocketRow::fd>;
 
+   // Whether the node hands the UI events that carry the notify mark
+   // (UiEvent.hpp, eventNotifyBit) to the node-local service x-notify,
+   // once their block is irreversible (gofractally/psibase#2856).
+   //
+   // One writer and one reader. The node takes a put or a removal of the
+   // row from the code of the local service x-notify only, whatever else
+   // holds a handle to nativeSubjective. The Rust node reads it, at start
+   // and when it is written. This node holds a write of the row to the
+   // same rule and does nothing with the row: it has no outlet
+   // (gofractally/psibase#2857).
+   auto markedOutletKey() -> KeyPrefixType;
+   struct MarkedOutletRow
+   {
+      bool on = false;
+
+      static const auto db = psibase::DbId::nativeSubjective;
+      auto              key() const -> KeyPrefixType;
+      PSIO_REFLECT(MarkedOutletRow, on)
+   };
+   using MarkedOutletTable = Table<MarkedOutletRow, SingletonKey{}>;
+
    // A commit a block included (Block::deltaCommits), without its proof:
    // what a reveal is counted against
    // (doc/consensus/delta-set-attestation.md, C3). Written by the node
@@ -1106,7 +1129,10 @@ namespace psibase
                                   void,
                                   void,
                                   void,
-                                  AdminSocketTable>;
+                                  AdminSocketTable,
+                                  // 28 is the node's own
+                                  void,
+                                  MarkedOutletTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};

@@ -11,7 +11,7 @@ import { accountName, accountNumber } from "../../../../CommonApi/common/package
 import type { HostCall } from "./broker";
 import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
-import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
@@ -528,8 +528,25 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 
 // A FAILING SUBSCRIPTION OR READ IS NOT REPEATED BY THE HOST AS FAST AS A PLUGIN ASKS (host.ts). A plugin
 // that keeps a subscription up subscribes again the moment one fails (vserver's `keep_statement`), and one
-// that failed before it reached the socket was failed at once: a loop with a request in it.
+// that failed before it reached the socket was failed at once: a loop with a request in it. A READ that keeps
+// failing is delayed. A SUBSCRIPTION is not asked for again because time passed: the app's next one is held for
+// a person's moment (a page of the app calls, here), not sooner than the wait (host-let-go.test.ts has the rest).
 describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
+    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+    const smallest = (): Uint8Array => {
+        const name = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+        const section = (id: number, body: number[]) => [id, body.length, ...body];
+        const exported = (of: string, kind: number, index: number) => [...name(of), kind, index];
+        const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+        return Uint8Array.from([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
+            ...section(3, [5, 0, 1, 2, 1, 3]),
+            ...section(5, [1, 0, 1]),
+            ...section(7, [exports.length, ...exports.flat()]),
+            ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ]);
+    };
     const made = (deps: Partial<HostDeps>) => {
         const replies: { id: number; method: string; json: string }[] = [];
         const timers: { run: () => void; after: number }[] = [];
@@ -537,8 +554,10 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         const host = new ClientHost({
             user: "alice",
             chain: "c0ffee",
+            session: 1,
             token: () => "the-token",
             subscribed: memorySubscribed(),
+            loadPlugin: async () => new WebAssembly.Module(smallest() as BufferSource),
             read: async () => {
                 throw new Error("nothing is read in this test");
             },
@@ -549,8 +568,19 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             log: () => undefined,
             ...deps,
         } as unknown as HostDeps);
-        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        // (No broker in this test: a plugin that started is listed and says nothing; a page's call is taken and not answered.)
+        const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
+        let requests = 0;
+        inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: () => ({ ...nothing, error: null, request: ++requests }) });
+        /** A PLUGIN THAT KEEPS ITS SUBSCRIPTION UP subscribes again the moment one fails: `left` times more (bounded, so that a loop shows as a count). */
+        const keepsUp = { left: 0 };
+        inner.answer = (id, method, json) => {
+            replies.push({ id, method, json });
+            if (method !== "error" || keepsUp.left <= 0) return;
+            keepsUp.left -= 1;
+            call("subscribe");
+        };
         let next = 100;
         const call = (method: string) => {
             const id = ++next;
@@ -560,6 +590,16 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         const settle = async () => {
             for (let i = 0; i < 20; ++i) await new Promise((r) => setTimeout(r, 0));
         };
+        /** A page of the app, connected, its plugin started. */
+        const page = async (): Promise<Channel> => {
+            const channel: Channel = { app: "vserver", page: true, send: () => undefined };
+            host.attach(channel);
+            await new Promise((r) => setTimeout(r, 10));
+            return channel;
+        };
+        let calls = 0;
+        /** The page calls its plugin: a person's moment for the app (host.ts `moment`). */
+        const press = (channel: Channel) => host.call(channel, ++calls, "anything", "{}");
         /** The timers the host set for waiting (not its own short housekeeping), run in order, the clock moved to each. */
         const runWaits = (atLeast: number) => {
             const due = timers.filter((t) => t.after >= atLeast);
@@ -570,49 +610,70 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             }
             return due.map((t) => t.after);
         };
-        return { call, replies, timers, settle, runWaits, clock };
+        return { host, call, replies, timers, settle, runWaits, clock, keepsUp, page, press };
+    };
+    /** A service whose query cannot be made ready: how often that was tried. */
+    const unready = () => {
+        const tried = { compiles: 0 };
+        const pql: HostDeps["pql"] = {
+            compile: async () => {
+                ++tried.compiles;
+                throw new Error("refused: it cannot be made ready");
+            },
+            forget: () => undefined,
+            resetNames: () => undefined,
+            displayAccounts: (_app, json) => json,
+        };
+        return { tried, pql };
     };
 
-    it("a subscription that fails before it reaches the socket: the plugin's next ones wait, longer each time, before anything is asked for them", async () => {
-        let compiles = 0;
-        const h = made({
-            pql: {
-                compile: async () => {
-                    ++compiles;
-                    throw new Error("refused: it cannot be made ready");
-                },
-                forget: () => undefined,
-                resetNames: () => undefined,
-                displayAccounts: (_app, json) => json,
-            },
-        });
-        // The first is tried at once, and fails.
+    it("a subscription that fails before it reaches the socket: the plugin asks again at once and THE LOOP DOES NOT TURN (a thousand turns allowed: it is asked for once, and its next call is not answered); no timer is set; it is asked for once more when a page of the app calls after the wait, which doubles to a minute", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        const open = await h.page();
+        h.keepsUp.left = 1000;
         h.call("subscribe");
         await h.settle();
-        expect([compiles, h.replies.length]).toEqual([1, 1]);
-        // The plugin subscribes again at once, a thousand times over: nothing is asked for any of them yet.
-        for (let i = 0; i < 1000; ++i) h.call("subscribe");
-        await h.settle();
-        expect(compiles).toBe(1);
+        expect(tried.compiles).toBe(1);
         expect(h.replies.length).toBe(1);
-        // Each is held for the wait of an app that failed once (2 s), then longer.
-        const waits = h.timers.filter((t) => t.after >= 1000).map((t) => t.after);
-        expect(waits.length).toBe(1000);
-        expect(Math.min(...waits)).toBeGreaterThanOrEqual(1900);
-        // One plugin, one subscription at a time, as vserver keeps its own: the waits double to a minute.
-        h.timers.length = 0;
-        const seen: number[] = [];
-        for (let round = 0; round < 8; ++round) {
-            h.call("subscribe");
+        expect(h.timers).toEqual([]);
+        // From here the loop turns with the person: once at each call, and not before the wait since the last failure is over.
+        for (const [round, wait] of [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000].entries()) {
+            h.clock.now += wait - 1;
+            h.press(open);
             await h.settle();
-            const before = compiles;
-            seen.push(...h.runWaits(1000));
+            expect(tried.compiles).toBe(1 + round);
+            h.clock.now += 1;
+            h.press(open);
             await h.settle();
-            expect(compiles).toBe(before + 1);
+            expect(tried.compiles).toBe(2 + round);
         }
-        expect(seen.length).toBe(8);
-        for (let i = 1; i < seen.length; ++i) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
-        expect(seen[seen.length - 1]).toBe(60_000);
+    });
+
+    it("nothing is asked for it while nothing happens, however far the clock is moved and with every timer there is run", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        h.keepsUp.left = 1000;
+        h.call("subscribe");
+        await h.settle();
+        h.clock.now += 24 * 60 * 60_000;
+        h.runWaits(0);
+        await h.settle();
+        expect(tried.compiles).toBe(1);
+    });
+
+    it("one that is held when the host ENDS is never asked for", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        const open = await h.page();
+        h.keepsUp.left = 1;
+        h.call("subscribe");
+        await h.settle();
+        h.host.end();
+        h.clock.now += 2000;
+        h.press(open);
+        await h.settle();
+        expect(tried.compiles).toBe(1);
     });
 
     it("reads that keep failing: after two in a row the next waits half a second, doubling to ten; one that is answered ends it", async () => {
