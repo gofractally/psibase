@@ -530,6 +530,26 @@ impl State {
         }
     }
 
+    /// THE CHAIN WENT ANOTHER WAY: the subscription ended with the kind
+    /// `reset`, which is how the host says that blocks it sent events of
+    /// were given up (or that the node no longer keeps the blocks since
+    /// the answer). EVERYTHING HELD IS TO BE READ AGAIN, and what is read
+    /// then is taken WHATEVER ITS BLOCK: the blocks noted here are the
+    /// abandoned branch's, and the chain that is followed next may be at
+    /// an earlier one. So every part is marked; the block of the latest
+    /// event heard is forgotten (an answer of an earlier block than it is
+    /// otherwise not taken); the events that waited for a read are let go
+    /// of (they are the abandoned branch's: folded after that read, their
+    /// block would be the latest heard again); and a part being read now
+    /// is read once more (its answer may be the abandoned branch's too).
+    pub fn chain_reset(&mut self) {
+        for part in PARTS {
+            self.mark(part);
+            self.meta[part as usize].heard = 0;
+        }
+        self.waiting.clear();
+    }
+
     /// The single ties may have missed a change, as the ties may have:
     /// each is asked for again before it is next answered from, and one
     /// the node is being asked for now is asked for once more.
@@ -1005,7 +1025,31 @@ impl State {
                         single.block = single.block.max(block);
                         single.tie.replace(tie)
                     }
-                    None => self.ties.insert(key, tie),
+                    None => {
+                        // THE TIES HELD ARE THE FIRST OF THE SERVICE'S
+                        // LIST (by unit, then account), AT MOST `MAX_TIES`
+                        // OF THEM, whatever the events say. A tie that
+                        // begins after the last one held, while there are
+                        // others, is one of the others: it is not held
+                        // (`ties_more` says so already, and a query that
+                        // asks for it by itself asks the node, [`Single`]).
+                        if self.ties_more
+                            && self
+                                .ties
+                                .last_key_value()
+                                .is_none_or(|(last, _)| key > *last)
+                        {
+                            return false;
+                        }
+                        let before = self.ties.insert(key, tie);
+                        // One more than are held: the last of the list is
+                        // one of the others from now on.
+                        if self.ties.len() > api::live::MAX_TIES {
+                            self.ties.pop_last();
+                            self.ties_more = true;
+                        }
+                        before
+                    }
                 };
                 before.is_none_or(|before| {
                     Tie {
@@ -1182,6 +1226,18 @@ impl State {
                 if self.requests.contains_key(request) {
                     return false;
                 }
+                // THE REQUESTS HELD ARE THE FIRST OF THE SERVICE'S LIST (by
+                // name), AT MOST `MAX_REQUESTS` OF THEM, as the ties are:
+                // one made after the last one held, while there are
+                // others, is one of the others.
+                if self.requests_more
+                    && self
+                        .requests
+                        .last_key_value()
+                        .is_none_or(|(last, _)| request > last)
+                {
+                    return false;
+                }
                 self.requests.insert(
                     *request,
                     Request {
@@ -1191,6 +1247,10 @@ impl State {
                         from: *payer,
                     },
                 );
+                if self.requests.len() > api::live::MAX_REQUESTS {
+                    self.requests.pop_last();
+                    self.requests_more = true;
+                }
                 true
             }
             (Part::Requests, FavorUi::Withdrawn { account, request }) if *account == user => {
@@ -1973,5 +2033,172 @@ mod tests {
         assert!(s.hears(&FavorUi::Ready {}, 13));
         assert!(!s.hears(&FavorUi::Ready {}, 14));
         assert_eq!((s.request_only, s.ready), (true, true));
+    }
+
+    fn asked(request: Name) -> FavorUi {
+        FavorUi::Asked {
+            account: ME,
+            request,
+            unit: Unit(USD),
+            amount: 150,
+            expires_at: 1_800_000_000,
+            payer: None,
+        }
+    }
+
+    /// The `n`th name, in the order the service lists requests.
+    fn name(n: u16) -> Name {
+        let mut name = [0u8; 32];
+        name[..2].copy_from_slice(&n.to_be_bytes());
+        name
+    }
+
+    /// Fault caught (by reading, at 4610a28dd6): an `Extended` about a tie
+    /// that was not held was put among the ties held whatever their
+    /// number, so what the plugin held of an account with many ties grew
+    /// with every tie that began. The ties held are the first of the
+    /// service's list and never more than are shown.
+    #[test]
+    fn the_ties_held_are_the_first_of_the_list_and_never_more_than_are_shown() {
+        const MAX: usize = api::live::MAX_TIES;
+        let mut s = held(10);
+        // Every tie there is, the most that are held: with 2, 4, 6, ...
+        for n in 1..=MAX as u64 {
+            s.ties.insert((USD, 2 * n), Tie::default());
+        }
+        let last = (USD, 2 * MAX as u64);
+        let from = |peer: u64, limit: u64| extended(AccountNumber::new(peer), ME, limit, 0);
+        // One begins after the last of them: it is one too many. It is
+        // not held, and the answer says there are others.
+        assert!(s.hears(&from(last.1 + 1, 5), 11));
+        assert_eq!((s.ties.len(), s.ties_more), (MAX, true));
+        assert!(s.ties.contains_key(&last) && !s.ties.contains_key(&(USD, last.1 + 1)));
+        // One begins before the last: it is held, and the last of the
+        // list is one of the others from now on.
+        assert!(s.hears(&from(3, 5), 12));
+        assert_eq!((s.ties.len(), s.ties_more), (MAX, true));
+        assert!(s.ties.contains_key(&(USD, 3)) && !s.ties.contains_key(&last));
+        // What is said about one of the others changes nothing held:
+        // neither the one that left the list nor one further on.
+        assert!(!s.hears(&from(last.1, 9), 13));
+        assert!(!s.hears(&from(last.1 + 7, 9), 13));
+        assert_eq!(s.ties.len(), MAX);
+        // One that is held is replaced, as ever.
+        assert!(s.hears(&from(4, 9), 14));
+        assert_eq!(s.ties[&(USD, 4)].they_extend, 9);
+        // And one of the others that was asked for by itself is kept by
+        // its events where it is held, not among the ties.
+        assert!(s.take_single(last, Some(Tie::default()), 14, 4));
+        assert!(s.hears(&from(last.1, 11), 15));
+        assert_eq!(s.singles[&last].tie.map(|tie| tie.they_extend), Some(11));
+        assert!(!s.ties.contains_key(&last));
+        // However many begin: no more are held.
+        for peer in 0..3 * MAX as u64 {
+            s.hears(&from(1_000_000 + peer, 5), 16);
+            s.hears(&from(2 * peer + 1, 5), 16);
+        }
+        assert_eq!((s.ties.len(), s.singles.len(), s.ties_more), (MAX, 1, true));
+        // (The first of the list: each one held is before every one that
+        // is not.)
+        assert!(s.ties.keys().all(|key| key.1 <= MAX as u64));
+    }
+
+    /// The same fault, of the requests: an `Asked` put its request among
+    /// those held whatever their number.
+    #[test]
+    fn the_requests_held_are_the_first_of_the_list_and_never_more_than_are_shown() {
+        const MAX: usize = api::live::MAX_REQUESTS;
+        let mut s = held(10);
+        for n in 1..=MAX as u16 {
+            assert!(s.hears(&asked(name(2 * n)), 11));
+        }
+        assert_eq!((s.requests.len(), s.requests_more), (MAX, false));
+        let last = name(2 * MAX as u16);
+        // One too many, after the last: not held; there are others.
+        assert!(s.hears(&asked(name(2 * MAX as u16 + 1)), 12));
+        assert_eq!((s.requests.len(), s.requests_more), (MAX, true));
+        assert!(s.requests.contains_key(&last));
+        // One before the last: held, and the last is one of the others.
+        assert!(s.hears(&asked(name(3)), 12));
+        assert!(s.requests.contains_key(&name(3)) && !s.requests.contains_key(&last));
+        // One of the others, said again or anew: nothing held changes.
+        assert!(!s.hears(&asked(last), 13));
+        assert!(!s.hears(&asked(name(u16::MAX)), 13));
+        for n in 0..3 * MAX as u16 {
+            s.hears(&asked(name(10_000 + n)), 14);
+            s.hears(&asked(name(2 * n + 1)), 14);
+        }
+        assert_eq!((s.requests.len(), s.requests_more), (MAX, true));
+        assert!(s.requests.keys().all(|key| *key <= name(MAX as u16)));
+    }
+
+    /// Fault caught (by reading, at 4610a28dd6): a part read on a branch
+    /// the chain then left was kept when the subscription ended with
+    /// `reset`, where it was read at a later block than the next
+    /// subscription's answer; and an answer of the chain as it is now was
+    /// refused for being of an earlier block than an event heard on the
+    /// branch that was left.
+    #[test]
+    fn after_the_chain_went_another_way_everything_is_read_again_whatever_its_block() {
+        // Everything read at block 20, and block 22 heard after it.
+        let mut s = held(20);
+        s.status = Status::Following;
+        s.follow_from = 15;
+        assert!(s.hears(&asked(name(1)), 22));
+        // The history is being read, and an event waits for that read.
+        s.reading.insert(Part::History);
+        s.hears(&recorded(5, Some((BOB, 150)), None), 22);
+        assert_eq!(s.waiting.len(), 1);
+
+        // The subscription ends: the chain went another way.
+        s.follow_from = 0;
+        s.chain_reset();
+        for part in PARTS {
+            assert!(s.needs_whole(part), "{part:?}");
+            assert_eq!(s.meta[part as usize].heard, 0, "{part:?}");
+        }
+        // (What waited was the branch's that was left.)
+        assert!(s.waiting.is_empty() && s.missed.contains(&Part::History));
+
+        // The chain as it is now is at block 18. Its answer is taken, and
+        // is what is held: the request of the branch that was left is not.
+        assert!(s.take(
+            vec![Brought::Requests {
+                rows: Vec::new(),
+                more: false,
+                time: 1_800_000_000
+            }],
+            (18, 18)
+        ));
+        assert!(s.requests.is_empty() && !s.needs_whole(Part::Requests));
+        // And its block 19 is folded: an earlier block than was heard before.
+        assert!(s.hears(&asked(name(2)), 19));
+        assert!(s.requests.contains_key(&name(2)));
+
+        // The read that was on its way when it ended may be the other
+        // branch's: it is taken, and the part is read once more.
+        s.take(
+            vec![Brought::History {
+                rows: Vec::new(),
+                more: false,
+                before: String::new(),
+                entry: 5,
+            }],
+            (22, 22),
+        );
+        assert!(s.needs_whole(Part::History));
+        // That next read is of the chain as it is now, and is taken: the
+        // event that waited was let go of, and is no block heard.
+        s.take(
+            vec![Brought::History {
+                rows: Vec::new(),
+                more: false,
+                before: String::new(),
+                entry: 3,
+            }],
+            (18, 18),
+        );
+        assert!(!s.needs_whole(Part::History));
+        assert_eq!(s.meta[Part::History as usize].entry, 3);
     }
 }

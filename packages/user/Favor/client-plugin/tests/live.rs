@@ -1360,3 +1360,187 @@ fn one_event_of_each_kind_in_a_row_is_folded_once_with_no_read_and_a_gap_is_read
     assert_eq!(seen(&host.item(page).answer).0, 30);
     assert_eq!(host.reads.len(), 2, "{:?}", host.reads);
 }
+
+fn asked(request: [u8; 32]) -> FavorUi {
+    FavorUi::Asked {
+        account: account("alice"),
+        request,
+        unit: Unit(USD),
+        amount: 150,
+        expires_at: 1_800_003_600,
+        payer: None,
+    }
+}
+
+/// The names of the requests an answer lists, each by its first byte.
+fn listed(query: &Prepared, answer: &[u8]) -> Vec<u8> {
+    rows(query, answer, "requests")
+        .iter()
+        .map(|row| row["name"][0].as_u64().expect("a byte") as u8)
+        .collect()
+}
+
+/// Fault caught (by reading, at 4610a28dd6): the subscription ends with
+/// the kind `reset` (the chain switched forks: the host's word for it,
+/// `Supervisor/ui/src/host/events.ts`), and what was read and heard on the
+/// branch the chain left stayed. The ties, read at block 100 with nothing
+/// heard since, were taken for current when the next subscription was
+/// answered at block 98 on the other branch; and a read of the requests
+/// on that branch was refused as older than the block 102 heard before.
+/// After `reset` everything held is read again, whatever block the chain
+/// is at now, and its events are folded from there.
+#[test]
+fn after_the_chain_went_another_way_what_was_held_is_read_again_at_whatever_block() {
+    let mut host = Host::start();
+    host.node.block = 100;
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    host.node
+        .requests
+        .push(request_row(&[1u8; 32], 150, common::T + 3600));
+    let ties = Prepared::new(TIES);
+    let people = host.open(ties.request("{}"));
+    let extends = |answer: &[u8]| whole(&rows(&ties, answer, "ties")[0]["theyExtend"]);
+    assert_eq!(extends(&host.item(people).answer), 200);
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    assert_eq!(listed(&requests, &host.item(page).answer), [1]);
+    // Block 102, on a branch the chain then leaves: another is asked for.
+    // (Nothing is heard of the ties after their read at block 100.)
+    host.block(102, vec![said(asked([2u8; 32]))]);
+    assert_eq!(listed(&requests, &host.item(page).answer), [1, 2]);
+    assert!(host.items(people).is_empty());
+    let read = host.reads.len();
+
+    // The chain goes another way from block 98 on, where bob extends
+    // more and no request is listed. The host ends the subscription for
+    // it; the next one is answered at block 98.
+    host.node.block = 98;
+    host.node.ties[0] = tie_row("bob", USD, 30, 500, 900);
+    host.node.requests.clear();
+    host.end_subscription("reset");
+    // The ties are read again, though they were read at a later block
+    // than this answer and nothing was heard of them since.
+    let item = host.items(people).pop().expect("the ties again");
+    assert!(item.followed && item.block <= 99, "{}", item.block);
+    assert_eq!(extends(&item.answer), 900);
+    // The requests are read again, at an earlier block than was heard.
+    let item = host.items(page).pop().expect("an answer");
+    assert_eq!(listed(&requests, &item.answer), [0u8; 0]);
+    assert!(item.followed && item.block <= 99, "{}", item.block);
+    // (One read for each of the two queries.)
+    assert_eq!(host.reads.len(), read + 2, "{:?}", &host.reads[read..]);
+    // Its block 100 is folded: an earlier block than the 102 heard before.
+    host.block(100, vec![said(asked([3u8; 32]))]);
+    assert_eq!(listed(&requests, &host.item(page).answer), [3]);
+    assert_eq!(host.reads.len(), read + 2, "{:?}", &host.reads[read..]);
+}
+
+/// Fault looked for (by reading, at 4610a28dd6; not found): requests
+/// carry no number, so an `Asked` that is sent again after the favor that
+/// used its request would put the request back, as one that can be used.
+/// WHEN IS AN EVENT SENT AGAIN. Within one subscription never: the node
+/// sends each batch of a block's events once, the host passes each
+/// message on once, and a block that is taken back ends the subscription
+/// with `reset`. After a break: the next subscription is answered at
+/// some block, and the node sends the blocks after that one, which are
+/// blocks whose events were folded before where the answer is of an
+/// earlier block than was heard. This is that case: a request is asked
+/// for and used, the connection is lost, and the next subscription is
+/// answered as of the block the requests were read at, BEFORE both.
+/// What folded an event is read again when the events are followed
+/// again, so the used request is listed at no moment after that.
+#[test]
+fn a_used_request_is_not_listed_again_when_the_node_sends_its_blocks_again() {
+    let mut host = Host::start();
+    host.node.block = 50;
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    assert_eq!(listed(&requests, &host.item(page).answer), [0u8; 0]);
+    host.block(51, vec![said(asked([7u8; 32]))]);
+    assert_eq!(listed(&requests, &host.item(page).answer), [7]);
+    host.node.entry = 1;
+    host.block(52, vec![said(recorded(1, "bob", 150, Some([7u8; 32])))]);
+    assert_eq!(listed(&requests, &host.item(page).answer), [0u8; 0]);
+
+    // Lost, and answered again as of block 50, where what is held is read
+    // again. That read is held back, so that the blocks sent again
+    // arrive before its answer.
+    let read = host.reads.len();
+    host.hold_reads = true;
+    host.end_subscription("lost");
+    host.node.block = 52;
+    host.block(51, vec![said(asked([7u8; 32]))]);
+    for item in host.items(page) {
+        assert_eq!(listed(&requests, &item.answer), [0u8; 0], "listed again");
+    }
+    host.block(52, vec![said(recorded(1, "bob", 150, Some([7u8; 32])))]);
+    host.hold_reads = false;
+    host.answer_reads();
+    let items = host.items(page);
+    assert!(items.last().expect("an answer").followed);
+    for item in items {
+        assert_eq!(listed(&requests, &item.answer), [0u8; 0], "listed again");
+    }
+    // Read twice: the first answer is as of block 50, an earlier block
+    // than the 52 that was heard, and is not taken (the picture does not
+    // go back to before the favor); the next is as of block 52.
+    assert_eq!(host.reads.len(), read + 2, "{:?}", &host.reads[read..]);
+}
+
+/// The same where NOBODY ASKS FOR THE REQUESTS while the node sends its
+/// blocks again (another query keeps the events followed): the `Asked`
+/// that is sent again is folded into what is held, which nobody is told.
+/// A query that asks for the requests after that is not answered from it:
+/// what folded an event before the break is read first.
+#[test]
+fn what_an_event_sent_again_put_back_is_read_over_before_anybody_is_told_it() {
+    let mut host = Host::start();
+    host.node.block = 50;
+    let ties = Prepared::new(TIES);
+    let keeps = host.open(ties.request("{}"));
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    host.block(51, vec![said(asked([7u8; 32]))]);
+    host.node.entry = 1;
+    host.block(52, vec![said(recorded(1, "bob", 150, Some([7u8; 32])))]);
+    let item = host.items(page).pop().expect("an answer");
+    assert_eq!(listed(&requests, &item.answer), [0u8; 0]);
+    host.withdraw(page);
+
+    // Lost, and answered again as of block 50; the node sends block 51.
+    host.end_subscription("lost");
+    host.node.block = 52;
+    host.block(51, vec![said(asked([7u8; 32]))]);
+    assert!(host.items(keeps).pop().expect("followed again").followed);
+    // The requests are asked for: read, and the node lists none.
+    let read = host.reads.len();
+    let page = host.open(requests.request("{}"));
+    assert_eq!(listed(&requests, &host.item(page).answer), [0u8; 0]);
+    assert_eq!(host.reads.len(), read + 1, "{:?}", &host.reads[read..]);
+}
+
+/// The account signs OUT with a query open. Why the events are not
+/// followed is said as that: nobody is signed in.
+///
+/// Fault caught (by reading, at 4610a28dd6): it said that another account
+/// is signed in, and that its events would be followed.
+#[test]
+fn signing_out_says_that_nobody_is_signed_in_and_not_that_another_account_is() {
+    let mut host = Host::start();
+    let seen = Prepared::new(NOT_FOLLOWED);
+    let page = host.open(seen.request("{}"));
+    assert!(seen.read(&host.item(page).answer)["data"]["notFollowed"].is_null());
+    host.hold_subscriptions = true;
+    host.signs_in("");
+    // (The plugin learns of it where it next asks the host who is signed
+    // in: a query is opened.) Both say it.
+    let asked = host.open(seen.request("{}"));
+    for query in [asked, page] {
+        let item = host.items(query).pop().expect("an answer as nobody");
+        assert_eq!(
+            seen.read(&item.answer)["data"]["notFollowed"],
+            json!({"kind": "", "text": favor_client_plugin::picture::NOBODY})
+        );
+        assert!(!item.followed);
+    }
+}

@@ -152,13 +152,19 @@ pub fn announce() {
 pub const ANOTHER_ACCOUNT: &str =
     "another account is signed in: its events are followed once the node answers a subscription made as it";
 
+/// What is said of why the service's events are not followed where the
+/// account that was signed in SIGNED OUT: there is nobody whose events
+/// would be followed.
+pub const NOBODY: &str = "nobody is signed in";
+
 /// Whose picture this is from now on: `user`, the name the host says is
 /// signed in. Another account's is not kept, AND NOTHING OF THE FOLLOWING
 /// IS: the subscription there is was made as the account before, and
 /// sends that account's events. So the fresh picture is NOT FOLLOWED
-/// (where a query is open; it says why, [`ANOTHER_ACCOUNT`]) until
-/// [`follow`], which is woken here, has let go of that subscription and
-/// the node sends the events of one made as the account now.
+/// (where a query is open; it says why: [`ANOTHER_ACCOUNT`], or
+/// [`NOBODY`] where the account signed out) until [`follow`], which is
+/// woken here, has let go of that subscription and the node sends the
+/// events of one made as the account now.
 pub fn user_is(user: &str) {
     let account = account(user);
     let another = with(|s| {
@@ -178,7 +184,12 @@ pub fn user_is(user: &str) {
             },
             ended: subscribed.then(|| Ended {
                 kind: String::new(),
-                text: ANOTHER_ACCOUNT.to_string(),
+                text: if account.is_some() {
+                    ANOTHER_ACCOUNT
+                } else {
+                    NOBODY
+                }
+                .to_string(),
             }),
             next: s.next,
             ..State::default()
@@ -1056,6 +1067,11 @@ async fn follow() -> Result<()> {
         // say so, and why. What is held stays as it is and is not read.
         let said = with(|s| {
             s.follow_from = 0;
+            // The chain went another way: nothing held is the chain's any
+            // more, and it is read again whatever block it is read at.
+            if why.kind == pcp::kind::RESET {
+                s.chain_reset();
+            }
             let why = Some(why);
             let said = s.status == Status::Ended && s.ended == why;
             (s.status, s.ended) = (Status::Ended, why);
