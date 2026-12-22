@@ -12,7 +12,7 @@ fn the_checked_in_relay_fixture_is_what_make_fixture_writes() {
     let read = |path: &str| std::fs::read_to_string(path).unwrap();
     let evm = serde_json::from_str(&read(make_fixture::VAULT_FIXTURE)).unwrap();
     let made = make_fixture::build(evm);
-    // Not assert_eq: the file is 450 kB.
+    // Not assert_eq: the file is 900 kB.
     assert!(
         made == read(make_fixture::RELAY_FIXTURE),
         "core/fixtures/relay-fixture.json is not what make_fixture writes now"

@@ -68,7 +68,8 @@ fn each_receipt_of_a_block_is_proven_and_a_failed_one_is_not_a_fact() {
         let word = |n: u64| format!("{n:064x}");
         assert_eq!(
             fact.data,
-            word(id as u64 + 1) + &word(recipient) + &word(amount)
+            // (The coin is ETH: the zero address.)
+            word(id as u64 + 1) + &word(recipient) + &word(0) + &word(amount)
         );
         assert_eq!(fact.transaction_index, transaction as u64);
     }
@@ -241,4 +242,149 @@ fn each_transaction_of_a_block_is_signed_by_its_sender() {
             keys[sender].address[..]
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// A transaction somebody else signed (what the development node is sent).
+
+/// AN OUTSIDE CASE, not made by this code: Ethereum's own transaction tests
+/// (github.com/ethereum/tests at c67e485ff8b5be9abc8ad15345ec21aa22e290d9,
+/// TransactionTests/ttEIP1559/GasLimitPriceProductOverflowtMinusOne.json):
+/// the bytes, and the hash and the sender every client must find for them.
+const OUTSIDE_TX: &str = "02f885018084773594009f02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff82520894095e7baea6a6c7c4c2dfeb977efac326af552d878080c080a05cbd172231fc0735e0fb994dd5b1a4939170a260b36f0427a8a80866b063b948a07c230f7f578dd61785c93361b9871c0706ebfa6d06e3f4491dc9558c5202ed36";
+const OUTSIDE_HASH: &str = "dad8bff3ecfcf95169b1d5625b47f3372be795802bc4fe570991cf332f609334";
+const OUTSIDE_SENDER: Address = address!("ae2aec498d20869d441eaaf708fb1e375ae1787d");
+
+#[test]
+fn a_signed_transaction_is_read_as_ethereum_reads_it() {
+    use ethbridge_fixtures::chain::decode;
+    let raw = hex::decode(OUTSIDE_TX).unwrap();
+    let tx = decode(&raw).unwrap();
+    assert_eq!(tx.from, OUTSIDE_SENDER, "the sender Ethereum's tests name");
+    assert_eq!(hex::encode(tx.hash), OUTSIDE_HASH);
+    assert_eq!((tx.chain_id, tx.nonce, tx.gas), (1, 0, 21_000));
+    assert_eq!(tx.tip, U256::from(2_000_000_000u64));
+    let mut fee = vec![0x02];
+    fee.extend_from_slice(&[0xff; 30]);
+    assert_eq!(tx.max_fee, U256::from_be_slice(&fee));
+    assert_eq!(
+        tx.to,
+        Some(address!("095e7baea6a6c7c4c2dfeb977efac326af552d87"))
+    );
+    assert_eq!((tx.value, tx.data.len(), tx.parity), (U256::ZERO, 0, 0));
+
+    // The other parity is another signer; one changed byte of what was
+    // signed is another signer too (or no signer at all).
+    let at = raw.len() - 67;
+    assert_eq!(raw[at], 0x80, "the parity: zero");
+    let mut other = raw.clone();
+    other[at] = 0x01;
+    assert_ne!(decode(&other).unwrap().from, OUTSIDE_SENDER);
+    let mut changed = raw.clone();
+    changed[40] ^= 1; // a byte of the recipient
+    assert_ne!(
+        decode(&changed).map(|tx| tx.from).ok(),
+        Some(OUTSIDE_SENDER)
+    );
+
+    // What is not such a transaction is refused in words.
+    let refused = |raw: &[u8], why: &str| {
+        let said = decode(raw).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    refused(&[], "first byte is not 02");
+    refused(&raw[1..], "first byte is not 02");
+    refused(&raw[..raw.len() - 1], "encoding");
+    let mut longer = raw.clone();
+    longer.push(0);
+    refused(&longer, "bytes follow");
+    let mut parity = raw.clone();
+    parity[at] = 0x02;
+    refused(&parity, "parity is 0 or 1");
+}
+
+#[test]
+fn what_this_chain_signs_is_read_back_and_a_high_s_is_refused() {
+    use ethbridge_fixtures::chain::{decode, sign};
+    let key = Key::new(&format!("{:064x}", 5));
+    let tx = Tx::call(&key, SOMEONE, vec![1, 2, 3]).value(U256::from(7));
+    let raw = sign(31337, 4, &tx);
+    let read = decode(&raw).unwrap();
+    assert_eq!(read.from, key.address);
+    assert_eq!((read.chain_id, read.nonce, read.gas), (31337, 4, 1_000_000));
+    assert_eq!((read.to, read.value), (Some(SOMEONE), U256::from(7)));
+    assert_eq!(read.data, vec![1, 2, 3]);
+    assert_eq!(read.hash, keccak256(&raw));
+
+    // The same signature with s in the upper half (n - s, and the other
+    // parity) is of the same key, and Ethereum refuses it (EIP-2).
+    let n = U256::from_be_slice(
+        &hex::decode("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141").unwrap(),
+    );
+    let fields = items(&raw[1..]);
+    let mut high: Vec<Vec<u8>> = fields[..9].iter().map(|f| f.to_vec()).collect();
+    high.push(rlp::uint(u64::from(read.parity ^ 1)));
+    high.push(rlp::uint(read.r));
+    high.push(rlp::uint(n - read.s));
+    let mut high_s = vec![2];
+    high_s.extend_from_slice(&rlp::list(&high));
+    assert!(decode(&high_s).unwrap_err().contains("upper half"));
+}
+
+#[test]
+fn a_transaction_somebody_else_signed_is_run_or_refused_whole() {
+    use ethbridge_fixtures::chain::sign;
+    let keys: Vec<Key> = (1..=2u8).map(|n| Key::new(&format!("{n:064x}"))).collect();
+    let mut chain = Chain::new(31337, 1_000, &[(keys[0].address, eth())]);
+    let send = |chain: &Chain, key: &Key, wei: U256| {
+        sign(
+            31337,
+            chain.nonce(key.address),
+            &Tx::call(key, SOMEONE, vec![]).value(wei),
+        )
+    };
+
+    // It is run with the fees it offers, in a block of its own.
+    let raw = send(&chain, &keys[0], U256::from(1_000));
+    let block = chain.mine_raw(1_012, &raw).unwrap().clone();
+    assert_eq!((block.number, block.transactions.len()), (1, 1));
+    assert_eq!(block.receipts[0].transaction_hash, keccak256(&raw));
+    assert!(block.receipts[0].success);
+    assert_eq!(block.receipts[0].gas_used, 21_000);
+    assert_eq!(chain.balance(SOMEONE), U256::from(1_000));
+    assert_eq!(chain.nonce(keys[0].address), 1);
+    // The block is one of the chain's: its receipt is proven as any other.
+    assert!(!chain.receipt_proof(1, 0).is_empty());
+
+    // Refused, in words, and the chain is as it was: the same bytes again
+    // (the nonce is used), another chain's, a sender with nothing, a block
+    // that is not later, and bytes that are no transaction.
+    let before = (chain.head().hash, chain.balance(SOMEONE));
+    let mut refused = |raw: &[u8], at: u64, why: &str| {
+        let said = chain.mine_raw(at, raw).map(|b| b.number).unwrap_err();
+        assert!(said.to_lowercase().contains(why), "{said}");
+        assert_eq!((chain.head().hash, chain.balance(SOMEONE)), before);
+    };
+    refused(&raw, 1_024, "nonce");
+    let elsewhere = sign(1, 1, &Tx::call(&keys[0], SOMEONE, vec![]));
+    refused(&elsewhere, 1_024, "and this is chain 31337");
+    let poor = sign(31337, 0, &Tx::call(&keys[1], SOMEONE, vec![]));
+    refused(&poor, 1_024, "fund");
+    let next = sign(31337, 1, &Tx::call(&keys[0], SOMEONE, vec![]));
+    refused(&next, 1_012, "later than its parent");
+    refused(&[2, 0xc0], 1_024, "the chain id: input too short");
+
+    // What a call would do is run on a copy: nothing is kept.
+    use revm::context_interface::result::ExecutionResult;
+    let result = chain
+        .simulate(keys[0].address, Some(SOMEONE), U256::from(5), vec![])
+        .unwrap();
+    let ExecutionResult::Success { gas, .. } = result else {
+        panic!("a transfer succeeds");
+    };
+    assert_eq!(gas.total_gas_spent(), 21_000);
+    assert_eq!((chain.head().hash, chain.balance(SOMEONE)), before);
+    assert!(chain
+        .simulate(keys[1].address, Some(SOMEONE), U256::from(5), vec![])
+        .is_err());
 }

@@ -18,6 +18,16 @@
 //! `app_write` and open it after `app_read` (the shared library's
 //! `seal` / `unseal`).
 //!
+//! A FILE MORE THAN ONE WRITER CHANGES (a setting written on each of a
+//! person's devices; gofractally/psibase#3098) is read with `app_file`,
+//! which answers the bytes with the id they were read at, and written
+//! with `app_write_if`, which names that id: the chain refuses the write
+//! where the file is no longer that, and the writer is answered
+//! `WriteIf::Changed` with the id stored now, so the later writer never
+//! replaces the earlier one's change unseen. A compare made before the
+//! write (read, compare, `app_write`) does not do this: two writers can
+//! both pass it. `app_write` is for a file with one writer.
+//!
 //! A file that is not there is an ordinary answer (none): the user may
 //! have deleted it, and an app does not depend on what it stores here.
 //!
@@ -114,6 +124,34 @@ pub struct Folder {
     pub entries: Vec<AppEntry>,
 }
 
+/// A file of an app's folder WITH THE ID IT WAS READ AT (`app_file`):
+/// what a writer passes back as `was` to `app_write_if`, so that its write
+/// is refused where the file is no longer these bytes.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct File {
+    /// The file's content id in binary (`ID_BYTES`): `id_of(bytes)`.
+    pub id: [u8; 36],
+    pub bytes: Vec<u8>,
+}
+
+/// What `app_write_if` answers (gofractally/psibase#3098): the file was
+/// written, or it was not because what is at the path is not what the
+/// writer said it read. Both are answers, not failures: the caller
+/// decides what a changed file means for it (read again with `app_file`,
+/// merge, ask its user), and nothing is tried again here.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum WriteIf {
+    /// Written: the new file's content id in binary (`ID_BYTES`), which
+    /// is the `was` of this writer's next write.
+    Written([u8; 36]),
+    /// NOT written, and nothing was changed: the path does not hold what
+    /// the writer read. With it, the id the path holds NOW, by this
+    /// plugin's own read made for this answer (none: no file is there).
+    /// It is another moment than the refusal's: where the file changed
+    /// back meanwhile it can even be the id the writer read.
+    Changed(Option<[u8; 36]>),
+}
+
 /// A file or folder of the calling app's folder in an account's files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Place {
@@ -178,6 +216,28 @@ interface! {
         /// there; the folders above it are made. With no grant: as
         /// `app_request` of the file's size.
         fn app_write(path: String, bytes: Vec<u8>);
+        /// A file's bytes WITH THE ID THEY WERE READ AT, from one read
+        /// of the path at the node (the bytes are checked against that
+        /// id). None: it is not there. Asks nobody. For a file more than
+        /// one writer changes: the id is the `was` of `app_write_if`.
+        fn app_file(path: String) -> Option<File>;
+        /// `app_write`, NOT DONE WHERE THE FILE CHANGED SINCE THE WRITER
+        /// READ IT. `was`: the id `app_file` answered (`File::id`), or
+        /// none where it answered that nothing is there. The file is put
+        /// only if what is at `path` is exactly that; with none the write
+        /// creates, and is not done where a file is there.
+        ///
+        /// The path's id is read first: where it already differs from
+        /// `was`, `Changed(now)` is answered and nothing is sent.
+        /// Otherwise the write is sent, and THE CHAIN decides in the
+        /// write's own transaction (the service's `setAppPathIf`): of two
+        /// writers that read the same id, one is refused there, in the
+        /// service's one fixed refusal, which this plugin knows by its
+        /// constant; it then reads the path's id again and answers
+        /// `Changed(now)`. Nothing is tried again here. Everything else
+        /// is `app_write`'s: one transaction under the grant, the
+        /// question where there is none, the same failures.
+        fn app_write_if(path: String, bytes: Vec<u8>, was: Option<[u8; 36]>) -> WriteIf;
         /// Takes a file or folder out of the app's folder.
         fn app_remove(path: String);
         /// As `app_write`, AS PART OF A TRANSACTION THE CALLING PLUGIN

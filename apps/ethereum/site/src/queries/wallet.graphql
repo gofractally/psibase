@@ -1,0 +1,46 @@
+# The account's own Ethereum wallet on this device (the Wallet screen, and
+# the Keys of Settings): the vault that holds its keys, its addresses, the
+# coins on the person's list, what each address holds of each as an
+# Ethereum node last said, and what the wallet sent. What an address holds
+# is as of `asOf`: it is read when the screen asks (`wallet_read`), never
+# because time passed. `user` says whose the answer is: an answer that
+# names another account is shown to nobody.
+{
+    user
+    wallet {
+        chainId
+        vault
+        vaultSaid
+        wallets
+        shown
+        addresses {
+            index
+            address
+            nonce
+            held {
+                contract
+                amount
+            }
+        }
+        coins {
+            contract
+            symbol
+            name
+            decimals
+        }
+        sends {
+            hash
+            from
+            coin
+            to
+            amount
+            sent
+            state
+            block
+        }
+        reading
+        asOf
+        server
+        said
+    }
+}
