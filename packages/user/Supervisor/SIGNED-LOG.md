@@ -490,12 +490,24 @@ No page of an app and no plugin can reach that object.
   method with no spelling stays number text.
 - A BILL FOR A TRANSACTION ANOTHER ACCOUNT PAYS FOR (a role's account, a sponsor), and a
   bill kept past the frame that heard it ("What a transaction was billed").
-- HOME'S SHEET FOR A LOWERED LIMIT, AND ITS CARRY OF `whole`, `space` AND `keep`, HAVE NOT
-  BEEN SEEN ON A RUNNING NODE. They are built ("For Home") and tested without a browser, the
-  frame's messages played to Home's real carry; the sheet has been seen in Chromium and in
-  Playwright's WebKit on made-up questions only. No test runs Home's carry against this
-  frame's real code. Activity's screen for the space and the two settings is built
-  (`packages/user/Activity/README.md`) and has been seen only on made-up rows.
+- OF HOME'S SHEET FOR A LOWERED LIMIT AND ITS CARRY OF `whole`, `space` AND `keep`, WHAT A
+  RUNNING NODE HAS NOT SHOWN. Seen on a node, in Chromium and in Playwright's WebKit
+  (`ui/e2e/signed-log.mjs`, "On a node" below): the bytes reach Activity inside Home; the
+  space is this frame's count; a raise is taken at once; a lowering is put to the person in
+  Home's page and waits; a limit that removes rows removes exactly the oldest; a no changes
+  nothing and is quiet for its minute. NOT seen on a node, and held without a browser: the
+  question closed with nothing pressed, no answer in its time, figures that change between
+  the question and the yes, a row in its shorter form, a limit of age that removes something.
+- IN WEBKIT THE LOG IS ONE FOR EACH ADDRESS IN THE ADDRESS BAR. That engine keeps a frame's
+  IndexedDB apart for each top-level origin, on one site too (gofractally/psibase#2376), and
+  the log is this origin's IndexedDB. So what this frame noted under an app's own tab is not
+  in the log it reads under Home, and Activity in Home lists only what was sent inside Home;
+  the space counted, the two settings and the remembered lines are each address's own as
+  well. Seen on a node in Playwright's WebKit (a transfer sent from the wallet's own tab is
+  not in Activity's list; one sent from the wallet inside Home is). Nothing is built against
+  it and the person is told nothing of it yet. Whatever comes to flag a transaction "not
+  sent from here" must not take one sent under another address of the same browser for a
+  stranger's.
 - HOME'S WORD ON HOW ITS WINDOW RUNS ("For Home") HAS NOT BEEN SEEN ON A RUNNING NODE: each
   side is tested by itself, with the other's message played by the test. The frame's entry
   (`host-entry.ts`), which lets the word in to the frame, is under no test. The frame does
@@ -527,11 +539,15 @@ frame's messages played by the test), `signed-keep-core.test.ts`, `signed-keep-v
 with planted faults (`*.faults.mjs` beside them; `level.faults.mjs` plants this frame's half
 of that word too).
 
-ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
-(`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
+ON A NODE: `ui/e2e/signed-log.mjs` against a running chain (`tools/page-load/boot-chain.sh`,
+then `psibase install Activity`), in Chromium with a virtual passkey or, with
+`WALK_BROWSER=webkit`, in Playwright's WebKit with a passkey of the walk's own. WebKit needs
+the chain under a name it takes for one site (`<name>.lvh.me`, with `PSIBASE_CA` the
+directory of that name's certificate authority); the file's head says what stands in for
+Safari there, and that it is not Safari.
 
 ```
-PSIBASE_HOST=<host> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
+PSIBASE_HOST=<host> [PSIBASE_CA=<dir>] [WALK_BROWSER=webkit] PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
 ```
 
 A new account sends a transfer from the wallet's page; the row's id is the id the node
@@ -540,6 +556,22 @@ those bytes and the node's level, outcome and block. Then: every push the browse
 row if a document of this origin sent it; a refused push is a row; the log outlives the tab;
 no app reads it without leave; with leave the page library's call gives the rows; a
 transaction from the App Store's page inside Home names the App Store, shown in Home; signed
-out, nothing is read and the rows are kept. The leave is written by the walk in this
-origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
-one that does not note the node's answer.
+out, nothing is read and the rows are kept. For the wallet's own tab the leave is written by
+the walk in this origin's frame, standing in for Home, which asks only for a page it shows.
+
+INSIDE HOME, with Home's own question answered by a press: the wallet in Home's dock sends
+a transfer from its Send screen, and its row names the wallet, shown in Home; Activity lists
+it and shows its arguments, its bill and the bytes that were sent; Activity's line and its
+screen of what is kept say what the walk counts in the browser's database by a reader of
+its own, which is this frame's running count; a raised limit is taken at once and Home asks
+nothing; a lowered one comes up in Home's page with what would go today, and nothing
+changes until the answer; a space that holds all but the oldest rows to the byte removes
+exactly those, their remembered lines stay, and Activity lists what is left; "Not now"
+changes nothing and the same change asked again at once is refused with nobody asked. Home
+goes on showing Activity after a press on a line of its list (gofractally/psibase#2723).
+
+It was seen to fail on a supervisor with no log and on one that does not note the node's
+answer; and, each on a chain of its own, on one that takes a lowered limit unasked, one that
+settles the space a row too far, one with no quiet minute after a no, one that puts a raise
+to the person, and on a Home that carries "Keep less" to this frame as a no: each at the
+step that says so.
