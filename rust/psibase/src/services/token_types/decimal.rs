@@ -34,7 +34,11 @@ impl psio::json::TextForm for Decimal {
     }
 }
 psio::json_text_form!(Decimal);
-psio::async_graphql_scalar!(Decimal, "Decimal");
+// One scalar for both doors of a query service. In a compiled answer
+// (`serve_pql`) a decimal is its record in pSSZ, and whoever writes that
+// answer as JSON writes its decimal number, by the handler of the id
+// `Decimal` ([schema_handlers](crate::schema_handlers) and its twins).
+psio::async_graphql_scalar!(Decimal, "Decimal", pql);
 
 impl Decimal {
     /// The decimal number `quantity` is at this precision; nothing is
@@ -102,6 +106,110 @@ impl FromStr for Decimal {
         let quantity = Quantity::from_str(s, precision)?;
 
         Ok(Decimal::new(quantity, precision))
+    }
+}
+
+#[cfg(test)]
+mod pql_tests {
+    use super::Decimal;
+    use crate::services::token_types::{Precision, Quantity};
+
+    fn decimal(quantity: u64, places: u8) -> Decimal {
+        Decimal::new(Quantity::new(quantity), Precision::new(places).unwrap())
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    struct Root;
+    #[psio::graphql_object]
+    impl Root {
+        /// `quantity` of the smallest unit at `places` decimal places.
+        fn amount(&self, quantity: u64, places: u8) -> Decimal {
+            decimal(quantity, places)
+        }
+        /// None for nothing.
+        fn maybe(&self, quantity: u64) -> Option<Decimal> {
+            (quantity != 0).then(|| decimal(quantity, 4))
+        }
+        /// The quantity of a decimal given as an argument, in a string.
+        fn units(&self, of: Decimal) -> String {
+            format!("{} at {}", of.quantity.value, of.precision.value())
+        }
+    }
+
+    /// A DECIMAL IN A COMPILED ANSWER: its record on the wire, its decimal
+    /// number in the JSON that is written from it.
+    ///
+    /// THE FAULT this keeps out: `Decimal` had no pql form, so a query
+    /// service that answers compiled queries could not return one; and with
+    /// no handler for the id `Decimal`, a reader of a compiled answer wrote
+    /// the record under it, `{"quantity":{"value":125000},"precision":4}`,
+    /// where every reader of the text door has `"12.5000"`.
+    #[test]
+    fn a_decimal_is_a_leaf_of_a_compiled_answer_and_its_number_in_json() {
+        // The bytes: the record's header (2: its fixed part is two bytes),
+        // where the quantity is (2), the places, then the quantity's own
+        // header (8) and its number, low byte first.
+        for (value, bytes) in [
+            (decimal(0, 0), "020200080000000000000000"),
+            (decimal(5, 4), "020204080500000000000000"),
+            (decimal(12_5000, 4), "0202040848e8010000000000"),
+            (decimal(u64::MAX, 0), "02020008ffffffffffffffff"),
+            (decimal(u64::MAX, 8), "02020808ffffffffffffffff"),
+        ] {
+            assert_eq!(hex(&psio::to_pssz(&value)), bytes, "{value}");
+        }
+
+        let schema = psio::graphql::schema_of::<Root>().unwrap();
+        let sdl = psio::graphql::to_sdl(&schema);
+        for line in [
+            "scalar Decimal",
+            "amount(quantity: UInt64!, places: Int!): Decimal!",
+            "maybe(quantity: UInt64!): Decimal",
+            "units(of: Decimal!): String!",
+        ] {
+            assert!(sdl.contains(line), "{line}: {sdl}");
+        }
+
+        let handlers = crate::schema_handlers();
+        let ask = |text: &str| -> serde_json::Value {
+            let answer = psio::graphql::run(
+                &Root,
+                &schema,
+                text,
+                &psio::graphql::Variables::new(),
+                Some(&handlers),
+            );
+            serde_json::from_str(&answer).unwrap()
+        };
+        // Nothing; nothing at four places; fewer digits than places (zeros
+        // after the point that the quantity does not have); a fraction that
+        // ends in zeros; the largest quantity at no places and at the most.
+        assert_eq!(
+            ask(concat!(
+                "{ a: amount(quantity: 0, places: 0) b: amount(quantity: 0, places: 4)",
+                " c: amount(quantity: 5, places: 4) d: amount(quantity: 125000, places: 4)",
+                " e: amount(quantity: 18446744073709551615, places: 0)",
+                " f: amount(quantity: 18446744073709551615, places: 8)",
+                " g: maybe(quantity: 0) h: maybe(quantity: 15) }"
+            )),
+            serde_json::json!({ "data": {
+                "a": "0", "b": "0.0000", "c": "0.0005", "d": "12.5000",
+                "e": "18446744073709551615", "f": "184467440737.09551615",
+                "g": null, "h": "0.0015",
+            } })
+        );
+        // As an argument it is read from the same text: the digits after
+        // the point are its places.
+        assert_eq!(
+            ask(r#"{ a: units(of: "12.5000") b: units(of: "7") c: units(of: ".5") }"#),
+            serde_json::json!({ "data": { "a": "125000 at 4", "b": "7 at 0", "c": "5 at 1" } })
+        );
+        // A ninth place is no decimal.
+        let refused = ask(r#"{ units(of: "0.123456789") }"#);
+        assert!(refused["errors"].is_array(), "{refused}");
     }
 }
 

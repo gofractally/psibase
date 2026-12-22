@@ -55,9 +55,12 @@ const OTHER_DEFINITIONS = "the service refused the query as compiled for other f
 // (rust/psibase/src/schema.rs) and C++ `psibase::psibase_types()`
 // (libraries/psibase/common/src/schema.cpp): a type added there is added
 // here (and in the Config page's table, Config/ui/src/lib/action-arguments.ts).
-// The first four are a record of one member on the wire; an amount, a volume
-// and a tag are their number.
-const numberOf = (value: unknown): bigint => (typeof value === "bigint" ? value : BigInt((value as { value: bigint | number }).value));
+// The first four are a record of one member on the wire; an amount, a volume,
+// a tag and a transfer's number are their number; a decimal is a record of
+// two members (its quantity, itself a record of one, and its precision).
+// A whole number however psio hands it over: a bigint, a number, or the record of one member around either.
+const numberOf = (value: unknown): bigint =>
+    typeof value === "bigint" ? value : typeof value === "number" ? BigInt(value) : numberOf((value as { value: unknown }).value);
 const bytesOf = (value: unknown): Uint8Array => (value instanceof Uint8Array ? value : (value as { bytes: Uint8Array }).bytes);
 // A number of the token ledger: its DECIMAL DIGITS IN A STRING, always (a JSON number does not hold 64
 // bits, still less 128), read from the digits of a number written once and from nothing else: no sign,
@@ -71,6 +74,39 @@ const digits = (what: string): psio.PsszCustomHandler => ({
         return BigInt(text);
     },
 });
+// An amount with its decimal places (`Decimal`: a quantity, and how many of the quantity's digits are
+// decimal places, 0 to 8). ITS TEXT IS RUST'S: `Display` writes it and `FromStr` reads it
+// (rust/psibase/src/services/token_types/decimal.rs, with `Quantity::from_str` beside it); C++
+// `Decimal::str` and `Decimal::parse` are the same rule.
+// Written: the quantity with exactly `precision` digits after the point, and no point at 0 ("12.50" is
+// 1250 at 2; "0.0005" is 5 at 4; "7" is 7 at 0).
+// Read: digits with at most one point and at least one digit. The digits after the point ARE the precision
+// ("12.5" and "12.50" are two values), at most 8 of them. A missing whole part (".5"), a trailing point
+// ("5.") and leading zeros are read, as Rust reads them; a sign, a space and an exponent are no value.
+// (Nor are a ninth place and a quantity above 2^64 - 1: the first is refused by the `check` of the table's
+// entry, which every value read or written passes, the second where the quantity is packed.)
+const DECIMAL_PLACES_MOST = 8;
+const DECIMAL_TEXT = /^[0-9]*(\.[0-9]*)?$/;
+/** The words of `Precision`'s own invariant, in Rust and in C++. */
+const placesOutOfRange = (places: bigint): string => `Value ${places} outside allowed Precision range: 0 to ${DECIMAL_PLACES_MOST}`;
+const decimalParts = (value: unknown): { quantity: bigint; places: bigint } => {
+    const { quantity, precision } = value as { quantity: unknown; precision: unknown };
+    return { quantity: numberOf(quantity), places: numberOf(precision) };
+};
+const decimalText = (value: unknown): string => {
+    const { quantity, places } = decimalParts(value);
+    const count = Number(places);
+    const written = quantity.toString();
+    if (count === 0) return written;
+    const padded = written.padStart(count + 1, "0");
+    return `${padded.slice(0, -count)}.${padded.slice(-count)}`;
+};
+const decimalOf = (text: string): { quantity: { value: bigint }; precision: number } => {
+    if (!DECIMAL_TEXT.test(text) || !/[0-9]/.test(text)) throw new Error(`"${text}" is not a decimal number`);
+    const [whole, fraction = ""] = text.split(".");
+    const quantity = BigInt(whole || "0") * 10n ** BigInt(fraction.length) + BigInt(fraction || "0");
+    return { quantity: { value: quantity }, precision: fraction.length };
+};
 /** A token name's text: the name where the number is a name's code; else the number, `#<decimal digits>`. */
 const tokenNameText = (number: bigint): string => {
     const text = psio.numberToName(number);
@@ -121,6 +157,15 @@ export const leafTypes: psio.PsszCustomHandlers = {
     Volume: digits("a volume"),
     Tag: digits("a tag"),
     Seq: digits("a transfer's number"),
+    // An amount with its decimal places: its decimal number (see `decimalText` above).
+    Decimal: {
+        toText: decimalText,
+        fromText: decimalOf,
+        check: (value) => {
+            const { places } = decimalParts(value);
+            return places > BigInt(DECIMAL_PLACES_MOST) ? placesOutOfRange(places) : undefined;
+        },
+    },
 };
 const handlers = leafTypes;
 

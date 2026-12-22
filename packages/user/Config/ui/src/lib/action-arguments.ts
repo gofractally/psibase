@@ -33,11 +33,17 @@ export const NO_SCHEMA = "The service publishes no schema, so its arguments cann
 // The text forms of the chain's own leaf types (psibase::schema_handlers;
 // the same ids as the supervisor's table, Supervisor/ui/src/host/pql.ts):
 // the first four are a record of one member on the wire; an amount, a
-// volume and a tag are their number.
+// volume, a tag and a transfer's number are their number; a decimal is a
+// record of two members (its quantity, itself a record of one, and its
+// precision).
+// A whole number however psio hands it over: a bigint, a number, or the
+// record of one member around either.
 const numberOf = (value: unknown): bigint =>
     typeof value === "bigint"
         ? value
-        : BigInt((value as { value: bigint | number }).value);
+        : typeof value === "number"
+          ? BigInt(value)
+          : numberOf((value as { value: unknown }).value);
 const refuse = (): never => {
     throw new Error("nothing is written here");
 };
@@ -78,6 +84,24 @@ const handlers: psio.PsszCustomHandlers = {
     Tag: { toText: (value) => numberOf(value).toString(), fromText: refuse },
     // A transfer's number (every one is above 2^53).
     Seq: { toText: (value) => numberOf(value).toString(), fromText: refuse },
+    // An amount with its decimal places: the quantity written with exactly
+    // `precision` digits after the point, and no point at 0 ("12.50" is
+    // 1250 at 2; "0.0005" is 5 at 4). The text Rust's `Display` of
+    // `Decimal` writes (rust/psibase/src/services/token_types/decimal.rs).
+    Decimal: {
+        toText: (value) => {
+            const { quantity, precision } = value as {
+                quantity: unknown;
+                precision: unknown;
+            };
+            const places = Number(numberOf(precision));
+            const written = numberOf(quantity).toString();
+            if (places === 0) return written;
+            const padded = written.padStart(places + 1, "0");
+            return `${padded.slice(0, -places)}.${padded.slice(-places)}`;
+        },
+        fromText: refuse,
+    },
 };
 
 /** How many of a byte string's bytes are shown. */
