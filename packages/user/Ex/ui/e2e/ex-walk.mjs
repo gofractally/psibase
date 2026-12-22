@@ -177,6 +177,18 @@ const from = Date.now();
 let one, two;
 const stopHere = (name) => process.env.STOP === name;
 try {
+    // THIS WALK'S PREMISE: NOTHING OF THE EXCHANGE'S SECOND STAGE IS OPEN ON THE CHAIN. The model it replays beside
+    // the page has nothing open: no margin, no speed limit of the pool, no coarser grid far from the average. A part
+    // once open is never closed, and the margin walk opens them (ex-walk-margin.mjs, step 1): after it, Balances has
+    // a Margin column before "In wallet" and an order far from the average must be on the coarser grid, so this walk
+    // would call right figures wrong. ON ONE CHAIN THIS WALK RUNS BEFORE THE MARGIN WALK. Asked later it says so and
+    // walks nothing. (Asked of the walk's own keeper; with another's chain, which has none, it is not known here.)
+    const open = await keeper({ cmd: "ask", service: "ex", target: "/graphql", method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ public { config { open } } }" }).then((said) => JSON.parse(said.text).data?.public?.config?.open, () => undefined); // prettier-ignore
+    if (open) {
+        counts.fail += 1;
+        console.log(`FAIL NOT WALKED: parts of the exchange's second stage are open on this chain (the exchange says open ${open}; the margin walk opens them, and nothing closes them again). This walk replays a model with nothing open: run it on a chain where the margin walk has not run yet.`);
+        throw Object.assign(new Error("not walked"), { stopped: true });
+    }
     const kept = await tokens();
     const { base: GOLD, quote: SILVER } = kept;
     PLACES.set(GOLD, PB).set(SILVER, PQ);
@@ -413,7 +425,10 @@ try {
         if (await exOne.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exOne.press("#firstdeposit", "Balances: Deposit");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-from")) === "Wallet" && (await exOne.text("#mv-to")) === "Spot" && (await exOne.text("#mv-unit")) === "prod.argent", `the dialog is "${await exOne.text("#dlg h3")}", from "${await exOne.text("#mv-from")}" to "${await exOne.text("#mv-to")}", of "${await exOne.text("#mv-unit")}"`);
+        // (THE DIALOG NAMES ITS TOKEN AS THE MARKET SHOWN DOES, as the row of Balances it was opened from does: the name
+        // the strip writes over the handle. The handle stands once on the page, in the strip.)
+        const argent = (await exOne.names())[1];
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-from")) === "Wallet" && (await exOne.text("#mv-to")) === "Spot" && !!argent && (await exOne.text("#mv-unit")) === argent, `the dialog is "${await exOne.text("#dlg h3")}", from "${await exOne.text("#mv-from")}" to "${await exOne.text("#mv-to")}", of "${await exOne.text("#mv-unit")}"; the market's strip calls that token "${argent}"`);
         let says = "";
         if (one.read) check((await exOne.count("#mv-read")) === 0, 'THE WALLET WAS SHOWN when the first market was made, and the sheet offers "Show" again');
         else {
@@ -432,7 +447,7 @@ try {
         }).catch((e) => {
             throw new Error(`${e.message}; the wallet has ${purse.one.silver} atoms of argent; the sheet's wallet line | its word | the page's word, in turn: ${JSON.stringify(seen)}`);
         });
-        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-unit")) === "prod.argent", "the dialog is not as it was");
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-unit")) === argent, "the dialog is not as it was");
         return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the dialog: "${await exOne.text("#mv-r-avail")}"; ${tally(one, pushes)}`;
     });
     if (stopHere("read")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
@@ -664,7 +679,8 @@ try {
         if (await exTwo.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exTwo.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exTwo.press("#firstdeposit", "Balances: Deposit");
         await exTwo.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exTwo.text("#dlg h3")) === "Transfer" && (await exTwo.text("#mv-from")) === "Wallet" && (await exTwo.text("#mv-to")) === "Spot" && (await exTwo.text("#mv-unit")) === "prod.argent", `the dialog is "${await exTwo.text("#dlg h3")}", from "${await exTwo.text("#mv-from")}" to "${await exTwo.text("#mv-to")}", of "${await exTwo.text("#mv-unit")}"`);
+        const argent = (await exTwo.names())[1];
+        check((await exTwo.text("#dlg h3")) === "Transfer" && (await exTwo.text("#mv-from")) === "Wallet" && (await exTwo.text("#mv-to")) === "Spot" && !!argent && (await exTwo.text("#mv-unit")) === argent, `the dialog is "${await exTwo.text("#dlg h3")}", from "${await exTwo.text("#mv-from")}" to "${await exTwo.text("#mv-to")}", of "${await exTwo.text("#mv-unit")}"; the market's strip calls that token "${argent}"`);
         await until("the sheet says what is in the wallet", async () => (await exTwo.count("#mv-avail")) > 0 && atoms((await exTwo.text("#mv-avail")).split(" ")[0], PQ) === purse.two.silver);
         const wallet = await exTwo.text("#mv-r-avail");
         await exTwo.type("#mv-amt", "1000", "the sheet: the amount");
