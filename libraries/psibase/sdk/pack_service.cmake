@@ -555,7 +555,7 @@ function(cargo_psibase_package)
     get_filename_component(TARGET_NAME ${ARG_OUTPUT} NAME_WE)
     set(PACKAGE_OUTPUT ${ARG_TARGET_DIR}/wasm32-wasip1/release/packages/${PACKAGE_NAME})
     set(manifest ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/Cargo.toml)
-    set(cargo-psibase ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    set(cargo-psibase ${PSIBASE_CARGO_PSIBASE})
     set(work-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages)
     set(stamp ${work-dir}/${TARGET_NAME}.stamp)
 

@@ -31,7 +31,14 @@ const FAVOR_QUERIES: AccountNumber = account!("favor+1");
 const PSI: u64 = 1_0000;
 const FUEL: u64 = 100 * PSI;
 const GIFT: u64 = 100 * PSI;
-const FAVOR_200: u64 = 200 * routing::SCALE;
+/// 200 PSI as Favor counts it: its unit `PSI` has the token's own 4 places,
+/// so this is the token's own number, and the number the invite service
+/// passes: its `favorDecimals` is the places of `PSI` in Favor's table of
+/// units, so a token of 4 places is passed as it is. Favor scales nothing.
+/// (The tests below that read an amount the REAL invite service passed or
+/// printed need an `InviteService` package built with that: the README's
+/// "The tests that read what the real invite service passed" names them.)
+const FAVOR_200: u64 = 200 * PSI;
 const WEEK: i64 = 7 * 24 * 60 * 60;
 
 /// A P-256 key pair: the public key as DER, and the signing key.
@@ -105,7 +112,7 @@ impl World {
             .get()
             .unwrap();
         Wrapper::push(&chain)
-            .rotate_key(vec![7; 32].into())
+            .rotate_key(psio::pssz::BoundedList(vec![7; 32]))
             .get()
             .unwrap();
         // (The invite service's pql door, `invite+2`, is in the InviteService
@@ -249,7 +256,7 @@ impl World {
         self.chain
             .open::<Line, Lines>()
             .get_index_by_pair()
-            .get(&pair_key(INVITE_SYMBOL, a, b))
+            .get(&pair_key(INVITE_UNIT, a, b))
     }
     /// The PSI balance between the two, in `whose` favor, and the two limits
     /// (`whose`, `peer`'s).
@@ -444,7 +451,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     );
     assert_eq!(
         (preview["favor"].as_str(), preview["favorSymbol"].as_str()),
-        (Some("200.00000000"), Some("PSI"))
+        (Some("200.0000"), Some("PSI"))
     );
     assert_eq!(preview["favorUnits"], FAVOR_200.to_string());
     assert_eq!(
@@ -568,15 +575,22 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // balance 200 in the inviter's favor, the newcomer's own limit 0.
     assert_eq!(w.favor(INVITER, newcomer), (FAVOR_200 as i64, FAVOR_200, 0));
     let line = w.line(INVITER, newcomer).unwrap();
+    // The invite is the inviter's act: its side passes favors on. The
+    // newcomer's side is not set by it, and passes nothing on.
+    let (of_inviter, of_newcomer) = if line.low == INVITER {
+        (line.low_forward, line.high_forward)
+    } else {
+        (line.high_forward, line.low_forward)
+    };
     assert_eq!(
         (
             line.low_fee,
             line.high_fee,
-            line.low_forward,
-            line.high_forward,
+            of_inviter,
+            of_newcomer,
             line.revision
         ),
-        (0, 0, true, true, 1)
+        (0, 0, true, false, 1)
     );
 
     // What became of it, for anybody: that it was used, and not by whom
@@ -620,13 +634,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
                 tokens::TransferFlags::NONE,
                 tokens::Terms::NONE,
             ),
-            Wrapper::pack_from(newcomer).set_line(
-                INVITER,
-                INVITE_SYMBOL.into(),
-                "200".into(),
-                0,
-                true,
-            ),
+            Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true),
         ],
         &[&active],
     );
@@ -1845,7 +1853,7 @@ impl World {
 fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     chain: Chain,
 ) -> Result<(), Error> {
-    use super::contract_tests::ask_as;
+    use super::contract_tests::{ask_as, refer};
     use serde_json::{json, Value};
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -1864,34 +1872,56 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     };
     const TIE: &str = crate::answers::TIE;
     let people = format!("{{ people {{ nodes {{ {TIE} }} }} }}");
-    let history = "{ history(last: 10) { nodes { kind symbol peer amount from to received sent earned memo } } }";
-    let tie = |peer: &str, figures: [&str; 6]| {
+    let history = "{ history(last: 10) { nodes { kind unit peer amount from to received sent earned memo } } }";
+    // Every figure is a whole number of PSI's smallest steps (4 places):
+    // these are in PSI, to be read.
+    const P: u64 = PSI;
+    // The invite's favor lands in the unit PSI, by its code.
+    assert_eq!((INVITE_UNIT, favor_core::PSI), (Unit(1002), Unit(1002)));
+    assert_eq!(
+        w.line(INVITER, newcomer).map(|line| line.unit),
+        Some(Unit(1002))
+    );
+    // `passing`: whether you pass favors on toward them, and they toward you.
+    let tie_passing = |peer: &str, figures: [u64; 6], passing: [bool; 2]| {
+        let figures = figures.map(|psi| psi * P);
         json!({
-            "peer": peer, "symbol": "PSI",
+            "peer": peer, "unit": 1002,
             "shownToYou": figures[0], "shownByYou": figures[1], "youExtend": figures[2], "theyExtend": figures[3],
             "canFlowToYou": figures[4], "canFlowToThem": figures[5],
-            "yourFeePpm": 0, "theirFeePpm": 0, "yourForwarding": true, "theirForwarding": true,
+            "yourFeePpm": 0, "theirFeePpm": 0, "yourForwarding": passing[0], "theirForwarding": passing[1],
         })
     };
+    // Once both have set their own side.
+    let tie = |peer: &str, figures: [u64; 6]| tie_passing(peer, figures, [true, true]);
 
     // (a) BOTH list the other with the five figures, and both histories
     // show the invite's entry, as an invite's.
     let (as_inviter, as_newcomer) = (w.session(INVITER, None), w.session(newcomer, Some(&active)));
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["200", "0", "0", "200", "0", "200"])])
+        // The newcomer has not set its own side: it passes nothing on.
+        json!([tie_passing(
+            "dantheman",
+            [200, 0, 0, 200, 0, 200],
+            [false, true]
+        )])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["0", "200", "200", "0", "200", "0"])])
+        json!([tie_passing(
+            "newcomer",
+            [0, 200, 200, 0, 200, 0],
+            [true, false]
+        )])
     );
     assert_eq!(
         ask(&as_newcomer, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_TO_YOU", "symbol": "PSI", "peer": "dantheman", "amount": "200", "from": null, "to": "dantheman", "received": "0", "sent": "200", "earned": "0", "memo": INVITE_MEMO}])
+        json!([{"kind": 6, "unit": 1002, "peer": "dantheman", "amount": FAVOR_200, "from": null, "to": "dantheman", "received": FAVOR_200, "sent": FAVOR_200, "earned": 0, "memo": ""}])
     );
     assert_eq!(
         ask(&as_inviter, history)["history"]["nodes"],
-        json!([{"kind": "INVITE_SHOWN_BY_YOU", "symbol": "PSI", "peer": "newcomer", "amount": "200", "from": "newcomer", "to": null, "received": "200", "sent": "0", "earned": "0", "memo": INVITE_MEMO}])
+        json!([{"kind": 7, "unit": 1002, "peer": "newcomer", "amount": FAVOR_200, "from": "newcomer", "to": null, "received": FAVOR_200, "sent": 0, "earned": 0, "memo": ""}])
     );
     // Nobody, and a third account, are told nothing of it.
     let nobody = ask_as(&w.chain, "", &[], &people);
@@ -1910,68 +1940,61 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     // (b) The newcomer extends the same good will back, with its own key
     // and its own fuel: both see it at once, and twice as much can flow back.
     let trace = w.push(
-        vec![Wrapper::pack_from(newcomer).set_line(
-            INVITER,
-            INVITE_SYMBOL.into(),
-            "200".into(),
-            0,
-            true,
-        )],
+        vec![Wrapper::pack_from(newcomer).set_line(INVITER, INVITE_UNIT, FAVOR_200, 0, true)],
         &[&active],
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["200", "0", "200", "200", "0", "400"])])
+        json!([tie("dantheman", [200, 0, 200, 200, 0, 400])])
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["0", "200", "200", "200", "400", "0"])])
+        json!([tie("newcomer", [0, 200, 200, 200, 400, 0])])
     );
     assert_eq!(
         ask(
             &as_inviter,
-            "{ tie(peer: \"newcomer\", symbol: \"PSI\") { theyExtend canFlowToYou } }"
+            "{ tie(peer: \"newcomer\", unit: 1002) { theyExtend canFlowToYou } }"
         )["tie"],
-        json!({"theyExtend": "200", "canFlowToYou": "400"})
+        json!({"theyExtend": FAVOR_200, "canFlowToYou": 2 * FAVOR_200})
     );
 
     // (c) The inviter can record a favor of 400 flowing back; 401 is refused.
-    let quote = |amount: &str, reference: &str| {
-        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", symbol: \"PSI\", amount: \"{amount}\", reference: \"{reference}\") {{ payee symbol amount fee total reference encodedRoute }} }}"))
+    let quote = |amount: u64, reference: &str| {
+        ask_as(&w.chain, &as_inviter, &[], &format!("{{ quote(payee: \"newcomer\", unit: 1002, amount: {amount}, reference: {}) {{ payee unit amount fee total reference encodedRoute }} }}", crate::answers::bytes(&refer(reference))))
     };
-    let refused = quote("401", "one-too-many-1");
+    let refused = quote(2 * FAVOR_200 + 1, "one-too-many-1");
     assert_eq!(
         refused["errors"][0]["message"],
         crypto::INVALID,
         "{refused}"
     );
     assert!(refused["data"]["quote"].is_null());
-    let quoted = quote("400", "flows-back-001");
+    let quoted = quote(2 * FAVOR_200, "flows-back-001");
     assert!(quoted.get("errors").is_none(), "{quoted}");
     let q = &quoted["data"]["quote"];
     assert_eq!(
-        (q["fee"].as_str(), q["total"].as_str()),
-        (Some("0"), Some("400"))
+        (q["unit"].as_u64(), q["fee"].as_u64(), q["total"].as_u64()),
+        (Some(1002), Some(0), Some(2 * FAVOR_200))
     );
+    // The sealed way, as the bytes the answer gave.
+    let sealed: Vec<u8> = serde_json::from_value(q["encodedRoute"].clone()).unwrap();
+    assert_eq!(sealed.len(), crypto::ENVELOPE);
     let pay = |memo: &str| {
         Wrapper::pack_from(INVITER).pay(
             newcomer,
-            "PSI".into(),
-            "400".into(),
-            "400".into(),
-            q["encodedRoute"].as_str().unwrap().into(),
-            "flows-back-001".into(),
-            memo.into(),
+            INVITE_UNIT,
+            2 * FAVOR_200,
+            2 * FAVOR_200,
+            psio::pssz::BoundedList(sealed.clone()),
+            refer("flows-back-001"),
+            psio::pssz::BoundedString(memo.to_string()),
         )
     };
-    // (d) The invite's own note is reserved.
-    w.refused(
-        vec![pay(INVITE_MEMO)],
-        &[],
-        "This note is reserved for an invite's favor",
-    );
-    let trace = w.push(vec![pay("thank you for dinner")], &[]);
+    // (d) No note is reserved: the words an invite's favor once carried
+    // as its note are an ordinary note, and make an ordinary entry.
+    let trace = w.push(vec![pay("Invite: fuel and welcome gift")], &[]);
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
     assert_eq!(
         w.favor(newcomer, INVITER),
@@ -1980,40 +2003,24 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     );
     assert_eq!(
         ask(&as_inviter, &people)["people"]["nodes"],
-        json!([tie("newcomer", ["200", "0", "200", "200", "0", "400"])])
+        json!([tie("newcomer", [200, 0, 200, 200, 0, 400])])
     );
     assert_eq!(
         ask(&as_newcomer, &people)["people"]["nodes"],
-        json!([tie("dantheman", ["0", "200", "200", "200", "400", "0"])])
+        json!([tie("dantheman", [0, 200, 200, 200, 400, 0])])
     );
     // Both histories: the invite's entry, then the favor that flowed back.
-    let kinds = |login: &str| -> Vec<(String, String)> {
+    // (A kind is its number: 6 and 7 the invite's two, 1 and 2 a favor's.)
+    let kinds = |login: &str| -> Vec<(u64, u64)> {
         ask(login, history)["history"]["nodes"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|n| {
-                (
-                    n["kind"].as_str().unwrap().to_string(),
-                    n["amount"].as_str().unwrap().to_string(),
-                )
-            })
+            .map(|n| (n["kind"].as_u64().unwrap(), n["amount"].as_u64().unwrap()))
             .collect()
     };
-    assert_eq!(
-        kinds(&as_inviter),
-        [
-            ("INVITE_SHOWN_BY_YOU".to_string(), "200".to_string()),
-            ("SHOWN_TO_YOU".to_string(), "400".to_string())
-        ]
-    );
-    assert_eq!(
-        kinds(&as_newcomer),
-        [
-            ("INVITE_SHOWN_TO_YOU".to_string(), "200".to_string()),
-            ("SHOWN_BY_YOU".to_string(), "400".to_string())
-        ]
-    );
+    assert_eq!(kinds(&as_inviter), [(7, FAVOR_200), (1, 2 * FAVOR_200)]);
+    assert_eq!(kinds(&as_newcomer), [(6, FAVOR_200), (2, 2 * FAVOR_200)]);
     Ok(())
 }
 
@@ -2113,7 +2120,7 @@ fn a_host_invite_creates_a_funded_account_and_records_no_favor(chain: Chain) -> 
     assert_eq!(said["fromHost"], true);
     assert_eq!(
         (said["favor"].as_str(), said["favorUnits"].as_str()),
-        (Some("0.00000000"), Some("0"))
+        (Some("0.0000"), Some("0"))
     );
     assert_eq!(
         (said["fuel"].as_str(), said["gift"].as_str()),

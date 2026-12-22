@@ -53,3 +53,5 @@ export { robotParts } from "./robots";
 export { type NamePreviewOptions, namePreview, namePreviewOf, typedName } from "./name-preview";
 // The guide of a person's image and the credit for the robots' drawings: the words every page that draws the image shows, once (image-guide.ts).
 export { type GuideExample, type GuideImage, type GuideNeed, type GuideNetwork, GUIDE_PICTURE, IMAGE_GUIDE, ROBOT_CREDIT, imageGuide, robotCredit } from "./image-guide";
+// Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).
+export { type Standing, type StandingButton, type StandingParts, type StandingWindow, STANDING_MS, standing, standingParts } from "./standing";

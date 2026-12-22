@@ -867,7 +867,8 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
     arguments!(tokens: transfer, setOrder, setOffer, setTokenConf, allowHolder, denyHolder,
-               forgetHolder, setIcon, createNamed, setHistory, cleanLog);
+               forgetHolder, setIcon, createNamed, setHistory, cleanLog, describe, setMark,
+               nameKind, setHalves);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);
