@@ -269,6 +269,8 @@ test("what this device holds: the space against the quota, how many at each dept
     assert.equal(free.used, "12.4 MiB");
     assert.equal(free.share, null);
     assert.deepEqual(free.lines[4], ["This browser", "keeps this storage"]);
+    // Three answers, not two: a browser that does not say is never drawn as one that may clear.
+    for (const unknown of [undefined, null, "not known", 0, 1, "true"]) assert.deepEqual(ways.spaceOf(Object.assign({}, SPACE, { kept: unknown }), NOW).lines[4], ["This browser", "does not say whether it keeps this storage"], String(unknown));
     // Over the quota (a setting made smaller, not yet acted on) is a full bar, not a longer one.
     assert.equal(ways.spaceOf(Object.assign({}, SPACE, { quota: 1024 }), NOW).share, 1);
     // Nothing held beyond hash and date: no oldest, whatever the figure says.

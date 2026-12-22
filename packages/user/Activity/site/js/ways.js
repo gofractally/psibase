@@ -280,7 +280,8 @@
      *               points; the first half of the id and the date, which neither age nor the quota removes
      *   oldest      when the oldest record that is more than remembered was sent (ms); 0: none
      *   keepDays, quota   the person's two settings (0: no limit)
-     *   kept        the browser says it keeps this storage (the installed app)
+     *   kept        what the browser said of this storage: true (it keeps it), false (it may clear it); anything
+     *               else: it was not asked, has no such call, or the call failed, which is NOT "may clear"
      * Answers the one line under the list, the bar's share (0 to 1; null with no quota) and the screen's lines.
      */
     const spaceOf = (space, now) => {
@@ -295,7 +296,7 @@
                 ["Pruned", count(space.pruned)],
                 ["Hash and date only", count(space.remembered)],
                 ["Oldest", held && space.oldest ? timeOf(space.oldest, now) : "none"],
-                ["This browser", space.kept ? "keeps this storage" : "may clear this storage when it is short of space"],
+                ["This browser", space.kept === true ? "keeps this storage" : space.kept === false ? "may clear this storage when it is short of space" : "does not say whether it keeps this storage"],
             ],
         };
     };
