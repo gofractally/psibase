@@ -8,10 +8,14 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-no-prf.mjs <port>
 //
-// (with signin-lib.mjs beside it).
-import { S, SIGN_IN, T, app, buttonSays, carryOn, check, done, notice, passkeys, person, prompts, rand, record, root, sessionSub, signOutEverywhere, signUp, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+// (with signin-lib.mjs beside it, and names.mjs as a link: see below).
+import { S, SIGN_IN, T, app, buttonSays, carryOn, check, done, notice, passkeys, person, prompts, record, root, sessionSub, signOutEverywhere, signUp, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const C = `np${rand()}1`;
+// (The account's name is drawn of the READABLE kind, as sign-in-flow.mjs draws its names and for its reason: the
+// library holds a session's subject against the name's text. Run from a flat copy, names.mjs is beside this AS A LINK
+// to the tree's packages/user/Tokens/ui/e2e/names.mjs.)
+const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+const C = readableName("np1");
 const VAULT_HOST = `vault.${root}`;
 const c = await person("C", false);
 /** Where a password field was seen, by host, in the step. */
