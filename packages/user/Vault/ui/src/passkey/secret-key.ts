@@ -1,22 +1,28 @@
 // A SECRET KEY TYPED IN PLACE OF A PASSKEY (the vault's passkey page, behind "Other options").
 //
-// A person's keys on one network all come from 64 secret bytes, the network's ROOT (account-keys.ts: what a
+// A person's keys on one network all come from 32 secret bytes, the network's SEED (account-keys.ts: what a
 // passkey's answer is made into, for each network). Here a person, or a script that tests the network, gives those
-// 64 bytes directly, as 128 hex characters, and everything below the root is made exactly as it is from a passkey:
-// the same owner, active and guest keys, the same vault. Nothing changes for someone who uses a passkey: this is
-// not on their way.
+// 32 bytes directly, and everything below the seed is made exactly as it is from a passkey: the same root, the same
+// owner, active and guest keys, the same vault. Nothing changes for someone who uses a passkey: this is not on their
+// way.
 //
-// WHICH 64 BYTES: THE ROOT OF THIS NETWORK ITSELF (account-keys.ts `rootFromSecretKey`): not hashed, not shortened,
-// and no network's id put to it. So the root a passkey has here, written out (`exportedSecretKey`) and typed here,
-// is that passkey's accounts on this network, with no passkey; and so is the password of a passkey that works with
-// one (fallback.ts), typed here with no passkey. A SECRET KEY IS OF ONE NETWORK: a passkey's root is another on
-// every network, so the key shown on one opens nothing of that person's on another, and a key that leaks leaks one
-// network. (The same 64 bytes typed on another network are a root there too, of accounts nobody has made.)
+// HOW A SECRET KEY IS WRITTEN: as Bitcoin's wallet import format (WIF), which is no more than 32 bytes that are a
+// secp256k1 key number, a check of them, and as few printable characters as hold both: 52 characters that start
+// with K or L. That is the one form written here (`exportedSecretKey`). It is read in that form and in the older
+// one of 51 characters that start with 5 (`readSecretKey`); a key written for a test network is not taken. The
+// codec is the platform's own (common-lib `wif.ts`).
+//
+// WHICH 32 BYTES: THE SEED OF THIS NETWORK ITSELF, with no network's id put to it. So the seed a passkey has here,
+// written out and typed here, is that passkey's accounts on this network, with no passkey; and so is the password
+// of a passkey that works with one (fallback.ts), typed here with no passkey. A SECRET KEY IS OF ONE NETWORK: a
+// passkey's seed is another on every network, so the key shown on one opens nothing of that person's on another,
+// and a key that leaks leaks one network. (The same key typed on another network is a seed there too, of accounts
+// nobody has made.)
 //
 // WHAT A PASSKEY SAYS BESIDES ITS SECRET, and what stands in for it here:
 //   - its id (`credentialId`), by which this browser's vault names the wrapper it made and the sign-in page
-//     remembers which passkey opened an account: `standInId`, a labelled one-way hash of the secret. The same
-//     secret gives the same id on every device; the id says nothing of the secret.
+//     remembers which passkey opened an account: `standInId`, a labelled one-way hash of the seed. The same
+//     key gives the same id on every device; the id says nothing of the key.
 //   - its user id, the label a passkey is made with (`name@chain`, labels.ts): where a key is typed for an account
 //     that is being made, the label a passkey made for it would have had; where one is typed to sign in, none (an
 //     authenticator reports it; a typed key says nothing of whose it is, and the test of whose it is was always the
@@ -31,10 +37,10 @@
 // ONLY ON THE VAULT'S OWN PAGE, the one place a passkey is presented: the field is made by script, here, and is not
 // made where this code runs in a frame (`secretKeyForm`).
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex, concatBytes, utf8ToBytes } from "@noble/hashes/utils";
+import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import type { Place } from "../place";
-import { quietField } from "./common-lib";
+import { WifError, quietField, wifDecode, wifEncode } from "./common-lib";
 import type { PrfResult } from "./passkey";
 
 /** What the screen says. Plain words: nothing of how keys are made. */
@@ -46,58 +52,89 @@ export const WORDS = {
     go: "Continue",
     back: "Use a passkey instead",
     /** An example of what is typed, never a description (a password manager reads descriptions). */
-    example: "4be1 09c7 a2d3 …",
+    example: "KwdM AjGm erYa …",
 } as const;
 
-/** A secret key is 64 bytes: 128 hex characters. */
-export const SECRET_KEY_BYTES = 64;
-const HEX_LENGTH = 2 * SECRET_KEY_BYTES;
+/** A secret key holds 32 bytes: a network's seed. */
+export const SECRET_KEY_BYTES = 32;
+/** How many characters a secret key is as it is written, and in the older form that starts with 5. */
+const LENGTH = 52;
+const OLDER_LENGTH = 51;
 
 /**
- * What was typed or pasted, as a key is written: small letters and digits of hex, nothing else. Spaces, line ends,
- * a leading `0x` and anything that is no hex digit are not taken; capitals become small. The person is never asked
- * to put it right.
+ * What was typed or pasted, as a key is written: the characters of its alphabet (base58: digits and letters without
+ * 0, O, I and l), nothing else. Spaces, line ends and anything else are not taken. Capitals and small letters are
+ * different characters of a key, so neither is changed. The person is never asked to put it right.
  */
-export const asTyped = (text: string): string =>
-    text
-        .replace(/^\s*0x/i, "")
-        .toLowerCase()
-        .replace(/[^0-9a-f]/g, "");
+export const asTyped = (text: string): string => text.replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
 
-/** The 64 bytes of what the field holds, if it holds exactly a key; nothing otherwise. The caller wipes them. */
+/**
+ * WHY WHAT IS TYPED IS NOT (YET) A SECRET KEY. The same names in the terminal's vault (`psibase_vault::derivation`)
+ * and in the vectors both are held to.
+ *   `empty`        nothing of a key is typed
+ *   `test-network` it starts as a key written for a test network does (c, or 9 in the older form)
+ *   `start`        it starts with a character no secret key starts with (a key starts with K or L; 5, the older form)
+ *   `too-short`    fewer characters than a key has
+ *   `too-long`     more
+ *   `check`        a key's length, and its check does not match: a typo
+ *   `not-a-key`    its check matches, and what it holds is no key (written by something else than a wallet)
+ */
+export type NotAKey = "empty" | "test-network" | "start" | "too-short" | "too-long" | "check" | "not-a-key";
+
+/**
+ * WHAT IS TYPED, READ: the seed it holds (32 bytes; the caller wipes them), or why it is not a secret key. The
+ * reasons are found in the order of `NotAKey`, so while a key is being typed the answer is `too-short` until its
+ * last character.
+ */
+export const readSecretKey = (text: string): { seed: Uint8Array } | { why: NotAKey } => {
+    const typed = asTyped(text);
+    if (typed.length === 0) return { why: "empty" };
+    const first = typed[0];
+    if (first === "c" || first === "9") return { why: "test-network" };
+    if (first !== "K" && first !== "L" && first !== "5") return { why: "start" };
+    const whole = first === "5" ? OLDER_LENGTH : LENGTH;
+    if (typed.length < whole) return { why: "too-short" };
+    if (typed.length > whole) return { why: "too-long" };
+    try {
+        return { seed: wifDecode(typed).secret };
+    } catch (e) {
+        return { why: e instanceof WifError && e.reason === "bad-checksum" ? "check" : "not-a-key" };
+    }
+};
+
+/** The 32 bytes of what the field holds, if it holds exactly a key; nothing otherwise. The caller wipes them. */
 export const secretKeyOf = (text: string): Uint8Array | undefined => {
-    const hex = asTyped(text);
-    if (hex.length !== HEX_LENGTH) return undefined;
-    return Uint8Array.from(hex.match(/../g)!, (pair) => parseInt(pair, 16));
+    const read = readSecretKey(text);
+    return "seed" in read ? read.seed : undefined;
 };
 
 /**
- * THIS NETWORK'S ROOT AS A SECRET KEY IS WRITTEN: 128 small hex characters, the text `secretKeyOf` reads back to the
- * same 64 bytes. `root`: what was unlocked (passkey.ts `Unlocked.root`), never a passkey's W. What "show my secret
- * key" shows, and what a passkey's password is (fallback.ts).
+ * THIS NETWORK'S SEED AS A SECRET KEY IS WRITTEN: 52 characters that start with K or L, the text `secretKeyOf` reads
+ * back to the same 32 bytes. `seed`: a network's seed (account-keys.ts), never a root and never W. What a passkey's
+ * password is (fallback.ts), and what a person's secret key is shown as.
  */
-export const exportedSecretKey = (root: Uint8Array): string => {
-    if (!(root instanceof Uint8Array) || root.length !== SECRET_KEY_BYTES) throw new Error("a secret key is 64 bytes");
-    return bytesToHex(root);
+export const exportedSecretKey = (seed: Uint8Array): string => {
+    if (!(seed instanceof Uint8Array) || seed.length !== SECRET_KEY_BYTES) throw new Error("a secret key holds 32 bytes");
+    return wifEncode(seed, true, "mainnet");
 };
 
 const ID_LABEL = utf8ToBytes("psibase/vault/secret-key/stand-in-id/v1\n");
 
 /** What stands in for a passkey's id: one-way, labelled, the same wherever the same key is typed. */
 export const standInId = (secret: Uint8Array): Uint8Array => {
-    if (!(secret instanceof Uint8Array) || secret.length !== SECRET_KEY_BYTES) throw new Error("a secret key is 64 bytes");
+    if (!(secret instanceof Uint8Array) || secret.length !== SECRET_KEY_BYTES) throw new Error("a secret key holds 32 bytes");
     return sha256(concatBytes(ID_LABEL, secret));
 };
 
 /**
  * The typed key as what a passkey's use gives (passkey.ts `PrfResult`), for `unlockWith`, which wipes `secret`:
- * the 64 bytes, said to be the root. `userId`: the label a passkey made for the account would carry, where an
+ * the 32 bytes, said to be the seed. `userId`: the label a passkey made for the account would carry, where an
  * account is being made.
  */
 export const inPlaceOfPasskey = (secret: Uint8Array, userId?: Uint8Array): PrfResult => ({
     credentialId: standInId(secret),
     secret,
-    secretIs: "root",
+    secretIs: "seed",
     userId,
 });
 
@@ -113,7 +150,7 @@ export type Maker = { createElement(tag: string): HTMLElement };
  * and plain text, not `type="password"`: a password field is what makes a browser offer to save what was typed
  * and lay its list of saved passwords over it, and this key must be in no such list.
  *
- * The button is enabled only while the field holds exactly a key. `onKey` is given the 64 bytes, once, and the
+ * The button is enabled only while the field holds exactly a key. `onKey` is given the 32 bytes, once, and the
  * field is emptied as they are read.
  */
 export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
@@ -140,7 +177,9 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
     field.addEventListener("input", () => {
         const typed = asTyped(field.value);
         if (typed !== field.value) field.value = typed;
-        go.disabled = given || typed.length !== HEX_LENGTH;
+        const held = secretKeyOf(typed);
+        held?.fill(0);
+        go.disabled = given || !held;
     });
     form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -169,7 +208,7 @@ export interface Ways {
     offer(onPress: () => void): void;
     /** Takes the link away: the passkey was used. */
     withdraw(): void;
-    /** The screen that asks for the key: its 64 bytes, or nothing where the visitor goes back to the passkey. */
+    /** The screen that asks for the key: its 32 bytes, or nothing where the visitor goes back to the passkey. */
     key(): Promise<Uint8Array | undefined>;
     /** Whoever sent the visitor says they chose the key there: it is asked for at once, and no passkey is. */
     keyFirst: boolean;

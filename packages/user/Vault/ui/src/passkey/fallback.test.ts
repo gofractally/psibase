@@ -1,14 +1,14 @@
 // @vitest-environment node
-// A PASSKEY THAT GIVES NO SECRET WORKS WITH A PASSWORD (fallback.ts), and the password IS this network's root
-// (account-keys.ts): 64 random bytes, written as a secret key is written. Nothing of the passkey is in it, so the
+// A PASSKEY THAT GIVES NO SECRET WORKS WITH A PASSWORD (fallback.ts), and the password HOLDS this network's seed
+// (account-keys.ts): 32 random bytes, written as a secret key is written. Nothing of the passkey is in it, so the
 // password typed under "Other options" with no passkey at all is the same account.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountKeys, bytesToHex, rootFrom } from "./account-keys";
+import { accountKeys, bytesToHex, rootOfSeed, seedOf } from "./account-keys";
 import { type FallbackUi, NotThePassword, looksLikePassword, newPassword, secretWithoutPrf } from "./fallback";
 import { worksWithPassword } from "./hints";
 import { createPasskey, onPasskeyWithoutSecret, readPasskey, unlockWith } from "./passkey";
-import { inPlaceOfPasskey, secretKeyOf } from "./secret-key";
+import { exportedSecretKey, inPlaceOfPasskey, secretKeyOf } from "./secret-key";
 
 const CHAIN = new Uint8Array(32).fill(7);
 
@@ -50,25 +50,36 @@ beforeEach(() => {
 });
 
 describe("the password of a passkey that gives no secret", () => {
-    it("is 64 bytes, each one from the browser's random source", () => {
+    it("is 32 bytes, each one from the browser's random source", () => {
         const filled: number[] = [];
         vi.spyOn(crypto, "getRandomValues").mockImplementation(((into: Uint8Array) => {
             filled.push(into.length);
             return into.fill(0xc3);
         }) as typeof crypto.getRandomValues);
         const password = newPassword();
-        expect(filled).toEqual([64]);
-        expect(bytesToHex(password)).toBe("c3".repeat(64));
+        expect(filled).toEqual([32]);
+        expect(bytesToHex(password)).toBe("c3".repeat(32));
     });
 
-    it("is shown as 128 hex characters under the account's name, and is the root: the bytes shown are the bytes returned", async () => {
+    it("is a seed whatever the random source gives: 32 bytes that are no key number are made one, so the password can be written", () => {
+        vi.spyOn(crypto, "getRandomValues").mockImplementation(((into: Uint8Array) => into.fill(0)) as typeof crypto.getRandomValues);
+        const fromZero = newPassword();
+        expect(bytesToHex(fromZero)).toBe("00".repeat(31) + "01");
+        expect(bytesToHex(secretKeyOf(exportedSecretKey(fromZero))!)).toBe(bytesToHex(fromZero));
+        vi.spyOn(crypto, "getRandomValues").mockImplementation(((into: Uint8Array) => into.fill(0xff)) as typeof crypto.getRandomValues);
+        const fromOnes = newPassword();
+        expect(bytesToHex(fromOnes)).toBe("000000000000000000000000000000014551231950b75fc4402da1732fc9bec0");
+        expect(bytesToHex(secretKeyOf(exportedSecretKey(fromOnes))!)).toBe(bytesToHex(fromOnes));
+    });
+
+    it("is shown as a secret key is written, under the account's name, and holds the seed: the bytes shown are the bytes returned", async () => {
         const { saved, ui } = manager();
         const secret = await secretWithoutPrf({ credentialId: Uint8Array.of(4, 4), made: { label: "alice1@07" } }, ui);
         expect(saved).toHaveLength(1);
         expect(saved[0].account).toBe("alice1@07");
-        expect(saved[0].password).toMatch(/^[0-9a-f]{128}$/);
-        expect(secret).toHaveLength(64);
-        expect(bytesToHex(secret)).toBe(saved[0].password);
+        expect(saved[0].password).toMatch(/^[KL][1-9A-HJ-NP-Za-km-z]{51}$/);
+        expect(secret).toHaveLength(32);
+        expect(bytesToHex(secretKeyOf(saved[0].password)!)).toBe(bytesToHex(secret));
         // (Two passkeys, two passwords.)
         const other = await secretWithoutPrf({ credentialId: Uint8Array.of(4, 4), made: { label: "alice1@07" } }, ui);
         expect(bytesToHex(other)).not.toBe(bytesToHex(secret));
@@ -79,16 +90,16 @@ describe("the password of a passkey that gives no secret", () => {
         const { saved, ui } = manager();
         onPasskeyWithoutSecret((evidence) => secretWithoutPrf(evidence, ui));
         const made = await createPasskey("example", { name: "alice1@07", displayName: "alice1" }, () => undefined);
-        expect(made.secretIs).toBe("root");
+        expect(made.secretIs).toBe("seed");
         const atMaking = await unlockWith(made);
         expect(saved).toHaveLength(1);
         const used = await readPasskey(Uint8Array.of(9, 9));
-        expect(used.secretIs).toBe("root");
+        expect(used.secretIs).toBe("seed");
         const atUse = await unlockWith(used);
         expect(bytesToHex(atUse.root)).toBe(bytesToHex(atMaking.root));
-        // THE PASSWORD IS THE ROOT, as it is: not this network's hash of it.
-        expect(bytesToHex(atUse.root)).toBe(saved[0].password);
-        expect(bytesToHex(atUse.root)).not.toBe(bytesToHex(rootFrom(CHAIN, secretKeyOf(saved[0].password)!)));
+        // THE PASSWORD HOLDS THE SEED, as it is: not an answer this network's seed is made of.
+        expect(bytesToHex(atUse.root)).toBe(bytesToHex(rootOfSeed(CHAIN, secretKeyOf(saved[0].password)!)));
+        expect(bytesToHex(atUse.root)).not.toBe(bytesToHex(rootOfSeed(CHAIN, seedOf(CHAIN, secretKeyOf(saved[0].password)!))));
         expect(accountKeys(CHAIN, atUse.root, "alice1", 0n, 0n).owner).toEqual(accountKeys(CHAIN, atMaking.root, "alice1", 0n, 0n).owner);
         expect(accountKeys(CHAIN, atUse.root, "alice1", 0n, 0n).active).toEqual(accountKeys(CHAIN, atMaking.root, "alice1", 0n, 0n).active);
         expect(atUse.credentialId).toBe("CQk");
@@ -103,11 +114,11 @@ describe("the password of a passkey that gives no secret", () => {
         onPasskeyWithoutSecret((evidence) => secretWithoutPrf(evidence, ui));
         await createPasskey("example", { name: "alice1@07", displayName: "alice1" }, () => undefined);
         const byPasskey = await unlockWith(await readPasskey(Uint8Array.of(9, 9)));
-        // As a person pastes it: capitals, spaces.
-        const pasted = saved[0].password.toUpperCase().match(/.{4}/g)!.join(" ");
+        // As a person pastes it: spaces, a line end.
+        const pasted = ` ${saved[0].password.match(/.{4}/g)!.join(" ")}\n`;
         const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(pasted)!));
         expect(bytesToHex(byKey.root)).toBe(bytesToHex(byPasskey.root));
-        expect(bytesToHex(byKey.root)).toBe(saved[0].password);
+        expect(bytesToHex(byKey.root)).toBe(bytesToHex(rootOfSeed(CHAIN, secretKeyOf(saved[0].password)!)));
         expect(byKey.guest.publicKey).toBe(byPasskey.guest.publicKey);
         expect(accountKeys(CHAIN, byKey.root, "alice1", 0n, 0n).owner).toEqual(accountKeys(CHAIN, byPasskey.root, "alice1", 0n, 0n).owner);
         // (Another passkey, another id: with the same password, the same root.)
@@ -117,10 +128,12 @@ describe("the password of a passkey that gives no secret", () => {
     });
 
     it("what is filled in is taken as a secret key is taken; what is no password is said to be none", async () => {
-        const password = "5a".repeat(64);
+        // (Bitcoin's own example of the form: the key number 0c28...aa1d.)
+        const password = "KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617";
         const ask = (text: string) => secretWithoutPrf({ credentialId: Uint8Array.of(1) }, { keep: async () => undefined, ask: async () => text });
-        expect(bytesToHex(await ask(`  0x${password.toUpperCase()}\n`))).toBe(password);
-        for (const text of ["", "5a".repeat(32), password.slice(1), password + "5", "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"]) {
+        expect(bytesToHex(await ask(`  ${password.slice(0, 20)} ${password.slice(20)}\n`))).toBe("0c28fca386c7a227600b2fe50b7cae11ec86d3bf1fbe471be89827e19d72aa1d");
+        // (Nothing; what a password once was, 128 hex characters; a character lost; one more; a typo; a test network's key.)
+        for (const text of ["", "5a".repeat(64), password.slice(1), password + "5", password.slice(0, 51) + "8", "cMzLdeGd5vEqxB8B6VFQoRopQ3sLAAvEzDAoQgvX54xwofSWj1fx"]) {
             await expect(ask(text)).rejects.toBeInstanceOf(NotThePassword);
             expect(looksLikePassword(text)).toBe(false);
         }

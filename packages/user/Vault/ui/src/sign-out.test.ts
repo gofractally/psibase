@@ -13,7 +13,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountNumber, rootFrom, vaultSecretOf, widened } from "./passkey/account-keys";
+import { accountNumber, rootOfSeed, seedOf, vaultSecretOf } from "./passkey/account-keys";
 import type { Adopted } from "./passkey/wire";
 
 const CHAIN = new Uint8Array(32).fill(7);
@@ -143,7 +143,7 @@ const BOB = new Uint8Array(32).fill(0x2b);
 
 /** What a use of the passkey that answers `answered` unlocks, held as the vault holds it between pages. Its handle. */
 const holdOf = async (answered: Uint8Array) =>
-    (await ops.holdAndDescribe(await passkey.unlockWith({ credentialId: answered.slice(0, 16), secret: widened(answered), secretIs: "passkey" }))).handle;
+    (await ops.holdAndDescribe(await passkey.unlockWith({ credentialId: answered.slice(0, 16), secret: answered.slice(), secretIs: "answer" }))).handle;
 
 /** The account is signed in on the device in front, with the passkey that answers `answered`: as the sign-in page has it done. */
 const signIn = async (answered: Uint8Array, account: string) => {
@@ -252,7 +252,7 @@ describe.each(WAYS)("an account leaves this device by %s", (_way, leave) => {
         here.use();
         const first = await signIn(ALICE, "alice1");
         // (The leading half of H(8, root, account): account-keys.ts.)
-        const secret = hex(vaultSecretOf(CHAIN, rootFrom(CHAIN, widened(ALICE)), accountNumber("alice1")));
+        const secret = hex(vaultSecretOf(CHAIN, rootOfSeed(CHAIN, seedOf(CHAIN, ALICE)), accountNumber("alice1")));
         expect(hex((await store.recall(idOf("alice1"))) ?? new Uint8Array())).toBe(secret);
         await leave("alice1", first.active.key);
         await signIn(ALICE, "alice1");
@@ -325,7 +325,7 @@ describe("signing out on the sign-in page (`pk/forget-account`)", () => {
         apart.use();
         await load(false);
         const handle = await holdOf(ALICE);
-        const p = vaultSecretOf(CHAIN, rootFrom(CHAIN, widened(ALICE)), accountNumber("alice1"));
+        const p = vaultSecretOf(CHAIN, rootOfSeed(CHAIN, seedOf(CHAIN, ALICE)), accountNumber("alice1"));
         for (const account of ["alice1", "bob2"])
             await (await import("./enter/kept")).keepGrant({
                 chainId: CHAIN,

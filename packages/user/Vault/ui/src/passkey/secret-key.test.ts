@@ -1,18 +1,35 @@
 // @vitest-environment node
 // A SECRET KEY TYPED IN PLACE OF A PASSKEY (secret-key.ts; passkey.ts `unlockWith`; the vault's passkey page, "Other
-// options"). What is typed IS the root of the network it is typed on, and everything made from it is what a passkey
-// with that root here makes. A passkey's own way is not changed by any of it.
+// options"). What is typed holds the seed of the network it is typed on, and everything made from it is what a
+// passkey with that seed here makes. A passkey's own way is not changed by any of it.
+//
+// What a passkey's answer and a typed key make is taken from the vectors made apart from this code
+// (packages/user/Vault/vectors/derivation-v3.json: its first passkey, and that passkey's secret key typed).
 import { readFileSync, readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { accountNumber, activeSecret, bytesToHex, ownerSecret, publicKeyHex, widened } from "./account-keys";
+import { accountNumber, activeSecret, bytesToHex, hexToBytes, ownerSecret, publicKeyHex } from "./account-keys";
 import { toB64Url } from "./labels";
 import { type PrfResult, type Unlocked, readPasskey, unlockWith } from "./passkey";
-import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
+import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, readSecretKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
 
-const CHAIN = new Uint8Array(32).fill(7);
-const HEX = "5a".repeat(64);
-const bytes = () => new Uint8Array(64).fill(0x5a);
+type Made = { chainId: string; account: string; seed: string; secretKey: string; standInId: string; root: string; guest: Record<string, { publicKey: string }>; owner: Record<string, { publicKey: string }>; active: Record<string, { publicKey: string }> };
+const VECTORS = JSON.parse(readFileSync(new URL("../../../vectors/derivation-v3.json", import.meta.url), "utf8")) as {
+    passkeys: (Made & { answer: string })[];
+    secretKeys: (Made & { typed: string })[];
+};
+/** A passkey's answer on the page's network, and what it makes there for `alice` at 0/0. */
+const PASSKEY = VECTORS.passkeys[0];
+/** That passkey's secret key, typed where it was shown, and the same key as a person pastes it. */
+const TYPED = VECTORS.secretKeys[0];
+const PASTED = VECTORS.secretKeys[2].typed;
+const SPKI_K1 = "3036301006072a8648ce3d020106052b8104000a032200";
+
+const CHAIN = hexToBytes(PASSKEY.chainId);
+/** The key as it is written: 52 characters. */
+const KEY = TYPED.secretKey;
+const answer = () => hexToBytes(PASSKEY.answer);
+const seed = () => hexToBytes(TYPED.seed);
 
 /** The network this page is on, as `/common/chainid` says it. (Asked once for the module: session.ts.) */
 beforeEach(() => {
@@ -25,34 +42,33 @@ const keysOf = (kept: Pick<Unlocked, "chainId" | "root">, account: string) => {
     const owner = ownerSecret(kept.chainId, kept.root, n, 0n);
     return { owner: publicKeyHex(owner), active: publicKeyHex(activeSecret(kept.chainId, kept.root, n, 0n, 0n)) };
 };
+/** What the vectors say `made` makes: the guest key and the account's two keys. */
+const GOLDEN = { guest: SPKI_K1 + PASSKEY.guest["verify-k1"].publicKey, owner: SPKI_K1 + PASSKEY.owner["verify-k1"].publicKey, active: SPKI_K1 + PASSKEY.active["verify-k1"].publicKey };
 
-// What a PASSKEY'S secret W of 64 bytes of 0x5a gives on the chain whose id is 32 bytes of 7:
-// worked out apart from this code (Python's hashlib and plain big-integer curve arithmetic, by the rules at the head
-// of account-keys.ts and signer-rules.ts).
-const GOLDEN = {
-    // (sha512 of 03000000 01, the chain's id, the secret.)
-    root: "c1d239b5488621e87190c7904071947aa2ea9d59f50b43ed9b5633f9db386bd8e8e7fad850efb8bc1c542565124f671f10f4177a0407d35175be996275bb1b7e",
-    guest: "3036301006072a8648ce3d020106052b8104000a032200030fed597a78aab4e7b23b4e992d798d69ded865e5d393330c2c0126e9cebadf94",
-    owner: "3036301006072a8648ce3d020106052b8104000a032200027d56472bba4d2192b59c9a6978a74b63a224e967c2638bcf6a65c164717514a7",
-    active: "3036301006072a8648ce3d020106052b8104000a032200036f19af69dea7ee0c8ef34aff0d5271387f37951ed191cc1b45271b46b9acce05",
-};
-/** What stands in for a passkey's id where that key is typed. */
-const GOLDEN_STAND_IN = "be8e21c730f60ca5b7ba258cfde5362b58578ae12698821bf9ebe5aff38b133a";
+describe("the vectors this is held to", () => {
+    it("are a passkey's answer and that passkey's secret key typed on the same network, for one account", () => {
+        expect([TYPED.chainId, TYPED.account, TYPED.typed]).toEqual([PASSKEY.chainId, PASSKEY.account, PASSKEY.secretKey]);
+        expect(PASSKEY.account).toBe("alice");
+        expect(KEY).toHaveLength(52);
+        expect(PASTED).not.toBe(KEY);
+        expect(PASTED.replace(/\s/g, "")).toBe(KEY);
+    });
+});
 
 describe("a passkey's own way", () => {
-    it("makes the root, the guest key and an account's two keys it always made, and passes on what the passkey said", async () => {
-        const prf: PrfResult = { credentialId: Uint8Array.of(1, 2, 3), secret: bytes(), secretIs: "passkey", userId: new TextEncoder().encode("alice1@07"), notes: { accounts: ["alice1@07"] }, notesWritten: false };
+    it("makes the root, the guest key and an account's two keys of its answer, and passes on what the passkey said", async () => {
+        const prf: PrfResult = { credentialId: Uint8Array.of(1, 2, 3), secret: answer(), secretIs: "answer", userId: new TextEncoder().encode("alice@11"), notes: { accounts: ["alice@11"] }, notesWritten: false };
         const unlocked = await unlockWith(prf);
-        expect(bytesToHex(unlocked.root)).toBe(GOLDEN.root);
+        expect(bytesToHex(unlocked.root)).toBe(PASSKEY.root);
         expect(unlocked.guest.publicKey).toBe(GOLDEN.guest);
-        expect(keysOf(unlocked, "alice1")).toEqual({ owner: GOLDEN.owner, active: GOLDEN.active });
+        expect(keysOf(unlocked, "alice")).toEqual({ owner: GOLDEN.owner, active: GOLDEN.active });
         expect(bytesToHex(unlocked.chainId)).toBe(bytesToHex(CHAIN));
         expect(unlocked.credentialId).toBe("AQID");
-        expect(unlocked.userId).toBe(toB64Url(new TextEncoder().encode("alice1@07")));
-        expect(unlocked.notes).toEqual({ accounts: ["alice1@07"] });
+        expect(unlocked.userId).toBe(toB64Url(new TextEncoder().encode("alice@11")));
+        expect(unlocked.notes).toEqual({ accounts: ["alice@11"] });
         expect(unlocked.notesWritten).toBe(false);
-        // (The passkey's secret is gone when the root is made.)
-        expect(Array.from(prf.secret)).toEqual(new Array(64).fill(0));
+        // (The passkey's answer is gone when the root is made.)
+        expect(Array.from(prf.secret)).toEqual(new Array(32).fill(0));
     });
 
     it("asks the device for one answer: nothing else is added to the request unless the page gives a way to end it", async () => {
@@ -79,9 +95,9 @@ describe("a passkey's own way", () => {
         expect(Object.keys(publicKey.extensions.prf.eval)).toEqual(["first"]);
         expect(new TextDecoder().decode(publicKey.extensions.prf.eval.first)).toBe("psibase/prf/application-key/v1");
         expect(publicKey.extensions.largeBlob).toEqual({ read: true });
-        // (The passkey's secret: the first answer, made 64 bytes. What else the device reports is not in it.)
-        expect(bytesToHex(got.secret)).toBe(bytesToHex(widened(new Uint8Array(32).fill(0xa1))));
-        expect(got.secretIs).toBe("passkey");
+        // (The passkey's answer: the first one, its 32 bytes. What else the device reports is not in it.)
+        expect(bytesToHex(got.secret)).toBe("a1".repeat(32));
+        expect(got.secretIs).toBe("answer");
         expect(Array.from(got.credentialId)).toEqual([9, 9]);
 
         // The page gives the request a way to be ended (the visitor chose "Other options" while it waited).
@@ -93,59 +109,57 @@ describe("a passkey's own way", () => {
 });
 
 describe("the key typed in its place", () => {
-    it("IS the root: the 64 bytes typed, with nothing hashed and no network put to them", async () => {
-        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(HEX)!));
-        expect(bytesToHex(byKey.root)).toBe(HEX);
+    it("HOLDS THE SEED: its 32 bytes are this network's seed as they are, and not an answer the network's seed is made of", async () => {
+        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(KEY)!));
+        expect(bytesToHex(byKey.root)).toBe(TYPED.root);
         expect(bytesToHex(byKey.chainId)).toBe(bytesToHex(CHAIN));
-        // (Not what a passkey whose W is those bytes has here: that is this network's hash of them.)
-        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" });
-        expect(bytesToHex(byPasskey.root)).toBe(GOLDEN.root);
-        expect(bytesToHex(byKey.root)).not.toBe(bytesToHex(byPasskey.root));
-        expect(byKey.guest.publicKey).not.toBe(byPasskey.guest.publicKey);
-        expect(keysOf(byKey, "alice1")).not.toEqual(keysOf(byPasskey, "alice1"));
+        // (Not what a passkey whose ANSWER is those bytes has here: that is this network's seed of them, another.)
+        const byAnswer = await unlockWith({ credentialId: Uint8Array.of(1), secret: seed(), secretIs: "answer" });
+        expect(bytesToHex(byAnswer.root)).not.toBe(bytesToHex(byKey.root));
+        expect(byAnswer.guest.publicKey).not.toBe(byKey.guest.publicKey);
+        expect(keysOf(byAnswer, "alice")).not.toEqual(keysOf(byKey, "alice"));
     });
 
-    it("makes the root and the keys of the passkey whose root here was shown as that key", async () => {
-        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" });
-        const shown = exportedSecretKey(byPasskey.root);
-        expect(shown).toBe(GOLDEN.root);
-        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(`0x${shown.toUpperCase()}`)!));
-        expect(bytesToHex(byKey.root)).toBe(GOLDEN.root);
+    it("makes the root and the keys of the passkey whose seed here is written as that key", async () => {
+        const byPasskey = await unlockWith({ credentialId: Uint8Array.of(1), secret: answer(), secretIs: "answer" });
+        const byKey = await unlockWith(inPlaceOfPasskey(secretKeyOf(PASTED)!));
+        expect(bytesToHex(byKey.root)).toBe(PASSKEY.root);
+        expect(bytesToHex(byKey.root)).toBe(bytesToHex(byPasskey.root));
         expect(byKey.guest.publicKey).toBe(GOLDEN.guest);
         expect(bytesToHex(byKey.guest.secret)).toBe(bytesToHex(byPasskey.guest.secret));
-        expect(keysOf(byKey, "alice1")).toEqual({ owner: GOLDEN.owner, active: GOLDEN.active });
+        expect(keysOf(byKey, "alice")).toEqual({ owner: GOLDEN.owner, active: GOLDEN.active });
         expect(keysOf(byKey, "bob2")).toEqual(keysOf(byPasskey, "bob2"));
         expect(bytesToHex(byKey.chainId)).toBe(bytesToHex(CHAIN));
     });
 
     it("is wiped when the root is made of it, and wipe() takes the root and the guest key", async () => {
-        const typed = secretKeyOf(HEX)!;
+        const typed = secretKeyOf(KEY)!;
         const unlocked = await unlockWith(inPlaceOfPasskey(typed));
-        expect(Array.from(typed)).toEqual(new Array(64).fill(0));
-        // (The root is a copy of what was typed: it is there after the typed bytes are gone.)
-        expect(bytesToHex(unlocked.root)).toBe(HEX);
+        expect(Array.from(typed)).toEqual(new Array(32).fill(0));
+        // (The root is there after the typed bytes are gone.)
+        expect(bytesToHex(unlocked.root)).toBe(TYPED.root);
         unlocked.wipe();
         expect(Array.from(unlocked.root)).toEqual(new Array(64).fill(0));
         expect(Array.from(unlocked.guest.secret)).toEqual(new Array(32).fill(0));
     });
 
     it("has a stand-in for the passkey's id: a labelled one-way hash, the same wherever the key is typed, and nothing of the key", async () => {
-        const id = standInId(bytes());
-        expect(bytesToHex(id)).toBe(GOLDEN_STAND_IN);
-        expect(bytesToHex(id)).not.toBe(HEX);
-        expect(bytesToHex(id)).not.toBe(GOLDEN.root);
-        expect(bytesToHex(standInId(new Uint8Array(64).fill(0x5b)))).not.toBe(GOLDEN_STAND_IN);
-        expect(() => standInId(new Uint8Array(63))).toThrow();
-        expect(() => standInId(new Uint8Array(32))).toThrow();
-        const unlocked = await unlockWith(inPlaceOfPasskey(bytes()));
+        const id = standInId(seed());
+        expect(bytesToHex(id)).toBe(TYPED.standInId);
+        expect(bytesToHex(id)).not.toBe(TYPED.seed);
+        expect(bytesToHex(id)).not.toBe(TYPED.root.slice(0, 64));
+        expect(bytesToHex(standInId(new Uint8Array(32).fill(0x5b)))).not.toBe(TYPED.standInId);
+        expect(() => standInId(new Uint8Array(31))).toThrow();
+        expect(() => standInId(new Uint8Array(64))).toThrow();
+        const unlocked = await unlockWith(inPlaceOfPasskey(seed()));
         expect(unlocked.credentialId).toBe(toB64Url(id));
     });
 
     it("says of itself only what it is given: the label of the account being made, or nothing; never notes", async () => {
         const label = new TextEncoder().encode("alice1@0707070707070707");
-        const made = await unlockWith(inPlaceOfPasskey(bytes(), label));
+        const made = await unlockWith(inPlaceOfPasskey(seed(), label));
         expect(made.userId).toBe(toB64Url(label));
-        const used = await unlockWith(inPlaceOfPasskey(bytes()));
+        const used = await unlockWith(inPlaceOfPasskey(seed()));
         expect(used.userId).toBeUndefined();
         for (const unlocked of [made, used]) {
             expect(unlocked.notes).toBeUndefined();
@@ -155,26 +169,38 @@ describe("the key typed in its place", () => {
 });
 
 describe("what is typed", () => {
-    it("is taken as a key is written: spaces, line ends, 0x and capitals are put right as typed", () => {
-        expect(asTyped("0x" + HEX.toUpperCase())).toBe(HEX);
-        expect(asTyped("  0X5A5a 5a5A\n5a5a\t5a")).toBe("5a5a5a5a5a5a5a");
-        expect(asTyped("5a:5a-5a,zz 5g")).toBe("5a5a5a5");
-        // (Only a leading 0x is a prefix: a 0 inside the key stays.)
-        expect(asTyped("a0b")).toBe("a0b");
-        expect(asTyped("0")).toBe("0");
-        expect(asTyped("0x")).toBe("");
+    it("is taken as a key is written: spaces, line ends and what is no character of a key are dropped as typed, and no letter's case is changed", () => {
+        expect(asTyped(PASTED)).toBe(KEY);
+        expect(asTyped("  L3Hk pRPW\r\nyeJL\tMX5q ")).toBe("L3HkpRPWyeJLMX5q");
+        expect(asTyped("Kk Ll")).toBe("KkL");
+        // (0, O, I and l are no characters of a key; nor is anything that is no letter or digit.)
+        expect(asTyped("0OIl")).toBe("");
+        expect(asTyped("a0b:c-d,e\"f'")).toBe("abcdef");
         expect(asTyped("")).toBe("");
     });
 
-    it("is a key at exactly 128 hex characters, and nothing at 127 or 129, or at the 64 a key once was", () => {
-        const spaced = "0x " + HEX.toUpperCase().match(/.{4}/g)!.join(" ") + "\n";
-        expect(Array.from(secretKeyOf(spaced)!)).toEqual(Array.from(bytes()));
-        expect(bytesToHex(secretKeyOf("00".repeat(63) + "fF")!)).toBe("00".repeat(63) + "ff");
-        expect(secretKeyOf("5a".repeat(32))).toBeUndefined();
-        expect(secretKeyOf(HEX.slice(1))).toBeUndefined();
-        expect(secretKeyOf(HEX + "5")).toBeUndefined();
+    it("is a key at exactly a key's characters with a matching check: its 32 bytes, and nothing for less, more or a typo", () => {
+        expect(bytesToHex(secretKeyOf(KEY)!)).toBe(TYPED.seed);
+        expect(bytesToHex(secretKeyOf(PASTED)!)).toBe(TYPED.seed);
+        expect(secretKeyOf(KEY.slice(0, 51))).toBeUndefined();
+        expect(secretKeyOf(KEY + "3")).toBeUndefined();
+        expect(secretKeyOf(KEY.slice(0, 20) + (KEY[20] === "x" ? "y" : "x") + KEY.slice(21))).toBeUndefined();
         expect(secretKeyOf("")).toBeUndefined();
-        expect(secretKeyOf("zz".repeat(64))).toBeUndefined();
+        // (What a secret key once was, 128 hex characters, is none.)
+        expect(secretKeyOf("5a".repeat(64))).toBeUndefined();
+        expect(secretKeyOf(TYPED.seed)).toBeUndefined();
+    });
+
+    it("written again it is the same 52 characters, whichever way it was typed", () => {
+        for (const typed of [KEY, PASTED, VECTORS.secretKeys[3].typed]) expect(exportedSecretKey(secretKeyOf(typed)!)).toBe(KEY);
+        expect(VECTORS.secretKeys[3].typed).toHaveLength(51);
+    });
+
+    it("says why what is typed is not yet a key: too short until its last character, then its check", () => {
+        expect(readSecretKey("")).toEqual({ why: "empty" });
+        for (const length of [1, 10, 51]) expect(readSecretKey(KEY.slice(0, length)), String(length)).toEqual({ why: "too-short" });
+        expect(readSecretKey(KEY + "3")).toEqual({ why: "too-long" });
+        expect(readSecretKey(KEY.slice(0, 51) + (KEY[51] === "x" ? "y" : "x"))).toEqual({ why: "check" });
     });
 });
 
@@ -265,37 +291,40 @@ describe("the form the key is typed in", () => {
     it("puts what is typed right as it is typed, and enables the button at exactly a key", () => {
         const { field, go, type } = drawn();
         expect(go.disabled).toBe(true);
-        type("0x" + HEX.toUpperCase().slice(0, 62));
-        expect(field.value).toBe(HEX.slice(0, 62));
+        type(" " + KEY.slice(0, 4) + " " + KEY.slice(4, 30) + "\n");
+        expect(field.value).toBe(KEY.slice(0, 30));
         expect(go.disabled).toBe(true);
-        type(HEX.slice(0, 63));
+        type(KEY.slice(0, 51));
         expect(go.disabled).toBe(true);
-        // (64 characters, which are 32 bytes, and 127: the button stays as it is, and nothing is said.)
-        type(HEX.slice(0, 64));
-        expect(field.value).toBe(HEX.slice(0, 64));
-        expect(go.disabled).toBe(true);
-        type(HEX.slice(0, 127));
-        expect(go.disabled).toBe(true);
-        type(" " + HEX.toUpperCase().match(/.{8}/g)!.join(" "));
-        expect(field.value).toBe(HEX);
+        type(PASTED);
+        expect(field.value).toBe(KEY);
         expect(go.disabled).toBe(false);
-        type(HEX + "5");
+        // (One character more, and a key's length with a typo in it: the button is off again.)
+        type(KEY + "3");
         expect(go.disabled).toBe(true);
+        type(KEY);
+        expect(go.disabled).toBe(false);
+        type(KEY.slice(0, 20) + (KEY[20] === "x" ? "y" : "x") + KEY.slice(21));
+        expect(field.value).toHaveLength(52);
+        expect(go.disabled).toBe(true);
+        // (The older form of 51 characters is a key too.)
+        type(VECTORS.secretKeys[3].typed);
+        expect(go.disabled).toBe(false);
     });
 
-    it("gives the 64 bytes once, empties the field as it reads them, and gives nothing for less than a key", () => {
+    it("gives the 32 bytes once, empties the field as it reads them, and gives nothing for less than a key", () => {
         const given: Uint8Array[] = [];
         const { form, field, go, type } = drawn((secret) => given.push(secret));
-        type(HEX.slice(2));
+        type(KEY.slice(2));
         form.fire("submit");
         expect(given).toEqual([]);
-        type("0x" + HEX);
+        type(PASTED);
         form.fire("submit");
-        expect(given.map((secret) => bytesToHex(secret))).toEqual([HEX]);
+        expect(given.map((secret) => bytesToHex(secret))).toEqual([TYPED.seed]);
         expect(field.value).toBe("");
         expect(go.disabled).toBe(true);
         // (A second press, or the same text again, gives nothing more.)
-        type(HEX);
+        type(KEY);
         expect(go.disabled).toBe(true);
         form.fire("submit");
         expect(given.length).toBe(1);
@@ -305,7 +334,7 @@ describe("the form the key is typed in", () => {
         const given: Uint8Array[] = [];
         let back = 0;
         const d = drawn((secret) => given.push(secret), () => back++);
-        d.type(HEX);
+        d.type(KEY);
         d.back.fire("click");
         expect([back, given.length, d.field.value]).toEqual([1, 0, ""]);
     });
@@ -348,12 +377,12 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         const page = fakeWays();
         const got = passkeyOrKey(page.ways);
         expect(page.did).toEqual(["passkey at once", "link"]);
-        const prf: PrfResult = { credentialId: Uint8Array.of(1), secret: bytes(), secretIs: "passkey" };
+        const prf: PrfResult = { credentialId: Uint8Array.of(1), secret: answer(), secretIs: "answer" };
         page.requests[0].answer(prf);
         const { by, prf: given } = await got;
         expect(by).toBe("passkey");
         expect(given).toBe(prf);
-        expect(Array.from(given.secret)).toEqual(Array.from(bytes()));
+        expect(Array.from(given.secret)).toEqual(Array.from(answer()));
         expect(page.requests[0].signal.aborted).toBe(false);
         expect(page.did).toEqual(["passkey at once", "link", "link gone"]);
     });
@@ -376,18 +405,18 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         expect(page.requests[0].signal.aborted).toBe(true);
         expect(page.did).toEqual(["passkey at once", "link", "key asked"]);
         // (The request answers all the same: what it gave is wiped and is not what comes of this.)
-        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(64).fill(0x11), secretIs: "passkey" };
+        const late: PrfResult = { credentialId: Uint8Array.of(1), secret: new Uint8Array(32).fill(0x11), secretIs: "answer" };
         page.requests[0].answer(late);
         await settled();
-        expect(Array.from(late.secret)).toEqual(new Array(64).fill(0));
+        expect(Array.from(late.secret)).toEqual(new Array(32).fill(0));
         expect(page.did).not.toContain("link gone");
-        const typed = bytes();
+        const typed = seed();
         page.keys[0](typed);
         const { by, prf } = await got;
         expect(by).toBe("key");
         expect(prf.secret).toBe(typed);
-        expect(prf.secretIs).toBe("root");
-        expect(bytesToHex(prf.credentialId)).toBe(GOLDEN_STAND_IN);
+        expect(prf.secretIs).toBe("seed");
+        expect(bytesToHex(prf.credentialId)).toBe(TYPED.standInId);
         expect(prf.userId).toBe(label);
     });
 
@@ -400,7 +429,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         page.requests[0].refuse(new Error("ended"));
         await settled();
         expect(failed).toBeUndefined();
-        page.keys[0](bytes());
+        page.keys[0](seed());
         expect((await got).by).toBe("key");
     });
 
@@ -412,7 +441,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         await settled();
         expect(page.did).toEqual(["passkey at once", "link", "key asked", "passkey from a button", "link"]);
         expect(page.requests[1].signal.aborted).toBe(false);
-        const prf: PrfResult = { credentialId: Uint8Array.of(2), secret: bytes(), secretIs: "passkey" };
+        const prf: PrfResult = { credentialId: Uint8Array.of(2), secret: answer(), secretIs: "answer" };
         page.requests[1].answer(prf);
         expect(await got).toEqual({ by: "passkey", prf });
     });
@@ -421,7 +450,7 @@ describe("a passkey, or the key typed in its place (the page's choice between th
         const page = fakeWays({ keyFirst: true });
         const got = passkeyOrKey(page.ways);
         expect(page.did).toEqual(["key asked"]);
-        page.keys[0](bytes());
+        page.keys[0](seed());
         expect((await got).by).toBe("key");
         expect(page.requests).toEqual([]);
     });
