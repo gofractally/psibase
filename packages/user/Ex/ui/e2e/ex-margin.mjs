@@ -54,7 +54,8 @@
 //     behind the button's box; where the form fits nothing is held; where there is less room the form is as it was
 //     and the cell is named with its pixels (a "note" line, no failure); the measure is taken again when the window
 //     or the strip over the form changes, the lines staying where they were scrolled to; a drawing of the form that
-//     changes none of its heights leaves the held lines alone;
+//     changes none of its heights leaves the held lines alone; the shade at the edge where more lines are is darker
+//     than the panel in the dark scheme and in the light one, and the edge where none are is painted as the panel;
 //   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
 //     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
 //     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
@@ -84,6 +85,7 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import zlib from "node:zlib";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const at = process.env.EX_PLAYWRIGHT;
@@ -174,10 +176,12 @@ for (const engine of ENGINES) {
             if (it.there) await page.locator(selector).first().click();
         };
         /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time). `high`: in a window of that height. */
-        const fresh = async (query, { tab = "order", high = height } = {}) => {
+        const fresh = async (query, { tab = "order", high = height, device = null } = {}) => {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
             if (high !== height) await page.setViewportSize({ width, height: high });
+            // (the device's own scheme, where a walk says one: the page honours it while the person has set none)
+            if (device) await page.emulateMedia({ colorScheme: device });
             await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
             await page.waitForSelector("#form #go", { state: "attached" });
             return page;
@@ -901,8 +905,8 @@ for (const engine of ENGINES) {
                     return { window: innerHeight, scrolled: Math.round(scrollY), bottom: +f.bottom.toFixed(1), whole: +whole.toFixed(1), room: +room.toFixed(1), held: lines.hasAttribute("data-held"), set: lines.style.maxHeight, high: +l.height.toFixed(1), scroll: [lines.scrollHeight, lines.clientHeight, Math.round(lines.scrollTop)], sideways: lines.scrollWidth - lines.clientWidth, overflow: style.overflowY, tab: lines.getAttribute("tabindex"), under, lines: rows.length, seen: whole3, last: rows.at(-1).id };
                 });
             /** The form at an address in a window so high, Advanced opened by its press where asked, the page not scrolled. */
-            const stands = async (query, high, adv) => {
-                const page = await fresh(query, { high });
+            const stands = async (query, high, adv, device = null) => {
+                const page = await fresh(query, { high, device });
                 await page.waitForFunction(() => /\d/.test(document.querySelector("#form #est")?.textContent ?? ""));
                 if (adv) {
                     await tap(page, "#form #adv");
@@ -991,6 +995,52 @@ for (const engine of ENGINES) {
                 ok(was.held && was.top > 0 && drawn && now.held && now.lines >= 3, "the margin form, its lines held and scrolled to their end: the walk's premise, lines that are held and a trade of somebody's that moved the form's figure", { was, drawn, now });
                 ok(set === 0 && Math.abs(now.scroll[2] - was.top) <= 1, "the margin form, its lines held and scrolled to their end: a drawing of the form that changes none of its heights (a price that moved) sets the lines' box anew, or the lines are not where they were scrolled to", { was, set, now });
                 await page.close();
+            }
+            // THE SHADE AT AN EDGE OF THE HELD LINES DARKENS, IN BOTH SCHEMES: a shadow on the panel, never a lighter band
+            // (and never a black one on a light panel).
+            // Read from a picture of the row of pixels just inside that edge: how light most of the row is painted (its
+            // letters are the fewer). Where more lines are that way the row is darker than the panel; where none are
+            // (the lines at their top: the top edge; scrolled to their end: the bottom edge) it is painted as the panel.
+            // In the dark scheme by the person's setting, in the dark scheme by the device's with nothing set, and in the
+            // light scheme set on a dark device.
+            {
+                /** How light each pixel of a row is (0 black to 255 white), from a picture of that row; null: a picture the walk cannot read. */
+                const lightAlong = async (page, x, y, wide) => {
+                    const png = await page.screenshot({ clip: { x: Math.ceil(x), y, width: Math.floor(wide), height: 1 } });
+                    // (a PNG: its head says how a pixel is written; its data, unpacked, begins with the first row, and a pixel of the first row is written by itself or against the one on its left)
+                    const across = png.readUInt32BE(16), each = png[25] === 6 ? 4 : png[25] === 2 ? 3 : 0, data = []; // prettier-ignore
+                    if (png[24] !== 8 || !each || png[28] !== 0) return null;
+                    for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) if (png.toString("latin1", at + 4, at + 8) === "IDAT") data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+                    const raw = zlib.inflateSync(Buffer.concat(data)), how = raw[0], row = raw.subarray(1, 1 + across * each), light = []; // prettier-ignore
+                    for (let i = each; i < row.length; i++) row[i] = (row[i] + (how === 1 || how === 4 ? row[i - each] : how === 3 ? row[i - each] >> 1 : 0)) & 255;
+                    for (let i = 0; i < across; i++) light.push(0.2126 * row[i * each] + 0.7152 * row[i * each + 1] + 0.0722 * row[i * each + 2]);
+                    return light;
+                };
+                const most = (all) => (all ? +[...all].sort((p, q) => p - q)[all.length >> 1].toFixed(1) : null);
+                /** The two edges of the lines' box, as they are painted, and the panel's own lightness. */
+                const edges = async (page) => {
+                    await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                    const box = await page.evaluate(() => {
+                        const lines = document.querySelector("#mlines"), b = lines.getBoundingClientRect(), panel = getComputedStyle(document.querySelector("#form")).backgroundColor.match(/[\d.]+/g).map(Number); // prettier-ignore
+                        return { left: b.left, wide: b.width, over: Math.ceil(b.top + parseFloat(getComputedStyle(lines).borderTopWidth)) + 1, under: Math.floor(b.bottom) - 2, panel: +(0.2126 * panel[0] + 0.7152 * panel[1] + 0.0722 * panel[2]).toFixed(1), at: Math.round(lines.scrollTop), more: lines.scrollHeight - lines.clientHeight };
+                    });
+                    return { panel: box.panel, at: box.at, more: box.more, top: most(await lightAlong(page, box.left + 1, box.over, box.wide - 2)), bottom: most(await lightAlong(page, box.left + 1, box.under, box.wide - 2)) };
+                };
+                const high = narrow ? height : 756, [, query, adv] = CELLS[narrow ? 1 : 4]; // prettier-ignore
+                for (const [scheme, said, device] of [["dark", "&scheme=dark", "light"], ["dark", "", "dark"], ["light", "&scheme=light", "dark"]]) {
+                    const held = await stands(query + said, high, adv, device);
+                    const first = await edges(held);
+                    await held.evaluate(() => { const lines = document.querySelector("#mlines"); lines.scrollTop = lines.scrollHeight; }); // prettier-ignore
+                    const last = await edges(held);
+                    const name = `the margin form, its lines held, the ${scheme} scheme (${said ? "the person's setting" : "the device's, nothing set"}, a ${device} device)`;
+                    const read = [first.top, first.bottom, last.top, last.bottom].every((v) => v !== null);
+                    ok(read && first.more > 8 && first.at === 0 && last.at >= last.more - 1 && (scheme === "dark") === first.panel < 128, `${name}: the walk's premise, a panel of that scheme and lines held with more of them than are in view, at their top and then at their end`, { first, last });
+                    ok(read && first.bottom <= first.panel - 5 && last.top <= last.panel - 5, `${name}: the shade at the edge where more lines are is not darker than the panel (a lighter band, or no shade)`, { first, last });
+                    // (a shade, and no black band: the scheme's own, not the other scheme's laid on this panel)
+                    ok(read && first.bottom >= first.panel - 70 && last.top >= last.panel - 70, `${name}: the shade at the edge where more lines are is a dark band, not a shade (more than 70 of 255 darker than the panel)`, { first, last });
+                    ok(read && Math.abs(first.top - first.panel) <= 3 && Math.abs(last.bottom - last.panel) <= 3, `${name}: the edge where no more lines are is not painted as the panel is (a shade stays there)`, { first, last });
+                    await held.close();
+                }
             }
         }
         // ---- "figure": A FIELD A FIGURE IS TYPED IN WRITES ITS OWN THOUSANDS COMMAS. 100000 typed key by key reads
