@@ -2,10 +2,11 @@
 //
 // The person may be using the dock as another account (a role: a shared
 // account, an organisation). The app's page under the dock is then told that
-// account, and what its plugin sends is meant to come from it. This frame
-// signs only as the person, so it cannot send that: the DOCK unwinds it,
+// account, and what its plugin sends is meant to come from it. An app's
+// transaction is never signed in a role by itself: the DOCK unwinds it,
 // through the auth service of each account on the stack the person entered
-// (Home roles-core.ts), down to what the person signs.
+// (Home roles-core.ts), to the layer that answers keys, and only the dock's
+// own send reaches the vault (roles-wire.ts `whyNotSent`).
 //
 // So, AFTER the door has passed the transaction exactly as it does for the
 // person (host/consent.ts, untouched) and BEFORE anything is signed, the frame

@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
-import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySend, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
 import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
@@ -4072,7 +4072,8 @@ const drawAsking = () => {
 // SENDS IN A ROLE (spec section 6, and "Each layer's approval is its own window"). What an app sends while a role is
 // in use is not the person's to send. EACH ACCOUNT ON THE PATH HAS ITS OWN AUTH SERVICE, AND EACH ASKS ON ITS OWN
 // PAGE, in this one window whose body changes: the account in use's first, handed the whole of what is sent; what
-// it answers goes to the service of the account nearer the person; last the person, who signs one transaction.
+// it answers goes to the service of the account nearer the person; it ends at the first layer that answers keys (the
+// account in use itself, where one person's key is enough: its own actions go out as they are; else the person).
 //
 // THE DOCK'S PART, AND NO MORE: the title bar (who asks), the step strip of the path's names, Back to the layer
 // before, Cancel, and the person's own last press. It composes no plan and counts nobody's approvals.
@@ -4162,8 +4163,9 @@ const roleSigned: { account: string; keys: number; needed: number }[] = [];
  * ONCE IS ITS OWN BUSINESS: the dock keeps no list of which does which. One that names its page has the page put in
  * the window AND IS HANDED THE WHOLE, if and only if it is that account's own auth service as the accounts service
  * says it (`mayHandWhole`). AN ACTION FOR THE PARENT: the parent's turn. A SET OF KEYS: it ends here if the vault
- * holds enough of them (`keysToSign`), the vault signs, and the transaction goes out; too few, and nothing is sent
- * and the layer's own page says why.
+ * holds enough of them (`keysToSign`), the vault signs, and ONE transaction goes out, every action of it sent by the
+ * layer that ended it (`relaySend`: the account in use, where its own service says one person's key is enough; the
+ * person, where a layer answered a proposal); too few, and nothing is sent and the layer's own page says why.
  */
 const runRelay = async (mine: Asking, person: string): Promise<void> => {
     for (;;) {
@@ -4233,7 +4235,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                     drawAsking();
                     document.getElementById("ask-role-approve")?.focus({ preventScroll: true });
                 }),
-            () => roles.vaultHolds(answer.keys, account, person),
+            () => roles.vaultHolds(answer.keys, account, person, turn),
         );
         delete mine.approval;
         if (!still() || !went.approved) return;
@@ -4245,15 +4247,19 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             if (frame) return roles.pageTold(frame, { needed: answer.needed, held: held.length });
             return refuse(refusedPlainly(`Nothing was sent: this device cannot sign as ${account === person ? "you" : roles.nameOf(account)}`));
         }
+        // WHAT GOES OUT, AND WHO SENDS IT (roles-core.ts `relaySend`): the account in use itself, what its app asked
+        // for as it is; or the layer that ended it, what the layer above it answered. Never a mix.
+        const send = relaySend(relay);
+        if (!send) return refuse(refusedPlainly("Nothing was sent: no account is in use"));
         mine.busy = true;
         drawAsking();
         const needed = answer.needed;
-        return void roles.sign(person, turn, keys, relay.at > 0 ? relay.order[relay.at - 1] : undefined).then(
+        return void roles.sign(person, send.actions, keys, send.account).then(
             async ({ id }) => {
                 if (asking !== mine) return;
                 roleSigned.push({ account, keys: keys.length, needed });
-                // SENT, OR PROPOSED: asked of the layers above the one that signed, AFTER the send (an owned account's
-                // actions ran in that transaction; a shared account's wait). Where one cannot be asked: by position.
+                // SENT, OR PROPOSED: asked of the layers above the one that sent, AFTER the send (a shared account's
+                // wait; the account in use's own send has none above it). Where one cannot be asked: by position.
                 const result = await relayAnswerAsked(relay, roles.workingState).catch(() => relayAnswer(relay));
                 if (asking !== mine) return;
                 if (mine.roleSend) mine.roleSend.reply({ result });
