@@ -344,11 +344,11 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("bridge", "Holding · type 17"),
+            ("bridge", ""),
             // An app's tag is its number: the escrow's ticket 8, never the
             // word 8 is the code of.
-            ("escrowapp", "Holding 8 · type 20"),
-            ("exchange", "Holding · type 16")
+            ("escrowapp", "Holding 8"),
+            ("exchange", "")
         ]
     );
     // The beneficiary may withdraw: all of it at once by the row's own
@@ -425,7 +425,9 @@ fn an_apps_holding_offers_what_its_terms_allow_this_user() {
     let gift = row_of(&g2.held_for_you, "carol");
     assert_eq!(
         (gift.name.as_str(), labels(&gift.actions)),
-        ("Holding", vec!["Withdraw", "Deposit more", "Withdraw part"])
+        // (An escrow of no type, by an account that named no kind: the
+        // row is called by its keeper alone.)
+        ("", vec!["Withdraw", "Deposit more", "Withdraw part"])
     );
     let whole = &gift.actions[0].draft;
     assert_eq!(
@@ -487,7 +489,7 @@ fn what_is_held_for_others_offers_what_each_rows_terms_allow_the_trustee() {
     assert_eq!(
         (frank.name.as_str(), labels(&frank.actions)),
         // (Its tag is the user's own number for it, 3: shown as 3.)
-        ("Holding 3 · type 18", vec!["Deposit more"])
+        ("Holding 3", vec!["Deposit more"])
     );
     assert_eq!(
         marks(frank),

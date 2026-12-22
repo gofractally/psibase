@@ -2,14 +2,19 @@
 // A token's picture is a file its ISSUER registered: untrusted. Where it is an SVG, the wallet's plugin lets through
 // only a short list of plain shapes (client-plugin/api/src/drawing.rs), and the page shows what it is given ONLY as an
 // `<img>` in a box whose size is the wallet's (src/components/coin.tsx, the rules between coin:begin and coin:end of
-// src/wallet.css). This walk is of that second guard alone, with a drawing the first would have refused:
+// src/wallet.css). A coin's BACK (its issuer's registered mark) and the two HALVES of a coin that stands for two other
+// tokens are drawings of the same kind, shown the same way; the words on a coin's RIM are a text the wallet writes
+// over it. This walk is of that second guard alone, with a drawing the first would have refused:
 //
 //   1. a drawing with a script, an onload, an outside image (both spellings), an outside <use>, a stylesheet that
 //      imports, a font and a paint from outside, HTML with an image, a frame and a stylesheet inside it, and a link:
 //      shown as the page shows a coin, it makes NO request and runs NO script, and a press on it goes nowhere;
 //   2. the same drawing says it is 100000 by 100000: the coin's box is the wallet's size at every size the page draws
-//      (a row's, a row's that is being arranged, the head of a token's screen, a large coin's), and NOTHING around it is anywhere else than with a
-//      plain drawing: every box measured is the same to the pixel, and the page is no wider or taller;
+//      (a row's, a row's that is being arranged, the head of a token's screen, a large coin's; a coin of two halves,
+//      a coin with a registered mark on its back, a coin with words on its rim, over a picture and over the wallet's
+//      own disc), and NOTHING around it is anywhere
+//      else than with a plain drawing: every box measured is the same to the pixel, the rim's words are where they
+//      were, and the page is no wider or taller;
 //   3. THAT THIS WALK CAN SEE WHAT IT SAYS IS NOT THERE: the same drawing put in the page as MARKUP does ask for its
 //      outside image and does run its script; and as a bare image outside the wallet's box it does move what is
 //      around it. (If either were not seen, 1 and 2 would say nothing.)
@@ -17,7 +22,11 @@
 //      page sets on a coin that is turned), they show their back and nothing of the front; turned back, the front
 //      again. By the colour drawn at a point of the coin, held against a patch of each side's colour beside it.
 //      And the side that faces away is left undrawn by the wallet's own rule: Playwright's headless WebKit draws a
-//      face that is turned away, so the engine is not counted on for it.
+//      face that is turned away, so the engine is not counted on for it. A coin whose back is a REGISTERED MARK,
+//      turned, shows that mark and nothing of its front;
+//   5. THE HALVES AND THE RIM, as each engine draws them: a coin of two halves shows the first token's picture on its
+//      left and the second's on its right, each image in the coin's box and cut to its half; the words on a rim are
+//      the wallet's text, drawn inside the coin's box.
 //
 // At a desk's width and at a phone's. No chain is needed: the page is served here, on this machine, at a port the
 // system picks, and every request it gets is counted.
@@ -60,12 +69,20 @@ const cases = Object.fromEntries(
             return [found[1], found[2]];
         }),
 );
-for (const name of ["row", "large", "hero", "arrange"]) if (!cases[name]) throw new Error(`src/fixtures/coin.guard.html has no case ${name}`);
+for (const name of ["row", "large", "hero", "arrange", "halves", "back", "rim", "rimdisc"]) if (!cases[name]) throw new Error(`src/fixtures/coin.guard.html has no case ${name}`);
 const SRC = /src="data:image\/svg\+xml;base64,[^"]*"/g;
 // The colour of each side of the kept markup's coins: the plain drawing's, and the wallet's own disc behind it.
-const FRONT_COLOUR = /fill="(#[0-9a-f]+)"/.exec(Buffer.from(/src="data:image\/svg\+xml;base64,([^"]*)"/.exec(cases.row)[1], "base64").toString("utf8"))?.[1];
+/** The colour of each drawing of a case, in the order the case has them. */
+const coloursOf = (markup) => [...markup.matchAll(/src="data:image\/svg\+xml;base64,([^"]*)"/g)].map((found) => /fill="(#[0-9a-f]+)"/.exec(Buffer.from(found[1], "base64").toString("utf8"))?.[1]);
+const FRONT_COLOUR = coloursOf(cases.row)[0];
 const BACK_COLOUR = /coin-face-back[^>]*>.*?background-color:([^;"]+)/.exec(cases.row)?.[1];
 if (!FRONT_COLOUR || !BACK_COLOUR) throw new Error("src/fixtures/coin.guard.html: the colours of a row's coin were not found");
+// (The registered mark on the back of the `back` case, and the second half of the `halves` case: of another colour.)
+const MARK_COLOUR = coloursOf(cases.back)[1];
+if (coloursOf(cases.back)[0] !== FRONT_COLOUR || !MARK_COLOUR || MARK_COLOUR === FRONT_COLOUR || coloursOf(cases.halves).join(" ") !== `${FRONT_COLOUR} ${MARK_COLOUR}`)
+    throw new Error("src/fixtures/coin.guard.html: the back case's mark and the halves case's second half are to be of one colour that is not the front's");
+const RIM_WORDS = />([^<]+)<\/textPath>/.exec(cases.rim)?.[1];
+if (!RIM_WORDS) throw new Error("src/fixtures/coin.guard.html: the rim case has no words");
 const srcOf = (svg) => `src="data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}"`;
 
 /** What an issuer must never get onto the page. `tag` says which page's drawing asked. */
@@ -101,9 +118,14 @@ html { font-size: 16px; } body { margin: 0; font: 16px/1.3 sans-serif; }
 <div class="row" id="arrange">${put(cases.arrange)}<div id="arrange-words">psi.b271213</div></div>
 <div class="head" id="head">${put(cases.hero)}<span id="head-words">psi</span></div>
 <div class="stage" id="stage">${put(cases.large)}<div id="stage-words">psi</div></div>
+<div class="row" id="halves">${put(cases.halves)}<div id="halves-words">carol.pool</div></div>
+<div class="row" id="back">${put(cases.back)}<div id="back-words">psi</div></div>
+<div class="head" id="rim">${put(cases.rim)}<span id="rim-words">psi.b261220</span></div>
+<div class="row" id="rimdisc">${put(cases.rimdisc)}<div id="rimdisc-words">alice.own</div></div>
 <p id="after">after</p>
 <div class="patch" id="patch-front" style="background-color:${FRONT_COLOUR}"></div>
 <div class="patch" id="patch-back" style="background-color:${BACK_COLOUR}"></div>
+<div class="patch" id="patch-mark" style="background-color:${MARK_COLOUR}"></div>
 ${inline}
 </body></html>`;
 };
@@ -157,7 +179,7 @@ const measure = (tab) =>
             return [r.left, r.top, r.width, r.height].map((n) => Math.round(n * 100) / 100).join(" ");
         };
         const around = {};
-        for (const id of ["before", "row", "row-words", "arrange", "arrange-words", "head", "head-words", "stage", "stage-words", "after"])
+        for (const id of ["before", "row", "row-words", "arrange", "arrange-words", "head", "head-words", "stage", "stage-words", "halves", "halves-words", "back", "back-words", "rim", "rim-words", "rimdisc", "rimdisc-words", "after"])
             around[id] = box(document.getElementById(id));
         return {
             around,
@@ -167,6 +189,17 @@ const measure = (tab) =>
                 coin: box(el.closest(".coin")),
                 shown: el.complete && el.naturalWidth > 0,
                 natural: el.naturalWidth,
+            })),
+            // (The words on a rim: the box they are drawn in, their own box, and what they say.)
+            rims: [...document.querySelectorAll(".coin-rim")].map((el) => ({
+                box: box(el),
+                coin: box(el.closest(".coin")),
+                words: box(el.querySelector("text")),
+                say: el.querySelector("textPath").textContent,
+                inside: (() => {
+                    const [w, c] = [el.querySelector("text").getBoundingClientRect(), el.closest(".coin").getBoundingClientRect()];
+                    return w.width > 0 && w.height > 0 && w.left >= c.left - 0.5 && w.top >= c.top - 0.5 && w.right <= c.right + 0.5 && w.bottom <= c.bottom + 0.5;
+                })(),
             })),
             page: `${document.documentElement.scrollWidth} ${document.documentElement.scrollHeight}`,
             title: document.title,
@@ -198,22 +231,53 @@ for (const [where, viewport] of [
 
     await opened("/plain");
     const plain = await measure(tab);
-    check(plain.images.length === 4 && plain.images.every((image) => image.shown), "a plain drawing: every image of the four is shown");
-    check(plain.coins.map((coin) => coin.split(":")[0]).join("; ") === "row row; arrange arrange; head hero; stage large", `the four coins are the page's: a row's, one being arranged, a screen's head, a large one (${plain.coins.map((coin) => coin.split(":")[0]).join("; ")})`);
+    // (Nine images: one each of the first four coins, two halves, a front and a back, and the coin with a rim. The
+    // eighth coin has no picture: the wallet's own disc, with words on its rim.)
+    check(plain.images.length === 9 && plain.images.every((image) => image.shown), `a plain drawing: every image of the nine is shown (${plain.images.length})`);
+    check(
+        plain.coins.map((coin) => coin.split(":")[0]).join("; ") === "row row; arrange arrange; head hero; stage large; halves row; back row; rim hero; rimdisc row",
+        `the eight coins are the page's: a row's, one being arranged, a screen's head, a large one, one of two halves, one with a registered mark, one with words on its rim, one with no picture and words on its rim (${plain.coins.map((coin) => coin.split(":")[0]).join("; ")})`,
+    );
     const sizes = plain.coins.map((coin) => coin.split(" ").slice(-2).join(" "));
-    check(sizes.join("; ") === `40 40; 32 32; 56 56; ${large} ${large}`, `the wallet's sizes: a row's coin 40, one being arranged 32, a screen's head 56, a large coin ${large} (drawn: ${sizes.join("; ")})`);
+    check(
+        sizes.join("; ") === `40 40; 32 32; 56 56; ${large} ${large}; 40 40; 40 40; 56 56; 40 40`,
+        `the wallet's sizes: a row's coin 40, one being arranged 32, a screen's head 56, a large coin ${large} (drawn: ${sizes.join("; ")})`,
+    );
     await tab.screenshot({ path: path.join(SHOTS, `${ENGINE}-${viewport.width}-plain.png`) });
 
     // (4) THE TURN, AS THIS ENGINE DRAWS IT. One pixel, a quarter in from a coin's left edge at half its height:
     // inside the front's drawing and inside the back's disc, clear of the disc's letter.
-    const pixel = async (x, y) => (await tab.screenshot({ clip: { x, y, width: 1, height: 1 } })).toString("base64");
+    // (Of the whole page, which is taller than a phone's screen: nothing is scrolled, so a box's place is the page's.)
+    const pixel = async (x, y) => (await tab.screenshot({ clip: { x, y, width: 1, height: 1 }, fullPage: true })).toString("base64");
     const patch = async (id) => {
         const box = await tab.locator(`#${id}`).boundingBox();
         return pixel(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
     };
-    const [frontPatch, backPatch] = [await patch("patch-front"), await patch("patch-back")];
-    check(frontPatch !== backPatch, `the two sides' colours are told apart (${FRONT_COLOUR}, ${BACK_COLOUR})`);
-    for (const [id, what] of [["row", "a row's coin"], ["stage", "a large coin"]]) {
+    const [frontPatch, backPatch, markPatch] = [await patch("patch-front"), await patch("patch-back"), await patch("patch-mark")];
+    check(new Set([frontPatch, backPatch, markPatch]).size === 3, `the sides' colours are told apart (${FRONT_COLOUR}, ${BACK_COLOUR}; a registered mark: ${MARK_COLOUR})`);
+
+    // (5) THE HALVES AND THE RIM, AS THIS ENGINE DRAWS THEM. A quarter in from each edge at half the coin's height:
+    // inside the left half's drawing, and inside the right half's.
+    {
+        const box = await tab.locator("#halves .coin").boundingBox();
+        const y = Math.round(box.y + box.height * 0.5);
+        const [left, right] = [await pixel(Math.round(box.x + box.width * 0.25), y), await pixel(Math.round(box.x + box.width * 0.75), y)];
+        check(left === frontPatch && right === markPatch, "a coin of two halves shows the first token's picture on its left and the second's on its right");
+        const halves = await tab.locator("#halves .coin").evaluate((el) => [...el.querySelectorAll('[data-testid="coin-half"]')].map((half) => getComputedStyle(half).clipPath));
+        check(halves.length === 2 && halves.every((clip) => clip !== "none") && halves[0] !== halves[1], `each half is cut to its own side by the wallet's rule (${halves.join("; ")})`);
+        check(plain.rims.length === 2 && plain.rims[0].say === RIM_WORDS, `the words on a rim are the wallet's text (${plain.rims.map((rim) => rim.say).join("; ")})`);
+        // (Over a picture and over the wallet's own disc alike.)
+        check(
+            plain.rims.every((rim) => rim.box === rim.coin && rim.inside),
+            `and are drawn inside the coin's box, over a picture and over the wallet's own disc (${plain.rims.map((rim) => `the rim: ${rim.box}; its words: ${rim.words}; the coin: ${rim.coin}`).join(" | ")})`,
+        );
+    }
+
+    for (const [id, what, turnedPatch] of [
+        ["row", "a row's coin", backPatch],
+        ["stage", "a large coin", backPatch],
+        ["back", "a coin with its issuer's registered mark on its back", markPatch],
+    ]) {
         const coin = tab.locator(`#${id} .coin`);
         const box = await coin.boundingBox();
         const at = [Math.round(box.x + box.width * 0.25), Math.round(box.y + box.height * 0.5)];
@@ -234,7 +298,7 @@ for (const [where, viewport] of [
         await tab.waitForTimeout(1100);
         const again = await pixel(...at);
         check(front === frontPatch, `${what} shows its front before it is turned`);
-        check(back === backPatch, `${what}, turned, shows its back and nothing of its front`);
+        check(back === turnedPatch, `${what}, turned, shows its back and nothing of its front`);
         check(again === frontPatch, `${what}, turned back, shows its front again`);
         check(
             frontSides === "visible hidden" && backSides === "hidden visible" && (await sides()) === "visible hidden",
@@ -246,7 +310,7 @@ for (const [where, viewport] of [
     await opened("/hostile");
     const drawn = await measure(tab);
     await tab.screenshot({ path: path.join(SHOTS, `${ENGINE}-${viewport.width}-hostile.png`) });
-    check(drawn.images.length === 4 && drawn.images.every((image) => image.shown), "the hostile drawing: every image of the four is shown (it was drawn, not dropped)");
+    check(drawn.images.length === 9 && drawn.images.every((image) => image.shown), "the hostile drawing: every image of the nine is shown (it was drawn, not dropped)");
     check(drawn.images.every((image) => image.natural === 100000), `it says it is 100000 wide (the image's own width: ${[...new Set(drawn.images.map((image) => image.natural))].join(", ")})`);
     check(hits("img").length === 0, `it asked this server for nothing (asked: ${hits("img").join(", ") || "nothing"})`);
     const outside = requested.filter((url) => !url.startsWith("data:") && url !== `${origin}/hostile` && !url.endsWith("/favicon.ico"));
@@ -254,15 +318,16 @@ for (const [where, viewport] of [
     check(drawn.title === "coin guard" && drawn.hit === undefined && said.length === 0, `no script of it ran: the title is the page's, nothing was set, nothing was said (${[drawn.title, String(drawn.hit), ...said].join("; ")})`);
     check(JSON.stringify(drawn.around) === JSON.stringify(plain.around), "everything around the coins is where it is with a plain drawing, to the pixel");
     check(JSON.stringify(drawn.coins) === JSON.stringify(plain.coins), `the coins' boxes are the wallet's, as with a plain drawing (${drawn.coins.map((coin) => coin.split(" ").slice(-2).join("x")).join(", ")})`);
-    check(drawn.images.every((image) => image.box === image.coin), "each image is its coin's box and no larger");
+    check(drawn.images.every((image) => image.box === image.coin), "each image is its coin's box and no larger (a half's and a back's too)");
+    check(JSON.stringify(drawn.rims) === JSON.stringify(plain.rims), "the words on the rim are where they were, and say what they said");
     check(drawn.page === plain.page && Number(drawn.page.split(" ")[0]) <= viewport.width, `the page is no wider or taller (${drawn.page}; plain: ${plain.page})`);
     // A press on a coin goes nowhere: the drawing's link is a picture of a link.
-    for (const id of ["row", "stage"]) {
+    for (const id of ["row", "stage", "halves", "back", "rim", "rimdisc"]) {
         const coin = await tab.locator(`#${id} .coin`).boundingBox();
         await tab.mouse.click(coin.x + coin.width / 2, coin.y + coin.height / 2);
     }
     await tab.waitForTimeout(600);
-    check(tab.url() === `${origin}/hostile` && hits("img").length === 0, `pressed in a row and large: still this page, and nothing asked (${tab.url()})`);
+    check(tab.url() === `${origin}/hostile` && hits("img").length === 0, `pressed in a row, large, on halves, on a coin with a mark and on a rim: still this page, and nothing asked (${tab.url()})`);
 
     // (3) THE WALK SEES WHAT IT SAYS IS NOT THERE.
     said.length = 0;

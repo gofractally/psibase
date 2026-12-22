@@ -10314,8 +10314,10 @@ Used by: `Group.rows`, `Groups.balance`.
 
 - `party` is the trustee under "held for you" and the beneficiary under "held by you".
 - `name` examples: "Balance"; a sub-account's name; "Fuel"; "Payment · waiting"; for a
-  waiting payment with a memo, the memo's first 18 characters and " · waiting"; "Holding ·
-  type 16" for any other escrow, or its tag where that is a name ("deal-7 · type 20").
+  waiting payment with a memo, the memo's first 18 characters and " · waiting"; for any other
+  escrow what its trustee registered for accounts of that kind (`nameKind`: "Trading
+  balance", "Trading balance 3" with a tag), and where it registered none, nothing, or
+  "Holding 3" with a tag. The kind's number is in no name.
 - For fuel, where a `FuelSaid` was given, `amount` and `figure` are the credit and what
   waits together, and `detail` says each part.
 - `note` examples: "only @vserver moves it"; a sentence that the row is frozen; a sentence
@@ -12021,7 +12023,7 @@ dependency). The table lists every outside call the code makes. Paths without a 
 | WASI: `random_get` | 16 random bytes for a request's id | `plugin.rs:592` |
 | crate `client_picture` | a compiled query from memory | `lib.rs:57` |
 | Files app's plugin (`ipfs.apps`): `app_usage`, `app_request`, `app_write` | `set_icon`: whether the wallet may keep files for the user, asking for room (1 MiB) the first time, and storing the image as `apps/tokens/icons/<token>` | `plugin.rs:4179` |
-| Files app's plugin (`ipfs.apps`): `app_read_id` | the live field `coins`: a token's picture read by its content id, at most 32 KiB, for a token the person accepted or issues; the bytes are held to the id and, a drawing, to the allow list | `coins.rs:258` |
+| Files app's plugin (`ipfs.apps`): `app_read_id` | the live field `coins`: a picture read by its content id, at most 32 KiB (a token's own, its issuer's mark, and those of the two tokens it stands for), for a token the person accepted or issues; the bytes are held to the id and, a drawing, to the allow list | `coins.rs:315` |
 | profiles plugin: `profile` | `profile_of` | `plugin.rs:2780` |
 | tokens service actions | see the next table | |
 

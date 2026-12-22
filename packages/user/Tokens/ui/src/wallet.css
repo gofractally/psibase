@@ -125,7 +125,11 @@ input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
     border-radius: 50%;
     clip-path: circle(50%);
 }
-.coin-img {
+.coin-img,
+.coin-halves,
+.coin-half,
+.coin-plain,
+.coin-rim {
     position: absolute;
     inset: 0;
     display: block;
@@ -138,6 +142,71 @@ input[data-form-type="other"]::-webkit-contacts-auto-fill-button {
     pointer-events: none;
     user-select: none;
     -webkit-user-select: none;
+}
+/* An image of another kind fills the coin, as a token's icon does. */
+.coin-stored {
+    object-fit: cover;
+}
+
+/*
+ * TWO HALVES (a pool's share): the left half of one token's picture and
+ * the right half of the other's. The cut and the letters of a plain half
+ * are the wallet's.
+ */
+.coin-half {
+    clip-path: inset(0 50% 0 0);
+}
+.coin-half-right {
+    clip-path: inset(0 0 0 50%);
+}
+.coin-letter {
+    position: absolute;
+    top: 50%;
+    left: 25%;
+    transform: translate(-50%, -50%);
+    color: #fff;
+    font-weight: 600;
+    font-size: 13px;
+    line-height: 1;
+}
+.coin-half-right .coin-letter {
+    left: 75%;
+}
+.coin[data-size="mark"] .coin-letter {
+    font-size: 8px;
+}
+.coin[data-size="arrange"] .coin-letter {
+    font-size: 11px;
+}
+.coin[data-size="hero"] .coin-letter {
+    font-size: 17px;
+}
+.coin[data-size="large"] .coin-letter {
+    font-size: 64px;
+}
+
+/*
+ * THE WORDS ON A RIM: the wallet's own lettering over the front, in the
+ * units of the coin's own box (64 across), so they are the same part of
+ * a coin at every size. Light, with a dark edge: read over any picture.
+ * They take no press and are not selected.
+ */
+.coin-rim {
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    overflow: hidden;
+}
+.coin-rim text {
+    font:
+        700 6.1px system-ui,
+        sans-serif;
+    letter-spacing: 0.5px;
+    fill: #fff;
+    stroke: rgb(0 0 0 / 0.72);
+    stroke-width: 1.5px;
+    stroke-linejoin: round;
+    paint-order: stroke;
 }
 
 /*

@@ -618,48 +618,6 @@ fn coins_are_for_somebody_signed_in_and_at_most_a_hundred_tokens() {
     assert_eq!(files_asked(), []);
 }
 
-/// Keeps `bytes` as a file the page's tests read, or holds them to it.
-fn kept_as(name: &str, bytes: &[u8]) {
-    let file = format!(
-        "{}/../ui/src/fixtures/{name}.bin",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
-        std::fs::write(&file, bytes).unwrap();
-    }
-    assert!(
-        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)"))
-            == bytes,
-        "{name}: what the plugin says changed; write the file again and run the page's tests"
-    );
-}
-
-/// THE COINS AS THE PAGE READS THEM (`ui/src/queries/coins.graphql`): the
-/// request and the answer are kept beside the page's tests
-/// (`ui/src/fixtures/coins.*.bin`), which make the same request and read
-/// the same answer. Three tokens: psi, whose picture is a drawing that
-/// was read; gold, whose picture is a png; and what bob keeps for her,
-/// which she did not accept (nothing of its picture is fetched).
-#[test]
-fn the_pages_coins_query_and_its_answer() {
-    started();
-    let query = Prepared::new(COINS);
-    let request = query.request(r#"{"tokens":[1,7,9]}"#);
-    kept_as("coins.request", &request);
-    let opened = open(7, request);
-    node_answers();
-    let asked = files_asked();
-    file(request_of(&asked, 1), Some(drawing_of("111").as_bytes()));
-    file(request_of(&asked, 7), Some(PNG));
-    let answer = last(opened).answer;
-    let read = query.read(&answer);
-    assert_eq!(
-        read["data"]["coins"],
-        json!([
-            { "token": 1, "svg": drawing_of("111"), "image": false },
-            { "token": 7, "svg": "", "image": true },
-            { "token": 9, "svg": "", "image": false },
-        ])
-    );
-    kept_as("coins.answer", &answer);
-}
+// (THE COINS AS THE PAGE READS THEM, the request and the answer kept beside
+// the page's tests, are `tests/display.rs`'s: a coin is made of what is
+// registered of a token besides its picture.)

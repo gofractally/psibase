@@ -21,6 +21,7 @@ use psio::{GraphqlObject, JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 /// What a live query selects from: the schema the plugin publishes.
 pub mod drawing;
 pub mod live_schema;
+pub mod words;
 
 /// ONE ADDRESS THE ASKING APP HOLDS FOR THE SIGNED-IN PERSON (a live
 /// query's `heldBy`): a row of the token whose trustee is the app that
@@ -2297,9 +2298,16 @@ pub struct GroupRow {
     /// you", its beneficiary under "held by you"; empty under "yours".
     pub party: String,
     /// What the address is for: "Fuel", "Welcome · waiting", "Payment ·
-    /// waiting", "Holding · type 16", a sub-account's name, "Balance".
-    /// For a payment that waits it begins with what its sender wrote (cut
-    /// to a few words): text a person wrote, never searched for names.
+    /// waiting", a sub-account's name, "Balance". For a payment that
+    /// waits it begins with what its sender wrote (cut to a few words):
+    /// text a person wrote, never searched for names. OF A HOLDING: what
+    /// its trustee REGISTERED as its name of that kind of account
+    /// ("Trading balance"; with the tag's number where it has a tag:
+    /// "Trading balance 3"), which is the trustee's word about its own
+    /// accounts and is shown beside `party`, never as an account; where
+    /// the trustee named none it is EMPTY (a view shows `party` alone),
+    /// or "Holding 3" where the address has a tag. The type's number is
+    /// never in it.
     pub name: String,
     /// A waiting payment's memo, whole and as written; empty otherwise.
     pub memo: String,
@@ -2517,12 +2525,43 @@ pub mod coins {
     pub const MOST_KEPT: usize = 200;
 }
 
-/// THE FRONT OF ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field
-/// `coins`): the picture its issuer REGISTERED for it (`setIcon`: a file
-/// of the content store, by its content id). No issuer's code is run or
-/// asked to show a token.
+/// ONE HALF OF THE FRONT OF A COIN THAT STANDS FOR TWO TOKENS (a pool's
+/// share: [`ShownCoin::halves`]): one of the two tokens, and its own
+/// registered picture as [`ShownCoin`] says a front's.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct CoinHalf {
+    /// The half's token.
+    pub token: u32,
+    /// The half's token as it is called: its unique name
+    /// ([`TokenInfo::label`]).
+    pub name: String,
+    /// Its registered picture where it is an allowed drawing: one whole
+    /// SVG document; empty otherwise.
+    pub svg: String,
+    /// Where its registered picture may be shown as an image from the
+    /// content store: the 36 bytes of the file's content id. Empty
+    /// otherwise. Never with `svg`.
+    pub image: Vec<u8>,
+}
+
+/// ONE TOKEN'S COIN AS A VIEW SHOWS IT (the live field `coins`), made of
+/// WHAT IS REGISTERED WITH THE TOKEN SERVICE and of nothing else. No
+/// issuer's code is run or asked to show a token.
 ///
-/// One of three:
+/// THE FRONT is the picture the token's issuer registered for it
+/// (`setIcon`: a file of the content store, by its content id). One of
+/// three:
 /// - `svg`: the file is a drawing that [`drawing::allowed`] passes. A
 ///   VIEW SHOWS IT ONLY AS AN IMAGE (the `src` of an `img`, made of
 ///   these bytes), never as markup of its own page, in a box whose size
@@ -2532,12 +2571,22 @@ pub mod coins {
 ///   the token's `icon`, and its own plain disc if that does not draw;
 /// - neither: a view draws its own plain disc. So for a token with no
 ///   picture, for one the person neither accepted nor issues (nothing of
-///   such a token's picture is fetched), and for a file that begins as a
-///   drawing and is not an allowed one: said to nobody as a failure.
+///   such a token is fetched), and for a file that begins as a drawing
+///   and is not an allowed one: said to nobody as a failure.
 ///
-/// A picture is its issuer's, and may look like another token's: a view
-/// says what the token is in its own text beside it. THE BACK of a coin
-/// is the view's own lettered disc of the issuer.
+/// Where the token STANDS FOR TWO OTHERS (`halves`: a pool's share, by
+/// its issuer's word), a view draws the front as the two halves' own
+/// pictures, side by side, in place of the above.
+///
+/// ROUND THE FRONT a view writes `rim`, in its own lettering.
+///
+/// THE BACK is the mark its issuer registered for itself (`setMark`),
+/// shown as the front is (`back_svg`, or `back_image`); where there is
+/// none, the view's own lettered disc of the issuer.
+///
+/// A picture and a word here are the issuer's, and may look like
+/// another token's: a view says what the token is in its own text
+/// beside the coin, always.
 #[derive(
     Debug,
     Clone,
@@ -2559,6 +2608,49 @@ pub struct ShownCoin {
     /// The registered picture may be shown as an image from the content
     /// store, by the token's `icon`. Never with `svg`.
     pub image: bool,
+    /// The words its issuer registered for the coin's rim (a bond's
+    /// date), as [`words::rim`] lets them be shown: at most 16 bytes, one
+    /// line. Empty: none.
+    pub rim: String,
+    /// The issuer's registered mark where it is an allowed drawing: one
+    /// whole SVG document; empty otherwise.
+    pub back_svg: String,
+    /// Where the issuer's registered mark may be shown as an image from
+    /// the content store: the 36 bytes of the file's content id. Empty
+    /// otherwise. Never with `back_svg`.
+    pub back_image: Vec<u8>,
+    /// None, or the TWO tokens the token stands for, in its issuer's
+    /// order. None too where either of them is no token (any more): the
+    /// coin is then drawn as any other.
+    pub halves: Vec<CoinHalf>,
+}
+
+/// WHAT A TOKEN'S ISSUER SAYS OF IT, AS A VIEW SHOWS IT (the live field
+/// `tokenWords`; the token service's `describe`). NEITHER IS THE TOKEN'S
+/// NAME: a view shows them as text BESIDE the token's unique name, never
+/// in its place, and never as an account. Both are as [`words`] lets
+/// them be shown, and both are empty for a token the person neither
+/// accepted nor issues: nothing of such a token is read.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct TokenWords {
+    /// The token's number.
+    pub token: u32,
+    /// What its issuer calls it: at most 32 bytes, one line. Empty: none.
+    pub display_name: String,
+    /// What the token is, in its issuer's words: at most 60 characters,
+    /// one line. Empty: none.
+    pub description: String,
 }
 
 /// A token as the person's own list shows it ([`TokenList`]): what
@@ -2585,6 +2677,12 @@ pub struct ListedToken {
     /// The person's own name for the token, kept on this device
     /// (`name_token`); empty: they gave it none.
     pub own_name: String,
+    /// What its issuer calls it ([`TokenWords::display_name`]): text
+    /// beside the unique name, never in its place. Empty: none.
+    pub display_name: String,
+    /// What the token is, in its issuer's words
+    /// ([`TokenWords::description`]). Empty: none.
+    pub description: String,
     /// The wallet's page of the token: the path `/token/<id>`.
     pub route: String,
     /// Of Yours, Held for you and Held by you, in this order, those that

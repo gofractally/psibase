@@ -4,5 +4,9 @@ query($tokens: [Int!]!) {
     token
     svg
     image
+    rim
+    backSvg
+    backImage
+    halves { token name svg image }
   }
 }

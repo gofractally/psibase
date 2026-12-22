@@ -5379,6 +5379,32 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         ERROR,
         psio::to_pssz(&"refused: not now".to_string()),
     );
+    // WHAT THE ROWS' TRUSTEES CALL THEIR KINDS OF ACCOUNT is asked before
+    // the rows are worded: ONE read for all of them together (the
+    // exchange, which keeps something for alice, and alice herself, who
+    // keeps something for carol), and of nobody else (not bob, whose
+    // payment only waits).
+    let asked = one(sent(), "read");
+    let text = String::from_utf8(
+        psio::from_pssz::<args::read>(&asked.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        r#"query { kindNames(trustees: ["exchange","alice"]) { trustee kind name } }"#
+    );
+    broker::reply(
+        plugin,
+        asked.request,
+        OK,
+        psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+            body: br#"{"data":{"kindNames":[{"trustee":"exchange","kind":16,"name":"Trading balance"},{"trustee":"exchange","kind":17,"name":"Another kind"}]}}"#.to_vec(),
+            block: None,
+        }),
+    );
     let out = sent();
     assert!(
         out.iter()
@@ -5411,11 +5437,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             .iter()
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
+        // (The exchange's holding by the name the exchange registered
+        // for its kind 16, and no type's number anywhere.)
         [
             ("bob", "Payment · waiting"),
-            ("exchange", "Holding · type 16")
+            ("exchange", "Trading balance")
         ]
     );
+    // (What alice holds for carol: she named none of her kinds.)
+    assert_eq!(g.held_by_you.rows[0].name, "");
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");
     assert_eq!(g.held_by_you.rows[0].actions[0].label, "Take back");
     // The list of what she holds for others goes on: said, and no total claimed.
