@@ -33,7 +33,7 @@ apps/bitcoin/
   query/              btc+1                                                -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account;
                         one schema, served as pql only (`/pql`, `/pql-schema`)
-    src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups, all read from the service's tables
+    src/lib.rs, explorer.rs   REST reads (`/header`, `/outpoint`, `/addresses`) and the explorer's lookups, all read from the service's tables
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live queries (schema.bin, schema.graphql)
     src/live.rs         what it keeps of the bridge, how the service's events change it, and its answers
@@ -362,6 +362,15 @@ finished it and an index by that time:
 - a SETTLED batch (`BatchTable`, `settled`), with its revisions,
   signatures and signing links.
 
+**Who pays for a cancelled request's row: the account that asked.** Where
+billing is on, what `withdraw` writes (the request's row with its index
+entries, and what the token service writes for the transfer that locks the
+funds) is billed to the account that sends it, from its reserved disk or
+at the market's price, and `cancel` gives none of it back: the row is
+rewritten in place and stays 548 days, and the cancel is billed a little
+more itself (the transfer back). Where billing is off, nobody pays for any
+row of any service, this one included.
+
 **What the bridge owes an account is read by key**, and is never behind
 what the account finished. `RequestTable` has an index by owner, then the
 time the request finished, then its number (`by_owner_open`). That time is
@@ -418,6 +427,21 @@ payments: two requests for each, and 32 rows of settled batches), and no
 loop walks a table. A row that was cleaned up is simply not there: a read
 answers `null` for it or does not list it.
 
+**A settled batch that is being cleaned up is answered as that.** A batch
+is several rows and goes over several steps, and nothing records that its
+clean-up began: from the second it expires (548 days after it was
+settled) any action may remove its signing links, its signatures and its
+revisions, and what is left of them says nothing true of how it was
+signed. So from that second, whether or not a row of it has gone, the
+reads answer it as its own row and a mark, `{"batch": <its row>,
+"cleaning": true}`, with no transaction, revision, signer or input:
+`/explorer/batch?id=` in place of the detail, `/explorer/batches` as its
+row of the list, and `/explorer/withdrawals` as the `batch` of a request
+it paid. It stays listed until its own row goes, the last; from then on
+`/explorer/batch?id=` answers "Unknown batch" and a request it paid has
+`batch: null`. A batch that is not expired is answered whole, without the
+mark.
+
 **Never cleaned up**, whatever their age:
 
 - an OPEN request (queued, set aside for its fee allowance, waiting for
@@ -437,7 +461,8 @@ for good.
 
 There is NO UPGRADE IN PLACE: the shape of `RequestTable` and `BatchTable`
 changed (`RequestTable` has two members and two indexes more, by the time
-finished and by owner and that time), `DepositTable` has another index,
+finished and by owner and that time), `DepositTable` has another index and
+one member less (`legacy`, which was written false and read by nothing),
 and there is no migration action. A chain takes this service by a fresh
 boot.
 
@@ -493,11 +518,12 @@ boot.
   `/explorer/addresses?owner=`, not by `mine`. A cursor in the plugin's
   schema and a "show older" control on the page for both lists is
   gofractally/psibase#3042.
-- **Four reads of the query service are bounded but heavy**
-  (`/snapshot`, `/explorer/withdrawals`, `/explorer/batch` and
-  `/explorer/batches` call the signing service once for each signing link
-  they pass; nothing of the app reads `/snapshot` any more):
-  gofractally/psibase#3043.
+- **Three reads of the query service are bounded but heavy**
+  (`/explorer/withdrawals`, `/explorer/batch` and `/explorer/batches` call
+  the signing service once for each signing link they pass):
+  gofractally/psibase#3043. A fourth, `/snapshot`, was removed: at a state
+  the bridge's own actions reach it could not answer at all (the same
+  issue), and nothing read it.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.
@@ -510,9 +536,10 @@ boot.
   and does not say whether the token is accepted.
 - **The page fetches Bitcoin's servers itself**; the per-app list of
   outside hosts a person sets (gofractally/psibase#2456) is not used.
-- **The REST query answers everybody** the addresses, requests and batches
-  of any account (`/snapshot?owner=`), as it did; the page no longer uses
-  it. The pql door answers an account its own rows only.
+- **The explorer's reads answer everybody** the addresses, deposits and
+  requests of any account (`/explorer/addresses?owner=` and the like), as
+  they did; the page does not use them. The pql door answers an account
+  its own rows only.
 - **The relay's `protect` is called by this account by name.**
 - **A payment out still needs somebody else for its first half.** Once
   two have signed, the page sends the payment to Bitcoin and proves it.
