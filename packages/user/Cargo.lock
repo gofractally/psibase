@@ -3266,6 +3266,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "luckyblock-miner"
+version = "0.29.0"
+dependencies = [
+ "luckyblock-core",
+ "luckyblock-generator",
+]
+
+[[package]]
 name = "luckyblock-pkg"
 version = "0.29.0"
 dependencies = [

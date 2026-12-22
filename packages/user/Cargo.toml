@@ -101,6 +101,7 @@ members = [
     "LuckyBlock/query-service",
     "LuckyBlock/client-plugin",
     "LuckyBlock/client-plugin/api",
+    "LuckyBlock/miner",
     "Relay",
     "Relay/core",
     "Relay/service",
