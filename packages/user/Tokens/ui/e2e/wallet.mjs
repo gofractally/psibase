@@ -462,6 +462,20 @@ const liveStep = async (id, label, p, fn) => {
     });
 };
 
+// WHAT THE WAY FROM HOME TO THE WALLET'S OWN ADDRESS COSTS A PERSON WHO HAS JUST SIGNED UP, by the kind of browser:
+// the tab's visits to the sign-in page (each document the tab itself asks for at that page's address) and the uses of
+// the passkey (as the device reports them), from the address typed until the wallet is shown. As counted on a network
+// of this tree:
+//   - a browser whose sites share what they store wherever they are framed: 2 visits, the passkey not used;
+//   - one that keeps it apart under each site, as Safari does (VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 with
+//     Vault/e2e/partitioned.mjs loaded first): 3 visits and the passkey used once. The account's key was made on the
+//     vault's own page; the vault's frame under the sign-in page holds none, and the passkey puts it there.
+// A visit more is a round the person waits through and a passkey more a prompt they answer: either fails the step.
+// With one of the two switches alone the count is said and not checked: nothing was counted so.
+const KEPT_APART = ["VAULT_PARTITIONED", "FRAMES_PARTITIONED"].filter((name) => process.env[name] === "1").length;
+const WAY_TO_WALLET = KEPT_APART === 0 ? { visits: 2, passkeys: 0 } : KEPT_APART === 2 ? { visits: 3, passkeys: 1 } : undefined;
+
+/** Signs `p` up as `name` and opens the wallet. Answers what the way from Home to the wallet took (`WAY_TO_WALLET`). */
 const signUp = async (p, name) => {
     const page = p.page;
     await page.goto(`${APP}/`);
@@ -492,8 +506,32 @@ const signUp = async (p, name) => {
     seat(p, visitor.page);
     p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
     await listen(p, p.tab);
+    // The way to the wallet is counted, from the address typed until the wallet is shown.
+    const way = { visits: 0, passkeys: 0 };
+    const visit = (r) => {
+        if (!r.isNavigationRequest() || r.frame() !== p.tab.mainFrame()) return;
+        const to = new URL(r.url());
+        if (to.host === `supervisor.${root}` && to.pathname === "/sign-in.html") way.visits++;
+    };
+    const passkey = () => way.passkeys++;
+    const DEVICE_SAYS = ["WebAuthn.credentialAdded", "WebAuthn.credentialAsserted"];
+    p.tab.on("request", visit);
+    for (const used of DEVICE_SAYS) p.device.cdp.on(used, passkey);
     await p.page.goto(`${APP}/`);
+    // THE WALLET IS WAITED FOR WHERE IT IS SHOWN, BEFORE ANY LOCATOR IS MADE (in-home.mjs: a locator is bound where it
+    // is made). On the way the tab stands on the sign-in page and on the vault's: a locator made then is the tab's,
+    // and finds nothing once the wallet is in Home's frame.
+    await p.wallet.shown({ ms: 60000 });
+    p.tab.off("request", visit);
+    for (const used of DEVICE_SAYS) p.device.cdp.off(used, passkey);
     await see(p.page, "Your tokens", 60000);
+    const took = `from Home to the wallet: ${way.visits} visits to the sign-in page, the passkey used ${way.passkeys} times`;
+    if (!WAY_TO_WALLET) return `${took} (not checked: with one of VAULT_PARTITIONED and FRAMES_PARTITIONED alone it was never counted)`;
+    const wrong = [];
+    if (way.visits !== WAY_TO_WALLET.visits) wrong.push(`${way.visits} visits to the sign-in page where this kind of browser makes ${WAY_TO_WALLET.visits}`);
+    if (way.passkeys !== WAY_TO_WALLET.passkeys) wrong.push(`the passkey used ${way.passkeys} times where this kind of browser uses it ${WAY_TO_WALLET.passkeys} times`);
+    if (wrong.length) throw new Error(`from Home to the wallet: ${wrong.join("; ")}`);
+    return took;
 };
 
 const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes("x-events."));
@@ -567,12 +605,10 @@ const b = await person("B");
 let token = 0;
 
 await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
-    await signUp(a, A);
-    return await snap(a, "empty-wallet");
+    const took = await signUp(a, A);
+    return `${took}; ${await snap(a, "empty-wallet")}`;
 });
-await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
-    await signUp(b, B);
-});
+await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => signUp(b, B));
 // On a network that bills from its boot, somebody who signs up has what the invite carried (as
 // tools/signup/open-signup.sh sets the sign-up service: 100.0000 of the network's token, and a buffer of fuel).
 // THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
