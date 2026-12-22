@@ -15,6 +15,7 @@
 #include <psibase/Memo.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/Service.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SocketInfo.hpp>
 #include <psibase/TokenName.hpp>
@@ -953,6 +954,79 @@ TEST_CASE("A Decimal through psibase_types() is the text the type writes", "[twi
       REQUIRE_FALSE(status.ok());
       CHECK(std::string{status.error().what} == "Value 9 outside allowed Precision range: 0 to 8");
       CHECK_FALSE(psio::validate<Decimal>(psio::pssz{}, std::span<const char>{nine}).ok());
+   }
+}
+
+namespace twins_test
+{
+   // A service with an amount among the members of an event.
+   struct Shop
+   {
+      static constexpr auto service = psibase::AccountNumber{"shop"};
+
+      void init() {}
+
+      struct Events
+      {
+         struct History
+         {
+            void sold(psibase::AccountNumber buyer, UserService::Decimal price) {}
+         };
+      };
+   };
+   PSIO_REFLECT(Shop, method(init))
+   PSIBASE_REFLECT_HISTORY_EVENTS(Shop, method(sold, buyer, price))
+}  // namespace twins_test
+
+// AN AMOUNT AMONG AN EVENT'S MEMBERS is its decimal number too, wherever an
+// event is read by its schema with `psibase_types()`: the Events service
+// (packages/user/Events/src/types.cpp takes its table from here) and traces.
+// One spelling of a decimal for every reader of the table.
+//
+// The bytes and the text are the ones of the Rust test
+// `a_decimal_among_an_events_members_is_its_decimal_number`
+// (rust/psibase/tests/service_schema.rs), which reads them through
+// `psibase::schema_handlers()`.
+TEST_CASE("A Decimal among an event's members is its decimal number through psibase_types()",
+          "[twins]")
+{
+   using twins_test::Shop;
+   using UserService::Decimal;
+   using UserService::Precision;
+   using UserService::Quantity;
+   namespace ir = psio::pssz_ir;
+
+   const auto  schema   = psibase::ServiceSchema::make<Shop>();
+   const auto  handlers = psibase::psibase_types();
+   const auto& sold     = schema.history.at("sold").type;
+   const std::vector<char> bytes = psio::method_args_to_pssz<Shop::Events::History, 0>(
+       psibase::AccountNumber{"alice"},
+       Decimal{Quantity{std::uint64_t{12'5000}}, Precision{std::uint8_t{4}}});
+   // The record's header and where its price is, the buyer, then the decimal.
+   CHECK(hex(bytes) == "0900000000008f1709090202040848e8010000000000");
+
+   const std::string expected = R"({"buyer":"alice","price":"12.5000"})";
+   for (bool interoperable : {true, false})
+   {
+      std::string text;
+      REQUIRE((interoperable ? ir::pssz_to_json(schema.types, sold, psio::ijson{},
+                                                std::span<const char>{bytes}, text, nullptr,
+                                                &handlers)
+                             : ir::pssz_to_json(schema.types, sold, psio::json{},
+                                                std::span<const char>{bytes}, text, nullptr,
+                                                &handlers))
+                  .ok());
+      CHECK(text == expected);
+      std::vector<char> packed;
+      REQUIRE((interoperable
+                   ? ir::json_to_pssz(schema.types, sold, psio::ijson{},
+                                      std::span<const char>{expected}, packed, nullptr,
+                                      psio::json_parser::automatic, &handlers)
+                   : ir::json_to_pssz(schema.types, sold, psio::json{},
+                                      std::span<const char>{expected}, packed, nullptr,
+                                      psio::json_parser::automatic, &handlers))
+                  .ok());
+      CHECK(packed == bytes);
    }
 }
 

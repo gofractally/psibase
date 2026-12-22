@@ -617,6 +617,77 @@ fn a_decimal_is_its_decimal_number_through_a_schema() {
     );
 }
 
+/// AN AMOUNT AMONG AN EVENT'S MEMBERS is its decimal number too, wherever an
+/// event is read by its schema with the type table (the Events service and
+/// traces in C++, the terminal's host in Rust): one spelling of a decimal for
+/// every reader of the table.
+///
+/// The argument list is the one the service macro makes of
+/// `sold(buyer: AccountNumber, price: Decimal)`: a record of the members, by
+/// [psibase::event_type]. (It is written out here because an event's record
+/// derives `Debug`, which `Decimal` does not have: no Rust service can
+/// declare this event today.) The C++ twin declares the event on a service
+/// and reads the same bytes through `psibase_types()`: "A Decimal among an
+/// event's members" in libraries/psibase/common/tests/rust_twins.cpp.
+#[test]
+fn a_decimal_among_an_events_members_is_its_decimal_number() {
+    use psibase::services::token_types::{Decimal, Precision, Quantity};
+
+    #[allow(non_camel_case_types)]
+    #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+    struct sold {
+        buyer: AccountNumber,
+        price: Decimal,
+    }
+    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
+    let event = psibase::event_type::<sold>(&mut builder, "public");
+    let types = builder.finish();
+    let handlers = psibase::schema_handlers();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+
+    let bytes = psio::to_pssz(&sold {
+        buyer: "alice".parse().unwrap(),
+        price: Decimal::new(Quantity::new(12_5000), Precision::new(4).unwrap()),
+    });
+    assert_eq!(hex(&bytes), SOLD_PSSZ);
+    const TEXT: &str = r#"{"buyer":"alice","price":"12.5000"}"#;
+    for json in [false, true] {
+        let (text, packed) = if json {
+            (
+                dynamic::pssz_to_json_with::<psio::Json>(&types, &event.r#type, &bytes, &handlers)
+                    .unwrap()
+                    .0,
+                dynamic::json_to_pssz_with::<psio::Json>(
+                    &types,
+                    &event.r#type,
+                    TEXT.as_bytes(),
+                    &handlers,
+                )
+                .unwrap(),
+            )
+        } else {
+            (
+                dynamic::pssz_to_json_with::<psio::IJson>(&types, &event.r#type, &bytes, &handlers)
+                    .unwrap()
+                    .0,
+                dynamic::json_to_pssz_with::<psio::IJson>(
+                    &types,
+                    &event.r#type,
+                    TEXT.as_bytes(),
+                    &handlers,
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(text, TEXT);
+        assert_eq!(packed, bytes);
+    }
+}
+
+/// The bytes of the event above: the record's header and where its price
+/// is, the buyer, then the decimal.
+const SOLD_PSSZ: &str = "0900000000008f1709090202040848e8010000000000";
+
 /// The bytes of `Priced` in the test above: the record's header and where
 /// each of its four members is, then each decimal (its own header, where its
 /// quantity is, its places, the quantity's header and number).
