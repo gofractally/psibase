@@ -1801,21 +1801,6 @@ fn a_deposit_too_far_back_for_one_proof_takes_a_second_press() {
         said(&row_now),
         "Final on Ethereum, and further back than one proof reaches (128 blocks). Bring it over sends 128 proof steps in 16 transactions of this network. The relay is then 11 blocks short of the deposit's: read again and press again."
     );
-    // ITS RECEIPT IS NOT PROVEN HERE YET (the steps end short of its
-    // block): that this transaction made the deposit of this number is
-    // still her node's word. The bridge saying it credited a deposit of
-    // that number is therefore said of no row: hers is as it was.
-    let followed = subscription();
-    block(followed, 40, vec![]);
-    rig.host.pump();
-    block(
-        followed,
-        41,
-        vec![credited_said(USER, deposit.id, deposit.units)],
-    );
-    rig.host.pump();
-    let unproven = row(&mut shown, &mut rig.host, &deposit.hash);
-    assert_eq!(unproven, row_now, "a row said credited on her node's word");
     let ids = rig.bring(&deposit.hash).unwrap();
     assert_eq!(ids.len(), 16);
     assert!(rig
@@ -2065,6 +2050,49 @@ fn credited_is_said_only_of_a_receipt_proven_here() {
         )
     );
     assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+
+    // TOO FAR BACK TO PROVE IN ONE READ, and somebody else brought it
+    // over meanwhile. Its receipt is not proven here (the steps end short
+    // of its block): that her transaction made the deposit of this number
+    // is still her node's word. The bridge saying it credited a deposit
+    // of that number is therefore said of no row, and hers is as it was;
+    // a read then says whose word it is.
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    grow(&mut rig, 137);
+    let head = rig.node.head();
+    rig.model.borrow_mut().headers = vec![rig.node.held(head), rig.node.held(1)];
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let before = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&before), move_state::READY, "{before}");
+    assert_eq!(n(&before["short"]), 11);
+    rig.model.borrow_mut().credited.insert(deposit.id);
+    let followed = subscription();
+    block(followed, 40, vec![]);
+    rig.host.pump();
+    block(
+        followed,
+        41,
+        vec![credited_said(USER, deposit.id, deposit.units)],
+    );
+    rig.host.pump();
+    assert_eq!(
+        row(&mut shown, &mut rig.host, &deposit.hash),
+        before,
+        "a row said credited on her node's word"
+    );
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::NOTHING, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "As {} says, this transaction made the vault's deposit {}, which the bridge has credited: there is nothing to bring over. That it made it is not checked on this device.",
+            NODE, deposit.id
+        )
+    );
     assert!(rig.host.submitted.is_empty());
 }
 
