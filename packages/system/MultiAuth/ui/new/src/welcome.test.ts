@@ -1,18 +1,21 @@
 // The app's first page with the dummy hooks, drawn in happy-dom: the welcome, "Your accounts" and its rows (made,
-// being made, refused), and that nothing drawn says what an account is underneath (welcome.ts).
+// being made, refused), "How it works" (its cases, each the list's own row) and the long text behind it, and that
+// nothing drawn says what an account is made of, or says anything in words a person does not have (welcome.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Group, Live } from "./hooks";
 import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { makingsOf } from "./making";
 import { notAPersonsWord, wordsDrawn } from "./plain-words";
-import { type Ways, type WelcomeHooks, guide, mount } from "./welcome";
+import { type Ways, type WelcomeHooks, details, guide, mount } from "./welcome";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
 };
 const ME = "alice1";
 const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
+/** Where "How it works" leads: back to the list, to the making form, and on to the long text. */
+const GUIDE_WAYS = { back: "#", making: "#new", details: "#details" };
 const alone = (account: string, kind?: Group["kind"]): SampleGroup => ({ account, kind, people: [ME], needed: 1, approvers: 1 });
 const TEAM: SampleGroup = { account: "team7", kind: "shared", people: [ME, "bob2", "carol3"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob2", reason: "", approvals: 1, needed: 2 }] };
 
@@ -234,10 +237,97 @@ describe("the words", () => {
         openAll(some.root);
         expect.soft(some.rows()).toEqual(["cafe-club6 refused", "trip-fund8 making", "savings2 made", "team7 made"]);
         expect.soft(notAPersonsWord(wordsDrawn(some.root))).toBe("");
-        // The write-up.
-        const written = guide({ back: "#", making: "#new" });
-        expect.soft(written.querySelectorAll("h2").length).toBeGreaterThan(3);
-        expect.soft(notAPersonsWord(wordsDrawn(written))).toBe("");
+        // "How it works" (what each "i" would open is read too, open or not), and the long text behind it.
+        const cases = guide(GUIDE_WAYS);
+        expect.soft(cases.querySelectorAll("[data-case] .more").length).toBe(4);
+        expect.soft(notAPersonsWord(wordsDrawn(cases))).toBe("");
+        const long = details({ back: "#how" });
+        expect.soft(long.querySelectorAll("[data-section]").length).toBeGreaterThan(3);
+        expect.soft(notAPersonsWord(wordsDrawn(long))).toBe("");
+    });
+});
+
+describe("how it works", () => {
+    const cards = (page: HTMLElement) => [...page.querySelectorAll<HTMLElement>("[data-case]")];
+    /** What a row says: the account, who runs it, what waits there. */
+    const said = (row: Element) => [row.getAttribute("data-account"), row.querySelector("[data-runs]")?.textContent ?? "", [...row.querySelectorAll(".wait")].map((one) => one.textContent).join(", ")];
+    /** How many sentences. */
+    const sentences = (text: string) => text.split(/(?<=[.!?])\s+/).filter(Boolean).length;
+
+    it("is a few cases a person recognises, each a card: a drawing and a colour of its own, a title, the thing itself as a row, its owners' faces, and one line", () => {
+        const page = guide(GUIDE_WAYS);
+        const drawn = cards(page).map((card) => [
+            card.dataset.case,
+            card.querySelector("h2")!.textContent,
+            ...said(card.querySelector(".accounts.example [data-account]")!),
+            [...card.querySelectorAll("[data-face] .account-name")].map((face) => face.textContent).join(" "),
+            card.querySelector(".case-line")!.textContent,
+        ]);
+        expect.soft(drawn).toEqual([
+            ["own", "Savings of your own", "savings2", "Only you", "", "", "You act for it by yourself."],
+            ["either", "A shop two partners run", "corner-shop4", "1 of 2 must approve", "", "@ann3 @ben5", "Either partner can act alone."],
+            ["club", "A club's money", "chess-club7", "2 of 3 must approve", "", "@ann3 @ben5 @cleo8", "Nothing moves until 2 of the 3 agree."],
+            ["waits", "Waiting for approvals", "chess-club7", "2 of 3 must approve", "1 to approve", "", "It waits, and the other owners see it on their list."],
+        ]);
+        // (A colour says nothing alone: every card has its drawing and its words. No two cards share a drawing or a colour.)
+        const drawings = cards(page).map((card) => card.querySelector(".case-head path")?.getAttribute("d") ?? "");
+        expect.soft(drawings.every(Boolean) && new Set(drawings).size).toBe(4);
+        expect.soft(cards(page).map((card) => card.className)).toEqual(["case blue", "case green", "case amber", "case violet"]);
+    });
+
+    it("shows each case as the list's own row: the same parts with the same words in the same order, less the arrow that leads on", async () => {
+        const shared = (account: string, people: string[], needed: number, waiting: SampleGroup["waiting"] = []): SampleGroup => ({ account, kind: "shared", people, needed, approvers: people.length, waiting });
+        const club = [ME, "ben5", "cleo8"];
+        const list = await open({ accounts: club, groups: [alone("savings2"), shared("corner-shop4", [ME, "ben5"], 1), shared("chess-club7", club, 2)] });
+        const waiting = await open({ accounts: club, groups: [shared("chess-club7", club, 2, [{ id: 7, proposer: "ben5", reason: "", approvals: 1, needed: 2 }])] });
+        const page = guide(GUIDE_WAYS);
+        /** A row's parts as they are drawn, after whether it has a second line. */
+        const parts = (row: Element) => [row.className, ...[...row.children].map((part) => part.outerHTML)];
+        for (const [id, from, account] of [["own", list, "savings2"], ["either", list, "corner-shop4"], ["club", list, "chess-club7"], ["waits", waiting, "chess-club7"]] as const) {
+            const real = parts(from.row(account)!);
+            expect.soft(real.pop(), `${id}: the list's row ends with its arrow`).toContain("chevron");
+            expect.soft(parts(page.querySelector(`[data-case="${id}"] .accounts.example [data-account]`)!), id).toEqual(real);
+        }
+        // (And the box a row stands in is the list's own.)
+        expect.soft([list.q("#accounts")!.tagName, list.q("#accounts")!.className]).toEqual(["UL", "accounts"]);
+        expect.soft(cards(page).map((card) => card.querySelector("ul")!.className)).toEqual(Array(4).fill("accounts example"));
+    });
+
+    it("an “i” on a card opens that card's own sentences, two at the most, and no other's; and closes them", () => {
+        const page = guide(GUIDE_WAYS);
+        const opened = () => cards(page).flatMap((card) => (card.querySelector<HTMLElement>(".more")!.hidden ? [] : [card.dataset.case]));
+        const told = () => cards(page).map((card) => card.querySelector(".info")!.getAttribute("aria-expanded"));
+        expect.soft(opened()).toEqual([]);
+        expect.soft(cards(page).map((card) => sentences(card.querySelector(".more")!.textContent ?? "") <= 2)).toEqual([true, true, true, true]);
+        page.querySelector<HTMLElement>("#info-case-club")!.click();
+        expect.soft(opened()).toEqual(["club"]);
+        expect.soft(told()).toEqual(["false", "false", "true", "false"]);
+        expect.soft([page.querySelector("#info-case-club")!.getAttribute("aria-controls"), page.querySelector("#more-case-club")!.textContent]).toEqual(["more-case-club", "Each owner approves or rejects what the club is about to do."]);
+        page.querySelector<HTMLElement>("#info-case-club")!.click();
+        expect.soft(opened()).toEqual([]);
+        expect.soft(told()).toEqual(["false", "false", "false", "false"]);
+    });
+
+    it("has no running text: a card says one line, the long text is one link away, and the one action is last", () => {
+        const page = guide(GUIDE_WAYS);
+        const shown = [...page.querySelectorAll<HTMLElement>("p")].filter((one) => !one.hidden);
+        expect.soft(shown.map((one) => [one.className, sentences(one.textContent ?? "")])).toEqual(Array(4).fill(["case-line", 1]));
+        // (Whatever is a sentence on the page is a card's one line, or what its "i" opens: four of each.)
+        expect.soft(wordsDrawn(page).split("\n").filter((piece) => /[.!?]$/.test(piece)).length).toBe(8);
+        expect.soft(page.querySelectorAll("dl, [data-section]").length).toBe(0);
+        expect.soft([...page.children].map((part) => part.id || part.tagName)).toEqual(["back", "H1", "cases", "details-link", "new"]);
+        expect.soft([page.querySelector("#details-link")!.textContent, page.querySelector("#details-link")!.getAttribute("href")]).toEqual(["All the details", "#details"]);
+        expect.soft([...page.querySelectorAll(".primary")].map((one) => [one.textContent, one.getAttribute("href")])).toEqual([["New account", "#new"]]);
+        expect.soft([page.querySelector("#back")!.textContent, page.querySelector("#back")!.getAttribute("href")]).toEqual(["‹ Your accounts", "#"]);
+    });
+
+    it("keeps the long text one link further: every section of it, and the way back to the cases", () => {
+        const page = details({ back: "#how" });
+        expect.soft([...page.querySelectorAll<HTMLElement>("[data-section]")].map((one) => one.dataset.section)).toEqual(["own", "what", "making", "invitations", "levels", "proposals", "acting", "paying", "changes", "seen", "limits"]);
+        expect.soft(page.querySelector("h1")!.textContent).toBe("All the details");
+        expect.soft(page.querySelector('[data-section="own"] p')!.textContent).toContain("You act for it by yourself; nobody else has to approve.");
+        expect.soft([page.querySelector("#back")!.textContent, page.querySelector("#back")!.getAttribute("href")]).toEqual(["‹ How it works", "#how"]);
+        expect.soft(page.querySelectorAll(".primary").length).toBe(0);
     });
 });
 

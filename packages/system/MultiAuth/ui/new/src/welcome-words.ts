@@ -1,6 +1,7 @@
 // THE WORDS of the app's first page: its title and its one line, the key points (each a title and what its "i"
-// opens: two short sentences at the most), and the write-up the page links to ("How it works"). welcome.ts draws
-// them and writes no sentence of its own.
+// opens: two short sentences at the most), "How it works" (a few cases, `CASES`: each the row the list draws for
+// it, a title and one line) and the long text one link further ("All the details", `GUIDE`). welcome.ts draws them
+// and writes no sentence of its own.
 //
 // EVERY STATEMENT HERE IS OF WHAT IS BUILT, and names where (paths from packages/). WHERE ONE IS NOT ON THE MAIN
 // BRANCH YET, THE LINE SAYS SO, and which sentence leans on it:
@@ -8,16 +9,19 @@
 //   only its maker runs                          own `newAccount`), on the main branch today
 //   an account made with people added            system/MultiAuth/service/src/lib.rs (the shared-account service's
 //                                                `newAccount`)
-//   what an account of one person sends goes     NOT ON THE MAIN BRANCH YET: draft PR 2626 (the owned account's
-//   out at that person's own press               direct send); PR 3056 is the same for a shared account whose
-//                                                one member alone satisfies it. ONE SENTENCE LEANS ON IT: the second
-//                                                of the write-up's "An account of your own"
-//   people are added later on the account's      the shared-account service (`inviteMembers`, `setRecord`) and
+//   what one person alone does as an account     NOT ON THE MAIN BRANCH YET: draft PR 2626 (the owned account's
+//   needs no second step                         direct send); PR 3056 is the same for a shared account that one of
+//                                                its owners can act for alone. THESE LEAN ON IT: "You act for it by
+//                                                yourself; nobody else has to approve" (the long text's "An account
+//                                                of your own"), and the first case's line and what its "i" opens
+//   owners are added later on the account's      the shared-account service (`inviteMembers`, `setRecord`) and
 //   page                                         system/AuthSig/ui/site/main.js (People), for a shared account.
-//                                                THAT A SECOND PERSON TURNS AN ACCOUNT WITH ONE OWNER INTO A SHARED
+//                                                THAT A SECOND OWNER TURNS AN ACCOUNT WITH ONE OWNER INTO A SHARED
 //                                                ACCOUNT, AND THE LAST BUT ONE LEAVING TURNS IT BACK, IS NOT BUILT:
-//                                                no sentence says more of it than "Add people later on the account's
-//                                                page", and none says what an account is underneath
+//                                                no sentence says more of it than "Add owners later on the account's
+//                                                page", and none says what an account is made of
+//   1 of 2: either owner alone is enough         the shared-account service (the record's number; the proposer's own
+//                                                approval is counted)
 //   several people, a number of approvals        system/MultiAuth/service/src/lib.rs (the record; `newAccount`)
 //   invited, in it once they accept              the same (`newAccount`, `inviteMembers`, `acceptInvite`)
 //   View, Propose, Approve                       the same (the levels); system/AuthSig/ui/site/main.js (People)
@@ -41,6 +45,8 @@
 // not said here, nor is anything said the way the people who build it say it among themselves: plain-words.ts has
 // the list, and the tests and the picture walk hold every drawn word against it.
 
+import type { Row } from "./welcome-core";
+
 /** The welcome's title, and what these accounts are, in one line. */
 export const TITLE = "More accounts";
 export const LINE = "Yours alone, or run with others.";
@@ -53,6 +59,18 @@ const TWO_OF_THREE =
     "M4.5 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm0 1.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8Z";
 const SWITCH = "M4 7h12.2l-2.6-2.6L15 3l5 5-5 5-1.4-1.4L16.2 9H4V7Zm16 8H7.8l2.6-2.6L9 11l-5 5 5 5 1.4-1.4L7.8 17H20v-2Z";
 const DROP = "M12 2.5c-3 4-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-3-7-6-11Z";
+
+// THE CASES' DRAWINGS (the page's own, each one path as the others are): what the case is, at a glance.
+/** A piggy bank and a coin on its way in: savings. (Its slot and its eye are cut out: they are drawn the other way round.) */
+const PIGGY =
+    "M11 1a2 2 0 1 1 0 4 2 2 0 1 1 0-4ZM3.5 13.5a7.5 5.5 0 1 1 15 0 7.5 5.5 0 1 1-15 0ZM17.5 11.5h3a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-3ZM13.5 7l3.6-1.6-.6 3.8ZM6.5 17h2.7v3.5a.5.5 0 0 1-.5.5H7a.5.5 0 0 1-.5-.5ZM12.8 17h2.7v3.5a.5.5 0 0 1-.5.5h-1.7a.5.5 0 0 1-.5-.5ZM9 9.6v1h4v-1ZM16.9 12.2a.8.8 0 1 0-1.6 0 .8.8 0 1 0 1.6 0ZM3.9 12.5l-2.2-.9-.5 1.2 2.5 1Z";
+/** A shop front: its awning, a window and the door. */
+const SHOP = "M4 3h16l2 5v1a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0V8l2-5ZM4 13h16v8H4v-8Zm2.5 2v3.5H11V15H6.5Zm7 0v6h4v-6h-4Z";
+/** Three people: a club. */
+const THREE =
+    "M12 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM5 6.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm14 0a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM12 13c-3 0-6 1.5-6 4v3h12v-3c0-2.5-3-4-6-4Zm-7 0c-2 0-4 1-4 3v3h3.5v-2c0-1.5.8-2.7 2-3.6-.5-.2-1-.4-1.5-.4Zm14 0c2 0 4 1 4 3v3h-3.5v-2c0-1.5-.8-2.7-2-3.6.5-.2 1-.4 1.5-.4Z";
+/** A clock: something waits. */
+const CLOCK = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 3h2v4.6l3.2 1.9-1 1.7-4.2-2.5V7Z";
 
 export type Point = { id: string; drawing: string; title: string; more: string };
 
@@ -69,6 +87,25 @@ export type Part = string | { terms: [term: string, means: string][] };
 export type Section = { id: string; title: string; parts: Part[] };
 
 export const GUIDE_TITLE = "How it works";
+
+/**
+ * A CASE of "How it works": something a person recognises at a glance, SHOWN AS THE ROW THE LIST DRAWS FOR IT (and
+ * the faces of its owners), with its own drawing and colour, a title, ONE line, and what its "i" opens (two short
+ * sentences at the most). The colour carries no meaning of its own. (The sample names have a digit, as free names
+ * have; none of them is an account of the mock's.)
+ */
+export type Case = { id: string; hue: "blue" | "green" | "amber" | "violet"; drawing: string; title: string; line: string; more: string; row: Row; owners: string[] };
+const shown = (account: string, runs: Row["runs"], toApprove = 0): Row => ({ account, state: "made", why: "", runs, toApprove, toSend: 0, tab: toApprove ? "waiting" : "people" });
+
+export const CASES: Case[] = [
+    { id: "own", hue: "blue", drawing: PIGGY, title: "Savings of your own", line: "You act for it by yourself.", more: "It has its own tokens and apps. Nobody else has to approve.", row: shown("savings2", { by: "you", invited: 0 }), owners: [] },
+    { id: "either", hue: "green", drawing: SHOP, title: "A shop two partners run", line: "Either partner can act alone.", more: "Both are owners, and one approval is enough. Neither waits for the other.", row: shown("corner-shop4", { by: "some", needed: 1, of: 2 }), owners: ["ann3", "ben5"] },
+    { id: "club", hue: "amber", drawing: THREE, title: "A club's money", line: "Nothing moves until 2 of the 3 agree.", more: "Each owner approves or rejects what the club is about to do.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }), owners: ["ann3", "ben5", "cleo8"] },
+    { id: "waits", hue: "violet", drawing: CLOCK, title: "Waiting for approvals", line: "It waits, and the other owners see it on their list.", more: "Whoever gives the last approval needed sets it going. What is not approved within seven days expires.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }, 1), owners: [] },
+];
+
+/** The long text, one link away from the cases. */
+export const DETAILS_TITLE = "All the details";
 
 export const GUIDE: Section[] = [
     {

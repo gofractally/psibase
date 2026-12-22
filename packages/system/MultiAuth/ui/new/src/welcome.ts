@@ -9,7 +9,7 @@
 //
 // THE SCREEN, one primary action on it ("New account", which leads to the making form: making.ts):
 //   none yet     THE WELCOME, WHOLE: the title and the one line, the key points (an icon and a title each, and an
-//                "i" that opens at the most two sentences), the action, and the link to the write-up
+//                "i" that opens at the most two sentences), the action, and the link to "How it works"
 //   some         the invitations to the person (Accept, Decline), then "YOUR ACCOUNTS" with the action in its
 //                heading's line (in the window however long the list is), one row each: the account, who runs it
 //                ("Only you"; "2 of 3"), and what waits there for this person as counts; the row leads to the
@@ -27,13 +27,15 @@
 // THIS PAGE TAKES NO APPROVAL AND SENDS NOTHING BUT AN ANSWER TO AN INVITATION: one press, one answer, and not again
 // while it is on its way. Refresh opens the two watches anew; nothing is read on a clock.
 //
-// THE WRITE-UP ("How it works") is `guide`: the long text, in sections, with the way back and the same one action
-// at its end.
+// "HOW IT WORKS" is `guide`: A FEW CASES A PERSON RECOGNISES, each a card with its own drawing and colour, a title,
+// THE THING ITSELF (the row as the list draws it: `rowParts`, the same for both) and ONE line; what is longer is
+// behind the card's "i". No running text. The way back first; one link to the long text (`details`) and the same
+// one action at its end.
 import { type Group, type Invite, type SharedHooks, why } from "./hooks";
 import type { Makings } from "./making";
 import { CHECK, type Child, avatar, el, handle, icon } from "./page";
 import { type Known, LOADING, type Page, type Row, type Runs, after, pageOf, runsWords, waitsOf, welcomeOf } from "./welcome-core";
-import { GUIDE, GUIDE_TITLE, LINE, MORE, PERSON, POINTS, TITLE } from "./welcome-words";
+import { CASES, type Case, DETAILS_TITLE, GUIDE, GUIDE_TITLE, LINE, MORE, PERSON, POINTS, TITLE } from "./welcome-words";
 
 /** What the page watches and may answer: who is signed in, and the two of hooks.ts that list the person's accounts. */
 export type WelcomeHooks = Required<Pick<SharedHooks, "session" | "watchShared" | "invites">>;
@@ -44,7 +46,7 @@ export type Ways = {
     making: string;
     /** The making form, filled in with the refused one of this name. */
     edit(name: string): string;
-    /** The write-up. */
+    /** "How it works". */
     guide: string;
     /** An account's own page, at one of its tabs. */
     account(name: string, tab: "people" | "waiting"): string;
@@ -62,6 +64,14 @@ const runs = (by: Runs) => {
     if (!words) return el("span", { class: "no-rule" });
     return el("span", { class: "chip count", "data-runs": by.by }, icon(by.by === "some" ? CHECK : PERSON, "tick"), words, by.by === "some" ? el("span", { class: "sr" }, " must approve") : null);
 };
+
+/** What a row says, as the list draws it: the account's face and handle, who runs it, and what waits there for the person. */
+const rowParts = (row: Row): Child[] => [
+    avatar(row.account, "large"),
+    el("span", { class: "name" }, handle(row.account)),
+    runs(row.runs),
+    el("span", { class: "waits" }, ...waitsOf(row).map((one) => el("span", { class: "wait", "data-wait": one.kind }, one.words))),
+];
 
 export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, makings: Makings): Mounted => {
     let shared: Known<Group[]> = LOADING;
@@ -188,9 +198,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
                 "a",
                 // ("two": the row has a second line where the window is narrow.)
                 { class: `account-row${waits.length ? " two" : ""}`, href: ways.account(row.account, row.tab), "data-account": row.account, "data-state": "made", "data-tab": row.tab },
-                ...start,
-                runs(row.runs),
-                el("span", { class: "waits" }, ...waits.map((one) => el("span", { class: "wait", "data-wait": one.kind }, one.words))),
+                ...rowParts(row),
                 icon(CHEVRON, "chevron"),
             ),
         );
@@ -248,13 +256,46 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
     };
 };
 
-/** THE WRITE-UP: the long text, in sections; the way back first, the page's one action last. */
-export const guide = (ways: { back: string; making: string }): HTMLElement =>
+/** One case: its drawing and colour, its title and its "i", the row as the list draws it (and its owners' faces), and its one line. */
+const caseCard = (one: Case): HTMLElement => {
+    const more = el("p", { class: "more", id: `more-case-${one.id}`, hidden: true }, one.more);
+    const info = el("button", { class: "info", id: `info-case-${one.id}`, type: "button", "aria-expanded": "false", "aria-controls": more.id, "aria-label": `About: ${one.title}` }, el("span", { "aria-hidden": "true" }, "i"));
+    info.addEventListener("click", () => {
+        const opens = more.hidden;
+        more.hidden = !opens;
+        info.setAttribute("aria-expanded", String(opens));
+    });
+    return el(
+        "section",
+        { class: `case ${one.hue}`, "data-case": one.id },
+        el("div", { class: "case-head" }, icon(one.drawing, "case-icon"), el("h2", {}, one.title), info),
+        // THE THING ITSELF: the list's own box and row, so that the example and the real list look alike.
+        el("ul", { class: "accounts example" }, el("li", {}, el("div", { class: `account-row${waitsOf(one.row).length ? " two" : ""}`, "data-account": one.row.account }, ...rowParts(one.row)))),
+        one.owners.length ? el("span", { class: "faces" }, ...one.owners.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person)))) : null,
+        el("p", { class: "case-line" }, one.line),
+        more,
+    );
+};
+
+/** "HOW IT WORKS": the cases; the way back first, one link to the long text and the page's one action last. */
+export const guide = (ways: { back: string; making: string; details: string }): HTMLElement =>
     el(
         "article",
         { class: "guide", id: "guide" },
         el("a", { class: "back", id: "back", href: ways.back }, "‹ Your accounts"),
         el("h1", {}, GUIDE_TITLE),
+        el("div", { class: "cases", id: "cases" }, ...CASES.map(caseCard)),
+        el("a", { class: "guide-link", id: "details-link", href: ways.details }, DETAILS_TITLE, icon(CHEVRON, "chevron")),
+        action(ways.making),
+    );
+
+/** THE LONG TEXT, in sections, one link away from the cases; the way back to them first. */
+export const details = (ways: { back: string }): HTMLElement =>
+    el(
+        "article",
+        { class: "guide details", id: "details" },
+        el("a", { class: "back", id: "back", href: ways.back }, `‹ ${GUIDE_TITLE}`),
+        el("h1", {}, DETAILS_TITLE),
         ...GUIDE.map((section) =>
             el(
                 "section",
@@ -263,5 +304,4 @@ export const guide = (ways: { back: string; making: string }): HTMLElement =>
                 ...section.parts.map((part) => (typeof part === "string" ? el("p", {}, part) : el("dl", {}, ...part.terms.flatMap(([term, means]) => [el("dt", {}, term), el("dd", {}, means)])))),
             ),
         ),
-        action(ways.making),
     );

@@ -1,7 +1,7 @@
 /*
-    The styles of the app's first page (welcome.ts), of its making form (making.ts) and of its write-up, over the
-    "New shared account" page's own (page.css: the colours of both schemes, the card, the chips, the buttons, the
-    rows of an invitation).
+    The styles of the app's first page (welcome.ts), of its making form (making.ts), of "How it works" and of the
+    long text behind it, over the "New shared account" page's own (page.css: the colours of both schemes, the card,
+    the chips, the buttons, the rows of an invitation).
 
     ONE GRID. The page is one column, 44rem at the most (the making form: 26rem). In it:
       - the key points: one column, two from 700 px;
@@ -9,7 +9,8 @@
         that every row's parts stand under the row's above; under 560 px what waits goes under the name. A row that
         is being made has a bar along its bottom edge; one that was refused has why, and what to do, under its name;
       - an invitation: picture, who, the answers; under 560 px the answers go under;
-      - the making form: every field box is the card's width (the person to add is added inside its own box).
+      - the making form: every field box is the card's width (the person to add is added inside its own box);
+      - "How it works": its cases one column, two from 720 px; in each the list's own row, as in a narrow window.
     Every control is at least 44 px high. Dark, light or the device's: as page.css says them.
 */
 @import "./page.css";
@@ -123,8 +124,40 @@ button.in-field { min-height: 44px; border: 0; background: none; color: var(--ac
 .invite-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 0.8rem; }
 .invite-row .answers { display: flex; gap: 0.5rem; margin: 0; }
 
-/* The write-up. */
+/* "How it works", and the long text one link further. */
 .guide { display: flex; flex-direction: column; }
+/* "How it works": a few cases, each a card of its own colour (its band, its ground, its drawing's tile: the colour
+   says nothing that the drawing and the words do not), with the row as the list draws it, and one line. The four
+   colours are the cards' own, each dark enough on its tile in the light scheme and light enough in the dark one. */
+:root { --blue: #3b5bdb; --green: #1a7f4b; --amber: #a85400; --violet: #8a2fb8; }
+@media (prefers-color-scheme: dark) {
+    :root { --blue: #8fa3ff; --green: #6fd39b; --amber: #f0a840; --violet: #d59cf5; }
+}
+.cases { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem; margin: 0.4rem 0 0.6rem; }
+.case { --hue: var(--accent); background: var(--panel); border: 1px solid var(--line); border-top: 4px solid var(--hue); border-radius: 14px; padding: 0.8rem 0.9rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.case { background: color-mix(in srgb, var(--hue) 7%, var(--panel)); border-color: color-mix(in srgb, var(--hue) 30%, var(--line)); border-top-color: var(--hue); }
+.case.blue { --hue: var(--blue); }
+.case.green { --hue: var(--green); }
+.case.amber { --hue: var(--amber); }
+.case.violet { --hue: var(--violet); }
+.case-head { display: grid; grid-template-columns: 48px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.7rem; }
+.guide .case-head h2 { margin: 0; font-size: 1.05rem; line-height: 1.3; }
+.icon.case-icon { width: 48px; height: 48px; padding: 10px; border-radius: 14px; background: var(--soft); color: var(--hue); }
+.icon.case-icon { background: color-mix(in srgb, var(--hue) 18%, var(--panel)); }
+/* The thing itself: the list's own box and row. In a card the row is as the list has it in a narrow window: what
+   waits goes under the name. (No arrow: the example leads nowhere.) */
+.accounts.example { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.accounts.example .account-row.two .avatar { grid-row: 1 / span 2; }
+.accounts.example .account-row .waits { grid-column: 2 / span 2; grid-row: 2; justify-content: flex-start; margin-top: 0.35rem; }
+.case .faces { margin: 0; padding-left: 0.2rem; }
+.guide .case p { max-width: none; margin: 0; }
+.case-line { font-weight: 600; color: var(--ink); }
+.case .more { padding: 0; }
+.case .more[hidden] { display: none; }
+.guide #details-link { align-self: flex-start; }
+@media (min-width: 720px) {
+    .cases { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .guide h1 { text-align: left; margin: 0.6rem 0 0.4rem; }
 .guide h2 { font-size: 1.05rem; color: var(--ink); margin: 1.4rem 0 0.3rem; }
 .guide p { max-width: 38rem; }

@@ -1,17 +1,19 @@
 // welcome-shots.mjs: PICTURES OF THE MOCK OF THE APP'S FIRST PAGE (mock-dist/welcome-mock.html, built by
 // `yarn mock:welcome`), opened from disk in a headless browser: no node, no network. Each state at a desk's width,
 // dark, and at a phone's, light:
-//   none, none with an "i" open, the making form (empty, with a name, with two owners, with a name the person has, with
-//   a name they cannot pay and one they can, a short one they can, and one they cannot at 1 psi), an account made, two of
-//   the person's own, own and shared with things waiting (and with the strip's "i" open), one being made (and two),
-//   one refused, unread, loading, the write-up
+//   none, none with an "i" open (and with all four), the making form (empty, with a name, with two owners, with a
+//   name the person has, with a name they cannot pay and one they can, a short one they can, and one they cannot at
+//   1 psi), an account made, two of the person's own, own and shared with things waiting (and with the strip's "i"
+//   open), one being made (and two), one refused, unread, loading, "How it works" (and with a card's "i" open), the
+//   long text behind it
 // and for each it says the smallest control it found (a RED under 44 px), whether anything is wider than the
 // window, and how many primary actions there are (a RED over one).
 //
 // IT PRESSES WHAT A PERSON WOULD, AND ONLY WHAT IS IN THE WINDOW WHEN IT IS PRESSED (a RED where it is not): New
 // account, the name typed key by key (the price changes with it), Create account, and then the list at once with
 // the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
-// removed again; Edit and Remove of a refused one; a row, Accept, Refresh, the write-up's link and its way back.
+// removed again; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of the welcome, "How it works",
+// a card's "i", the link to the long text, and the ways back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
 // It waits for what the page shows and on no clock.
 //
@@ -20,8 +22,12 @@
 // PASSWORD MANAGER DRAWS IS NOT SOMETHING A HEADLESS ENGINE HAS (Playwright's WebKit is not Safari, and has no
 // password manager): what is held is what a manager reads.
 //
-// AND AT EACH PICTURE: that nothing in sight, the mock's own strip and notes too, is said in the words the people
+// AND AT EACH PICTURE: that nothing drawn, the mock's own strip and notes too, is said in the words the people
 // who build this use among themselves (src/plain-words.ts, the one list).
+//
+// AT "HOW IT WORKS" IT HOLDS, as this engine drew it in this scheme: that each case is shown as its row, that a
+// case's row looks as the list's own row does (part by part: sizes, letters, colours), that each card's drawing,
+// band and words stand out from their ground (the contrast it measured), and that nothing there is running text.
 //
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
@@ -128,6 +134,24 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         await page.locator(selector).scrollIntoViewIfNeeded();
         await press(selector, what);
     };
+    /** How a row's parts look as this engine drew them: their sizes, letters and colours (not where the row stands). */
+    const lookOf = (selector) =>
+        page.locator(selector).evaluate((row) => {
+            const look = (part, ...names) => {
+                const drawn = row.querySelector(part);
+                const style = getComputedStyle(drawn);
+                const box = drawn.getBoundingClientRect();
+                return [`${Math.round(box.height)} high`, ...names.map((name) => style[name])].join(" ");
+            };
+            const list = getComputedStyle(row.closest("ul"));
+            return {
+                picture: look(".avatar", "width", "backgroundColor", "color", "fontSize", "fontWeight", "borderRadius"),
+                name: look(".account-name", "fontSize", "fontWeight", "color"),
+                runs: look(".chip.count", "fontSize", "fontWeight", "color", "backgroundColor", "borderTopColor", "borderRadius"),
+                waits: look(".wait", "fontSize", "fontWeight", "color", "backgroundColor", "borderRadius"),
+                box: [list.backgroundColor, list.borderTopColor, list.borderRadius, list.paddingLeft].join(" "),
+            };
+        });
     /** Typed key by key into the name, as a person types: what the price says after each key. */
     const typeName = async (typed) => {
         await press("#handle", "the name");
@@ -253,6 +277,8 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const said = await page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account}: ${row.querySelector("[data-runs]").dataset.runs} ${[...row.querySelectorAll(".wait")].map((one) => one.textContent).join(", ")}`.trim()));
     held(said.join("; ") === "savings2: you; team7: some 2 to approve; shop4: you; garden2: some 1 to send; book-club9: some", `who runs each, and what waits for the person: ${said.join("; ")}`);
     held(await inView("#new"), "New account is in the window, however long the list is");
+    // (How a row with something waiting looks here: "How it works" is held against it below.)
+    const listLook = await lookOf('#accounts [data-account="team7"]');
     await shot("mixed");
     await press('#accounts [data-account="team7"]', "the row of team7");
     await page.waitForSelector("#mock-note");
@@ -317,17 +343,56 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator("#welcome.welcome, #accounts, #unread").count()) === 0, "loading is not drawn as none, as a list, or as unread");
     await shot("loading");
 
-    // Every "i" of the welcome read, one after another, as somebody who wants to know does. Then the write-up, and
-    // its way back.
+    // Every "i" of the welcome read, one after another, as somebody who wants to know does. Then "How it works".
     await open("none");
     await page.waitForSelector("#welcome.welcome");
     for (const point of ["own", "others", "act", "fuel"]) await pressBelow(`#info-${point}`, `the "i" of the point "${point}"`);
     held((await page.locator("#welcome .more").count()) === 4, 'each "i" that was opened stays open: all four are read at once');
     await shot("none-info-all");
-    await pressBelow("#guide-link", "the write-up's link");
-    await page.waitForSelector("#guide");
-    held((await page.locator("#guide h2").first().textContent()) === "An account of your own", "the write-up starts with an account of the person's own");
+    await pressBelow("#guide-link", '"How it works"');
+    await page.waitForSelector("#guide #cases");
+    // "HOW IT WORKS": a few cases, each a card with the row as the list draws it, and one line. No running text.
+    const cases = await page.locator("#cases [data-case]").evaluateAll((all) =>
+        all.map((card) => `${card.dataset.case}: ${[...card.querySelectorAll(".accounts.example .chip.count, .accounts.example .wait")].map((part) => part.textContent.replace(" must approve", "")).join(" + ")}`),
+    );
+    held(cases.join("; ") === "own: Only you; either: 1 of 2; club: 2 of 3; waits: 2 of 3 + 1 to approve", `each case is shown as its row: ${cases.join("; ")}`);
+    const lines = await page.locator("#guide p").evaluateAll((all) => all.filter((one) => one.getClientRects().length).map((one) => one.className));
+    held(lines.join() === "case-line,case-line,case-line,case-line", `no running text: what is said is each card's one line (${lines.length} paragraphs in sight)`);
+    const tops = await page.locator("#cases [data-case]").evaluateAll((all) => all.map((card) => Math.round(card.getBoundingClientRect().top)));
+    held(width >= 720 ? tops[0] === tops[1] && tops[2] === tops[3] && tops[2] > tops[0] : tops.every((top, at) => !at || top > tops[at - 1]), `the cards stand ${width >= 720 ? "two abreast" : "one under another"}: their tops ${tops.join(", ")}`);
+    // The example and the real list look alike: the row with something waiting, part by part, as this engine drew both.
+    const caseLook = await lookOf('[data-case="waits"] .accounts.example [data-account]');
+    const unlike = Object.keys(listLook).filter((part) => listLook[part] !== caseLook[part]);
+    held(!unlike.length, `a case's row looks as the list's own row does${unlike.length ? `: not its ${unlike.map((part) => `${part} (${caseLook[part]} for ${listLook[part]})`).join(", ")}` : ""}`);
+    // Each card's colour, in this scheme: its drawing stands out from its tile, and its words from the card.
+    const faint = await page.locator("#cases [data-case]").evaluateAll((all) => {
+        const light = (text) => {
+            const parts = text.match(/[\d.]+/g).map(Number);
+            const [r, g, b] = (text.startsWith("color(") ? parts.slice(0, 3) : parts.slice(0, 3).map((part) => part / 255)).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const apart = (ink, ground) => (Math.max(light(ink), light(ground)) + 0.05) / (Math.min(light(ink), light(ground)) + 0.05);
+        return all.flatMap((card) => {
+            const of = (part) => getComputedStyle(card.querySelector(part));
+            const ground = getComputedStyle(card).backgroundColor;
+            const found = { drawing: [apart(of(".case-icon").color, of(".case-icon").backgroundColor), 3], title: [apart(of("h2").color, ground), 4.5], line: [apart(of(".case-line").color, ground), 4.5], band: [apart(getComputedStyle(card).borderTopColor, ground), 3] };
+            return Object.entries(found).flatMap(([what, [ratio, least]]) => (ratio >= least ? [] : [`${card.dataset.case}: its ${what} ${ratio.toFixed(1)} to 1`]));
+        });
+    });
+    held(!faint.length, `each card's drawing, band and words stand out from their ground in ${scheme}${faint.length ? `: not ${faint.join("; ")}` : ""}`);
     await shot("how");
+    await pressBelow("#info-case-club", 'the "i" of a card');
+    await page.waitForSelector("#more-case-club", { state: "visible" });
+    held((await page.locator("#cases .more").evaluateAll((all) => all.filter((one) => one.getClientRects().length).length)) === 1, 'a card\'s "i" opens its own sentences and no other card\'s');
+    await shot("how-info");
+    // The long text is one link further, and leads back to the cases.
+    await pressBelow("#details-link", "the link to the long text");
+    await page.waitForSelector("#details");
+    held((await page.locator("#details h2").first().textContent()) === "An account of your own" && (await page.locator("#details [data-section]").count()) > 3, "the long text starts with an account of the person's own");
+    await shot("details");
+    await press("#back", "the way back to the cases");
+    await page.waitForSelector("#guide #cases");
+    held((await hash()) === "#how", "the long text leads back to the cases");
     await press("#back", "the way back");
     await page.waitForSelector("#welcome.welcome");
 

@@ -2,8 +2,9 @@
 // your own press", "satisfied", "the form underneath", "stand-in"), or what the thing is made of ("plugin", "chain",
 // "service", "multi-sig"). Somebody who opens the page has no such words: what is drawn says what happens to them.
 //
-// ONE LIST. The first page, its making form, its rows, its "i" texts, the write-up and the mock's own notes draw
-// none of these; the unit tests and the picture walk both hold that with this list and no other.
+// ONE LIST. The first page, its making form, its rows, its "i" texts, "How it works", the long text behind it and
+// the mock's own notes draw none of these; the unit tests and the picture walk both hold that with this list and
+// no other.
 //
 // ("send" and "sends" are a person's words: a count on the list says "1 to send". "sent", as in "is sent", is not.)
 //

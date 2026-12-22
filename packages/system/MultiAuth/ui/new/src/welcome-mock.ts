@@ -22,7 +22,8 @@
 //
 // WHERE THE PAGE'S LINKS LEAD HERE (the fragment of the address):
 //   (none)                 the page
-//   #how                   the write-up, "How it works" (the page's own second view: welcome.ts `guide`)
+//   #how                   "How it works": a few cases, each a card (the page's own second view: welcome.ts `guide`)
+//   #details               the long text, one link away from the cases ("All the details": welcome.ts `details`)
 //   #new                   the making form (making.ts). `&name=<typed>` in the address: the form opens with that
 //                          typed into the name, as a person would type it (so that a name the person can pay, and
 //                          one they cannot, each have an address; a short one too: `?show=own&name=bobby#new`)
@@ -38,7 +39,7 @@ import { SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { CALLED, type Mounted, figure, makingsOf, mountMaking } from "./making";
 import { standInQuote } from "./name-price-stand-in";
 import { el } from "./page";
-import { type Ways, type WelcomeHooks, guide, mount as mountWelcome } from "./welcome";
+import { type Ways, type WelcomeHooks, details, guide, mount as mountWelcome } from "./welcome";
 
 const SHOW = { none: "None yet", own: "Two of your own", mixed: "Your own and shared", making: "One being made", refused: "One refused", unread: "Could not be read", loading: "Still loading" } as const;
 type Show = keyof typeof SHOW;
@@ -179,7 +180,10 @@ const route = () => {
     window.scrollTo(0, 0);
     if (at === "#how") {
         document.body.dataset.view = "guide";
-        page.replaceChildren(guide({ back: LIST, making: WAYS.making }));
+        page.replaceChildren(guide({ back: LIST, making: WAYS.making, details: "#details" }));
+    } else if (at === "#details") {
+        document.body.dataset.view = "guide";
+        page.replaceChildren(details({ back: WAYS.guide }));
     } else if (form) {
         document.body.dataset.view = "form";
         shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = "") }, form[1]);
