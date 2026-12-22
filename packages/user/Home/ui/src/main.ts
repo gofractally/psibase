@@ -3989,6 +3989,8 @@ place.stepped(() => {
             active = at.app;
             save();
             draw();
+            // (THE APP IN FRONT HAS THE KEYBOARD, by Back and Forward as by any other way to the front: `keyboardTo`.)
+            keyboardTo(at.app);
         } else show(at.app, at.path, false);
     } else {
         drawDesktop();
