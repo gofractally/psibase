@@ -116,13 +116,14 @@
     const argumentsView = (row, action) => {
         const holder = el("span", { class: "args" });
         const show = (reading) => {
-            const shown = ways.argumentsOf(row, action.data, reading);
+            const shown = ways.argumentsOf(row, action, reading);
             holder.replaceChildren(
                 ...[
                     shown.json !== undefined ? el("span", { class: "mono json", text: shown.json }) : null,
                     shown.note ? el("span", { class: "s" }, [el("span", { text: shown.note }), tip("read")]) : null,
                     shown.hex ? el("span", { class: "mono wrap", text: shown.hex }) : null,
                     shown.why ? el("span", { class: "s", text: shown.why }) : null,
+                    shown.hash ? el("span", { class: "mono wrap", text: shown.hash }) : null,
                 ].filter(Boolean),
             );
         };
@@ -156,6 +157,7 @@
                     pair("Id", row.id || "could not be read", true),
                     row.unread ? pair("Why not", row.unread) : null,
                     pair("Size", `${ways.count(row.size)} bytes · ${row.claims} claim${row.claims === 1 ? "" : "s"} · ${row.proofs} signature${row.proofs === 1 ? "" : "s"}`),
+                    pair("Kept here", ways.keptOf(row)),
                 ].concat(ways.signedWith(row).map(([label, value]) => pair(label, value, true)))),
                 el("h2", { text: row.actionCount === 1 ? "The action" : `The ${ways.count(row.actionCount)} actions` }),
                 el("div", { class: "list" }, row.actions.map((a, i) => el("div", { class: "li flat" }, [el("span", { class: "t", text: String(i + 1) }), el("span", { class: "what" }, [el("span", { class: "w", text: `${a.service} · ${a.method}` }), el("span", { class: "s", text: `sent as ${a.sender} · ${ways.count(a.size)} bytes of arguments` }), read ? argumentsView(row, a) : null]), el("span", {})]))),
@@ -192,7 +194,7 @@
         ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked in this browser, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
         ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
-        ["how-read", "What an action says", ["Each action's arguments are read from the bytes that were sent, with the schema its service publishes on this network.", "That is the schema published today. A service may have published another since the transaction was sent, and the names shown are then today's.", "Where a service publishes none, or the bytes do not fit it, the bytes are shown as they are. A transaction above 16 KiB is written down without its bytes, and its arguments cannot be shown."]],
+        ["how-read", "What an action says", ["Each action's arguments are read from the bytes that were sent, with the schema its service publishes on this network.", "That is the schema published today. A service may have published another since the transaction was sent, and the names shown are then today's.", "Where a service publishes none, or the bytes do not fit it, the bytes are shown as they are.", "A transaction of up to 1 MiB is written down whole. Of a larger one the material points are kept: every action, who sent it, and its arguments unless they are large. A large argument is kept as its size and its SHA-256, and the transaction's own id is always kept. Installed as an app, this browser keeps everything."]],
         ["how-bill", "What it was billed", ["The network tells the account that pays, once, as the block is made: how long the transaction ran, the bytes it added and removed, its size, and what that cost in fuel, counted in the fuel token's smallest unit.", "That bill names no transaction. This browser puts it on a row only when it is certain whose it is: one bill was heard for the block, and one transaction sent from here is in it. With more of either, the row says they were not told apart.", "A browser that was not listening has no bill, and the network keeps none unless the account asked it to."]],
         ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
     ];

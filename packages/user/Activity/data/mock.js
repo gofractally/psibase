@@ -65,10 +65,11 @@
     // The one row asked for: the bytes, and each action's (none for a transaction too large to have been kept).
     const one = (found) => {
         if (!found) return null;
-        if (found.size > ways.KEPT_BYTES) return Object.assign({}, found);
+        // (A transaction too large to be kept whole: its small arguments, and of a large one the size and the hash.)
+        if (found.pruned) return Object.assign({}, found, { actions: found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { pruned: { size: a.size, hash: state === "hostile" ? MARKUP : hex(32, i + 91) } } : { data: hex(a.size, i + 3) })) });
         return Object.assign({}, found, { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff), actions: found.actions.map((a, i) => Object.assign({}, a, { data: state === "hostile" ? MARKUP : hex(a.size, i + 3) })) });
     };
-    all[8].size = 20000;
+    Object.assign(all[8], { size: 1340112, pruned: true, actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
     let asked = false;
     const rows = (before, how) => {

@@ -177,24 +177,34 @@ test("JSON is set out over lines with no number read: twenty digits leave as the
 
 test("an action's arguments: JSON only as the reader read it, else the bytes with the reason, else why there are none", () => {
     const sent = row({ size: 300 });
-    assert.deepEqual(ways.argumentsOf(sent, "0a00", { read: true, json: '{"to":"bob"}' }), { json: '{\n  "to": "bob"\n}', note: "as the service's schema reads them today" });
+    const act = (more) => Object.assign({ sender: "alice", service: "tokens", method: "credit", size: 2 }, more || {});
+    assert.deepEqual(ways.argumentsOf(sent, act({ data: "0a00" }), { read: true, json: '{"to":"bob"}' }), { json: '{\n  "to": "bob"\n}', note: "as the service's schema reads them today" });
     // Not read: the bytes as they are and the reader's reason; never a JSON.
     for (const why of ["The service publishes no schema, so its arguments cannot be read.", 'The service\'s schema has no action "credit".', 'The arguments do not read as the schema\'s "credit": too short']) {
-        const shown = ways.argumentsOf(sent, "0a00", { read: false, why });
-        assert.deepEqual(shown, { hex: "0a00", why });
+        assert.deepEqual(ways.argumentsOf(sent, act({ data: "0a00" }), { read: false, why }), { hex: "0a00", why });
     }
-    assert.deepEqual(ways.argumentsOf(sent, "0a00", undefined), { hex: "0a00", why: "The service's schema is being read." });
-    assert.deepEqual(ways.argumentsOf(sent, "", { read: true, json: "{}" }), { json: "{}", note: "as the service's schema reads them today" });
+    assert.deepEqual(ways.argumentsOf(sent, act({ data: "0a00" }), undefined), { hex: "0a00", why: "The service's schema is being read." });
+    assert.deepEqual(ways.argumentsOf(sent, act({ data: "" }), { read: true, json: "{}" }), { json: "{}", note: "as the service's schema reads them today" });
     // A reading that does not say `read: true` is not one, whatever else it carries.
-    assert.equal(ways.argumentsOf(sent, "0a00", { json: '{"to":"bob"}' }).json, undefined);
-    // No bytes were handed: too large to have been kept (the supervisor's own limit), never kept, or not readable.
-    const kept = 16 * 1024;
-    assert.match(readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-rows.ts"), "utf8"), /export const KEPT_BYTES = 16 \* 1024;/);
-    assert.equal(ways.KEPT_BYTES, kept);
-    assert.ok(readFileSync(join(__dirname, "../site/js/app.js"), "utf8").includes("A transaction above 16 KiB is written down without its bytes"));
-    assert.deepEqual(ways.argumentsOf(row({ size: kept + 1 }), undefined, { read: true, json: "{}" }), { why: "Not shown: too large to keep on this device." });
-    assert.deepEqual(ways.argumentsOf(row({ size: kept }), undefined, undefined), { why: "Not shown: the bytes were not kept on this device." });
-    assert.deepEqual(ways.argumentsOf(row({ size: 40, unread: "the bytes are not a signed transaction" }), undefined, undefined), { why: "Not shown: the bytes could not be read." });
+    assert.equal(ways.argumentsOf(sent, act({ data: "0a00" }), { json: '{"to":"bob"}' }).json, undefined);
+    // A LARGE ARGUMENT OF A TRANSACTION TOO LARGE TO BE KEPT WHOLE: its size and its hash, and no reading of it.
+    const hash = "ab".repeat(32);
+    assert.deepEqual(ways.argumentsOf(row({ size: 1340112, pruned: true }), act({ size: 1339800, pruned: { size: 1339800, hash } }), { read: true, json: '{"x":1}' }), { why: "The large part was not kept on this device: 1,339,800 bytes. Their SHA-256:", hash });
+    // (What was kept is shown, hash beside it or not: the bytes are what is read.)
+    assert.equal(ways.argumentsOf(sent, act({ data: "0a00", pruned: { size: 2, hash } }), { read: true, json: "{}" }).json, "{}");
+    // A pruned part with no hash says nothing of a hash.
+    assert.deepEqual(ways.argumentsOf(sent, act({ pruned: { size: 9, hash: "" } }), undefined), { why: "Not shown: the bytes were not kept on this device." });
+    // No bytes and no hash (a row from before either was kept), or bytes that are no transaction.
+    assert.deepEqual(ways.argumentsOf(sent, act(), { read: true, json: "{}" }), { why: "Not shown: the bytes were not kept on this device." });
+    assert.deepEqual(ways.argumentsOf(row({ size: 40, unread: "the bytes are not a signed transaction" }), act(), undefined), { why: "Not shown: the bytes could not be read." });
+    assert.deepEqual(ways.argumentsOf(sent, undefined, undefined), { why: "Not shown: the bytes were not kept on this device." });
+});
+
+test("a row that holds only the pruned form says so; a whole one, and one from before, say nothing", () => {
+    assert.equal(ways.keptOf(row({ pruned: true })), "the pruned form: large arguments as their size and hash");
+    for (const other of [{}, { pruned: false }, { pruned: "yes" }, { pruned: 1 }]) assert.equal(ways.keptOf(row(other)), "", JSON.stringify(other));
+    // The write-up says what is kept as the supervisor keeps it.
+    assert.ok(readFileSync(join(__dirname, "../site/js/app.js"), "utf8").includes("A transaction of up to 1 MiB is written down whole."));
 });
 
 const inBlock = (more) => row(Object.assign({ state: "in-block", answer: { at: NOW, status: 200, block: { number: 4812, id: "ab" } } }, more || {}));

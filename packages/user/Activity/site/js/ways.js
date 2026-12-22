@@ -143,9 +143,6 @@
         ];
     };
 
-    /** The most bytes of a transaction the log keeps (the supervisor's `KEPT_BYTES`, host/signed-rows.ts): above it a row has the actions and no bytes. */
-    const KEPT_BYTES = 16 * 1024;
-
     /**
      * JSON TEXT, SET OUT OVER LINES, WITH NOTHING IN IT READ AS A NUMBER: a number of twenty digits leaves as the
      * digits it came with (`JSON.parse` would round it). Text that is not JSON's is given back as it is.
@@ -185,24 +182,31 @@
     };
 
     /**
-     * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issue 3064). `data`: the action's bytes as hex, as the
-     * supervisor hands them on the one row asked for; undefined where it handed none. `reading`: what the shared
-     * reader said of them against the schema the service publishes NOW:
+     * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issues 3064, 3069). `action`: as the supervisor hands it on the
+     * one row asked for: `data`, its arguments' bytes as hex, where the log kept them; or `pruned`, `{ size, hash }`,
+     * where it kept only how many bytes they were and their SHA-256 (a large argument of a transaction too large
+     * to be kept whole); neither on a row from before either was kept. `reading`: what the shared reader said of
+     * `data` against the schema the service publishes NOW:
      *   { read: true, json }    the arguments as JSON text
      *   { read: false, why }    not read, and why (no schema published, no such action in it, the bytes do not fit)
      *   undefined               not asked yet
-     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes).
-     * Never a JSON that was not read from the bytes.
+     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why, hash? }` (no
+     * bytes). Never a JSON that was not read from the bytes.
      */
-    const argumentsOf = (row, data, reading) => {
+    const argumentsOf = (row, action, reading) => {
+        const data = action && action.data;
         if (typeof data !== "string") {
-            if (row.unread) return { why: "Not shown: the bytes could not be read." };
-            return row.size > KEPT_BYTES ? { why: "Not shown: too large to keep on this device." } : { why: "Not shown: the bytes were not kept on this device." };
+            const pruned = action && action.pruned;
+            if (pruned && typeof pruned.hash === "string" && pruned.hash) return { why: `The large part was not kept on this device: ${count(pruned.size)} bytes. Their SHA-256:`, hash: pruned.hash };
+            return row.unread ? { why: "Not shown: the bytes could not be read." } : { why: "Not shown: the bytes were not kept on this device." };
         }
         if (!reading) return { hex: data, why: "The service's schema is being read." };
         if (reading.read !== true) return { hex: data, why: String(reading.why || "The arguments were not read.") };
         return { json: setOut(reading.json), note: "as the service's schema reads them today" };
     };
+
+    /** What a row's own screen says of how much of the transaction this device holds; "": all of it, or a row from before this was said. */
+    const keptOf = (row) => (row.pruned === true ? "the pruned form: large arguments as their size and hash" : "");
 
     /** Digits (a whole number, "-" before a negative one) as a BigInt; undefined: not digits. */
     const whole = (digits) => (typeof digits === "string" && /^-?\d+$/.test(digits) ? BigInt(digits) : typeof digits === "number" && Number.isSafeInteger(digits) ? BigInt(digits) : undefined);
@@ -265,7 +269,7 @@
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, billOf, TIPS, ASKING, WAITED_MS, KEPT_BYTES };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, keptOf, billOf, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);
