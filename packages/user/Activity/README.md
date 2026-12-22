@@ -77,7 +77,10 @@ settings with `signedKeep(account, keep)`.
   in a tab (`level: "web"`), and Home does not say yet: until it does,
   nothing is shown. The button "Ways to keep it" is there only where the
   page library has `dock.improve`, which is Home's to add as well.
-- Not run on a chain yet. What was run is below.
+- Run on a scratch chain inside Home, in Chromium only
+  (`packages/user/Supervisor/ui/e2e/signed-log.mjs`): Home asks; with
+  leave a real transfer's screen shows each action's arguments as JSON
+  and what it was billed. What else was run is below.
 
 ## The files
 

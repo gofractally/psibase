@@ -13,6 +13,11 @@
 //          address, and when (between the press and the answer, by this program's clock);
 //        - its answer is the node's: the level, the outcome, the block's number and the block's id; its state is
 //          "in-block" (or "final").
+//      AND WHAT THE NETWORK BILLED FOR IT (src/host/billed-tap.ts; ../../SIGNED-LOG.md, "What a transaction was
+//      billed"): the row has the bill's five figures, and they are the figures of THE BILLING PLUGIN'S OWN ROW for
+//      that block on this device (the plugin of `vserver` keeps each bill it hears: its table `Charge`, read here
+//      from the browser's database by a reader of this program's own). Two readers of the one event, and one
+//      transaction in the block: the figures must be the same.
 //   4. EVERY push heard since the first page, whoever sent it: one sent by a document of the supervisor's origin has
 //      a row with the node's id. One that a page of another origin sent by itself has none, and is SAID. A sign-up has
 //      two such: the invite's own page sends the transaction that makes the account (signed with the invite's key)
@@ -33,14 +38,16 @@
 //   9. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
 //      (an app is used in Home, and Home opens only an app the person has added). "Add app" there is a transaction
 //      of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as the page that
-//      showed it (not Home as the app). Activity then opens in Home, and HOME ASKS THE PERSON whether it may see
+//      showed it (not Home as the app); and it has its bill, as the transfer's has (it was sent from an app's frame
+//      under Home, another document than the tab of step 2). Activity then opens in Home, and HOME ASKS THE PERSON whether it may see
 //      their activity (Home/ui/src/signed.tsx). Until the answer Activity is shown nothing of the log. "Allow" is
 //      pressed, as a person does, once its answers are no longer dim.
 //  10. WITH THAT LEAVE ACTIVITY SHOWS WHAT WAS SENT: the transfer of step 2 is in its list, and its own screen shows
 //      EACH ACTION'S ARGUMENTS AS JSON, read with the schema the action's service publishes (packages/user/Activity,
 //      packages/shared-ui/lib/action-arguments.ts): the transfer's receiver, amount and memo as they were sent. The
 //      page asked the node, at its own address, for the schema of each service of that transaction, once each, and
-//      for nothing before the transaction was opened.
+//      for nothing before the transaction was opened. And "What it was billed": the screen's four lines are the
+//      row's figures of step 3, set out by this program's own arithmetic.
 //  11. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
@@ -51,6 +58,9 @@
 //     pass those requests on yet (../../SIGNED-LOG.md, "For Home");
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
 //     (signed-log.test.ts);
+//   - a bill that cannot be tied to one row: two of the account's transactions in one block, a transaction another
+//     account pays for, a frame closed before its answer was filed, a block given up and made again
+//     (signed-billed.test.ts, billed-tap.test.ts, remote-billed.test.ts);
 //   - Safari and Firefox: this walk is Chromium's;
 //   - the sign-in pages' own pushes (a key added or replaced, an owner's transaction), each noted by the same call.
 //
@@ -237,6 +247,73 @@ const rowsOf = (account, p = page) =>
         const rows = await globalThis.signedLog.rows(who);
         return rows.map((row) => ({ ...row, bytes: row.bytes ? Array.from(row.bytes, (b) => b.toString(16).padStart(2, "0")).join("") : undefined }));
     }, account);
+/**
+ * THE BILLING PLUGIN'S OWN ROWS on this device for `account` (the plugin of `vserver` keeps each bill it hears in its
+ * table `Charge`), as hex: read from the browser's database of the plugins' tables, whose keys are [chain, user, app,
+ * table, key]. (A database that is not there yet is not opened: opening it would make it, without its store.)
+ */
+const chargesOf = (account, p = page) =>
+    hostFrameOf(p).evaluate(async (who) => {
+        const NAME = "psibase-client-plugin-tables";
+        if (!(await indexedDB.databases()).some((db) => db.name === NAME)) return [];
+        return new Promise((resolve, reject) => {
+            const open = indexedDB.open(NAME);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const db = open.result;
+                const names = [...db.objectStoreNames];
+                if (names.length === 0) return resolve([]);
+                const out = [];
+                const cursor = db.transaction(names, "readonly").objectStore(names[0]).openCursor();
+                cursor.onerror = () => reject(cursor.error);
+                cursor.onsuccess = () => {
+                    const at = cursor.result;
+                    if (!at) return resolve((db.close(), out));
+                    const key = at.key;
+                    if (Array.isArray(key) && key[1] === who && key[2] === "vserver" && key[3] === "Charge") out.push(String(at.value));
+                    at.continue();
+                };
+            };
+        });
+    }, account);
+/**
+ * One such row, read by this program (packages/system/VirtualServer/client-plugin `Charge`: every member of a fixed
+ * size, packed in the order of its declaration; 213 bytes, after the one byte that says so: a record this small
+ * says its size in one byte):
+ * account u64, newest_first u64, block u32, reserve u8, then net_bytes, cpu_ns, disk_bytes, net_cost, cpu_cost,
+ * disk_cost, cost, credit, disk_added, disk_removed, ... each 8 bytes. `fits`: the row's key part says the same block
+ * (`newest_first` is all ones less (block << 16 | n)): this reading has the members where they are.
+ */
+const chargeOf = (row) => {
+    const b = Buffer.from(row, "hex");
+    const head = 1;
+    if (b.length !== head + 213 || b[0] !== 213) return { fits: false, length: b.length, first: b[0] };
+    const u64 = (at) => b.readBigUInt64LE(head + at);
+    const block = b.readUInt32LE(head + 16);
+    const n = 0xffff_ffff_ffff_ffffn - u64(8) - (BigInt(block) << 16n);
+    return { fits: n >= 0n && n < 0x10000n && b[head + 20] <= 1, length: b.length, block, bill: { cpuNs: String(u64(29)), netBytes: String(u64(21)), diskAdded: String(u64(85)), diskRemoved: String(u64(93)), cost: String(b.readBigInt64LE(head + 69)) } };
+};
+/** The row's own word of its bill, once it has one: the bill is tied when the answer is folded, a moment after it. */
+const billedRow = async (id, p = page) => {
+    for (const end = Date.now() + 20000; ; ) {
+        const found = (await rowsOf(A, p)).find((r) => r.id === id);
+        if (found?.billed || found?.billShared || Date.now() > end) return found;
+        await p.waitForTimeout(250);
+    }
+};
+/** A bill's four lines as Activity sets them out, by this program's own arithmetic. */
+const grouped = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const billLines = (b) => {
+    const [cpu, net, added, removed, cost] = [b.cpuNs, b.netBytes, b.diskAdded, b.diskRemoved, b.cost].map(BigInt);
+    const micro = (cpu + 500n) / 1000n;
+    const bytes = (n) => `${grouped(n)} ${n === 1n ? "byte" : "bytes"}`;
+    return [
+        ["CPU time", cpu < 1000n ? `${cpu} ns` : `${grouped(micro / 1000n)}.${String(micro % 1000n).padStart(3, "0")} ms`],
+        ["Disk", added === 0n && removed === 0n ? "none" : [added > 0n ? `+${bytes(added)}` : "", removed > 0n ? `-${bytes(removed)}` : ""].filter(Boolean).join(", ")],
+        ["Network", bytes(net)],
+        ["Fuel", cost < 0n ? `${grouped(-cost)} given back` : grouped(cost)],
+    ];
+};
 const leave = (account, app, allowed, p = page) => hostFrameOf(p).evaluate(([who, name, on]) => globalThis.signedLog.setReader(who, name, on), [account, app, allowed]);
 const readersOf = (account, p = page) => hostFrameOf(p).evaluate((who) => globalThis.signedLog.readers(who), account);
 const stateOfRow = (row) => {
@@ -306,6 +383,22 @@ await step("THE LOG HAS IT: the row's id is the node's and this program's own, i
     check(["in-block", "final"].includes(stateOfRow(row)), `the row's state is ${stateOfRow(row)}`);
     check(receipt?.block === a.block.number, `the wallet's receipt names block ${receipt?.block}; the row ${a.block.number}`);
     return `${acts.join(", ")} for ${row.app}, by the path "${row.path}", ${row.size} bytes, ${sequenced ? "sequence" : "good until"} ${row.tapos.expiration}, ${stateOfRow(row)} ${a.block.number} (${a.block.id.slice(0, 16)}…)`;
+});
+
+await step("THE ROW SAYS WHAT THE NETWORK BILLED FOR IT: the five figures, and they are the billing plugin's own for that block on this device", async () => {
+    const mine = await billedRow(sent.reply.id);
+    check(mine?.billed && !mine.billShared, `the transfer's row says of its bill: ${JSON.stringify({ billed: mine?.billed, billShared: mine?.billShared })}`);
+    const b = mine.billed;
+    check(same(Object.keys(b).sort(), ["cost", "cpuNs", "diskAdded", "diskRemoved", "netBytes"]) && Object.values(b).every((v) => typeof v === "string" && /^(0|-?[1-9][0-9]*)$/.test(v)), `the row's bill is ${JSON.stringify(b)}`);
+    check(BigInt(b.cpuNs) > 0n && BigInt(b.netBytes) > 0n, `a transfer that ran for no time, or had no size: ${JSON.stringify(b)}`);
+    // THE DEVICE'S OWN STATEMENT: the one row the billing plugin wrote for that block.
+    const charges = (await chargesOf(A)).map(chargeOf);
+    check(charges.length > 0 && charges.every((c) => c.fits), `this program cannot read the billing plugin's rows: ${JSON.stringify(charges.map((c) => ({ fits: c.fits, length: c.length, first: c.first, block: c.block })))}`);
+    const ofBlock = charges.filter((c) => c.block === sent.reply.block.number);
+    check(ofBlock.length === 1, `the billing plugin has ${ofBlock.length} rows for block ${sent.reply.block.number}; its blocks: ${charges.map((c) => c.block).join(", ")}`);
+    check(same({ cpuNs: b.cpuNs, netBytes: b.netBytes, diskAdded: b.diskAdded, diskRemoved: b.diskRemoved, cost: b.cost }, ofBlock[0].bill), `the row says ${JSON.stringify(b)}; the billing plugin's row for the block says ${JSON.stringify(ofBlock[0].bill)}`);
+    row = { ...row, billed: b };
+    return `block ${sent.reply.block.number}: ran ${b.cpuNs} ns, ${b.netBytes} bytes on the network, disk +${b.diskAdded} -${b.diskRemoved}, cost ${b.cost}; the billing plugin's row says the same`;
 });
 
 await step("EVERY push the browser made since the first page: one a document of the supervisor's sent has a row with the node's id; one another page sent by itself has none", async () => {
@@ -433,6 +526,9 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     check(acts.includes("appstore/add"), `the row's actions are ${acts.join(", ")}`);
     check(r.app === "appstore" && r.shell === "home", `the row says it was sent for the app "${r.app}", shown in "${r.shell}"`);
     check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === added.reply.block.id, `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
+    // ITS BILL TOO: sent from an app's frame under Home, another document than the wallet's tab of step 2.
+    const bill = (await billedRow(added.reply.id))?.billed;
+    check(bill && BigInt(bill.cpuNs) > 0n, `the row of "Add app" has no bill: ${JSON.stringify((await rowsOf(A)).find((each) => each.id === added.reply.id))?.slice(0, 600)}`);
     const activity = frameAt("activity");
     check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
     // HOME'S QUESTION, in Home's own page (not in the app's frame).
@@ -446,7 +542,7 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     // (A press is taken once the answers are no longer dim: Home holds them a moment, so that a press meant for the page under the sheet is not an answer.)
     await page.waitForFunction(() => getComputedStyle(document.getElementById("signed-ask-allow")).opacity === "1", null, { timeout: 15000 });
     await page.locator("#signed-ask-allow").click();
-    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${title}"; Activity until then: "${says.slice(0, 100)}"`;
+    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}, billed ${bill.cpuNs} ns and ${bill.cost}; Home asked "${title}"; Activity until then: "${says.slice(0, 100)}"`;
 });
 
 await step("WITH THAT LEAVE ACTIVITY SHOWS WHAT WAS SENT: the transfer is in its list, and its screen shows each action's arguments as JSON, read with the schema the node served for its service, asked once a service", async () => {
@@ -482,7 +578,15 @@ await step("WITH THAT LEAVE ACTIVITY SHOWS WHAT WAS SENT: the transfer is in its
     const services = [...new Set(row.actions.map((a) => a.service))].sort();
     check(same(mine.map((a) => a.service).sort(), services) && mine.every((a) => a.status === 200 && a.path === "/proxy/packages/schema"), `the page asked ${JSON.stringify(mine)}; the transaction's services are ${services.join(", ")}`);
     check(schemaAsks.length === mine.length, `another page asked for a schema: ${JSON.stringify(schemaAsks)}`);
-    return `${actions.map((a) => `${a.name}: ${a.json.replace(/\s+/g, " ").slice(0, 160)}`).join(" || ")}; asked of the node: ${mine.map((a) => `${a.path}?service=${a.service} ${a.status}`).join(", ")}`;
+    // WHAT IT WAS BILLED: the row's figures of step 3, in the screen's four lines.
+    const billed = await activity.evaluate(() => ({
+        heads: [...document.querySelectorAll("h2")].filter((h) => h.textContent === "What it was billed").length,
+        lines: [...document.querySelectorAll("dl.bill .kv")].map((kv) => [kv.querySelector("dt").textContent, kv.querySelector("dd").textContent]),
+        sentence: document.querySelector("p.bill")?.textContent ?? null,
+    }));
+    check(billed.heads === 1 && billed.sentence === null && same(billed.lines, billLines(row.billed)), `the screen says of the bill ${JSON.stringify(billed)}; the row's figures are ${JSON.stringify(row.billed)}, which read ${JSON.stringify(billLines(row.billed))}`);
+    if (shots) await activity.locator("dl.bill").scrollIntoViewIfNeeded().then(() => page.screenshot({ path: `${shots}/activity-bill-in-home.png` }));
+    return `${billed.lines.map(([label, value]) => `${label} ${value}`).join(", ")} || ${actions.map((a) => `${a.name}: ${a.json.replace(/\s+/g, " ").slice(0, 160)}`).join(" || ")}; asked of the node: ${mine.map((a) => `${a.path}?service=${a.service} ${a.status}`).join(", ")}`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {
