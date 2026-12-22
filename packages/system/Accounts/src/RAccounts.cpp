@@ -2,7 +2,6 @@
 
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
-#include <psibase/serveGraphQL.hpp>
 #include <psibase/servePql.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <psibase/serveSite.hpp>
@@ -165,8 +164,6 @@ namespace SystemService
       if (auto result = psibase::serveSimpleUI<Accounts, false>(request))
          return result;
       if (auto result = psibase::servePql(request, AccountsQuery{}))
-         return result;
-      if (auto result = psibase::serveGraphQL(request, AccountsQuery{}))
          return result;
       // The account's page is single-page (`_spa`): a path such as
       // `/<account>/<tab>` is the page. It is kept in Files, in the folder
