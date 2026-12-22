@@ -15,6 +15,11 @@
 
 use psibase_client_plugin::interface;
 
+/// What the settings ARE, as one typed packed record. (The file's bytes are
+/// still whatever the page hands over: the page does not write this record
+/// yet.)
+pub mod settings;
+
 pub const SERVICE: &str = "home";
 /// The file's name in the dock's folder of the user's files.
 pub const SETTINGS_FILE: &str = "preferences";
