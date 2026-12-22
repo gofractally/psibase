@@ -3,93 +3,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { APPS_FOLDER, openSettings, settingsPath } = await import("../src/settings.ts");
+// (The played world, the file, the vault, the devices and the clock: settings-world.mjs, which says how a write is waited for.)
+import { ACCOUNT, APP, DEFAULTS, KEY, NAME, OTHER, vaultFor, world } from "./settings-world.mjs";
 
-/**
- * A STAND-IN FOR THE VAULT'S TWO CALLS (the real ones: Vault `session.ts sealFor / openFor`, tested there): the key
- * stays inside it, and what it seals is bound to the account, the app and the name it was made for.
- */
-const vaultFor = (key, account, app, name) => {
-    const aad = new TextEncoder().encode(`${account}\n${app}\n${name}`);
-    const k = (use) => crypto.subtle.importKey("raw", key, "AES-GCM", false, [use]);
-    return {
-        seal: async (plain) => {
-            const iv = crypto.getRandomValues(new Uint8Array(12));
-            const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, await k("encrypt"), plain));
-            return Uint8Array.from([...iv, ...data]);
-        },
-        open: async (sealed) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: sealed.slice(0, 12), additionalData: aad }, await k("decrypt"), sealed.slice(12))),
-    };
-};
-
-const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
-const OTHER = Uint8Array.from({ length: 32 }, (_, i) => 255 - i);
-const DEFAULTS = { appearance: "auto", favourites: [] };
-
-/**
- * The user's files (one file), the vault's key, a device, and a clock with timers run by hand.
- *
- * NOTHING HERE WAITS A NUMBER OF TURNS, OR ANY TIME. The vault's calls and the helper's digest of the file are the
- * platform's WebCrypto, whose answers come back in a later turn of the event loop, and how many turns later is the
- * machine's to say (a busy one, or one whose loop turns faster, takes more: this file once looked 50 turns after a
- * timer and was red on such a machine with nothing wrong in the helper). So:
- *   - `pass(ms)` only moves the clock and runs the timers that are due; it says how many it ran;
- *   - a write is waited for BY THE HELPER'S OWN WORD: `written(settings)`, or the promise of `flush()` / `load()`.
- */
-const world = () => {
-    const w = { file: null, writes: 0, reads: 0, sealed: 0, time: 1000, timers: [] };
-    w.store = { read: async () => (w.reads++, w.file), write: async (bytes) => void (w.writes++, (w.file = bytes)) };
-    const vault = vaultFor(KEY, "alice", "home", "preferences");
-    /** (`sealed`: how often the vault was ASKED to seal, counted as it is asked: a write that has begun, landed or not.) */
-    w.seal = { seal: (plain) => (w.sealed++, vault.seal(plain)), open: vault.open };
-    w.read = async () => JSON.parse(new TextDecoder().decode(await vault.open(w.file)));
-    /** Which device each opened page is on. */
-    const on = new Map();
-    w.device = () => {
-        const d = { text: null, kept: new Set() };
-        d.cache = {
-            read: () => d.text,
-            write: (text) => {
-                d.text = text;
-                for (const look of [...d.kept]) look();
-            },
-        };
-        d.open = (more = {}) => {
-            const s = openSettings({ account: "alice", app: "home", name: "preferences", defaults: DEFAULTS, cache: d.cache, seal: w.seal, store: w.store, debounceMs: 1500, now: () => w.time, later: (fn, ms) => (w.timers.push({ fn, at: w.time + ms }), w.timers.at(-1)), cancel: (t) => void (w.timers = w.timers.filter((x) => x !== t)), ...more });
-            on.set(s, d);
-            return s;
-        };
-        return d;
-    };
-    /** Time passes: the clock moves on and the timers due by then are run. Says how many were run. Waits for nothing. */
-    w.pass = (ms) => {
-        w.time += ms;
-        const due = w.timers.filter((t) => t.at <= w.time);
-        for (const t of due) {
-            w.timers = w.timers.filter((x) => x !== t);
-            t.fn();
-        }
-        return due.length;
-    };
-    /**
-     * THE WRITE ITSELF, WAITED FOR: the last thing the helper does in a write is to keep the device's copy again, and
-     * from then `unwritten` is false (what Home's page goes by to say where the settings are kept). Resolves at that
-     * keeping; at once where nothing is unwritten. A write that never ends is a test that never ends, which the
-     * runner reports.
-     */
-    w.written = (s) =>
-        new Promise((done) => {
-            const d = on.get(s);
-            const look = () => {
-                if (s.unwritten) return;
-                d.kept.delete(look);
-                done();
-            };
-            d.kept.add(look);
-            look();
-        });
-    return w;
-};
+const { APPS_FOLDER, settingsPath } = await import("../src/settings.ts");
 
 test("an app's file is in the folder kept for apps, in the account's own files", () => {
     assert.equal(APPS_FOLDER, "apps");
@@ -107,7 +24,7 @@ test("the file is what the vault sealed: nothing of the settings is in it, and t
 });
 
 test("a file sealed for another app, another account or by another key is not taken, and the device's copy stands", async () => {
-    for (const other of [vaultFor(KEY, "alice", "forum", "preferences"), vaultFor(KEY, "bob", "home", "preferences"), vaultFor(OTHER, "alice", "home", "preferences")]) {
+    for (const other of [vaultFor(KEY, ACCOUNT, "forum", NAME), vaultFor(KEY, "bob2", APP, NAME), vaultFor(OTHER, ACCOUNT, APP, NAME)]) {
         const w = world();
         const a = w.device();
         a.text = JSON.stringify({ v: 1, at: 3, values: { appearance: "light" } });
