@@ -16,6 +16,11 @@
 //!   and Explorer asks for it. The text schema said `Int!`: the record's
 //!   own `block` hid the event's, and the engine answered neither (an
 //!   empty object for `block`, a refusal for `block { blockNum }`).
+//!
+//! The schema's text at `GET /graphql` is no longer the service's: the
+//! network's http service writes it from what the service publishes at
+//! `/pql-schema`. The second test holds that text to the same fields, so
+//! what a reader is handed there is what the first test compared.
 
 use std::collections::BTreeMap;
 
@@ -95,4 +100,44 @@ fn every_field_the_text_schema_had_is_published() {
         }
     }
     assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+/// The differences of two schemas' fields, each named.
+fn differences(
+    a: &BTreeMap<String, BTreeMap<String, String>>,
+    b: &BTreeMap<String, BTreeMap<String, String>>,
+    [a_is, b_is]: [&str; 2],
+) -> Vec<String> {
+    let mut said = Vec::new();
+    for (one, other, whose) in [(a, b, a_is), (b, a, b_is)] {
+        for (name, fields) in one {
+            for (field, written) in fields {
+                match other.get(name).and_then(|fields| fields.get(field)) {
+                    None => said.push(format!("{name}.{field}{written}: only {whose}")),
+                    Some(theirs) if theirs != written && whose == a_is => {
+                        said.push(format!("{name}.{field}: {written} {a_is}, {theirs} {b_is}"))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    said
+}
+
+#[psibase::test_case(packages("VirtualServer"))]
+fn the_schema_text_a_reader_is_handed_has_the_same_fields(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::ServiceWrapper;
+    let reply = chain.get(crate::Wrapper::SERVICE, "/graphql")?;
+    assert_eq!(
+        (reply.status, reply.contentType.as_str()),
+        (200, "text/plain")
+    );
+    let handed = fields_of(std::str::from_utf8(&reply.body).expect("text"));
+    let published = fields_of(&psibase::pql_sdl::<crate::rpc::Query>());
+    let said = differences(&handed, &published, ["at GET /graphql", "published"]);
+    assert!(said.is_empty(), "{}", said.join("\n"));
+    Ok(())
 }
