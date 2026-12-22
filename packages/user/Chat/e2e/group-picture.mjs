@@ -1,5 +1,5 @@
 // group-picture.mjs: THE NEW GROUP FORM AND A GROUP'S PICTURE, as brand-new accounts, in a headless Chromium
-// through the Home dock, against the scratch chain (~/agents/app/forum-build/chat/notes/README.md; chain-up.sh).
+// through the Home dock, against the scratch chain (made outside this repository; CHAT_LIB names its e2e library).
 //
 //   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/group-picture.mjs
 //
@@ -17,14 +17,18 @@
 //     conversation shows the new one and says who changed it; after a reload it is still the new one.
 //
 // Two NEW accounts each run. PASS / FAIL lines; exit 1 on any FAIL.
-// Pictures: ~/agents/app/forum-build/chat/logs/group-picture/.
+// Pictures: SHOTS, or the system's temporary folder under chat-e2e/group-picture.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
-import { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } from "/Users/dlarimer/agents/app/forum-build/chat/notes/e2e/chat-lib.mjs";
+// The scratch chain's e2e library is not in this repository: CHAT_LIB names it (as Home/ui/e2e/peer.mjs does).
+const libPath = process.env.CHAT_LIB;
+if (!libPath) throw new Error("CHAT_LIB: the path of the scratch chain's e2e library (chat-lib.mjs)");
+const { launch, newDevice, signUp, openApp, appFrame, testName, until, sleep, originOf } = await import(libPath);
 
-const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/chat/logs/group-picture";
+const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "chat-e2e", "group-picture");
 fs.mkdirSync(SHOTS, { recursive: true });
 
 let failed = 0;
