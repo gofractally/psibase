@@ -67,8 +67,9 @@ pub mod method {
     /// take in (PEM), or empty to make one. Gives the key's `file` to
     /// store and its public key (`text`, PEM). The key is unlocked.
     pub const SEAL: &str = "seal";
-    /// `name`, `passphrase`, `file`: unlocks the key until `lock`, or
-    /// until the module's instance ends. Gives the public key (`text`).
+    /// `name`, `passphrase`, `file`: unlocks the key until `lock`, the
+    /// account's `forget`, or the end of the module's instance. Gives the
+    /// public key (`text`).
     pub const OPEN: &str = "open";
     /// `name`, `passphrase`, `file`: the key's text, as it was taken in;
     /// or, with `text` `pem` or `wif`, in that form (a PKCS #8 PEM
@@ -91,7 +92,7 @@ pub mod method {
 
     /// `text`: the roots as they were handed over
     /// ([`crate::roots::Handed`], JSON). They are held, in memory, until
-    /// `lock`, `roots-forget` or the end of the process. Gives the two
+    /// `lock`, `roots-forget`, `forget` or the end of the process. Gives the two
     /// PUBLIC roots (`bytes`: 65 + 65) and NO file: there is nothing of
     /// them for the host to store.
     pub const ROOTS_HOLD: &str = "roots-hold";
@@ -118,6 +119,11 @@ pub mod method {
     pub const APP_OPEN: &str = "app-open";
     /// Forgets the account's key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
+    /// THE SIGN-OUT. `name`: forgets what is held of that ONE account, its
+    /// unlocked signing key and its key roots. From then on it is answered
+    /// as an account that never was unlocked or handed over here. No other
+    /// account's key or roots are touched.
+    pub const FORGET: &str = "forget";
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -531,6 +537,11 @@ impl Vault {
                 ..Reply::default()
             }),
             method::ROOTS_FORGET => {
+                self.roots.remove(&r.name);
+                Ok(Reply::default())
+            }
+            method::FORGET => {
+                self.unlocked.remove(&r.name);
                 self.roots.remove(&r.name);
                 Ok(Reply::default())
             }

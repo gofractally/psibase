@@ -56,9 +56,9 @@ pub(crate) struct Ask {
     /// `has_roots` (a flag), `app_decap`
     /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
     /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
-    /// no items; answers a public key). `put_aside` forgets them (they
-    /// are made again from the passkey at the next sign-in through the
-    /// browser).
+    /// no items; answers a public key). `put_aside` forgets them and the
+    /// account's unlocked signing key (the roots are made again from the
+    /// passkey at the next sign-in through the browser).
     ///
     /// THE LOCK. Answered while locked: `status` (a packed [`Status`]),
     /// `unlock_vault` (`passphrase`: the vault's password), `set_password`
@@ -290,12 +290,13 @@ impl Wasm {
 
 /// WHAT THE VAULT PROCESS AND clpsi SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
-/// vault's password every time). The process outlives the program that
+/// vault's password every time; 3: `put_aside` forgets the account's
+/// unlocked signing key too). The process outlives the program that
 /// started it, so after clpsi is replaced an older process may still run,
 /// with the older rules. clpsi does not talk to it: every answer carries
 /// the number, and another number is refused IN WORDS that say what to do
 /// (`VaultClient::ask`). `stop` is the one thing still said to it.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// What clpsi says of a vault process of another version.
 fn other_version(theirs: Option<u32>) -> String {
@@ -810,8 +811,9 @@ impl Server {
             // that it is no longer a key of the vault under that name.
             "put_aside" => {
                 let aside = set_aside(&self.home, &ask.name)?;
-                // The account's key roots go with its key: forgotten, and their box with them.
-                let _ = self.module.ask(&request(method::ROOTS_FORGET));
+                // The account's key roots and its unlocked signing key go with the file: the module
+                // forgets both at once, and the roots' box goes with them.
+                let _ = self.module.ask(&request(method::FORGET));
                 self.lock.boxes.remove(&ask.name);
                 Answer {
                     text: aside,
@@ -2890,6 +2892,151 @@ mod tests {
             })
             .unwrap();
         not_held(refusal(open(&mut server, "notes-x", &sealed)));
+        tidy(&dir);
+    }
+
+    /// What the sign-in hands over for `account`, all of it from the vault secret `[p; 32]`.
+    fn handed_for(account: &str, p: u8) -> String {
+        format!(
+            r#"{{"chain":"{}","account":"{}","secret":"{}"}}"#,
+            "c4".repeat(32),
+            psibase::AccountNumber::from_exact(account).unwrap().value,
+            format!("{p:02x}").repeat(32)
+        )
+    }
+
+    /// What every request that needs the signing key or the key roots of `name` is answered, each in words:
+    /// the refusal, or what was answered. (`sealed`: something sealed for `name` in notes-x; every answer
+    /// here is the same each time it is asked.)
+    fn answered_for(server: &mut super::Server, name: &str, sealed: &[u8]) -> Vec<String> {
+        use psibase_vault::roots::{key, Item, Use};
+        let named = |op: &str| super::Ask {
+            op: op.to_string(),
+            name: name.to_string(),
+            ..super::Ask::default()
+        };
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let (public, signed) = (
+            psio::to_pssz(&Use {
+                app,
+                kind: key::PLAIN,
+                label: "enc".into(),
+                ..Use::default()
+            }),
+            psio::to_pssz(&Use {
+                app,
+                items: vec![Item {
+                    value: vec![9; 32],
+                    context: b"note/1".to_vec(),
+                }],
+                ..Use::default()
+            }),
+        );
+        [
+            named("unlocked"),
+            named("spki"),
+            super::Ask {
+                bytes: vec![9; 32],
+                ..named("sign")
+            },
+            named("has_roots"),
+            super::Ask {
+                bytes: public,
+                ..named("app_pub")
+            },
+            super::Ask {
+                bytes: signed,
+                ..named("app_sign")
+            },
+            super::Ask {
+                bytes: sealing("notes-x", "settings", sealed),
+                ..named("app_open")
+            },
+        ]
+        .into_iter()
+        .map(|ask| {
+            let op = ask.op.clone();
+            match server.handle(ask) {
+                Ok(answer) => format!("{op}: {} {:?}", answer.flag, answer.bytes),
+                Err(error) => format!("{op}: REFUSED {error:#}"),
+            }
+        })
+        .collect()
+    }
+
+    /// alice signed in on a home of the test's own (as [`with_alice`]) and bob beside her, his signing key
+    /// under a passphrase of his own and his roots from another secret. The server; what is sealed for
+    /// alice and for bob in notes-x; what alice's sign-in handed over.
+    fn with_alice_and_bob(dir: &std::path::Path) -> (super::Server, Vec<u8>, Vec<u8>, String) {
+        let (mut server, _, handed, _) = with_alice(dir);
+        server
+            .handle(super::Ask {
+                op: "take_in".into(),
+                name: "bob".into(),
+                passphrase: "bob's own".into(),
+                text: signing_key(8),
+                roots: handed_for("bob", 2),
+                ..super::Ask::default()
+            })
+            .unwrap();
+        let mut sealed = |name: &str| {
+            server
+                .handle(super::Ask {
+                    op: "app_seal".into(),
+                    name: name.into(),
+                    bytes: sealing("notes-x", "settings", b"what was sealed"),
+                    ..super::Ask::default()
+                })
+                .unwrap()
+                .bytes
+        };
+        let (alices, bobs) = (sealed("alice"), sealed("bob"));
+        (server, alices, bobs, handed)
+    }
+
+    /// What a home that `name` never signed in on answers ([`answered_for`]): an unlocked vault with no key.
+    fn never_answered_for(tag: &str, name: &str, sealed: &[u8]) -> Vec<String> {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-never-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let answered = answered_for(&mut opened(&dir), name, sealed);
+        tidy(&dir);
+        answered
+    }
+
+    /// A KEY PUT ASIDE SIGNS NOTHING MORE, AT ONCE: the module forgets the account's unlocked signing key
+    /// with its roots, and every request that needs either is answered as on a home the account never
+    /// signed in on. The other account of the vault is answered as before, answer for answer.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `put_aside` telling the module to
+    /// forget the roots alone, as before; the module's `forget` leaving the unlocked key; leaving the
+    /// roots; forgetting every account's keys; every account's roots.
+    #[test]
+    fn a_key_put_aside_signs_nothing_more_and_the_other_account_is_answered_as_before() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-aside-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let before = answered_for(&mut server, "alice", &alices);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        // (Signed in, each of them is answered: what follows is not a comparison of refusals.)
+        for answers in [&before, &bob] {
+            assert!(
+                answers.iter().all(|answer| !answer.contains("REFUSED"))
+                    && answers[0].starts_with("unlocked: true")
+                    && answers[3].starts_with("has_roots: true"),
+                "{answers:?}"
+            );
+        }
+        server
+            .handle(super::Ask {
+                op: "put_aside".into(),
+                name: "alice".into(),
+                ..super::Ask::default()
+            })
+            .unwrap();
+        assert_eq!(
+            answered_for(&mut server, "alice", &alices),
+            never_answered_for("aside", "alice", &alices)
+        );
+        assert_eq!(answered_for(&mut server, "bob", &bobs), bob);
         tidy(&dir);
     }
 

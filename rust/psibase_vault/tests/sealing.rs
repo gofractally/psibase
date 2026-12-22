@@ -322,7 +322,7 @@ fn no_answer_holds_the_vault_secret_an_apps_secret_or_a_settings_key() {
 }
 
 /// NOT HELD, NOTHING IS SEALED OR OPENED: a vault that was handed nothing, one that forgot the account
-/// (`roots-forget`, the sign-out), one that locked.
+/// (`roots-forget`; the sign-out's `forget` is held in `tests/forget.rs`), one that locked.
 /// Catches (planted and seen to fail here): `roots-forget` or `lock` leaving the secret (the roots' map not
 /// cleared).
 #[test]

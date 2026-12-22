@@ -204,9 +204,10 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   what was sealed to keys made from P outside the vault).
   REQUIRED ON BOTH SIDES: a page or a clpsi of another version does not sign a terminal in with the other, and
   says so; there is no half hand-off.
-- THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on `roots-forget`, which the sign-out
-  sends, and at its end; while LOCKED, in a box sealed to the lock's public key, in memory; no file, no form to
-  store). A restart of the vault process needs a new sign-in through the browser. A use of a key (`roots::Use`)
+- THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on the module's `forget`, which the
+  sign-out sends and which takes the account's unlocked signing key with them, and at its end; while LOCKED,
+  in a box sealed to the lock's public key, in memory; no file, no form to store). A restart of the vault
+  process needs a new sign-in through the browser. A use of a key (`roots::Use`)
   names WHICH key with the plugin runtime's own selector (kind, label, child); the APP is the broker's stamp.
   `app-decap` answers a box's secret under: the app's plain key under a label, a child of its extended key, the
   app's child of the first-contact key, or (the older form) its child of the `enc` root; each derived for the

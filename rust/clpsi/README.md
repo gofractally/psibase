@@ -378,8 +378,9 @@ protects the key at rest, not a session that is open.
   open it) stays in the vault at sign-out, as before. Files put aside for other reasons (a
   key replaced by a new hand-off, a hand-off of the wrong key: `<home>/keys/<name>.aside-*`)
   are not this sign-out's and are never deleted by clpsi: they are files under passphrases
-  that may be the user's own, and are the user's to delete. The vault process still holds a
-  key it had unlocked until it ends (`clpsi vault stop`, or idle), as it did before this.
+  that may be the user's own, and are the user's to delete. The vault process forgets a key
+  that is put aside AT ONCE: its unlocked signing key goes from the vault module with the
+  account's key roots, and nothing signs with it from then on.
   Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
   in the vault, and what is kept for its key is what opens it when the user switches back.
 - SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`
