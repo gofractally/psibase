@@ -14,7 +14,7 @@
 // account, the name typed key by key (the price changes with it; a capital typed in its middle stays where it was
 // typed), Create account, and then the list at once with
 // the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
-// removed again; the "?" at the price (and the keyboard to close it); the link under the form to "A separate
+// removed again; the "?" at the price (by a press, and from the keyboard); the link under the form to "A separate
 // account", its Continue and the way back; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of
 // the welcome, "How it works", a card's "i", the link to the long text, and the ways back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
@@ -222,9 +222,18 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held(costs.length === 4 && dear.every((cost, at) => cost > 0 && (!at || cost <= dear[at - 1])) && dear[0] > 100 * dear[3] && costs.every((line) => line.endsWith(" psi")), `the guide's names each have what they cost, dearest first: ${costs.join(" | ")}`);
     held((await inView("#price-guide")) && (await inView("#price-help")), "the guide is in the window where it opens, and so is its “?”");
     await shot("form-price-guide");
-    held(await page.locator("#price-help").evaluate((help) => document.activeElement === help), "the “?” keeps the person's place");
+    const closed = async () => (await page.locator("#price-guide").count()) === 0 && (await page.locator("#price-help").getAttribute("aria-expanded")) === "false";
+    await press("#price-help", 'the "?" again');
+    held(await closed(), "the same press closes it again");
+    // FROM THE KEYBOARD: with the "?" the one the keyboard is at, Enter opens the guide and the person stays at the
+    // "?"; Enter closes it. (The walk puts the keyboard there itself: which key reaches a button is an engine's own
+    // setting, and a press with a pointer leaves the keyboard elsewhere in WebKit.)
+    await page.locator("#price-help").focus();
     await page.keyboard.press("Enter");
-    held((await page.locator("#price-guide").count()) === 0 && (await page.locator("#price-help").getAttribute("aria-expanded")) === "false", "the same control closes it again, from the keyboard");
+    await page.waitForSelector("#price-guide [data-example]");
+    held(await page.locator("#price-help").evaluate((help) => document.activeElement === help), "opened from the keyboard, the “?” keeps the person's place");
+    await page.keyboard.press("Enter");
+    held(await closed(), "and the keyboard closes it again");
 
     // CREATE ACCOUNT: back on the list at once, the row being made; then made.
     await press("#create", "Create account");
