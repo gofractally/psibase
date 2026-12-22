@@ -2914,3 +2914,158 @@ fn the_worst_complete_removes_96_rows_and_its_cost_is_measured(chain: Chain) -> 
     }
     Ok(())
 }
+
+// ---- who pays for a request's row -------------------------------------------
+
+/// WHO PAYS FOR A REQUEST'S ROW, AND WHAT A CANCEL GIVES BACK: NOTHING. With
+/// billing on, the billing service's record of a transaction (`Billed`, told
+/// to the account that sent its first action) says what the transaction did
+/// to that account's disk, in billed bytes, and what it cost in the billing
+/// token's smallest unit.
+///
+/// `withdraw` adds 917 billed bytes and removes none, ALL BILLED TO THE
+/// ACCOUNT THAT ASKS. Of them the request's row is 328 and its four index
+/// entries 213 (44, 53, 53 and 63); the other 376 are what the action wrote
+/// beside them (by the code, the token service's rows for the transfer that
+/// locks the funds: not looked at here). The account has no reserved disk:
+/// all 917 are bought from the market, 24,121 at a new chain's price.
+///
+/// `cancel` adds 533 and removes 160. The row is rewritten in place, 5 bytes
+/// larger; three of its entries move (by status, by the time it finished, by
+/// owner and that time: 44 + 53 + 63 = 160 removed, and as many added at
+/// their new keys); the other 368 added are again what the action wrote
+/// beside them (the transfer back). The 160 removed are the account's own
+/// and are used again at once; the 373 beyond them are bought, 9,812.
+/// NOTHING IS FREED into the account's reserved disk, nothing goes to the
+/// pool, nothing is paid back: after the cancel the account has paid for
+/// 917 + 373 bytes, and the row is there, for 548 days.
+///
+/// The figures are the node's count of the rows this test writes (the same
+/// in every run) and the billing service's price for them on a chain where
+/// nobody has bought disk. They move when a row of the bridge or of the
+/// token service changes its shape, and are then to be read again. The time
+/// a transaction ran, and what that cost, is not held: it moves from run to
+/// run.
+///
+/// The faults this catches: `cancel` removing the request's row (bytes come
+/// back to whoever cancels, and the request is gone); the row's bytes billed
+/// to another account than the one that asks, or to nobody.
+/// THE BILLED BYTES OF THE REQUEST `id`: of its row, and of each of its four
+/// index entries (by status, by owner, by the time it finished, by owner and
+/// that time), each as the node counts a stored row (`psibase::storage_cost`
+/// of its whole key and its value, read here from the chain's state at the
+/// key a table writes it at: a key that is not there fails).
+fn request_billed_bytes(chain: &Chain, id: u64) -> (u64, Vec<u64>) {
+    use psibase::{Table, TableRecord};
+    let row = request(chain, id).expect("the request");
+    let table = psibase::psio::to_key(&(APP, RequestTable::TABLE_INDEX));
+    let stored = |index: u8, key: &psibase::RawKey| {
+        let mut whole = table.clone();
+        whole.extend_from_slice(&psibase::psio::to_key(&index));
+        whole.extend_from_slice(&psibase::psio::to_key(key));
+        let value = chain
+            .kv_get_bytes(psibase::DbId::Service, &whole)
+            .unwrap_or_else(|| panic!("request {id}: nothing stored at its key {index}"));
+        psibase::storage_cost(whole.len() as u64, value.len() as u64)
+    };
+    let entries = row.get_secondary_keys();
+    assert_eq!(entries.len(), 4);
+    (
+        stored(0, &row.get_primary_key()),
+        entries
+            .iter()
+            .enumerate()
+            .map(|(n, key)| stored(n as u8 + 1, key))
+            .collect(),
+    )
+}
+
+#[psibase::test_case(packages(
+    "BtcBridge",
+    "BtcRelay",
+    "Signing",
+    "VirtualServer",
+    "StagedTx",
+    "Tokens"
+))]
+fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let coin = paid(&chain, &mut world, alice, &[1_000_000])?;
+    coin.deposit(&chain, &world, 0)?;
+    // (A request asked before anything is billed, and left open: what the
+    // account's first request makes beside its row is there already.)
+    let earlier = withdraw(&chain, &world, alice, 30_000)?;
+    billing_on(&chain, alice);
+    assert_eq!(billed(&chain, alice), [], "nothing billed to it yet");
+    // The one record of the one transaction `who` sent since last asked.
+    let record = |who: AccountNumber| {
+        let records = billed(&chain, who);
+        assert_eq!(records.len(), 1, "one transaction: {records:?}");
+        records[0]
+    };
+
+    // IT ASKS: the row, and everything written with it, is billed to it.
+    let id = withdraw(&chain, &world, alice, 50_000)?;
+    let asked = record(alice);
+    println!("MEASURED withdraw, billed to who asks: {asked:?}");
+    assert_eq!(request(&chain, id).unwrap().status, status::QUEUED);
+    assert_eq!((asked.disk_added, asked.disk_removed), (917, 0));
+    // (Of the 917: the row, and its entries by status, by owner, by the
+    // time it finished, by owner and that time.)
+    assert_eq!(
+        request_billed_bytes(&chain, id),
+        (328, vec![44, 53, 53, 63])
+    );
+    assert_eq!((asked.disk_from_reserve, asked.disk_from_market), (0, 917));
+    assert_eq!((asked.disk_curve, asked.disk_surge), (24_121, 0));
+    assert_eq!(asked.disk_cost, 24_121);
+    assert_eq!((asked.reserved, asked.paid), (0, 917));
+    assert_eq!(
+        asked.cost,
+        asked.disk_cost + (asked.net_cost + asked.cpu_cost) as i64
+    );
+
+    // IT CANCELS: more is billed to it, and nothing comes back.
+    Wrapper::push_from(&chain, alice).cancel(id).get()?;
+    let back = record(alice);
+    println!("MEASURED cancel, billed to who cancels: {back:?}");
+    assert_eq!((back.disk_added, back.disk_removed), (533, 160));
+    // (The row is 5 bytes larger, and its entries are as large as before.)
+    assert_eq!(
+        request_billed_bytes(&chain, id),
+        (333, vec![44, 53, 53, 63])
+    );
+    assert_eq!((back.disk_from_reserve, back.disk_from_market), (0, 373));
+    assert_eq!(
+        (
+            back.disk_freed,
+            back.disk_pooled,
+            back.disk_sold,
+            back.disk_redeemed
+        ),
+        (0, 0, 0, 0),
+        "nothing is freed, pooled, sold or redeemed"
+    );
+    assert_eq!((back.disk_curve, back.disk_surge), (9_812, 0));
+    assert_eq!(back.disk_cost, 9_812);
+    assert_eq!((back.reserved, back.paid), (0, 917 + 373));
+    assert_eq!(
+        back.cost,
+        back.disk_cost + (back.net_cost + back.cpu_cost) as i64
+    );
+    // Its fuel fell by what the cancel cost, and by no less.
+    assert_eq!(back.credit, asked.credit - back.cost as u64);
+    // THE ROW IS STILL THERE, cancelled, and the earlier request is as it was.
+    let row = request(&chain, id).expect("the cancelled request's row");
+    assert_eq!(
+        (row.status, row.cancelled_from),
+        (status::CANCELLED, Some(status::QUEUED))
+    );
+    assert_ne!(row.finished, 0);
+    assert_eq!(request_ids(&chain), [earlier, id]);
+    Ok(())
+}
