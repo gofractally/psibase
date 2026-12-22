@@ -13,13 +13,14 @@
 //
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"):
 //   1  ONE and TWO sign up by passkey and are in Home (one passkey each, made at the vault's page)
-//   2  ONE: Home's account menu has ONE row that makes an account, "＋ New account". ONE press of that row and THE
-//      MAKING FORM IS UNDER THE DOCK (/new.html#new): no transaction, no passkey prompt. "Shared accounts" is an app
-//      of the store that a new person has not added, AND IS NOT ASKED TO ADD: the row is Home's own, and Home frames
-//      its page where the chain says the producers speak for the app's account (Home's README, decision 46). So no
-//      page of the App Store comes up on the way, nothing says "Add app", and the dock says no line of its own.
-//      Then the form: one primary action, ONE alone among its owners ("You"), AND NOTHING OF APPROVALS: an account
-//      of one's own does not read as a committee
+//   2  ONE: Home's account menu has ONE row that makes an account, "＋ New account", WHATEVER THE STORE LISTS (every
+//      row of the menu is read: no other has a "＋", or speaks of a new account or of creating one). ONE press of
+//      that row and THE MAKING FORM IS UNDER THE DOCK (/new.html#new): no transaction, no passkey prompt. "Shared
+//      accounts" is an app of the store that a new person has not added, AND IS NOT ASKED TO ADD: the row is
+//      Home's own, and Home frames its page where the chain says the producers speak for the app's account
+//      (Home's README, decision 46). So no page of the App Store comes up on the way, nothing says "Add app", and
+//      the dock says no line of its own. Then the form: one primary action, ONE alone among its owners ("You"),
+//      AND NOTHING OF APPROVALS: an account of one's own does not read as a committee
 //   2b THE PLAIN CASE. ONE names an account of their own (its image is beside the name as it is typed, with its
 //      robot). ONE press of "Create account" is ONE transaction and no passkey prompt. ONE IS BACK ON THE LIST AT
 //      ONCE, on the same page, and the account is a row of it: "Only you", leading to the account's own page. The
@@ -123,6 +124,14 @@
 //      another app in front, TWO goes to Home's address of the app with nothing after it (no page links to it: a
 //      person has it from a bookmark, or types it). The list is under the dock, and the browser's own Back leads
 //      to where TWO was before, never to the bare address again
+//  12  THE ACCOUNT MADE BY THE ONE ROW IS IN THE MENU'S LIST, AND ITS ROW ENTERS IT. Home's account menu lists the
+//      accounts ONE is in, and no other; the one made in 2b is among them. ONE press of its row, nothing signed:
+//      Home goes on AS THE ACCOUNT. Not a label: Home's own state names it and the way to it, the bar says it, and
+//      AN APP OPENED THEN (Profile, by its icon on Home's home screen) IS TOLD THE ACCOUNT by the network's library,
+//      which is what every app asks. The page of the person's accounts stays the PERSON's (it is the account's own
+//      auth service's page, which acts for the person whatever account is in use)
+//  13  THE WAY BACK: the account menu's "← Return to @<person>", one press, nothing signed: Home is the person's
+//      again, and the app in front is loaded anew and told the person
 //
 // A PRESS IS COUNTED: before each, the transactions the person's browser has pushed and the requests made of their
 // passkey are noted, and the step says how many of each the press cost (`costs`). Any other number fails the step.
@@ -133,8 +142,8 @@
 // to be seen failing its own step.)
 import { ROOT, handOff, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
-    refusedNames, shot, signUp, step, tally, type, until, words,
+    ENGINE, HOME, T, accountMenu, askPlugin, check, closeBrowser, costs, counted, counts, frameOf, freeName, fromAccountMenu, fromHomeScreen, homeState, inView, notes, onePrimary, person, plainWords, press, reads, red, reds,
+    refusedNames, shot, signUp, step, tally, toldTo, type, until, words,
 } from "./walk-lib.mjs"; // prettier-ignore
 
 const APP = "auth-multi";
@@ -202,7 +211,9 @@ try {
      */
     const openForm = async (p) => {
         const menu = await accountMenu(p);
-        const rows = await menu.locator("[data-make]").evaluateAll((all) => all.map((row) => `#${row.id}: ${row.textContent.trim()}`));
+        // EVERY ROW OF THE MENU THAT MAKES AN ACCOUNT, whatever the store lists: one that is marked as such, has a
+        // "＋", or speaks of a new account or of creating one. (Two such rows are two a person cannot tell apart.)
+        const rows = await menu.locator("button, a").evaluateAll((all) => all.filter((row) => row.matches("[data-make]") || /^\s*＋|new account|create/i.test(row.textContent)).map((row) => `#${row.id}: ${row.textContent.trim()}`));
         check(same(rows, [`${ROW}: ＋ New account`]), `Home's account menu has these rows that make an account: ${JSON.stringify(rows)}`);
         await inView(p.page, menu.locator(ROW), 'the menu\'s row "New account"');
         const before = counted(p);
@@ -1269,6 +1280,70 @@ try {
             const cost = await costs(two, before, { pushes: 0 }, "the bare address, and Back");
             await shot(two, two.page, "11-back");
             return `from ${was}: ${HOME}/@${APP}/ shows the list at /@${APP}${FIRST}; Back: ${new URL(two.page.url()).pathname}, Resources in front; ${cost}`;
+        });
+    if (stopAt >= 12)
+        await step(one, `12. THE ACCOUNT MADE BY THE ONE ROW IS IN THE MENU'S LIST, AND ITS ROW ENTERS IT: Home's account menu lists the accounts ${ONE} is in (${OWN} among them) and no other; ONE press of the row of ${OWN}, nothing signed: Home goes on as ${OWN}; the page of ${ONE}'s accounts stays ${ONE}'s; an app opened then is told ${OWN}`, async () => {
+            check((await homeState(one.page)).role === null, `Home is in a role before the press: ${JSON.stringify((await homeState(one.page)).role)}`);
+            const menu = await accountMenu(one);
+            const row = menu.locator(`[data-role-enter="${OWN}"]`);
+            await row.waitFor({ state: "visible", timeout: T });
+            // THE MENU'S LIST: the accounts ONE is in (the one of their own, the two made with others, the one ONE
+            // was invited to and accepted), and no other: not one somebody else alone is in.
+            const listed = sorted(await names(menu, "[data-role-enter]", "data-role-enter"));
+            check(same(listed, sorted([OWN, A, B, D])), `the menu lists ${JSON.stringify(listed)}`);
+            const said = words(await row.innerText());
+            await inView(one.page, row, `the menu's row of ${OWN}`);
+            const before = counted(one);
+            await press(one, one.page, one.page, row, `the account menu: the row of ${OWN}`);
+            const role = await until(`Home in use as ${OWN}`, async () => {
+                const st = await homeState(one.page);
+                return st.role?.account === OWN ? st.role : undefined;
+            });
+            check(same(role.path, [ONE, OWN]), `the path in use is ${JSON.stringify(role.path)}`);
+            const bar = words(await one.page.locator("#me").innerText());
+            check(bar.includes(ONE) && bar.includes(OWN), `Home's bar says "${bar}"`);
+            check((await one.page.locator("#role-left").count()) === 0, "Home says the role was left");
+            // THE PAGE IN FRONT is the account's own auth service's, which acts for the PERSON whatever account is
+            // in use (Home roles-core.ts `shownAccount`): it is told the person, and the accounts on it are theirs.
+            const mine = await until(`the page of ${ONE}'s accounts, told ${ONE}`, async () => {
+                const now = frameOf(one.page, APP);
+                return now && (await toldTo(now)) === ONE ? now : undefined;
+            });
+            await rowOf(mine, OWN);
+            // NOT A LABEL: an app the person opens now is told the ACCOUNT by the network's library, which is what
+            // every app asks who is signed in.
+            const profile = await fromHomeScreen(one, "profiles", 'the home screen: "Profile"');
+            const told = await toldTo(profile);
+            check(told === OWN, `Profile, opened as ${OWN}, is told ${told}`);
+            const cost = await costs(one, before, { pushes: 0 }, `the row of ${OWN}, and Profile opened`);
+            await shot(one, one.page, "12-as-the-account");
+            return `the menu lists ${listed.join(", ")}; the row of ${OWN} says "${said}"; ${cost}; Home: in use ${role.account}, path ${role.path.join(" › ")}; the bar: "${bar}"; the page of ${ONE}'s accounts is told ${ONE}; Profile is told ${told}`;
+        });
+
+    if (stopAt >= 13)
+        await step(one, `13. THE WAY BACK: the account menu's "← Return to @${ONE}", ONE press, nothing signed: Home is ${ONE}'s again, and the app in front is loaded anew and told ${ONE}`, async () => {
+            const before = counted(one);
+            const menu = await accountMenu(one);
+            const back = menu.locator("#role-return");
+            check(words(await back.innerText()) === `← Return to @${ONE}`, `the way back says "${words(await back.innerText())}"`);
+            await inView(one.page, back, "Return");
+            const shown = frameOf(one.page, "profiles");
+            await press(one, one.page, one.page, back, "the account menu: Return");
+            await until(`Home in use as ${ONE}`, async () => {
+                const st = await homeState(one.page);
+                return st.role === null && st.account === ONE;
+            });
+            const profile = await until("Profile, loaded anew", async () => {
+                const now = frameOf(one.page, "profiles");
+                return now && now !== shown ? now : undefined;
+            });
+            const told = await toldTo(profile);
+            check(told === ONE, `Profile, after the return, is told ${told}`);
+            const bar = words(await one.page.locator("#me").innerText());
+            check(!bar.includes(OWN), `Home's bar still says "${bar}"`);
+            const cost = await costs(one, before, { pushes: 0 }, "Return");
+            await shot(one, one.page, "13-returned");
+            return `${cost}; the bar: "${bar}"; Profile is told ${told}`;
         });
 } catch (e) {
     if (!e?.stopped) {
