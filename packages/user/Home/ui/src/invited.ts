@@ -17,15 +17,12 @@
 //
 // (The same few lines are in the three apps whose welcome pages speak of
 // the inviter: Profiles, Contacts, Favor, each `ui/src/invited.ts`; they
-// ask their own plugin, `made_by_invite`. Theirs hold who paid by comparing
-// the record's text with the name they were given, which is right as long
-// as the invite service says the registered name; here it is held by
-// number: `bornOut`.)
+// ask their own plugin, `made_by_invite`. Who paid is held the same way in
+// all of them: the record's text is exactly the name given, `bornOut`.)
 
 /** What the invite gave the account, as the service writes the amounts, with the token's name. */
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { throughHome } from "./asks";
-import { sameAccount } from "./enter-ask";
 
 /**
  * `fromHost`: a HOST's sign-up made the invite, not a person (the invite's record). `inviter` is then the account
@@ -43,18 +40,20 @@ export const amountOf = (amount: string, label: string) => (amount ? `${amount.i
  * The record bears the claim out: a used invite, that made `account` (`made`: the invite service's word for it, to
  * the account itself), paid for by `inviter`.
  *
- * WHO PAID IS HELD BY NUMBER, AND NO TWO TEXTS ARE COMPARED (`sameAccount`: the tree's one codec,
- * packages/shared-ui/lib/account-codec.ts). An account is a number. A name with no short number has a hash for
- * one, and the text of that number is `#` and thirteen letters, never the name: a record that says its inviter so
- * is the same account as the name, and was held to be another's while the two were compared as text
- * (gofractally/psibase#3157: whoever such an inviter invited was started no welcome at all). The invite service
- * says the registered name; either way of saying an account is one account here.
+ * WHO PAID IS THE RECORD'S OWN TEXT, AND THE ADDRESS HAS TO GIVE EXACTLY THAT TEXT. The invite service says who made
+ * an invite by the account's REGISTERED SPELLING, also where the name has no short number (gofractally/psibase#3157:
+ * it said the text of such an account's number, `#` and thirteen letters, which no name equals, and whoever such an
+ * inviter invited was started no welcome at all). The two are compared as they are written and never as the numbers
+ * they stand for, in the service's own words: "A colliding spelling or the debug literal is never proof of the
+ * name." A name with no short number has a hash for its number, which another spelling can share, and the text of
+ * a number is no name: an address that gives either is started no welcome, and neither is one whose record says
+ * the text of a number.
  *
- * WHO IS NAMED, to the welcome's pages and by them to the person, is the name the address gave: that it is this
- * record's inviter is what was just held. The text of a number is never passed on as a name.
+ * WHO IS NAMED, to the welcome's pages and by them to the person, is therefore the registered spelling: the text the
+ * address gave, which is the record's.
  */
 export const bornOut = (record: Partial<Record> | null | undefined, made: boolean | null | undefined, inviter: string, account: string): record is Record =>
-    !!record && !!account && !sameAccount(inviter, account) && record.state === "used" && made === true && typeof record.inviter === "string" && sameAccount(record.inviter, inviter);
+    !!record && !!account && inviter !== account && record.state === "used" && made === true && record.inviter === inviter;
 
 /** Whether the invite with this number made the signed-in account: the invite app's plugin's `made_me`, asked by the dock. */
 export type Made = (id: number) => Promise<boolean>;

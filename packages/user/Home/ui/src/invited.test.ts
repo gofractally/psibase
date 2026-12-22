@@ -6,8 +6,9 @@ import { amountOf, bornOut, invitedBy } from "./invited";
 // TWO KINDS OF NAME, EACH SAID BY THE CODEC HERE AND NOT TAKEN ON ITS LOOK (gofractally/psibase#3157). An account is a
 // number. Most names are spelled by their number, whose text is then the name. A name with no short number has a hash
 // for its number, and the text of THAT is `#` and thirteen letters: `LONG` is one (the name a walk drew, whose
-// invited newcomer was started no welcome), `OTHER_LONG` another. What is held below must hold of both kinds, and
-// nothing passes because a name happened to be of the first.
+// invited newcomer was started no welcome), `OTHER_LONG` another. The invite service says who made an invite by the
+// REGISTERED SPELLING for both kinds, and the page holds the address to exactly that text: the text of a number is
+// no name on either side. Nothing below passes because a name happened to be of the first kind.
 const SHORT = "dan";
 const LONG = "dnwuocfp";
 const OTHER_LONG = "abcdefghijklmnopqrstuvwx";
@@ -102,33 +103,30 @@ describe("who invited an account", () => {
         expect(bornOut(null, true, "dan", "sat")).toBe(false);
         expect(bornOut({ ...record, inviter: "sat" }, true, "sat", "sat")).toBe(false);
     });
-    it("holds who paid BY NUMBER: an inviter whose name has no short number is one account, said by name or by the text of its number (fault caught: the two compared as text, which started such an inviter's newcomer no welcome)", () => {
-        expect([LONG, numberText(LONG)].map((said) => bornOut({ ...record, inviter: said }, true, LONG, "sat"))).toEqual([true, true]);
+    it("bears out an inviter of either kind where the record says the registered name the address gave (fault caught: the record's name turned into its number's text before the two are compared, which is the name only where the number is short)", () => {
+        expect([LONG, OTHER_LONG, SHORT].map((name) => bornOut({ ...record, inviter: name }, true, name, "sat"))).toEqual([true, true, true]);
     });
-    it("holds another account to be another than a long-named inviter, whichever way the record says it (fault caught: the text of any number taken for the inviter named)", () => {
-        expect([OTHER_LONG, numberText(OTHER_LONG), SHORT, "eve"].map((said) => bornOut({ ...record, inviter: said }, true, LONG, "sat"))).toEqual([false, false, false, false]);
+    it("does not bear out a record that says the TEXT OF THE NUMBER of the inviter the address named (fault caught: the two compared as numbers, or the number's text taken for the record's name)", () => {
+        expect(bornOut({ ...record, inviter: numberText(LONG) }, true, LONG, "sat")).toBe(false);
     });
-    it("holds a long-named account to be another than the short-named inviter the address gave (fault caught: the text of any number taken for the inviter named)", () => {
-        expect([LONG, numberText(LONG), OTHER_LONG].map((said) => bornOut({ ...record, inviter: said }, true, SHORT, "sat"))).toEqual([false, false, false]);
+    it("does not bear out an address that gives the text of the right number in the name's place (fault caught: the two compared as numbers, or the number's text taken for the address's name)", () => {
+        expect(bornOut({ ...record, inviter: LONG }, true, numberText(LONG), "sat")).toBe(false);
     });
-    it("is nobody where the record's inviter is no text, and says so without throwing (fault caught: what is no text handed to the codec)", () => {
-        expect([undefined, null, 7, {}, ["dan"], ""].map((said) => bornOut({ ...record, inviter: said as unknown as string }, true, SHORT, "sat"))).toEqual([false, false, false, false, false, false]);
+    it("is nobody where the record's inviter is no text, a list of the one name included (fault caught: the two compared loosely)", () => {
+        expect([undefined, null, 7, {}, [SHORT], ""].map((said) => bornOut({ ...record, inviter: said as unknown as string }, true, SHORT, "sat"))).toEqual([false, false, false, false, false, false]);
     });
-    it("is nobody where the inviter named IS the account, by number too (fault caught: the two held apart because their texts differ)", () => {
-        expect([numberText(LONG), LONG].map((named) => bornOut({ ...record, inviter: LONG }, true, named, LONG))).toEqual([false, false]);
-    });
-    it("names the inviter by the NAME the address gave, whichever way the record said the account (fault caught: the text of a number passed on as a name)", async () => {
+    it("names a long-named inviter by the registered name, and nobody where the record says the text of the number (fault caught: the text of a number passed on as a name, or the two compared as numbers)", async () => {
         const named = [];
         for (const said of [LONG, numberText(LONG)]) {
             answering({ giftInvite: { ...record, inviter: said } });
             named.push(await invitedBy(LONG, "7", "sat", plugin(true).made));
         }
-        const invited = { inviter: LONG, fuel: "100 psi", gift: "100 psi", favor: "200 PSI", fromHost: false };
-        expect(named).toEqual([invited, invited]);
+        expect(named).toEqual([{ inviter: LONG, fuel: "100 psi", gift: "100 psi", favor: "200 PSI", fromHost: false }, undefined]);
     });
-    it("names nobody to an address that gives another account than the record's, long or short (fault caught: the text of a number taken for whoever the address names)", async () => {
-        answering({ giftInvite: { ...record, inviter: numberText(LONG) } });
-        expect([await invitedBy(OTHER_LONG, "7", "sat", plugin(true).made), await invitedBy(SHORT, "7", "sat", plugin(true).made)]).toEqual([undefined, undefined]);
+    it("asks nothing for an address that gives the text of a number, though the record says the same text (fault caught: the text of a number let through as a name, which such a record then bears out)", async () => {
+        const asked = answering({ giftInvite: { ...record, inviter: numberText(LONG) } });
+        const { ids, made } = plugin(true);
+        expect([await invitedBy(numberText(LONG), "7", "sat", made), asked.length, ids]).toEqual([undefined, 0, []]);
     });
     it("writes an amount without the zeros after it", () => {
         expect(amountOf("100.0000", "psi")).toBe("100 psi");
