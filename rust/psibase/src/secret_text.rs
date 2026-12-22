@@ -19,13 +19,19 @@
 //!
 //! THIS IS THE FORM OF A PRIVATE KEY IN BITCOIN'S WALLET IMPORT FORMAT
 //! (`wif.rs`) with another first byte, on purpose: a WIF is the kind 0x80
-//! (or 0xEF), and the bytes that wallets take for a key are in the table
-//! as keys. So [`secret_from_text`] handed a private key says "this is a
-//! private key" ([`NotIt::Is`]) instead of using it as a secret, and a
-//! tool that reads WIF refuses a secret of any kind here. (A WIF may carry
-//! one byte more, 0x01 before the check, for the compressed public key:
-//! that form is recognised too. Nothing here reads a key's value; `wif.rs`
-//! does that.)
+//! (or 0xEF), the bytes that wallets take for a key are in the table as
+//! keys, and EVERY BYTE FROM 0x80 UP IS TAKEN FOR A KEY'S, in the table or
+//! not. So [`secret_from_text`] handed a private key says "this looks like
+//! a private key" ([`NotIt::PrivateKey`]) instead of using it as a secret,
+//! and a tool that reads WIF refuses a secret of any kind here. (A WIF may
+//! carry one byte more, 0x01 before the check, for the compressed public
+//! key: that form is known for a key too.)
+//!
+//! NOTHING HERE WRITES A KEY OR GIVES A KEY'S BYTES. [`secret_text`]
+//! writes only a byte that is a secret's line of the table, and
+//! [`secret_from_text`] reads only for one: asked for a key's byte, or for
+//! a byte with no line, each refuses before it does anything
+//! ([`NotASecretKind`]). `wif.rs` writes and reads keys.
 //!
 //! THE RULES OF THE TABLE.
 //! - A byte is added to [`KINDS`] in the SAME COMMIT that first uses it,
@@ -47,9 +53,21 @@
 //!   with `5` as a Bitcoin key's does.
 //! - The tests hold all of it for every line, and that no byte is listed
 //!   twice.
-//! - WHAT IS REFUSED IS NEVER REPEATED: a refusal ([`NotIt`]) carries
-//!   nothing of the text, so nothing that prints one, in a message or a
-//!   log, can show a private key or a secret.
+//! - WHAT IS REFUSED IS NEVER REPEATED, and it is the type that holds
+//!   this: a refusal ([`NotIt`]) is two bytes and `Copy`, with no field a
+//!   text could be in. All it can carry of the text is the ONE BYTE that
+//!   says its kind ([`NotIt::Other`], which `Debug` prints as a number; the
+//!   byte in [`NotIt::Asked`] is the caller's own). So nothing that prints
+//!   a refusal, in a message or a log, can show a private key or a secret.
+//!
+//! WHAT THIS FILE DOES NOT DO.
+//! - It does not keep a secret from the memory it was in. Its own buffers
+//!   are set to zero before it returns, which is best effort (a compiler
+//!   may leave such a write out, and no test can see it either way); the
+//!   text and the bytes that are RETURNED are the caller's, to keep and to
+//!   clear.
+//! - It does not compare secrets. A caller that compares what it read with
+//!   a secret it holds does that in constant time itself.
 //!
 //! This file needs `sha2` and nothing else, so a crate that cannot link
 //! `psibase` (a terminal view, a client plugin) takes it by path, as
@@ -80,7 +98,8 @@ pub struct Kind {
     /// What the 32 bytes are, as a person is told: "this is ..."
     pub what: &'static str,
     /// Whether it is a private key of a wallet format. A key is listed so
-    /// that it is KNOWN and refused by name; nothing here writes one.
+    /// that its byte is never given to a secret; nothing here writes or
+    /// reads one.
     pub key: bool,
     /// The character every text of this kind begins with (a key with the
     /// flag for its compressed public key is a character longer and begins
@@ -90,6 +109,9 @@ pub struct Kind {
 
 /// A Favor request's secret: whoever holds it may use the request
 pub const FAVOR_REQUEST: u8 = 0x46;
+/// Every byte from this one up is a wallet's, for a private key: the bytes
+/// of the table that are keys, and those of wallets it does not list
+pub const KEYS_FROM: u8 = 0x80;
 /// A private key in Bitcoin's wallet import format
 pub const WIF_MAINNET: u8 = 0x80;
 /// A private key in Bitcoin's wallet import format, of a test network
@@ -147,40 +169,78 @@ pub fn kind(byte: u8) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.byte == byte)
 }
 
+/// The byte a caller named is not a secret's line of [`KINDS`]: it is a
+/// key's, or it has no line. The caller's mistake, never the text's:
+/// nothing was written, and nothing of a text was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotASecretKind(pub u8);
+
+impl core::fmt::Display for NotASecretKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{:#04x} is not a kind of secret that is written as text",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for NotASecretKind {}
+
+/// The line of [`KINDS`] for a byte that a secret is written with
+fn secret_kind(byte: u8) -> Result<&'static Kind, NotASecretKind> {
+    match kind(byte) {
+        Some(found) if !found.key => Ok(found),
+        _ => Err(NotASecretKind(byte)),
+    }
+}
+
 /// Why a text is not the secret that was asked for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotIt {
     /// A character that this form never has (`0`, `O`, `I`, `l`, a space
     /// inside, anything that is not a letter or a digit)
     Character,
-    /// Too short or too long to be a secret of any kind
+    /// Too short or too long to be a secret of any kind. (Also the answer
+    /// to a text of one byte more than a secret, with a check that fits,
+    /// that is no private key with its flag: there is no such kind.)
     Length,
     /// The check at its end does not fit the rest: a character is wrong,
     /// missing or added
     Check,
+    /// It is whole and well formed, and its first byte is [`KEYS_FROM`] or
+    /// above, as 33 bytes or as 34 whose last is the flag 0x01: "this looks
+    /// like a private key", of a wallet in [`KINDS`] or of one that is not
+    PrivateKey,
     /// It is whole and well formed, and it is a secret of ANOTHER kind:
-    /// which one, so the person can be told ("this is a private key")
-    Is(&'static Kind),
-    /// It is whole and well formed, of a kind that has no line in [`KINDS`]
-    Unknown(u8),
+    /// its byte, which [`kind`] looks up (it need not have a line)
+    Other(u8),
+    /// Nothing of the text was read: what was asked for is not a kind of
+    /// secret
+    Asked(NotASecretKind),
 }
 
-impl std::fmt::Display for NotIt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for NotIt {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             NotIt::Character => f.write_str("it has a character that is never in one"),
             NotIt::Length => f.write_str("it is not the length of one"),
             NotIt::Check => f.write_str("a character in it is wrong or missing"),
-            NotIt::Is(kind) => write!(f, "it is {}", kind.what),
-            NotIt::Unknown(_) => f.write_str("it is a code of some other kind"),
+            NotIt::PrivateKey => f.write_str("it looks like a private key"),
+            NotIt::Other(_) => f.write_str("it is a code of some other kind"),
+            NotIt::Asked(asked) => write!(f, "nothing was read: {asked}"),
         }
     }
 }
 
 impl std::error::Error for NotIt {}
 
-fn is_space(ch: char) -> bool {
-    matches!(ch, ' ' | '\t' | '\r' | '\n')
+/// What a pasted line has at its ends that is no part of it: white space
+/// (Unicode's, so the no-break space too) and the characters of no width
+/// that copying out of a page or a message leaves (U+200B to U+200F,
+/// U+2060, U+FEFF)
+fn at_the_ends(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}')
 }
 
 fn digit(ch: u8) -> Option<u8> {
@@ -192,13 +252,14 @@ fn check_bytes(payload: &[u8]) -> [u8; 4] {
     [digest[0], digest[1], digest[2], digest[3]]
 }
 
-/// The text of a secret of the kind `byte`: one of [`KINDS`] that is not a
-/// key (the caller names its own constant, as Favor names
-/// [`FAVOR_REQUEST`]). A private key is written by `wif.rs`, which also
-/// checks that it is one; the tests write a key's byte with this only to
-/// hold the two encoders to each other. (`byte` is never 0x00: no kind is,
-/// and its text would lack the `1` that stands for a leading zero byte.)
-pub fn secret_text(byte: u8, secret: &[u8; 32]) -> String {
+/// The text of a secret of the kind `byte`, which is a line of [`KINDS`]
+/// that is not a key (the caller names its own constant, as Favor names
+/// [`FAVOR_REQUEST`]). ANY OTHER BYTE IS REFUSED: a key's, so that nothing
+/// written here can be imported into a wallet (`wif.rs` writes a key, and
+/// checks that it is one), and a byte with no line, so that no kind is in
+/// use that the table does not have.
+pub fn secret_text(byte: u8, secret: &[u8; 32]) -> Result<String, NotASecretKind> {
+    secret_kind(byte)?;
     let mut bytes = [0u8; BYTES];
     bytes[0] = byte;
     bytes[1..33].copy_from_slice(secret);
@@ -220,26 +281,31 @@ pub fn secret_text(byte: u8, secret: &[u8; 32]) -> String {
             start += 1;
         }
     }
-    // (No leading zero byte to write as a '1': no kind is 0x00.)
+    // (No leading zero byte to write as a '1': no secret's kind is 0x00.)
     digits.reverse();
+    // (Best effort, see the head of this file.)
     bytes.fill(0);
-    String::from_utf8(digits).expect("base58 is ASCII")
+    Ok(String::from_utf8(digits).expect("base58 is ASCII"))
 }
 
 /// Reads the text of a secret of the kind `expecting`, and gives its 32
-/// bytes, or why it is not one. ASCII white space (space, tab, CR, LF) is
-/// ignored at the ends, as a pasted line has it, and is a wrong character
-/// anywhere else.
+/// bytes, or why it is not one. What a pasted line has at its ends (white
+/// space, characters of no width) is not part of it; anywhere else it is a
+/// wrong character.
 ///
-/// A text of ANOTHER kind is never read as this one: [`NotIt::Is`] says
-/// which it is. A private key in a wallet's format, with or without the
-/// flag byte for its compressed public key, is `NotIt::Is` of its line
-/// (`key`, "a private key").
+/// `expecting` is a line of [`KINDS`] that is not a key. FOR ANY OTHER BYTE
+/// NOTHING IS READ ([`NotIt::Asked`]): this never gives the bytes of a
+/// private key, whatever it is asked for.
+///
+/// A text of ANOTHER kind is never read as this one: [`NotIt::Other`] has
+/// its byte. A private key in a wallet's format, with or without the flag
+/// byte for its compressed public key, is [`NotIt::PrivateKey`].
 ///
 /// A caller reads what a person typed with this BEFORE it asks anything of
 /// anybody, so that what is refused here has gone nowhere.
 pub fn secret_from_text(expecting: u8, text: &str) -> Result<[u8; 32], NotIt> {
-    let text = text.trim_matches(is_space).as_bytes();
+    secret_kind(expecting).map_err(NotIt::Asked)?;
+    let text = text.trim_matches(at_the_ends).as_bytes();
     if text.iter().any(|ch| digit(*ch).is_none()) {
         return Err(NotIt::Character);
     }
@@ -276,21 +342,22 @@ pub fn secret_from_text(expecting: u8, text: &str) -> Result<[u8; 32], NotIt> {
         } else if size == BYTES + 1 {
             // One byte more than a secret: only a private key with the
             // flag for its compressed public key has that form.
-            match kind(payload[0]) {
-                Some(found) if found.key && payload[33] == 0x01 => Err(NotIt::Is(found)),
-                _ => Err(NotIt::Length),
+            if payload[0] >= KEYS_FROM && payload[33] == 0x01 {
+                Err(NotIt::PrivateKey)
+            } else {
+                Err(NotIt::Length)
             }
+        } else if payload[0] >= KEYS_FROM {
+            Err(NotIt::PrivateKey)
         } else if payload[0] == expecting {
             let mut secret = [0u8; 32];
             secret.copy_from_slice(&payload[1..33]);
             Ok(secret)
         } else {
-            match kind(payload[0]) {
-                Some(found) => Err(NotIt::Is(found)),
-                None => Err(NotIt::Unknown(payload[0])),
-            }
+            Err(NotIt::Other(payload[0]))
         }
     };
+    // (Best effort, see the head of this file.)
     number.fill(0);
     result
 }
