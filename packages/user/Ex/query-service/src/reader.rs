@@ -14,6 +14,10 @@ const EX: AccountNumber = ex::Wrapper::SERVICE;
 
 #[derive(Default)]
 pub struct Reader {
+    /// The time the run is made at ([`Reader::at`]); 0: no time passes.
+    now: u32,
+    /// A clock stepped in memory to that time.
+    clocks: BTreeMap<u32, ClockRow>,
     config: Option<ConfigRow>,
     heads: BTreeMap<(u32, u8, u32), Option<LevelRow>>,
     /// A generation written, or removed (`None`).
@@ -26,6 +30,16 @@ impl Reader {
     pub fn new() -> Reader {
         Reader::default()
     }
+
+    /// A reader for a DRY RUN at the time `now`: the run's clock step is
+    /// made in memory, as the action's own would be in a block of that
+    /// time, and nothing is written.
+    pub fn at(now: u32) -> Reader {
+        Reader {
+            now,
+            ..Reader::default()
+        }
+    }
 }
 
 impl World for Reader {
@@ -37,7 +51,7 @@ impl World for Reader {
         AccountNumber::new(0)
     }
     fn now(&self) -> u32 {
-        0
+        self.now
     }
 
     fn config(&mut self) -> ConfigRow {
@@ -60,6 +74,61 @@ impl World for Reader {
         MarketTable::with_service(EX).get_index_pk().get(&id)
     }
     fn put_market(&mut self, _: &MarketRow) {}
+    fn config2(&mut self) -> Config2Row {
+        Config2Table::with_service(EX)
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_else(ex::two::config2_default)
+    }
+    fn put_config2(&mut self, _: &Config2Row) {}
+    fn params(&mut self, market: u32) -> Option<ex::MarginParams> {
+        ParamsTable::with_service(EX)
+            .get_index_pk()
+            .get(&market)
+            .map(|r| r.params)
+    }
+    fn put_params(&mut self, _: u32, _: &ex::MarginParams) {}
+    fn clock(&mut self, market: u32) -> Option<ClockRow> {
+        match self.clocks.get(&market) {
+            Some(c) => Some(c.clone()),
+            None => ClockTable::with_service(EX).get_index_pk().get(&market),
+        }
+    }
+    fn put_clock(&mut self, c: &ClockRow) {
+        self.clocks.insert(c.market, c.clone());
+    }
+    fn surcharge(&mut self, market: u32) -> Option<SurchargeRow> {
+        SurchargeTable::with_service(EX).get_index_pk().get(&market)
+    }
+    fn put_surcharge(&mut self, _: &SurchargeRow) {}
+    // Margin, part 2: the rows as they are; a dry run writes none.
+    fn position(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        PositionTable::with_service(EX)
+            .get_index_pk()
+            .get(&(account, market))
+    }
+    fn put_position(&mut self, _: &PositionRow) {}
+    fn del_position(&mut self, _: &PositionRow) {}
+    fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow> {
+        let key = ex::margin::step_key(step);
+        StepTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token, key))
+    }
+    fn put_step(&mut self, _: &StepRow) {}
+    fn del_step(&mut self, _: &StepRow) {}
+    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
+        StepTable::with_service(EX)
+            .get_index_pk()
+            .range((market, token, 0)..=(market, token, u32::MAX))
+            .next()
+    }
+    fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
+        DebtTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token))
+    }
+    fn put_debt(&mut self, _: &DebtRow) {}
     fn market_of_pair(&mut self, lo: u32, hi: u32, fee_ppm: u32) -> bool {
         MarketTable::with_service(EX)
             .get_index::<(u32, u32, u32)>(1)

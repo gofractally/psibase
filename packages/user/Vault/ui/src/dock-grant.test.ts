@@ -9,6 +9,7 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { accountName } from "../../../../shared-ui/lib/account-codec.ts";
 import { accountNumber, serviceSecret, settingsKey } from "./derive";
 import { decodeGrant } from "./enter/grant";
 import { type PrivateKey, publicPem } from "./keystore-codec";
@@ -367,6 +368,76 @@ describe("WHEN IT GOES: the dock's grant, and P with it", () => {
             expect(await sign(carol, { bob: 4, carol: 3 })).toHaveProperty("signature");
             await expect(sign(carol, { bob: 4 })).rejects.toMatchObject({ code: "no-key" });
             expect(await sign(old, {})).toHaveProperty("signature");
+        });
+        // AN ACCOUNT'S NAME IS WHAT THE ONE SHARED RULE SAYS (shared-ui account-form.ts), and it may begin with a digit.
+        // `ks/left` asked an APP's name of the account, and the frame's page had a pattern of its own: both wanted a
+        // leading letter, so the sign-out of an account named otherwise was refused, its key kept and no epoch raised.
+        /** Names an account may have, and how each is stored: readable, or hashed (its code does not fit the number). */
+        const NAMES = [
+            ["begins with a digit, readable", "1alice", false],
+            ["begins with a digit, stored hashed", "4zyzx-quartz-vortex-9917", true],
+            ["begins with a letter, readable", "alice", false],
+            ["begins with a letter, stored hashed", "zzyzx-quartz-vortex-9917", true],
+        ] as const;
+        it("the names are what they are said to be: each is an account's, a readable one is the text of its own number, a hashed one is not", () => {
+            for (const [kind, name, hashed] of NAMES) {
+                expect(accountNumber(name), kind).not.toBe(0n);
+                expect(accountName(accountNumber(name)) !== name, kind).toBe(hashed);
+            }
+        });
+        for (const [kind, name] of NAMES) {
+            it(`AN ACCOUNT WHOSE NAME ${kind}: the vault says it forgot THAT account, its kept signing key is gone and signs nothing, and the frame's page takes the request for the person's sign-out (its epoch is raised); another account's key stays`, async () => {
+                browser().use();
+                await load(true);
+                const keystore = await import("./keystore");
+                const [theirs, carol] = [signing(), signing()];
+                await keystore.keepAccountKey(name, theirs, 3);
+                await keystore.keepAccountKey("carol", carol, 3);
+                expect(await sign(theirs, { [name]: 3, carol: 3 })).toHaveProperty("signature");
+                const request = { op: "ks/left", app: "home", account: name };
+                expect((await import("./enter/dock")).leftDockAs(request)).toBe(true);
+                expect(await asked(request, { [name]: 4, carol: 3 })).toEqual({ dropped: 0, forgot: name });
+                expect(await keystore.keepsAccountKey(name)).toBe(false);
+                await expect(sign(theirs, { [name]: 4, carol: 3 })).rejects.toMatchObject({ code: "no-key" });
+                expect(await keystore.keepsAccountKey("carol")).toBe(true);
+                expect(await sign(carol, { [name]: 4, carol: 3 })).toHaveProperty("signature");
+            });
+            it(`${kind}, under the dock's pages in storage kept apart: that account's grant goes; another account's stays`, async () => {
+                at(T0 + 60);
+                const theirs = await placed(passkey(0x2a, name), "home", false, name);
+                expect(grantRow(theirs.place, name)).toBeDefined();
+                expect(await asked({ op: "ks/left", app: "home", account: name }, { [name]: 4, carol: 3 })).toEqual({ dropped: 0, forgot: name });
+                expect(grantRow(theirs.place, name)).toBeUndefined();
+                const other = await placed(passkey(0x2b, "carol"), "home", false, "carol");
+                expect(await asked({ op: "ks/left", app: "home", account: name }, { [name]: 4, carol: 3 })).toEqual({ dropped: 0, forgot: name });
+                expect(grantRow(other.place, "carol")).toBeDefined();
+            });
+        }
+        it("WHAT THE SHARED RULE SAYS IS NO ACCOUNT'S NAME is refused by both, and nothing is forgotten: a hyphen first, last or doubled, a capital, too long, the text of a number, a subaccount", async () => {
+            browser().use();
+            await load(true);
+            const keystore = await import("./keystore");
+            await keystore.keepAccountKey("bob", signing(), 3);
+            const { leftDockAs } = await import("./enter/dock");
+            for (const bad of ["", "Not A Name", "Alice", "a--b", "-a", "a-", "1-", "a".repeat(25), "#ng3ytczr2iiaa", "a.b", "alice+1"]) {
+                expect(leftDockAs({ op: "ks/left", app: "home", account: bad }), bad).toBe(false);
+                await expect(asked({ op: "ks/left", app: "home", account: bad }), bad).rejects.toMatchObject({ code: "invalid-input" });
+            }
+            expect(await keystore.keepsAccountKey("bob")).toBe(true);
+        });
+        it("AN ACCOUNT NAMED AS THE SUPERVISOR'S OR THE VAULT'S OWN HOST IS AN ACCOUNT LIKE ANY OTHER HERE: those two names are refused for an APP's slot (transit.ts `isAppName`), which the account that leaves the dock is not", async () => {
+            browser().use();
+            await load(true);
+            const keystore = await import("./keystore");
+            const { leftDockAs } = await import("./enter/dock");
+            for (const name of ["supervisor", "vault"]) {
+                await keystore.keepAccountKey(name, signing(), 3);
+                expect(leftDockAs({ op: "ks/left", app: "home", account: name }), name).toBe(true);
+                expect(await asked({ op: "ks/left", app: "home", account: name }, { [name]: 4 }), name).toEqual({ dropped: 0, forgot: name });
+                expect(await keystore.keepsAccountKey(name), name).toBe(false);
+            }
+            // (As an APP they are refused as before: nobody logs out of the supervisor's or the vault's own slot.)
+            for (const app of ["supervisor", "vault"]) await expect(asked({ op: "ks/left", app }), app).rejects.toMatchObject({ code: "invalid-input" });
         });
         it("the frame's page raises that account's epoch before its worker is told, and only for the dock's Log out that names an account (frame.ts, enter/dock.ts)", async () => {
             const { leftDockAs } = await import("./enter/dock");

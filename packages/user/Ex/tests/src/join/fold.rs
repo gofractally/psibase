@@ -318,6 +318,8 @@ fn every_intents_bytes_are_accepted_by_the_service_and_do_what_the_intent_means(
             base_amount: 10_000_000,
             quote_amount: 20_000_000,
             fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
         }],
     );
     let market = 1u32;
@@ -616,7 +618,9 @@ const PAGE: [(&str, &str, &str); 23] = [
     ),
     (
         "rate-history",
-        include_str!("../../../ui/src/queries/rate-history.graphql"),
+        // (The text is kept here: the margin page asks through the plugin
+        // and has no file of this read.)
+        "query($market: Int!, $token: Int!, $interval: Int!, $last: Int, $before: Int) { rateHistory(market: $market, token: $token, interval: $interval, last: $last, before: $before) { start token ratePpm borrowed lendable } }",
         r#"{"market":1,"token":1,"interval":60}"#,
     ),
     (

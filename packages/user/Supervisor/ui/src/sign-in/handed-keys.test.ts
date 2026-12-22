@@ -82,3 +82,21 @@ describe("an account that is being handed to this passkey", () => {
         expect(words.paste).toMatch(/into the node's admin page, under Producer account/);
     });
 });
+
+// NAMES, BY THE TREE'S SHARED RULE (gofractally/psibase#2845): the account that is recovered or handed over is an
+// account, and its name may begin with a digit. One name that reads back from its number, one that is hashed, one of
+// the longest.
+describe("the press carried across the vault's page, for an account by the tree's shared rule (#2845)", () => {
+    it("a person recovering, or being handed, an account whose name begins with a digit came back from the vault's page and nothing went on: the press is carried on", () => {
+        for (const account of ["4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx"]) {
+            expect(carriedPress(carryOf(SHOW_KEYS, account)), account).toEqual({ press: "keys", account });
+            expect(carriedPress(carryOf(RECOVER, account)), account).toEqual({ press: "recover", account });
+        }
+    });
+    it("what is no account's name was carried on as one: a hyphen at its end, two together; more than 24 characters is none", () => {
+        for (const account of ["prod-", "prod--one", "a".repeat(25)]) {
+            expect(carriedPress(carryOf(SHOW_KEYS, account)), account).toBeUndefined();
+            expect(carriedPress(carryOf(RECOVER, account)), account).toBeUndefined();
+        }
+    });
+});

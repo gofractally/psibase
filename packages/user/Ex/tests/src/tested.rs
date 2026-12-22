@@ -22,15 +22,24 @@
 //! states and the driver does not read, and a figure the driver reads and
 //! the file leaves out are each a failure.
 //!
-//! WHAT IS NOT RUN: a file that is not of the form, one that names
-//! `extended` keys (stage 2: a surcharge, a speed limit, a clock), one that
-//! sets a configuration figure stage 1 does not have. It is REFUSED whole,
-//! never run in part ([`readable`]).
+//! THE EXTENDED FORM (a file with `extended`: the protections are read).
+//! It states more: `fill.surcharge`, `fill.unfilled`, the two surcharge
+//! pots, the clock after every step with the two limits, and steps the
+//! tested model REFUSED. Its `config.open` is set with `setOpen` before
+//! the first step; steps of one `time` are played in ONE block (a market's
+//! clock steps once in a block time), at a whole day of the chain plus the
+//! file's time, so that a whole sample of the file is one of the chain.
+//!
+//! WHAT IS NOT RUN: a file that is not of the form, one that names an
+//! `extended` key this driver does not read, one that sets a configuration
+//! figure it does not know. It is REFUSED whole, never run in part
+//! ([`readable`]).
 
 use super::bench::*;
 use super::driver::{self, num, Run, SHIFT};
 use crate::math::{self, Price, Ratio};
 use crate::rules::{order_figures, paid_row, pool_row};
+use crate::two;
 use psibase::*;
 use serde_json::Value;
 
@@ -39,26 +48,60 @@ type R<T> = Result<T, String>;
 /// One figure: its name as a report says it, and its value.
 pub type Figure = (String, String);
 
-/// The configuration figures stage 1 has: a file that sets another is of
-/// a later stage.
-const CONFIG: [&str; 1] = ["max_levels"];
+/// The configuration figures this driver sets: a file that sets another
+/// is of a later stage.
+const CONFIG: [&str; 2] = ["max_levels", "open"];
+
+/// The keys of the extended form this driver reads.
+const EXTENDED: [&str; 6] = [
+    "fill.surcharge",
+    "fill.unfilled",
+    "refused",
+    "pool.surchargeBase",
+    "pool.surchargeQuote",
+    "clock",
+];
+
+/// THE TESTED MODEL'S REFUSALS, each with the service's own text for it.
+/// (The form compares THAT a step is refused; a refusal nobody listed
+/// here is one this driver cannot judge.)
+const REFUSALS: [(&str, &str); 1] = [(
+    "trade: nothing fills: the relay is at its speed limit and no order rests beyond it",
+    "nothing done",
+)];
+
+const DAY: u32 = 86_400;
+
+/// Whether the file is of the extended form.
+fn extended(v: &Value) -> bool {
+    v.get("extended").is_some()
+}
 
 /// The form this driver reads, and nothing beyond it.
 pub fn readable(v: &Value) -> R<()> {
     if v.get("form").and_then(Value::as_str) != Some("tested 1") {
         return Err("not of the form \"tested 1\"".into());
     }
-    if v.get("extended").is_some() {
-        return Err(
-            "the vector carries `extended` keys (stage 2: surcharge, limit, clock): not run".into(),
-        );
+    if let Some(keys) = v.get("extended") {
+        for key in list(keys)? {
+            let key = text(key)?;
+            if !EXTENDED.contains(&key) {
+                return Err(format!(
+                    "the vector carries the `extended` key `{key}`, which this driver does not read: not run"
+                ));
+            }
+        }
     }
     if let Some(config) = v.get("config") {
         let config = config.as_object().ok_or("`config` is not an object")?;
         if let Some(key) = config.keys().find(|k| !CONFIG.contains(&k.as_str())) {
             return Err(format!(
-                "the vector sets `config.{key}`, which stage 1 does not have: not run"
+                "the vector sets `config.{key}`, which this driver does not know: not run"
             ));
+        }
+        // The protections are opened only for a file that states them.
+        if config.contains_key("open") && !extended(v) {
+            return Err("the vector sets `config.open` and is not `extended`: not run".into());
         }
     }
     Ok(())
@@ -68,7 +111,8 @@ pub fn readable(v: &Value) -> R<()> {
 fn digits(v: &Value) -> R<String> {
     match v {
         Value::Number(n) if n.is_u64() => Ok(n.to_string()),
-        Value::String(s) if s.parse::<u128>().is_ok() => Ok(s.clone()),
+        // (A clock's average is a logarithm: it has a sign.)
+        Value::String(s) if s.parse::<u128>().is_ok() || s.parse::<i128>().is_ok() => Ok(s.clone()),
         other => Err(format!("not a whole number: {other}")),
     }
 }
@@ -122,8 +166,15 @@ pub fn stated(tested: &Value) -> R<Vec<Figure>> {
     let o = tested.as_object().ok_or("`tested` is not an object")?;
     for (key, v) in o {
         match key.as_str() {
-            "fill" | "entered" | "pool" => leaves(key, v, &mut out)?,
+            "fill" | "entered" | "pool" | "clock" => leaves(key, v, &mut out)?,
             "order" => out.push(("order".into(), digits(v)?)),
+            "refused" => {
+                let said = text(v)?;
+                let ours = REFUSALS.iter().find(|r| r.0 == said).ok_or(format!(
+                    "the tested model refuses `{said}`: no refusal this driver knows"
+                ))?;
+                out.push(("refused".into(), ours.1.into()));
+            }
             "balances" => {
                 for b in list(v)? {
                     let b = members(b, &["account", "token", "amount"])?;
@@ -214,8 +265,13 @@ fn sub(what: &str, a: u64, b: u64) -> R<u64> {
 }
 
 /// The step's own answer, from what the action returned, said and sent.
-fn answer(action: &str, args: &Value, done: &Done) -> R<Vec<Figure>> {
+/// `more`: the extended form's figures too. `held`: the step's block is
+/// not over, so its events are not out yet.
+fn answer(action: &str, args: &Value, done: &Done, more: bool, held: bool) -> R<Vec<Figure>> {
     let mut out = Vec::new();
+    if let Some(why) = &done.refused {
+        return Ok(vec![("refused".into(), why.clone())]);
+    }
     let mut put = |name: &str, v: u64| out.push((name.to_string(), v.to_string()));
     let result = |name: &str| -> R<u64> {
         done.result[name]
@@ -227,12 +283,6 @@ fn answer(action: &str, args: &Value, done: &Done) -> R<Vec<Figure>> {
             let market = driver::arg(args, "market") as u32;
             let buy = driver::arg(args, "side") == math::BUY as u64;
             let (base, quote) = (result("base")?, result("quote")?);
-            // What the pool traded: the trade's own event says it.
-            let pool_base = done
-                .events
-                .iter()
-                .find(|e| e["name"] == "traded")
-                .map_or(0, |e| num(&e["fields"][5]));
             // What reached the makers is what went into PAID (in the token
             // the taker hands over).
             let to_paid: u64 = done
@@ -241,6 +291,27 @@ fn answer(action: &str, args: &Value, done: &Done) -> R<Vec<Figure>> {
                 .filter(|s| s.to == paid_row(EX, market))
                 .map(|s| s.amount)
                 .sum();
+            // What the pool's row sent the taker.
+            let from_pool: u64 = done
+                .sent
+                .iter()
+                .filter(|s| s.from == pool_row(EX, market) && s.to != paid_row(EX, market))
+                .map(|s| s.amount)
+                .sum();
+            // What the pool traded: the trade's own event says it. In a
+            // block that is held the event is not out yet: a buyer's base
+            // from the pool is what the pool's row sent him, a seller's
+            // base to the pool is all that did not go to the makers.
+            let pool_base = if !held {
+                done.events
+                    .iter()
+                    .find(|e| e["name"] == "traded")
+                    .map_or(0, |e| num(&e["fields"][5]))
+            } else if buy {
+                from_pool
+            } else {
+                sub("fill.pool.base", base, to_paid)?
+            };
             let (pool_quote, orders_base, orders_quote) = if buy {
                 (
                     sub("fill.pool.quote", quote, to_paid)?,
@@ -250,16 +321,10 @@ fn answer(action: &str, args: &Value, done: &Done) -> R<Vec<Figure>> {
             } else {
                 // The pool's own delivery of quote to the seller: the rest
                 // came from the levels' rows.
-                let pool_quote: u64 = done
-                    .sent
-                    .iter()
-                    .filter(|s| s.from == pool_row(EX, market) && s.to != paid_row(EX, market))
-                    .map(|s| s.amount)
-                    .sum();
                 (
-                    pool_quote,
+                    from_pool,
                     to_paid,
-                    sub("fill.orders.quote", quote, pool_quote)?,
+                    sub("fill.orders.quote", quote, from_pool)?,
                 )
             };
             put("fill.base", base);
@@ -269,6 +334,14 @@ fn answer(action: &str, args: &Value, done: &Done) -> R<Vec<Figure>> {
             put("fill.pool.quote", pool_quote);
             put("fill.orders.base", orders_base);
             put("fill.orders.quote", orders_quote);
+            if more {
+                put("fill.surcharge", result("surcharge")?);
+                // What the take named and did not fill.
+                put(
+                    "fill.unfilled",
+                    sub("fill.unfilled", driver::arg(args, "amount"), base)?,
+                );
+            }
         }
         "enterPool" | "enterInProportion" => {
             let paid_in = |name: &str| -> R<u64> {
@@ -326,6 +399,31 @@ fn state(run: &Run, vector: &Value) -> R<Vec<Figure>> {
     out.push(("pool.feeQuote".into(), pool.fy.to_string()));
     out.push(("pool.shares".into(), pool.t.to_string()));
     out.push(("pool.product".into(), pool.k.to_string()));
+    let pots = run.b.pots(market.id);
+    if extended(vector) {
+        out.push(("pool.surchargeBase".into(), pots.0.to_string()));
+        out.push(("pool.surchargeQuote".into(), pots.1.to_string()));
+        // The clock as the step left it; the deviation and the two limits
+        // by the service's own functions from its rows.
+        let c = run.b.clock(market.id).ok_or("no clock row")?;
+        let params = run.b.params(market.id).ok_or("no figures")?;
+        let stops = two::stops(pool.k, c.slow, params.speedPpm).unwrap_or([0, 0]);
+        out.push(("clock.slow".into(), c.slow.to_string()));
+        out.push(("clock.variance".into(), c.variance.to_string()));
+        out.push(("clock.sample".into(), c.sample.to_string()));
+        out.push(("clock.sum".into(), c.sum.to_string()));
+        out.push((
+            "clock.deviation".into(),
+            two::one_deviation(&c, &params).to_string(),
+        ));
+        out.push(("clock.sellLimit".into(), stops[0].to_string()));
+        out.push(("clock.buyLimit".into(), stops[1].to_string()));
+    } else if pots != (0, 0) {
+        // A file without the protections states no pot: there is none.
+        return Err(format!(
+            "surcharge pots {pots:?} with the protections closed"
+        ));
+    }
     let gens = run.b.gens();
     let mut ids = Vec::new();
     for o in run.b.orders() {
@@ -352,9 +450,9 @@ fn state(run: &Run, vector: &Value) -> R<Vec<Figure>> {
 /// Plays a tested vector through the service and hands `each` step what
 /// the service did in it and where it stood after it, under the names of
 /// [`stated`], before the next step is played. What must hold in any case
-/// is held here: no step is refused (the tested model took each), a claim
-/// is refused only for having nothing to pay, and the audit (I1 to I6,
-/// S1) finds nothing.
+/// is held here: a claim is refused only for having nothing to pay, and
+/// the audit (I1 to I6, S1) finds nothing. (A step the service refuses is
+/// the figure `refused`, with its text: the file states it or it does not.)
 fn play_steps(
     chain: Chain,
     vector: &Value,
@@ -362,23 +460,42 @@ fn play_steps(
 ) -> R<()> {
     readable(vector)?;
     let mut run = driver::setup(chain, vector)?;
+    let more = extended(vector);
+    if let Some(open) = vector["config"].get("open") {
+        let open = num(open) as u32;
+        if let Some(why) = run.b.set_open(EX, open).refused {
+            return Err(format!("setOpen({open}) is refused `{why}`"));
+        }
+    }
     run.b.chain.start_block();
     super::events::taken(&run.b.chain);
+    // The extended form: the file's second 0 is a whole day of the chain,
+    // and steps of one second are of one block.
+    let day = (run.b.now() / DAY + 1) * DAY;
+    run.b.held = more;
+    let mut block = None;
     for (i, step) in list(&vector["steps"])?.iter().enumerate() {
         let action = text(&step["action"])?;
         let sender = acct(text(&step["sender"])?);
         let at = |what: String| format!("step {i}: {what}");
         let time = num(&step["time"]) as u32;
-        run.b
-            .chain
-            .start_block_at(BlockTime::from_ticks((SHIFT + time).max(run.b.now() + 1)));
-        let done = run.play(sender, action, &step["args"]);
-        if let Some(why) = &done.refused {
-            return Err(at(format!("refused `{why}`: the tested model took it")));
+        if !more {
+            run.b
+                .chain
+                .start_block_at(BlockTime::from_ticks((SHIFT + time).max(run.b.now() + 1)));
+        } else if block != Some(time) {
+            if block.is_some_and(|b| b > time) {
+                return Err(at(format!("time {time} is before the step before it")));
+            }
+            run.b
+                .chain
+                .start_block_at(BlockTime::from_ticks(day + time));
+            block = Some(time);
         }
+        let done = run.play(sender, action, &step["args"]);
         let mut faults = Bench::s1(sender, &done);
-        let mut ours = answer(action, &step["args"], &done).map_err(at)?;
-        if action == "take" {
+        let mut ours = answer(action, &step["args"], &done, more, more).map_err(at)?;
+        if action == "take" && done.refused.is_none() {
             // The tested model pays makers at once: claim every open order.
             for o in run.b.orders() {
                 let claimed = run.b.claim(o.owner, o.id);
@@ -402,7 +519,42 @@ fn play_steps(
         }
         each(step, ours).map_err(at)?;
     }
+    if more {
+        // WHAT A PAGE IS TOLD at the end: the query service's clock, limits
+        // and pots of the market are the file's last.
+        run.b.chain.start_block();
+        let last = list(&vector["steps"])?
+            .last()
+            .and_then(|s| s.get("tested"))
+            .ok_or("no last step")?;
+        asked(&run, last).map_err(|why| format!("the queries at the end: {why}"))?;
+    }
     Ok(())
+}
+
+/// The query service's answer for market 1's clock and surcharge pots
+/// against what `tested` states: each figure of `clock` but its time, and
+/// the two pots.
+fn asked(run: &Run, tested: &Value) -> R<()> {
+    let query = "{ public { market(id: 1) { clock { slow variance sample sum deviation sellLimit buyLimit } surchargePot { base quote } } } }";
+    let got = super::queries::ask(&run.b.chain, None, query)?;
+    let market = &got["public"]["market"];
+    let mut ours = Vec::new();
+    leaves("clock", &market["clock"], &mut ours)?;
+    ours.push((
+        "pool.surchargeBase".into(),
+        digits(&market["surchargePot"]["base"])?,
+    ));
+    ours.push((
+        "pool.surchargeQuote".into(),
+        digits(&market["surchargePot"]["quote"])?,
+    ));
+    let mut want = Vec::new();
+    leaves("clock", &tested["clock"], &mut want)?;
+    for name in ["surchargeBase", "surchargeQuote"] {
+        want.push((format!("pool.{name}"), digits(&tested["pool"][name])?));
+    }
+    differs(&ours, &want)
 }
 
 /// What the service did in each step of a tested vector, with nothing
@@ -425,9 +577,9 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     })
 }
 
-/// The nine files of stage 1, by name: a file that is missing fails, and a
-/// file nobody listed is not run.
-const FILES: [&str; 9] = [
+/// The files, by name: a file that is missing fails, and a file nobody
+/// listed is not run. Nine of stage 1, then the eight with the protections.
+const FILES: [&str; 19] = [
     "tested-first-buy",
     "tested-first-sell",
     "tested-pool-legs",
@@ -437,6 +589,16 @@ const FILES: [&str; 9] = [
     "tested-entry-first",
     "tested-ask-filled-whole",
     "tested-bid-filled-whole",
+    "tested-limit-buy",
+    "tested-limit-sell",
+    "tested-limit-order-beyond",
+    "tested-order-past-the-stop",
+    "tested-two-orders-on-the-way",
+    "tested-surcharge-buy",
+    "tested-surcharge-sell",
+    "tested-surcharge-ask-whole",
+    "tested-surcharge-bid-whole",
+    "tested-surcharge-ask-reached-early",
 ];
 
 fn file(name: &str) -> Value {
@@ -460,27 +622,35 @@ fn play(name: &str) {
     }
 }
 
-/// The nine are there and of the form (a file that is missing has no
-/// generated test to fail).
+/// The seventeen are there and of the form (a file that is missing has
+/// no generated test to fail).
 #[test]
-fn the_nine_files_are_there_and_readable() {
+fn the_listed_files_are_there_and_readable() {
     for name in FILES {
         assert_eq!(readable(&file(name)), Ok(()), "{name}");
     }
 }
 
-/// A file of another form, with `extended` keys or with a configuration
-/// figure stage 1 does not have is refused whole: no step of it is run.
+/// A file of another form, with an `extended` key this driver does not
+/// read, with a configuration figure it does not know, or that opens the
+/// protections without stating them, is refused whole: no step of it is
+/// run.
 #[test]
 fn a_file_this_driver_cannot_read_is_refused_not_run() {
-    let mut v = file("tested-first-buy");
-    v["extended"] = serde_json::json!(["fill.surcharge"]);
-    assert!(readable(&v).unwrap_err().contains("extended"));
+    let mut v = file("tested-limit-buy");
+    v["extended"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("fill.borrowed"));
+    assert!(readable(&v).unwrap_err().contains("fill.borrowed"));
     let mut v = file("tested-first-buy");
     v["form"] = serde_json::json!("tested 2");
     assert!(readable(&v).unwrap_err().contains("form"));
     let mut v = file("tested-first-buy");
-    v["config"]["open"] = serde_json::json!(63);
+    v["config"]["margin"] = serde_json::json!(1);
+    assert!(readable(&v).unwrap_err().contains("config.margin"));
+    let mut v = file("tested-first-buy");
+    v["config"]["open"] = serde_json::json!(2);
     assert!(readable(&v).unwrap_err().contains("config.open"));
     // Refused before anything is played: its first step is one nobody
     // could play (the driver stops at an action it does not know).
@@ -488,6 +658,14 @@ fn a_file_this_driver_cannot_read_is_refused_not_run() {
     assert!(run(driver::fresh_chain(), &v)
         .unwrap_err()
         .contains("config.open"));
+}
+
+/// A refusal of the tested model that nobody listed is not judged: the
+/// file is not called passed.
+#[test]
+fn a_refusal_this_driver_does_not_know_is_an_error() {
+    let v = serde_json::json!({ "refused": "trade: something new" });
+    assert!(stated(&v).unwrap_err().contains("something new"));
 }
 
 /// Every leaf under `v`, by its path.
@@ -545,12 +723,18 @@ fn bend(leaf: &mut Value, path: &[String]) {
 
 /// THE DRIVER COMPARES EVERY FIGURE A FILE STATES: each leaf of each
 /// step's `tested`, made another value, is seen; and so is each member
-/// left out. (Two files that between them have every member of the form:
-/// orders with a fill, and entries.)
+/// left out. (Four files that between them have every member of the form:
+/// orders with a fill, entries, and of the extended form a refused step,
+/// a take the limit cut and an order filled beyond it.)
 #[test]
 fn every_figure_a_file_states_is_compared() {
     let mut kinds = std::collections::BTreeSet::new();
-    for name in ["tested-orders-in-part", "tested-entry-first"] {
+    for name in [
+        "tested-orders-in-part",
+        "tested-entry-first",
+        "tested-limit-buy",
+        "tested-limit-order-beyond",
+    ] {
         let vector = file(name);
         let ours = read(driver::fresh_chain(), &vector).unwrap_or_else(|e| panic!("{name}: {e}"));
         for (i, step) in vector["steps"].as_array().unwrap().iter().enumerate() {
@@ -614,12 +798,21 @@ fn every_figure_a_file_states_is_compared() {
         "balances.account",
         "balances.amount",
         "balances.token",
+        "clock.buyLimit",
+        "clock.deviation",
+        "clock.sample",
+        "clock.sellLimit",
+        "clock.slow",
+        "clock.sum",
+        "clock.variance",
         "entered.base",
         "entered.quote",
         "entered.shares",
         "fill.base",
         "fill.fee",
         "fill.quote",
+        "fill.surcharge",
+        "fill.unfilled",
         "order.",
         "orders.account",
         "orders.base",
@@ -634,6 +827,9 @@ fn every_figure_a_file_states_is_compared() {
         "pool.product",
         "pool.quote",
         "pool.shares",
+        "pool.surchargeBase",
+        "pool.surchargeQuote",
+        "refused.",
         "shares.account",
         "shares.amount",
     ];
