@@ -82,6 +82,17 @@
             said.detail ? el("details", {}, [el("summary", { text: "Details" }), el("p", { class: "mono", text: said.detail })]) : null,
         ]);
 
+    /** In a browser tab: history may be lost, and the way out (Home's page of the ways to use the network). Else nothing. */
+    const warning = () => {
+        const said = ways.warningOf(space);
+        if (!said) return null;
+        return el("div", { class: "warn", role: "note" }, [
+            mark("alert"),
+            el("p", {}, [el("b", { text: said.sentence }), el("span", { text: ` ${said.more}` })]),
+            data && data.ways ? el("button", { class: "btn", type: "button", text: said.press, onclick: () => void data.ways() }) : null,
+        ]);
+    };
+
     const listView = () => {
         const now = Date.now();
         if (asking) return sayView(ways.ASKING);
@@ -89,11 +100,12 @@
         if (!rows.length && loading) return el("section", { class: "say quiet" }, [el("p", { text: "Reading…" })]);
         const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this browser" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
         if (!rows.length)
-            return el("section", {}, [head, el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
+            return el("section", {}, [head, warning(), el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
         const t = ways.tally(rows, now);
         const of = more ? "of the latest" : "in all";
         return el("section", {}, [
             head,
+            warning(),
             el("div", { class: "tiles" }, [
                 tile("Sent", ways.count(t.sent), more ? "the latest" : "from this browser"),
                 tile("In a block", ways.count(t.in), "the network's word", "in"),
@@ -154,6 +166,7 @@
         return el("section", { class: "one" }, [
             back,
             el("div", { class: "hh" }, [el("h1", { text: "Kept on this device" }), tip("space")]),
+            warning(),
             el("p", { class: "used", text: said.used }),
             // (The browser's own measure: this page writes no style, and a bar's length would be one.)
             said.share === null ? null : el("meter", { class: "bar", min: "0", max: "1", value: said.share.toFixed(4), "aria-label": `${Math.round(said.share * 100)} percent of the space allowed`, text: said.used }),

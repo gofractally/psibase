@@ -247,6 +247,26 @@ a.li:hover {
     white-space: nowrap;
     max-width: 100%;
 }
+/* In a browser tab: history may be lost. A mark and words, never the colour alone. */
+.warn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 10px 0 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--crit);
+    border-radius: 12px;
+    background: var(--critbg);
+}
+.warn p {
+    flex: 1 1 220px;
+    margin: 0;
+    font-size: 14px;
+}
+.warn .mark {
+    flex: none;
+}
 /* What this device holds: one line under the list, and a screen of its own with the two settings. */
 .kept {
     margin-top: 10px;
@@ -329,7 +349,8 @@ a.li:hover {
     white-space: normal;
     overflow: visible;
 }
-.args .s .hasi {
+.args .s .hasi,
+.kept .hasi {
     margin-left: 6px;
 }
 .st {

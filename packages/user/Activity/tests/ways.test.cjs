@@ -280,6 +280,16 @@ test("what this device holds: the space against the quota, how many at each dept
     assert.notEqual(ways.spaceOf(Object.assign({}, SPACE, { whole: 0 }), NOW).lines[3][1], "none");
 });
 
+test("in a browser tab the page warns that history may be lost and names the way out; nowhere else", () => {
+    assert.deepEqual(ways.warningOf(Object.assign({}, SPACE, { web: true })), { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" });
+    // Only Home's plain word warns: not what the browser said of its storage, and not a figure that is missing.
+    for (const web of [false, undefined, null, "true", 1]) assert.equal(ways.warningOf(Object.assign({}, SPACE, { web })), null, String(web));
+    assert.equal(ways.warningOf(Object.assign({}, SPACE, { web: false, kept: false })), null);
+    assert.notEqual(ways.warningOf(Object.assign({}, SPACE, { web: true, kept: true })), null);
+    assert.equal(ways.warningOf(null), null);
+    assert.equal(ways.warningOf(undefined), null);
+});
+
 test("the choices: the list, and a setting that is not on it is shown as itself", () => {
     assert.deepEqual(ways.keepChoices(0), [[30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Always"]]);
     assert.deepEqual(ways.keepChoices(90), ways.KEEP_CHOICES);
