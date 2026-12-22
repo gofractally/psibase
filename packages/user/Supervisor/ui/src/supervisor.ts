@@ -1490,6 +1490,8 @@ export class Supervisor implements AppInterface {
             try {
                 await networkNamePromise;
                 this.setParentOrigination(appOrigin);
+                // (host:accounts, asked next, is loaded too: every preload that names anything loads and instantiates
+                // all of `systemPlugins` first, `doPreload` phase 0, and host:accounts, host:auth and host:login are three of them.)
                 await this.preload([pluginId("host", "auth"), pluginId("host", "login")]);
                 const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
                 const was = typeof user === "string" && user ? user : undefined;
