@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
 import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
@@ -100,7 +100,7 @@ export function Account(props: {
                     : tab === "positions" ? <MarginPositions positions={props.positions} orders={props.orders} extras={props.extras} stops={props.stops} open={props.openMargin} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
-                    : tab === "history" ? <History tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
+                    : tab === "history" ? <History market={props.market} tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
                     : <PoolTab {...props} />}
             </div>
         </section>
@@ -258,8 +258,9 @@ function Balances(props: { market: Market; balances: Balance[]; positions: Posit
      */
     const column = props.marginOpen;
     const unread = props.balances.some((b) => b.wallet === null);
-    // (two tokens of this list that read alike are each written with its handle: the page's one rule, `tokensAlike`)
-    const alike = tokensAlike(props.balances.map((b) => b.token), page.markets); // prettier-ignore
+    // (a row names its token as the page names it: `namedIn`; two tokens of this list that then read alike are each
+    // written with its handle: the page's one rule, `tokensAlike`)
+    const alike = tokensAlike(props.balances.map((b) => b.token), page.markets, props.market); // prettier-ignore
     // (balances that could not be read are not "none": the pane's mark and its one button; no Deposit is offered as to an empty account)
     if (page.unread.balances !== null) return <Empty icon={<CoinIcon />}><Mark id="unread-balances" text={NOT_AVAILABLE} again={() => page.hooks.refresh()} /></Empty>;
     if (!props.balances.length) {
@@ -290,7 +291,7 @@ function Balances(props: { market: Market; balances: Balance[]; positions: Posit
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
                             <tr key={t.id} data-token={t.id} {...(of ? { "data-share": t.id } : {})}>
-                                <td className="tk most"><b className="held"><Tok t={t} full={alike.has(t.id)} /></b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {about(worth, of.quote.precision)} <Tok t={of.quote} m={of} /></span>}</td>
+                                <td className="tk most"><b className="held"><Tok t={t} m={namedIn(t, props.market, page.markets)} full={alike.has(t.id)} /></b>{of && <span className="dim hide-n" data-share-worth style={{ display: "block", fontSize: 12 }}>≈ {about(worth, of.quote.precision)} <Tok t={of.quote} m={of} /></span>}</td>
                                 <td data-available>{amount(b.spot, t.precision)}</td>
                                 {column && <td data-margin>{inMargin === null ? <span className="dim">—</span> : amount(inMargin, t.precision)}</td>}
                                 <td className="hide-n dim">{amount(b.in_orders, t.precision)}</td>
@@ -368,7 +369,7 @@ const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw",
  */
 type Back = { depth: number; anchor: Seq | null };
 
-function History(props: { tail: Entry[]; /** The newest rows were answered. */ known: boolean; unread: boolean; kept: HistoryState; orders: Order[]; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
+function History(props: { /** The market the page shows. */ market: Market; tail: Entry[]; /** The newest rows were answered. */ known: boolean; unread: boolean; kept: HistoryState; orders: Order[]; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
     const { tail, seen, back, setBack, pages, kept } = props;
     const page = usePage(), { depth, anchor } = back; // prettier-ignore
     const [older, setOlder] = useState<Entry[]>([]);
@@ -459,7 +460,8 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
                             const m = M(e.market), known = page.markets.flatMap((x) => [x.base, x.quote]); // prettier-ignore
                             const t = known.find((x) => x.id === e.token), loan = e.loan_token !== null ? known.find((x) => x.id === e.loan_token) : undefined; // prettier-ignore
                             // (A FIGURE AND ITS TOKEN ARE ONE: `Of` keeps them on one line, whatever room the table has)
-                            const own: ReactNode = t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m} /></Of> : String(e.amount);
+                            // (a line that names no market, a deposit or a withdrawal, names its token as her balances do: `namedIn`)
+                            const own: ReactNode = t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m ?? namedIn(t, props.market, page.markets)} /></Of> : String(e.amount);
                             let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
                             if (m) {
                                 const px = prices(m), b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
@@ -564,8 +566,10 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
         <>
             {/* (the charts' line of figures: one line of a height of its own, so that what it says moves nothing) */}
             {!none && <div id="poolread" ref={setRead} />}
+            {/* (A POOL WITH NO HISTORY YET HAS NO CHARTS: nothing is drawn for them and nothing is said in their place. Words
+                there read as the tab's own, over figures that are all there.) */}
             <div id="poolchart" ref={box} className={none ? "none" : undefined}>
-                {none ? "No history yet" : points && room >= POOL_CHARTS_LEAST && <PoolChart market={m} points={points} interval={3600} now={now} inBase={inBase} readInto={read} />}
+                {!none && points && room >= POOL_CHARTS_LEAST && <PoolChart market={m} points={points} interval={3600} now={now} inBase={inBase} readInto={read} />}
             </div>
             <div className="pool">
                 <div className="stat"><small>Pool size</small><b id="poolsize">{about(size, most, inBase ? 2 : 0)} {unit}</b></div>

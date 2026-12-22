@@ -132,9 +132,21 @@ export function readAlike<T>(rows: readonly T[], reads: (row: T) => string, what
     for (const row of rows) things.set(reads(row), (things.get(reads(row)) ?? new Set<string | number>()).add(what(row)));
     return new Set(rows.filter((row) => things.get(reads(row))!.size > 1));
 }
-/** Of one list of tokens (named outside any market, as a list of balances names them), the ids of those that read alike. */
-export const tokensAlike = (tokens: TokenInfo[], markets: Market[]): Set<TokenId> =>
-    new Set([...readAlike(tokens, (t) => tokenLabel(t, markets), (t) => t.id)].map((t) => t.id));
+/**
+ * THE MARKET A LIST OF BALANCES NAMES A TOKEN IN (`shown`: the market the page shows). One of that market's two tokens
+ * reads as the rest of the page reads it there, the strip first of all. Any other token reads by the first of the
+ * page's markets whose maker named it. None: a pool's shares, which a list of balances calls by their pool; and a
+ * token no market names, which is called by its issuer's name and, failing that, by its handle: all that is known of
+ * it. A HANDLE IS NEVER A ROW'S NAME WHERE THE PAGE KNOWS A NAME; rows that then read alike are told apart by
+ * `tokensAlike`.
+ */
+export const namedIn = (token: TokenInfo, shown: Within | null | undefined, markets: readonly Market[]): Within | null =>
+    markets.some((m) => m.share_token === token.id) ? null
+    : shown && (shown.base.id === token.id || shown.quote.id === token.id) ? shown
+    : (markets.find((m) => (m.base.id === token.id ? m.base_name : m.quote.id === token.id ? m.quote_name : "")) ?? null); // prettier-ignore
+/** Of one list of tokens, named as a list of balances names them (`namedIn`), the ids of those that read alike. */
+export const tokensAlike = (tokens: TokenInfo[], markets: Market[], shown?: Within | null): Set<TokenId> =>
+    new Set([...readAlike(tokens, (t) => tokenLabel(t, markets, namedIn(t, shown, markets)), (t) => t.id)].map((t) => t.id));
 /** Of the list of the markets, the ids of those that read alike: a market reads as BOTH its tokens' names, and is its two tokens. */
 export const marketsAlike = (markets: Market[]): Set<MarketId> =>
     new Set([...readAlike(markets, (m) => pairName(m, markets), (m) => `${m.base.id}/${m.quote.id}`)].map((m) => m.id));

@@ -1550,8 +1550,8 @@ describe("the history's lines of a margin account, in the terminal's words", () 
         const of = (atoms: bigint | null, t: typeof base) => `${amount(atoms!, t.precision)} ${t.id === base.id ? "BTC" : "USD"}`;
         expect(rows.filter((r) => r[0] !== "FILL")).toEqual([
             ["MOVE", "Moved to spot", of(lines[0].amount, quote)],
-            // (a withdrawal names no market: its token stands by its own name)
-            ["WITHDRAW", "Withdraw", `${amount(lines[1].amount, quote.precision)} US Dollar`],
+            // (a withdrawal names no market: its token reads as her balances read it, by the market shown)
+            ["WITHDRAW", "Withdraw", of(lines[1].amount, quote)],
             ["MOVE", "Moved to spot", of(lines[2].amount, quote)],
             ["PAYOUT", "Repaid from order #3", of(lines[3].repaid, base)],
             ["under", "of which interest", of(lines[3].interest, base)],
@@ -1707,7 +1707,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
 
 describe("the Pool tab, to whoever lends: what the pool lends now and what that earns", () => {
     /** The page on the mock-up's first market with a network's flags, its Pool tab open; `side`: the market's margin side as the plugin would say it; the person holds a quarter of the pool's shares. */
-    const opened = async (side: (m: Market) => MarginMarket | null, unit = "") => {
+    const opened = async (side: (m: Market) => MarginMarket | null, unit = "", more?: (hooks: ExHooks) => void) => {
         (window as unknown as Happy).happyDOM.setURL(`https://ex.test/?tick=off&margin=long&atab=pool${unit}`);
         vi.resetModules();
         const { hooks } = await import("#hooks");
@@ -1717,6 +1717,7 @@ describe("the Pool tab, to whoever lends: what the pool lends now and what that 
         const m = listed!; // prettier-ignore
         hooks.margin_market = () => (handler) => (handler(side(m)), () => undefined);
         hooks.balances = () => (handler) => (handler([{ token: { ...m.base, id: m.share_token }, wallet: null, spot: m.pool.shares / 4n, in_orders: 0n, claimable: 0n }]), () => undefined);
+        more?.(hooks);
         const { App } = await import("./app");
         document.body.innerHTML = '<div id="root"></div>';
         root = createRoot(document.getElementById("root")!);
@@ -1762,6 +1763,12 @@ describe("the Pool tab, to whoever lends: what the pool lends now and what that 
         await press("#aunit button:nth-child(2)");
         await settle();
         expect(text("#interestday")).toBe(`≈ ${about(day, bp, 6)} BTC`);
+    });
+
+    it("a pool with no history yet: the tab draws no charts and says nothing in their place; its first words are its first figure's", async () => {
+        await opened(lends, "", (hooks) => (hooks.pool_history = () => (handler) => (handler([]), () => undefined)));
+        const pane = document.querySelector("#acct")!;
+        expect([document.querySelector("#poolchart svg"), text("#poolchart"), (pane.textContent ?? "").trim().slice(0, 9)]).toEqual([null, "", "Pool size"]);
     });
 
     it("none of it where margin is not open in the market, or the market's margin side is not known", async () => {

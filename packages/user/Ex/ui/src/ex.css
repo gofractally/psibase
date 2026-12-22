@@ -386,14 +386,14 @@ td.wrap{white-space:normal}
 #acct.poolpane>#poolread{height:26px;line-height:20px;padding:6px 12px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #acct.poolpane>#poolread{font-size:11.5px} #acct.poolpane>#poolread .key{margin-right:10px;gap:5px}
 #acct.poolpane>#poolchart{flex:1 1 0;height:auto;min-height:0;margin:0}
-#acct.poolpane>#poolchart.none{flex:none;padding:10px 12px 0;font-size:13px;color:var(--ink3)}
+#poolchart.none,#acct.poolpane>#poolchart.none{display:none}
 #acct.poolpane .pool{padding:10px 12px 12px;gap:10px 12px}
 @media (max-width:700px){
   /* a narrow page scrolls as a whole: the pane is as tall as what is in it, and the charts have a height of their own */
   #account .phead{flex-wrap:wrap} #atabs{flex:1 1 100%} #aunit{margin:6px 8px 0}
   #acct.poolpane{display:block;min-height:0;max-height:none;overflow:visible}
   #acct.poolpane>#poolread{height:auto;white-space:normal;padding:8px 12px 0}
-  #acct.poolpane>#poolchart{height:250px} #acct.poolpane>#poolchart.none{height:auto}
+  #acct.poolpane>#poolchart{height:250px}
 }
 /* ONE WAY A TOKEN IS SHOWN (components/token.tsx). SHORT, nearly everywhere: its coin and its short name on one line; a
    name too long for its place is cut with "…" and never widens the place nor takes a second line (the whole of it

@@ -301,8 +301,9 @@ function walker(page, narrow) {
          * THE POOL TAB NEVER SCROLLS INSIDE ITS PANE. Its figures and every button of it are in view: inside the pane
          * and, the panel brought into the window as a person scrolls to it, inside the window (a narrow page scrolls as
          * a whole: there only the pane is looked at, which has no scroll of its own). `charts`: "drawn": the three
-         * charts take the room that is left, whole, at their least height or more; "none": the pool has no history,
-         * which one short line says; "left out": less than their least is left, and they are not drawn.
+         * charts take the room that is left, whole, at their least height or more; "none": the pool has no history:
+         * nothing is drawn and nothing is said in their place; "left out": less than their least is left, and they are
+         * not drawn.
          */
         async poolPane(charts, where) {
             await w.atab("pool");
@@ -323,7 +324,7 @@ function walker(page, narrow) {
             if (narrow) ok(r.own === "visible", `${where}: on a narrow page the Pool tab's pane has a scroll of its own (${r.own})`);
             ok(r.figures === 5 && r.buttons > 0 && r.out.length === 0, `${where}: not in view on the Pool tab: ${r.out.join("; ") || "no figures or no button"}`);
             if (charts === "drawn") ok(r.svg >= 160 && r.whole, `${where}: the pool's charts are not whole in the room that is left (${Math.round(r.svg)} px high in ${Math.round(r.chart)})`);
-            if (charts === "none") ok(r.says === "No history yet" && r.chart <= 36, `${where}: no history is not said in one short line ("${r.says}", ${Math.round(r.chart)} px high)`);
+            if (charts === "none") ok(r.says === "" && r.chart === 0, `${where}: a pool with no history has no charts, yet something stands in their place over the figures ("${r.says}", ${Math.round(r.chart)} px high)`);
             if (charts === "left out") ok(r.says === "" && r.chart < 160, `${where}: the charts are left out, yet ${Math.round(r.chart)} px are left for them ("${r.says}")`);
         },
     };
@@ -1041,18 +1042,29 @@ async function tokens(context, narrow, scheme, tag) {
     await w.section("order");
     ok((await w.text("#avail")).endsWith("USD27"), `the form's Available is in "${await w.text("#avail")}"`);
 
-    // ---- her balances: a token of no name but a long handle is cut with "…", on one line, in a row as high as any
+    // ---- her balances: the token of the long handle reads by the name its market gives it, as the strip reads it, and
+    // never by the handle; the handle is told to the pointer with the name, and shown whole at a press
     await w.atab("balances");
     const row = '#acct tr[data-token="11"]';
     const cut = await page.evaluate((sel) => {
-        const name = document.querySelector(`${sel} .tok .nm`), other = document.querySelector('#acct tr[data-token="1"]'); // prettier-ignore
-        return { cut: name.scrollWidth > name.clientWidth + 1, dots: getComputedStyle(name).textOverflow, high: name.closest("tr").getBoundingClientRect().height, plain: other.getBoundingClientRect().height, title: name.closest(".tok").title };
+        const name = document.querySelector(`${sel} .tok .nm`), share = document.querySelector('#acct tr[data-token="5"]'); // prettier-ignore
+        return { title: name.closest(".tok").title, share: share.getBoundingClientRect().height };
     }, row);
-    ok(cut.cut && cut.dots === "ellipsis", "a name too long for its column is not cut with …");
-    ok(Math.abs(cut.high - cut.plain) < 1, `the row of a long name is ${cut.high} px high, a row of a short one ${cut.plain}`);
-    ok(cut.title === LONG[0], `the pointer over a cut name is told "${cut.title}"`);
-    await w.overflow("balances with a long name");
-    // A PRESS ON IT shows the whole of it, in the window and over everything, and turns its coin; a press elsewhere puts both back.
+    ok(cut.title === `BTCS · ${LONG[0]}`, `the pointer over a token of her balances is told "${cut.title}"`);
+    // A NAME TOO LONG FOR ITS COLUMN is cut with "…", on one line, in a row no higher for it. (Her balances call a token
+    // by a market's name wherever a market names it; what is long there is a label of the person's own: here the
+    // shares of a pool whose two tokens she labelled at length, against the same row where the labels are short.)
+    const long = await open(context, `tick=off&scheme=${scheme}&market=5&tokens=longest`, narrow);
+    await long.atab("balances");
+    const lcut = await long.page.evaluate(() => {
+        const name = document.querySelector('#acct tr[data-token="5"] .tok .nm');
+        return { cut: name.scrollWidth > name.clientWidth + 1, dots: getComputedStyle(name).textOverflow, high: name.closest("tr").getBoundingClientRect().height };
+    });
+    ok(lcut.cut && lcut.dots === "ellipsis", "a name too long for its column is not cut with …");
+    ok(Math.abs(lcut.high - cut.share) < 1, `the row of a long name is ${lcut.high} px high, the same row with a short name ${cut.share}`);
+    await long.overflow("balances with a long name");
+    await long.page.close();
+    // A PRESS ON A TOKEN shows the whole of it, its name and its handle, in the window and over everything, and turns its coin; a press elsewhere puts both back.
     await pressToken(`${row} .tok`);
     await w.until("the whole of a token at a press on it", async () => (await w.count(`${row} .tok .whole`)) === 1);
     const whole = await page.evaluate((sel) => {
@@ -1060,7 +1072,7 @@ async function tokens(context, narrow, scheme, tag) {
         const name = document.querySelector(`${sel} .tok > .nm`).getBoundingClientRect();
         return { text: e.textContent, inside: b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5, top: !!at && e.contains(at), cut: e.scrollWidth > e.clientWidth + 1, under: b.top - name.bottom, left: b.left - name.left };
     }, row);
-    ok(whole.text === LONG[0], `a press on a cut name shows "${whole.text}"`);
+    ok(whole.text === `BTCS${LONG[0]}`, `a press on a token of her balances shows "${whole.text}"`);
     ok(whole.inside && whole.top && !whole.cut, "the whole of a token is outside the window, under something, or cut off");
     // (by what is drawn of the token, not by the larger box a narrow page presses it over)
     ok(whole.under >= 0 && whole.under <= 10, `the whole of a token stands ${whole.under} px under its name`);
@@ -1095,6 +1107,12 @@ async function tokens(context, narrow, scheme, tag) {
     // (a handle counts where a person can read it: drawn, and inside the window)
     const held = await page.evaluate(() => [...document.querySelectorAll("#acct tbody tr[data-token]")].map((r) => { const hd = r.querySelector(".held .tok .hd"), b = hd?.getBoundingClientRect(); return `${r.getAttribute("data-token")} ${hd && b.width > 0 && b.left >= -0.5 && b.right <= innerWidth + 0.5 ? hd.textContent : ""}`.trim(); })); // prettier-ignore
     ok(held.filter((r) => r.includes(" ")).join(", ") === "2 mybank.usd, 9 mybanc.usd", `her balances write a handle under: ${held.join(", ")}`);
+    // (a row of one of the shown market's two tokens is named as the strip names it: by its short name, never by its handle or by another name)
+    const named = await page.evaluate(() => {
+        const strip = Object.fromEntries([...document.querySelectorAll("#pair .tok")].map((t) => [t.getAttribute("data-tok"), t.querySelector(".nm")?.textContent ?? ""]));
+        return Object.keys(strip).map((id) => { const tok = document.querySelector(`#acct tbody tr[data-token="${id}"] .held .tok`); return { id, strip: strip[id], row: tok?.querySelector(".nm")?.textContent ?? null }; });
+    });
+    ok(named.length === 2 && named.every((t) => t.strip && t.row === t.strip), `her balances do not name the market's two tokens as its strip does: ${JSON.stringify(named)}`);
     await w.overflow("balances with two tokens that read alike");
     await w.tokenAreas("balances with two tokens that read alike");
     await w.press("#pick");
@@ -1456,7 +1474,7 @@ async function firstMarket(context, narrow, tag) {
     // What it took came out of the wallet: all of it is in the pool, and the shares are the person's.
     await w.atab("balances");
     await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
-    await w.until("what is left in the wallet", async () => (await w.count("#mv-avail")) > 0 && (await w.text("#mv-avail")) === "49,000" && (await w.text("#mv-unit")) === "psi");
+    await w.until("what is left in the wallet", async () => (await w.count("#mv-avail")) > 0 && (await w.text("#mv-avail")) === "49,000" && (await w.text("#mv-unit")) === "PSI");
     await w.press("dialog .foot .ghost");
     // A market made a moment ago has no history: the Pool tab says so in one line, and nothing of it is out of view.
     await w.poolPane("none", "of a market made a moment ago");

@@ -34,7 +34,7 @@ import { about, amount as exact, clean, fieldText, parseAmount, pct, shortStamp,
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive } from "../lib/use";
-import { NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useMarketTotal, useShown } from "./form";
@@ -707,9 +707,9 @@ export function MarginForm(props: {
  * Where the form, with the page not scrolled, would end under the window's bottom edge, the lines between the fields
  * and the button are held to the room there is and scroll inside it (margin.css `#mlines[data-held]`; the box can
  * take the focus then, so that keys scroll it): the fields, Advanced and the button stay in view, none of them under
- * the button's box. NEVER TO LESS THAN THREE LINES: with less room than that nothing is held and the form is as it
- * was, the button kept at the window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and
- * nothing scrolls.
+ * the button's box. TO WHOLE LINES: the box ends at the foot of a line, never across one, so that no line is cut by
+ * its edge. WITH ROOM FOR NOT ONE WHOLE LINE nothing is held and the form is as it was, the button kept at the
+ * window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and nothing scrolls.
  * MEASURED BY THE FORM ITSELF with nothing held (the hold is taken off for the measure and put back before anything
  * is painted, and the lines stay scrolled to where they were): after every drawing of the form, when the window
  * changes its size, and when the strip over the form does. Where the lines are held and nothing has changed, the
@@ -718,7 +718,7 @@ export function MarginForm(props: {
 function useHeldLines() {
     const lines = useRef<HTMLDivElement>(null);
     // (what the lines are held to now, and what they hold then: null where nothing is held)
-    const now = useRef<{ high: number; holds: number } | null>(null);
+    const now = useRef<{ room: number; holds: number } | null>(null);
     const measure = useRef(() => {
         const el = lines.current, form = el?.parentElement; // prettier-ignore
         if (!el || !form) return;
@@ -726,16 +726,19 @@ function useHeldLines() {
         const room = () => { const all = form.getBoundingClientRect(); return window.innerHeight - (all.top + window.scrollY) - (all.height - el.getBoundingClientRect().height); }; // prettier-ignore
         // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held): the box is not touched. A
         // drawing of the form that changes nothing (a price that moved) then breaks off no scroll that is under way.
-        if (now.current && Math.floor(room()) === now.current.high && el.scrollHeight === now.current.holds) return;
+        if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds) return;
         const at = el.scrollTop;
         el.style.maxHeight = "";
-        const high = heldHeight(el.getBoundingClientRect().height, room());
+        // (where each line ends, from the box's top, with nothing held: the box ends at the foot of one of them, never across one)
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0); // prettier-ignore
+        const ends = [...el.children].map((line) => line.getBoundingClientRect()).filter((b) => b.height > 0).map((b) => b.bottom - box.top + under); // prettier-ignore
+        const space = room(), high = heldHeight(ends, space); // prettier-ignore
         el.toggleAttribute("data-held", high !== null);
         if (high === null) return void (el.removeAttribute("tabindex"), (now.current = null));
-        el.style.maxHeight = `${high}px`;
+        el.style.maxHeight = `${Math.round(high * 100) / 100}px`;
         el.tabIndex = 0;
         el.scrollTop = at;
-        now.current = { high, holds: el.scrollHeight };
+        now.current = { room: Math.floor(space), holds: el.scrollHeight };
     }).current;
     useLayoutEffect(measure);
     useLayoutEffect(() => {
@@ -1178,7 +1181,7 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     out: boolean;
     /** The other place and the token it opens with (absent: the dialog's own choice). */
     other?: MoveTo; token?: TokenId;
-    /** Between the wallet and Spot: the market it was opened from, whose name for the token is used (absent: as outside any market), and the market shown. */
+    /** Between the wallet and Spot: the market it was opened from, whose name for the token is used (absent: as a list of balances names it, `namedIn`), and the market shown. */
     within?: MarketId; open?: Market;
     close: () => void; balances: Balance[];
 }) {
@@ -1259,7 +1262,8 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
         ? <Seg id="mv-place" items={choices.map((p): [MoveTo, ReactNode] => [p, says(p)])} value={other} set={(p) => { setPlace(p); setText(""); }} />
         : <span className="place" id="mv-spot">{says(other)}</span>; // prettier-ignore
     const stands = <span className="place" id={anchor === "MARGIN" ? "mv-margin" : "mv-wallet"}>{says(anchor)}</span>; // prettier-ignore
-    const unit = <Tok t={t} m={within === undefined ? null : page.markets.find((x) => x.id === within)} />;
+    // (opened from a row of Balances, the token is named as the row names it: `namedIn`)
+    const unit = <Tok t={t} m={within === undefined ? namedIn(t, open, page.markets) : page.markets.find((x) => x.id === within)} />;
     return (
         <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} first="mv-amt" close={close} send={send}>
             <div className="tgrid" id="mv" data-from={from} data-to={to}>

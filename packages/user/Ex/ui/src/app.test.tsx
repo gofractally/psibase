@@ -1117,8 +1117,8 @@ describe("the page", () => {
         await act(async () => (doc.querySelector("#mv-read") as HTMLButtonElement).click());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
         expect([doc.querySelector("#mv-read"), doc.querySelector("#dlg #dmsg")?.textContent, (doc.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([null, "", "12.5"]);
-        // (the sheet was opened from her balances: the token is called as they call it, by its issuer's name; Max fills the amount with what the wallet has)
-        expect([doc.querySelector("#mv-avail")?.textContent, doc.querySelector("#mv-unit")?.textContent]).toEqual(["82,000", "US Dollar"]);
+        // (the sheet was opened from her balances: the token is called as they call it, by the name the market shown gives it; Max fills the amount with what the wallet has)
+        expect([doc.querySelector("#mv-avail")?.textContent, doc.querySelector("#mv-unit")?.textContent]).toEqual(["82,000", "USD"]);
         await act(async () => (doc.querySelector("#mv-max") as HTMLButtonElement).click());
         expect((doc.querySelector("#mv-amt") as HTMLInputElement).value).toBe("82,000");
     });
@@ -1460,7 +1460,7 @@ const drawn = (tok: Element) => {
 const named = (tok: Element | null) => tok && drawn(tok).name;
 
 describe("how a token is shown", () => {
-    it("its short name is the person's own label before the name the market's maker gave it, that before its issuer's, and outside any market its issuer's name or with none its handle; without a picture its coin is a lettered disc", async () => {
+    it("its short name is the person's own label before the name the market's maker gave it, that before its issuer's, and with none of them its handle; her balances name a token as the page does, never by its handle where a market's maker named it; without a picture its coin is a lettered disc", async () => {
         const doc = await page("market=2&atab=balances");
         const [psi, usd, , ether] = readRows(await first(mockOf().balances([1, 2, 3, 4]))).map((b) => b.token);
         const market = (await first(mockOf().markets(100, null))).find((m) => m.id === 2)!;
@@ -1469,9 +1469,22 @@ describe("how a token is shown", () => {
         // IN THE MARKET: her own label for the one; the maker's name for the other, which she has not labelled.
         expect([strip(doc), named(doc.querySelector("#bk-a .tok")), named(doc.querySelector("#bk-p .tok")), named(doc.querySelector("#avail .tok"))]).toEqual(["My ether/USD", "My ether", "USD", "USD"]);
         expect(drawn(doc.querySelector("#bk-a .tok")!)).toEqual({ name: "My ether", handle: null, title: "My ether · etherfund.eth", coin: "e", back: "e" });
-        // OUTSIDE ANY MARKET (her balances): the issuer's name; her own label; and the handle of the two that have neither.
-        expect([2, 4, 1, 11].map((id) => named(doc.querySelector(`#acct tr[data-token="${id}"] .tok`)))).toEqual(["US Dollar", "My ether", "psi", "bridge-a-custody-trust.btc-main-settled"]);
-        expect(drawn(doc.querySelector('#acct tr[data-token="1"] .tok')!)).toEqual({ name: "psi", handle: null, title: "psi", coin: psi.coin, back: null });
+        // HER BALANCES: one of the shown market's two tokens reads as the strip reads it (USD, not its issuer's "US Dollar"); her own
+        // label; and a token of another market by the short name that market's maker gave it, never by its handle (psi, the long one).
+        expect([2, 4, 1, 11].map((id) => named(doc.querySelector(`#acct tr[data-token="${id}"] .tok`)))).toEqual(["USD", "My ether", "PSI", "BTCS"]);
+        expect(drawn(doc.querySelector('#acct tr[data-token="1"] .tok')!)).toEqual({ name: "PSI", handle: null, title: "PSI · psi", coin: psi.coin, back: null });
+        // THE RULE ITSELF: the market shown before any other; a market that gave the token no name names it nowhere; a pool's shares
+        // and a token no market names are named in none (their pool's name; the issuer's name, else the handle).
+        const { namedIn, tokenLabel } = await import("./view");
+        const tk = (id: number, name: string, issuer?: string) => ({ id, name, precision: 2, listable: true, issuer_name: issuer ?? null }) as unknown as Parameters<typeof namedIn>[0];
+        const mk = (id: number, base: number, quote: number, base_name: string, quote_name: string, share = 0) => ({ ...market, id, base: tk(base, `i.t${base}`), quote: tk(quote, `i.t${quote}`), base_name, quote_name, share_token: share });
+        // (market 4 is of market 2's shares, token 40, which its maker called POOLX; market 5 calls token 14 CASH, as market 1 calls token 11)
+        const list = [mk(1, 10, 11, "", "CASH"), mk(2, 10, 12, "GOLD", "SILV", 40), mk(3, 12, 11, "AG", "C"), mk(4, 40, 11, "POOLX", "C"), mk(5, 14, 10, "CASH", "")];
+        const reads = (id: number, shown: number | null, issuer?: string) => tokenLabel(tk(id, `i.t${id}`, issuer), list, namedIn(tk(id, `i.t${id}`), list.find((m) => m.id === shown), list));
+        expect([reads(12, 3), reads(12, 1), reads(11, 2), reads(10, 1), reads(10, 3), reads(13, 1), reads(13, 1, "Thirteen"), namedIn(tk(40, "i.t40"), list[3], list)]).toEqual(["AG", "SILV", "CASH", "i.t10", "GOLD", "i.t13", "Thirteen", null]);
+        // (rows that read alike BY THOSE NAMES are the ones told apart: 11 and 14 are both CASH on the page of market 1, and their handles differ)
+        const { tokensAlike: alikeBy } = await import("./view");
+        expect([...alikeBy([tk(11, "i.t11"), tk(14, "i.t14"), tk(12, "i.t12")], list, list[0])].sort()).toEqual([11, 14]);
         // The maker's name and the issuer's are nowhere said of the token she labelled.
         expect([doc.body.textContent?.includes("ETH"), doc.body.textContent?.includes("Ether")]).toEqual([false, false]);
         // A DISC'S LETTER is the first of the token's own name; its other side's, the first of its issuer's. A handle that names no issuer has no other side.
@@ -1521,10 +1534,10 @@ describe("how a token is shown", () => {
         expect([doc.querySelector("#go")?.textContent, drawn(doc.querySelector("#go .tok")!).coin]).toEqual(["Buy USD", fake.coin]);
     });
     it("of the rows of one list, those that read alike and are not the same thing, and only those, are written with their handles: her balances' dollar and its look-alike; the menu's two markets called BTC/USD", async () => {
-        // HER BALANCES name a token outside any market: the dollar and its look-alike are both their issuers' "US Dollar".
+        // HER BALANCES name a token as the page does: the dollar is the shown market's USD, and its look-alike is USD in the market it is in.
         let doc = await page("atab=balances");
         const rows = () => [...doc.querySelectorAll("#acct tbody tr[data-token]")].map((r) => [Number(r.getAttribute("data-token")), drawn(r.querySelector(".held .tok")!)] as const);
-        expect(rows().filter(([, t]) => t.name === "US Dollar").map(([id, t]) => [id, t.handle])).toEqual([[2, "mybank.usd"], [9, "mybanc.usd"]]);
+        expect(rows().filter(([, t]) => t.name === "USD").map(([id, t]) => [id, t.handle])).toEqual([[2, "mybank.usd"], [9, "mybanc.usd"]]);
         expect(rows().length).toBeGreaterThan(6);
         expect(rows().filter(([id, t]) => id !== 2 && id !== 9 && (t.handle !== null || !t.name)).map(([id]) => id)).toEqual([]);
         await act(async () => root?.unmount());
@@ -1644,7 +1657,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         const doc = await page(""), mock = mockOf(), deposit = vi.spyOn(mock, "deposit"), withdraw = vi.spyOn(mock, "withdraw"); // prettier-ignore
         await row(doc, 2, '[data-fund="deposit"]');
         // (Opened from her balances, the token is called as her balances call it. No margin here: the other place is Spot, plain, and nothing is chosen.)
-        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc), ...moves(doc), doc.querySelector("#mv-token"), doc.querySelector("#dlg .sum")]).toEqual(["Transfer", "Transfer", "", true, "WALLET", "SPOT", "Wallet", "Spot", "US Dollar", null, null]);
+        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc), ...moves(doc), doc.querySelector("#mv-token"), doc.querySelector("#dlg .sum")]).toEqual(["Transfer", "Transfer", "", true, "WALLET", "SPOT", "Wallet", "Spot", "USD", null, null]);
         expect([doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled]).toEqual(["82,000", false]);
         await type(field(doc, "#mv-amt"), "82000.0001");
         expect(sheetSays(doc)).toEqual(["Transfer", "Not enough in wallet", true]);
@@ -1657,7 +1670,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         expect([deposit.mock.calls, withdraw.mock.calls.length, doc.querySelector("#toast")?.textContent]).toEqual([[[2, 820_000_000n, "SPOT", null, false]], 0, "Transferred"]);
         // (107,000 at the exchange now, and nothing of it in the wallet: the turn is there all the same, and turned round the wallet's nought is said, the button off with that in its line, typed or not)
         await press(doc, '#acct tr[data-token="2"] [data-fund="withdraw"]');
-        expect([...moves(doc), doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled, swap(doc).title]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "107,000", false, "Swap From and To"]);
+        expect([...moves(doc), doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled, swap(doc).title]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "USD", "107,000", false, "Swap From and To"]);
         await press(doc, "#mv-swap");
         expect([...moves(doc).slice(0, 2), doc.querySelector("#mv-avail")?.textContent, field(doc, "#mv-max").disabled, ...sheetSays(doc), swap(doc).disabled]).toEqual(["WALLET", "SPOT", "0", true, "Transfer", "Nothing in wallet", true, false]);
         await type(field(doc, "#mv-amt"), "1");
@@ -1685,7 +1698,7 @@ describe("the sheets: the button is off while the sheet knows the press would be
         expect(doc.querySelector("#mv-avail")?.textContent).toBe("81,999.5");
         await type(field(doc, "#mv-amt"), "5");
         await press(doc, "#mv-swap");
-        expect([...moves(doc), field(doc, "#mv-amt").value, doc.querySelector("#mv-avail")?.textContent]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "", "25,000.5"]);
+        expect([...moves(doc), field(doc, "#mv-amt").value, doc.querySelector("#mv-avail")?.textContent]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "USD", "", "25,000.5"]);
         await type(field(doc, "#mv-amt"), "25000.5001");
         expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
         await press(doc, "#mv-max");
