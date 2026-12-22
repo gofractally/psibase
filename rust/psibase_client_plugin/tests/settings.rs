@@ -322,6 +322,133 @@ fn a_record_of_another_version_is_neither_read_nor_written() {
     }
 }
 
+/// `First` under a cap raised together with a new `v`, as a later build
+/// declares it.
+#[derive(Debug, Clone, PartialEq, PsszPack, PsszUnpack)]
+#[pssz(max_dynamic_data = 128)]
+struct Raised {
+    v: u8,
+    tag: Option<String>,
+    note: Option<String>,
+}
+
+#[test]
+fn bytes_that_break_the_frame_are_psios_refusal_whatever_stands_where_the_v_would() {
+    // One byte of members, which is the `v`: another version's record.
+    assert!(matches!(
+        get::<First>(&[1, 2]),
+        Err(Refused::Version { found: 2, known: 1 })
+    ));
+    // Two bytes of members, a `v` of 2 and a slot that is no offset: no
+    // record at all, and so not version 2's.
+    assert!(matches!(get::<First>(&[2, 2, 7]), Err(Refused::Pssz(_))));
+}
+
+#[test]
+fn under_a_raised_cap_and_a_new_v_an_older_build_says_another_version_or_too_large() {
+    let theirs = |length: usize| {
+        psio::to_pssz(&Raised {
+            v: 2,
+            tag: None,
+            note: Some("n".repeat(length)),
+        })
+    };
+    // What still fits the older build's own cap is another version's...
+    assert!(matches!(
+        (theirs(58).len(), get::<First>(&theirs(58))),
+        (64, Err(Refused::Version { found: 2, known: 1 }))
+    ));
+    // ...and one byte more is too large to it: the size is judged first.
+    assert!(matches!(
+        get::<First>(&theirs(59)),
+        Err(Refused::TooLarge {
+            bytes: 65,
+            most: 64
+        })
+    ));
+}
+
+/// `First` under a cap of the next class, as a later build might declare
+/// it: two bytes for its header and each offset, where `First` has one.
+#[derive(Debug, Clone, PartialEq, PsszPack, PsszUnpack)]
+#[pssz(max_dynamic_data = 256)]
+struct NextClass {
+    v: u8,
+    tag: Option<String>,
+    note: Option<String>,
+}
+
+#[test]
+fn a_cap_of_the_next_class_is_another_layout_of_which_no_version_is_read() {
+    // With nothing set and with a note: the older build does not find the
+    // `v` where it looks, and the bytes are no record to it.
+    for note in [None, Some("n".to_string())] {
+        let theirs = psio::to_pssz(&NextClass {
+            v: 2,
+            tag: None,
+            note,
+        });
+        assert!(
+            matches!(get::<First>(&theirs), Err(Refused::Pssz(_))),
+            "{theirs:?}"
+        );
+    }
+}
+
+/// A record whose `v()` gives another member than the first.
+#[derive(Debug, Clone, PartialEq, PsszPack, PsszUnpack)]
+#[pssz(max_dynamic_data = 64)]
+struct Elsewhere {
+    first: u8,
+    v: Option<u8>,
+}
+
+impl Record for Elsewhere {
+    const V: u8 = 1;
+    fn v(&self) -> u8 {
+        self.v.unwrap_or(0)
+    }
+}
+
+#[test]
+fn a_record_whose_v_is_not_its_first_member_is_read_by_the_first_and_refused_by_its_own() {
+    let plain = |first, v| psio::to_pssz(&Elsewhere { first, v: Some(v) });
+    // The first member is what is read as the version...
+    assert!(matches!(
+        get::<Elsewhere>(&plain(3, 1)),
+        Err(Refused::Version { found: 3, known: 1 })
+    ));
+    // ...and where it is this build's, the record's own word is held to
+    // it: another, and the record is the version it says.
+    assert!(matches!(
+        get::<Elsewhere>(&plain(1, 5)),
+        Err(Refused::Version { found: 5, known: 1 })
+    ));
+}
+
+#[test]
+fn a_refusal_is_a_few_plain_words_with_its_numbers_in_decimal() {
+    let words = |refused: Refused| refused.to_string();
+    assert_eq!(
+        [
+            words(Refused::TooLarge {
+                bytes: 16257,
+                most: 16256
+            }),
+            words(Refused::Version { found: 2, known: 1 }),
+            words(Refused::Version { found: 0, known: 1 }),
+            // (psio's refusal carries psio's own words, whatever they are.)
+            words(Refused::Pssz(psio::pssz::PsszError::new("psio's words"))),
+        ],
+        [
+            "too large (16257 bytes; at most 16256)",
+            "written by a newer version (2; this one knows 1)",
+            "written by another version (0; this one knows 1)",
+            "not valid (psio's words)",
+        ]
+    );
+}
+
 #[test]
 fn a_new_case_is_no_record_under_the_same_version_and_another_builds_under_the_next() {
     let theirs = |v| StyledGrown {
