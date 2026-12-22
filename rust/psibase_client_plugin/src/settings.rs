@@ -23,12 +23,15 @@
 //!   record and says so of one that fits its own cap
 //!   ([`Refused::Version`]); of a longer one it says that it is too
 //!   large, since the size is judged before anything is read ([`get`]).
-//!   Raised INTO THE NEXT CLASS, an older build does not find the `v`
-//!   where it looks (it reads the upper half of the wider header, which
-//!   is 0), and it cannot say that the bytes are a newer version's. FROM
-//!   TWO BYTES TO FOUR they are never a record to it: psio refuses the
-//!   frame, whose first slot it finds even where an odd number is due.
-//!   FROM ONE BYTE TO TWO psio refuses nearly all. The record of `v` 3
+//!   Raised INTO THE NEXT CLASS, an older build says of a record longer
+//!   than its own cap that it is too large, as above. Of one that fits
+//!   it does not find the `v` where it looks (it reads the upper half of
+//!   the wider header, which is 0), and it cannot say that the bytes are
+//!   a newer version's. FROM TWO BYTES TO FOUR they are never a record
+//!   to it: psio refuses the frame. With a member set, for its first
+//!   slot, which it finds even where an odd number is due; with none
+//!   set, for the bytes it finds after the frame's end. FROM ONE BYTE TO
+//!   TWO psio refuses nearly all. The record of `v` 3
 //!   with the slot of its first optional member alone does make a frame
 //!   to the older build, which answers as for version 0's
 //!   ([`Refused::Version`]). Lowered, a build would refuse what was
@@ -48,14 +51,16 @@
 //!   could only answer psio's refusal, as for bytes that are damaged.
 //!   The same holds for anything else that changes what a member means.
 
-use psio::pssz::{Decoded, Pssz, PsszError, PsszPack, PsszUnpack, Shape};
+use psio::pssz::{Decoded, Pssz, PsszError, PsszPack, PsszUnpack, Shape, ShapeKind};
 
 /// What an app keeps as its settings: a record psio packs, under the
 /// rules of this module.
 ///
 /// WHAT IS HELD WHERE A RECORD IS READ OR WRITTEN ([`get`], [`set`]), by
-/// psio's description of the record's layout: it is a record that may
-/// grow, its first member is a `u8`, and every member after it is
+/// psio's description of the record's layout: it is a record (what
+/// psio's derive gives a struct: a list is none, and neither is a codec
+/// written by hand that does not describe itself as one) that may grow,
+/// its first member is a `u8`, and every member after it is
 /// optional. With [`Record::MOST`] and [`Record::V`] below, a record
 /// that breaks one of these DOES NOT BUILD there. These are judged when
 /// the function that reads or writes the record is built for it: ONLY A
@@ -220,13 +225,107 @@ const fn declared<R: PsszPack<Pssz> + ?Sized>() -> usize {
 
 /// What holds for every record where it is read or written, or that does
 /// not compile: its most is the cap it declares, the version its build
-/// knows is not 0, and its layout is a settings record's (psio's
-/// description of it, `PsszPack::SHAPE`: a record that may grow, a `u8`
-/// first, every member after it optional; a record with no member has
-/// no first one, and does not build either).
+/// knows is not 0, and psio's description of its layout
+/// (`PsszPack::SHAPE`) is a settings record's. Of that description FOUR
+/// THINGS ARE READ, and nothing else:
+/// - its kind is a record's (`ShapeKind::Record`: what psio's derive
+///   gives a struct, and what a `#[psio(transparent)]` struct hands on
+///   from its one member);
+/// - it is not `definition_will_not_change`;
+/// - its first member is a leaf, and the leaf psio names `u8` (a
+///   member's own NAME is not in the description);
+/// - every member after the first is optional.
+/// A record with no member has no first one, and does not build either.
 ///
 /// (A const of the function that is built for the record: an unsound
 /// record is an error of the full build, and no error of `cargo check`.)
+///
+/// A CODEC WRITTEN BY HAND IS TAKEN AT ITS WORD: its `SHAPE` is all that
+/// is read of it, and one that describes itself as a sound record is
+/// taken for one. (One that says nothing is psio's "opaque": no record.)
+/// The two cases below can only be written by hand, and neither builds
+/// as a settings record. The first is bytes under a cap that describe
+/// themselves as psio describes a `Vec<u8>`: no record, though all that
+/// is read of the members would pass (the one "member" is a `u8`). The
+/// second is a record whose first member's description is NAMED `u8`
+/// and is no leaf.
+///
+/// ```compile_fail
+/// use psibase_client_plugin::settings::{get, Record};
+/// use psio::pssz::{Pssz, PsszPack, PsszResult, PsszUnpack, Shape};
+/// struct Bytes(Vec<u8>);
+/// impl PsszPack<Pssz> for Bytes {
+///     const MIN_ENCODED_SIZE: usize = 0;
+///     const MAX_ENCODED_SIZE: Option<usize> = Some(64);
+///     const IS_FIXED_SIZE: bool = false;
+///     const FIXED_SIZE: usize = 0;
+///     const MAX_DYNAMIC_DATA: Option<usize> = Some(64);
+///     const SHAPE: Shape = <Vec<u8> as PsszPack<Pssz>>::SHAPE;
+///     fn pssz_size(&self) -> usize {
+///         self.0.len()
+///     }
+///     fn pssz_pack(&self, out: &mut Vec<u8>) {
+///         out.extend_from_slice(&self.0)
+///     }
+/// }
+/// impl PsszUnpack<Pssz> for Bytes {
+///     fn pssz_unpack(bytes: &[u8]) -> PsszResult<Self> {
+///         Ok(Bytes(bytes.to_vec()))
+///     }
+/// }
+/// impl Record for Bytes {
+///     const V: u8 = 1;
+///     fn v(&self) -> u8 {
+///         1
+///     }
+/// }
+/// let _ = get::<Bytes>(&[]);
+/// ```
+///
+/// ```compile_fail
+/// use psibase_client_plugin::settings::{get, Record};
+/// use psio::pssz::{PsszFormat, PsszPack, PsszResult, PsszUnpack, PsszValidate, Shape};
+/// struct Odd(u8);
+/// impl<F: PsszFormat> PsszPack<F> for Odd {
+///     const MIN_ENCODED_SIZE: usize = 1;
+///     const MAX_ENCODED_SIZE: Option<usize> = Some(1);
+///     const IS_FIXED_SIZE: bool = true;
+///     const FIXED_SIZE: usize = 1;
+///     const INFERRED_BOUND: Option<usize> = Some(1);
+///     const SHAPE: Shape = Shape {
+///         name: "u8",
+///         ..<Vec<u8> as PsszPack<F>>::SHAPE
+///     };
+///     fn pssz_size(&self) -> usize {
+///         1
+///     }
+///     fn pssz_pack(&self, out: &mut Vec<u8>) {
+///         out.push(self.0)
+///     }
+/// }
+/// impl<F: PsszFormat> PsszUnpack<F> for Odd {
+///     fn pssz_unpack(bytes: &[u8]) -> PsszResult<Self> {
+///         <u8 as PsszUnpack<F>>::pssz_unpack(bytes).map(Odd)
+///     }
+/// }
+/// impl<F: PsszFormat> PsszValidate<F> for Odd {
+///     fn pssz_validate(bytes: &[u8]) -> PsszResult<()> {
+///         <u8 as PsszValidate<F>>::pssz_validate(bytes)
+///     }
+/// }
+/// #[derive(psio::PsszPack, psio::PsszUnpack)]
+/// #[pssz(max_dynamic_data = 64)]
+/// struct Named {
+///     v: Odd,
+/// }
+/// impl Record for Named {
+///     const V: u8 = 1;
+///     fn v(&self) -> u8 {
+///         self.v.0
+///     }
+/// }
+/// let _ = get::<Named>(&[]);
+/// ```
 const fn sound<R: Record>() {
     assert!(
         R::MOST == declared::<R>(),
@@ -234,6 +333,10 @@ const fn sound<R: Record>() {
     );
     assert!(R::V != 0, "Record::V is never 0");
     let shape = <R as PsszPack<Pssz>>::SHAPE;
+    assert!(
+        matches!(shape.kind, ShapeKind::Record),
+        "a settings record is a record to psio: a struct under its derives"
+    );
     assert!(
         !shape.dwnc,
         "a settings record may grow: it is not definition_will_not_change"
@@ -252,10 +355,10 @@ const fn sound<R: Record>() {
     }
 }
 
-/// psio's description of a `u8`: the one it names so.
+/// psio's description of a `u8`: a leaf, and the one it names so.
 const fn is_u8(shape: &Shape) -> bool {
     let name = shape.name.as_bytes();
-    name.len() == 2 && name[0] == b'u' && name[1] == b'8'
+    matches!(shape.kind, ShapeKind::Leaf) && name.len() == 2 && name[0] == b'u' && name[1] == b'8'
 }
 
 /// A record out of the kept bytes: what this build knows of it, and

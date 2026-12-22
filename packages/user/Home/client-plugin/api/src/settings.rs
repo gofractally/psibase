@@ -42,9 +42,11 @@
 //!   THE CAP IS RAISED ONLY TOGETHER WITH A NEW `v`, AND NEVER LOWERED.
 //!   There is no higher cap of its class: a higher one is four bytes
 //!   for the header and each offset, another layout for every record.
-//!   A build of THIS record does not find the `v` of such bytes where
-//!   it looks, so to it they are no record (psio's refusal: the settings
-//!   module's tests hold that), and it cannot say that they are a newer
+//!   Of such bytes a build of THIS record says that they are too large
+//!   where they are longer than 65,535 (the size is judged first). Of
+//!   the others it does not find the `v` where it looks, so to it
+//!   they are no record (psio's refusal: the settings module's tests
+//!   hold that). Neither way can it say that they are a newer
 //!   version's. Lowered, a build would refuse what was written under
 //!   this cap.
 

@@ -587,6 +587,47 @@ fn what_a_later_build_wrote_is_read_and_told_and_cannot_be_written_back() {
     }
 }
 
+/// WHAT THE DOC OF `Got` WARNS OF: a copy of what was lent is the caller's
+/// own record, `set` takes it, and what is written has lost the later
+/// build's member.
+#[test]
+fn a_copy_of_what_was_lent_is_written_and_has_lost_the_later_builds_member() {
+    // (The later build's member: four bytes that stand nowhere else in the record.)
+    const MORE: u32 = 0xa1b2_c3d4;
+    let holds = |plain: &[u8]| plain.windows(4).any(|four| four == MORE.to_le_bytes());
+    let more = |plain: &[u8]| read::<Grown>(plain).ok().map(|(record, _)| record.more);
+    let mine = set(First {
+        v: 1,
+        tag: None,
+        note: Some("mine".into()),
+    })
+    .unwrap_or_default();
+    let theirs = set(Grown {
+        v: 1,
+        tag: None,
+        note: Some("mine".into()),
+        more: Some(MORE),
+    })
+    .unwrap_or_default();
+    // This build is lent the record, and writes a copy of what it was lent: that builds, and is taken.
+    let back = get::<First>(&theirs)
+        .and_then(|got| set(got.shown().clone()))
+        .unwrap_or_default();
+    // The later member's bytes were in what was read and are not in what was written; the later build reads
+    // its member out of the one and none out of the other; and what was written is, byte for byte, this
+    // build's own record.
+    assert_eq!(
+        (
+            holds(&theirs),
+            more(&theirs),
+            holds(&back),
+            more(&back),
+            !back.is_empty() && back == mine
+        ),
+        (true, Some(Some(MORE)), false, Some(None), true)
+    );
+}
+
 #[test]
 fn a_later_member_of_a_record_inside_the_record_is_told_wherever_it_is() {
     let inner = |c| InnerGrown {
