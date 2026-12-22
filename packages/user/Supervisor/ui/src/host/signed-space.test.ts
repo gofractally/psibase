@@ -24,10 +24,12 @@ import {
     defaultKeep,
     foldNoted,
     idbSigned,
+    keptHere,
     memorySigned,
     merged,
     prunedOf,
     rowOf,
+    tellLevel,
     weightOf,
 } from "./signed-rows";
 import { HOST_SIGNED_ACCOUNTS, HOST_SIGNED_DB, HOST_SIGNED_LARGE, HOST_SIGNED_LINES, HOST_SIGNED_READERS, HOST_SIGNED_STORE, HOST_SIGNED_STORES, HOST_SIGNED_VERSION } from "./storage-keys";
@@ -35,6 +37,7 @@ import { packSignedTransaction, packTransaction } from "./transaction";
 
 const CHAIN = "c0ffee";
 const NONE: SignedKeep = { keepDays: 0, quota: 0 };
+const EMPTY = { bytes: 0, rowBytes: 0, whole: 0, pruned: 0, remembered: 0, lines: 0, oldest: 0 };
 
 const filled = (n: number, from = 0) => Uint8Array.from({ length: n }, (_, i) => (i + from) & 0xff);
 /** A signed transaction of `sender` with one action on `tokens` for each of `data`. */
@@ -147,24 +150,27 @@ for (const [where, make] of stores)
     describe(`the count of what an account's records use, in ${where}`, () => {
         it("is kept as rows are written: how many whole, how many less than whole, the bytes of each and of its remembered line, the oldest; a row written again is counted once", async () => {
             const { store } = make();
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 0, whole: 0, pruned: 0, remembered: 0, oldest: 0 });
+            expect(await store.space(CHAIN, "alice")).toEqual(EMPTY);
             const [a, b] = [small(30), large(20)];
             const { bytes } = signed([filled(40, 1), filled(KEPT_BYTES, 2)]);
             const c = rowOf(name(40), note(bytes.length, 40), bytes);
             // (A row whose bytes were not kept: it has no id, and so no remembered line.)
             const d = rowOf(name(50), note(700, 50), undefined);
             for (const row of [a, b, c, d]) await store.put(CHAIN, row);
-            const all = weightOf(a) + weightOf(b) + weightOf(c) + weightOf(d) + 3 * LINE_BYTES;
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: all, whole: 2, pruned: 2, remembered: 0, oldest: 20 });
+            // (The rows' bytes are counted apart from the lines': the quota bounds the rows'.)
+            const rows = weightOf(a) + weightOf(b) + weightOf(c) + weightOf(d);
+            const counted = { bytes: rows + 3 * LINE_BYTES, rowBytes: rows, whole: 2, pruned: 2, remembered: 0, lines: 3, oldest: 20 };
+            expect(await store.space(CHAIN, "alice")).toEqual(counted);
             // The answer comes and the row is written again: nothing more is counted.
             await store.put(CHAIN, { ...a, answer: { at: 31, status: 200, level: "block", outcome: "ok" } });
             await store.put(CHAIN, rowOf(a.name, { ...note(a.size, 30), answer: { at: 32, status: 200 } }, undefined));
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: all, whole: 2, pruned: 2, remembered: 0, oldest: 20 });
+            expect(await store.space(CHAIN, "alice")).toEqual(counted);
             // The page that still holds the bytes folds `d` again: it is whole now, counted as whole, and has its line.
             const again = signed([filled(600, 9)]);
             const whole = rowOf(d.name, note(again.bytes.length, 50), again.bytes);
             await store.put(CHAIN, whole);
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: all - weightOf(d) + weightOf(whole) + LINE_BYTES, whole: 3, pruned: 1, remembered: 0, oldest: 20 });
+            const now = rows - weightOf(d) + weightOf(whole);
+            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: now + 4 * LINE_BYTES, rowBytes: now, whole: 3, pruned: 1, remembered: 0, lines: 4, oldest: 20 });
         });
         it("is the account's own, on this network", async () => {
             const { store } = make();
@@ -194,7 +200,7 @@ for (const [where, make] of stores)
             expect(await store.space(CHAIN, "alice")).toMatchObject({ whole: 2, keep: NONE });
             // (Set before anything was sent.)
             await store.setKeep(CHAIN, "carol", { keepDays: 90, quota: 0 });
-            expect(await store.space(CHAIN, "carol")).toEqual({ bytes: 0, whole: 0, pruned: 0, remembered: 0, oldest: 0, keep: { keepDays: 90, quota: 0 } });
+            expect(await store.space(CHAIN, "carol")).toEqual({ ...EMPTY, keep: { keepDays: 90, quota: 0 } });
         });
     });
 
@@ -217,8 +223,9 @@ for (const [where, make] of stores)
             const removed = await store.settle(CHAIN, "alice", { keepDays: 30, quota: 0 }, NOW);
             expect(removed).toEqual({ toPruned: 0, toRemembered: 2, bytes: weightOf(rows[0]) + weightOf(rows[1]) });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual([`${days(1)} whole`, `${days(30)} whole`]);
-            // (The lines stay counted: 24 bytes each, of all four.)
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: before.bytes - removed.bytes, whole: 2, pruned: 0, remembered: 2, oldest: days(30) });
+            // (No line goes: the three transactions of the four rows stay counted, 24 bytes each.)
+            expect(before.lines).toBe(3);
+            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: before.bytes - removed.bytes, rowBytes: before.rowBytes - removed.bytes, whole: 2, pruned: 0, remembered: 2, lines: 3, oldest: days(30) });
             // Again at the same moment: nothing more.
             expect(await store.settle(CHAIN, "alice", { keepDays: 30, quota: 0 }, NOW)).toEqual({ toPruned: 0, toRemembered: 0, bytes: 0 });
         });
@@ -226,13 +233,13 @@ for (const [where, make] of stores)
             const { store } = make();
             const rows = [small(10), large(20), small(30), large(40), large(50), small(60)];
             for (const row of rows) await store.put(CHAIN, row);
-            const all = (await store.space(CHAIN, "alice")).bytes;
+            const all = (await store.space(CHAIN, "alice")).rowBytes;
             const saves = (row: SignedRow) => weightOf(row) - weightOf(prunedOf(row));
             // One byte under what is there: the oldest large row is pruned, and that is enough.
             expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: all - 1 }, NOW)).toEqual({ toPruned: 1, toRemembered: 0, bytes: saves(rows[1]) });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual(["60 whole", "50 whole", "40 whole", "30 whole", "20 pruned", "10 whole"]);
             expect(await store.get(CHAIN, "alice", 20, name(20))).toEqual(prunedOf(rows[1]));
-            expect(await store.space(CHAIN, "alice")).toMatchObject({ bytes: all - saves(rows[1]), whole: 5, pruned: 1, remembered: 0, oldest: 10 });
+            expect(await store.space(CHAIN, "alice")).toMatchObject({ rowBytes: all - saves(rows[1]), bytes: all - saves(rows[1]) + 6 * LINE_BYTES, whole: 5, pruned: 1, remembered: 0, oldest: 10 });
             // Exactly what is there now: nothing is over, nothing is removed.
             expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: all - saves(rows[1]) }, NOW)).toEqual({ toPruned: 0, toRemembered: 0, bytes: 0 });
             // Under by more than the next large row frees: the two that are left are pruned, oldest first; still no row goes.
@@ -244,20 +251,52 @@ for (const [where, make] of stores)
             const { store } = make();
             const rows = [small(10), large(20), small(30), small(40)];
             for (const row of rows) await store.put(CHAIN, row);
-            const all = (await store.space(CHAIN, "alice")).bytes;
+            const all = (await store.space(CHAIN, "alice")).rowBytes;
             const less = prunedOf(rows[1]);
             // Under what pruning alone can reach by one byte: the large one is pruned, then the oldest row goes.
             const quota = all - (weightOf(rows[1]) - weightOf(less)) - 1;
             expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota }, NOW)).toEqual({ toPruned: 1, toRemembered: 1, bytes: weightOf(rows[1]) - weightOf(less) + weightOf(rows[0]) });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual(["40 whole", "30 whole", "20 pruned"]);
             expect(await store.space(CHAIN, "alice")).toMatchObject({ whole: 2, pruned: 1, remembered: 1, oldest: 20 });
-            // A quota only the lines fit in: every row goes, oldest first, and the lines are still there and counted.
-            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: 4 * LINE_BYTES }, NOW)).toMatchObject({ toPruned: 0, toRemembered: 3 });
+            // A quota no row fits in: every row goes, oldest first, and the lines are still there and counted.
+            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: 1 }, NOW)).toMatchObject({ toPruned: 0, toRemembered: 3 });
             expect(await store.list(CHAIN, "alice")).toEqual([]);
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 4 * LINE_BYTES, whole: 0, pruned: 0, remembered: 4, oldest: 0 });
-            // (What is remembered is never removed: a quota below the lines themselves removes nothing more, and ends.)
+            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 4 * LINE_BYTES, rowBytes: 0, whole: 0, pruned: 0, remembered: 4, lines: 4, oldest: 0 });
+            // (What is remembered is never removed, and with every row gone the count is under: nothing more, and it ends.)
             expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: 1 }, NOW)).toEqual({ toPruned: 0, toRemembered: 0, bytes: 0 });
             expect((await store.space(CHAIN, "alice")).remembered).toBe(4);
+        });
+        it("THE QUOTA BOUNDS THE ROWS, NOT WHAT IS REMEMBERED: where the lines alone are more than the quota, a new row is still kept", async () => {
+            const { store } = make();
+            // Thirty transactions sent and gone: thirty lines, which nothing removes.
+            for (let at = 1; at <= 30; ++at) await store.put(CHAIN, small(at));
+            await store.settle(CHAIN, "alice", { keepDays: 0, quota: 1 }, NOW);
+            const next = small(100);
+            const quota = weightOf(next);
+            expect(await store.space(CHAIN, "alice")).toMatchObject({ rowBytes: 0, lines: 30, bytes: 30 * LINE_BYTES });
+            expect(30 * LINE_BYTES).toBeGreaterThan(quota);
+            await store.put(CHAIN, next);
+            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota }, NOW)).toEqual({ toPruned: 0, toRemembered: 0, bytes: 0 });
+            expect(names(await store.list(CHAIN, "alice"))).toEqual([100]);
+            // (One byte less than the row: it goes. The quota is held against the rows' bytes, to the byte.)
+            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: quota - 1 }, NOW)).toEqual({ toPruned: 0, toRemembered: 1, bytes: quota });
+        });
+        it("THE STORE TAKES ONLY WHOLE NUMBERS, 0 OR MORE, for the two settings and for the time they are applied at: anything else is refused and changes nothing", async () => {
+            const { store } = make();
+            await store.put(CHAIN, small(10));
+            await store.setKeep(CHAIN, "alice", { keepDays: 7, quota: 4096 });
+            const before = await store.space(CHAIN, "alice");
+            for (const bad of [NaN, -1, 1.5, Infinity, "5", undefined, null]) {
+                for (const keep of [{ keepDays: bad, quota: 0 }, { keepDays: 0, quota: bad }]) {
+                    await expect(store.setKeep(CHAIN, "alice", keep as SignedKeep), JSON.stringify(keep)).rejects.toThrow(/whole number/);
+                    await expect(store.settle(CHAIN, "alice", keep as SignedKeep, NOW), JSON.stringify(keep)).rejects.toThrow(/whole number/);
+                    await expect(store.settle(CHAIN, "alice", keep as SignedKeep, NOW, true), JSON.stringify(keep)).rejects.toThrow(/whole number/);
+                }
+                if (bad !== undefined) await expect(store.settle(CHAIN, "alice", { keepDays: 1, quota: 1 }, bad as number), String(bad)).rejects.toThrow(/whole number/);
+            }
+            await expect(store.setKeep(CHAIN, "alice", undefined as unknown as SignedKeep)).rejects.toThrow(/whole number/);
+            expect(await store.space(CHAIN, "alice")).toEqual(before);
+            expect(names(await store.list(CHAIN, "alice"))).toEqual([10]);
         });
         it("a whole row with no large part is not pruned for the quota: its pruned form would save a signature and lose the bytes; one that names fewer actions than it has, or is no transaction, has a large part", async () => {
             const { store } = make();
@@ -268,20 +307,20 @@ for (const [where, make] of stores)
             const junk = rowOf(name(30), note(500, 30), filled(500));
             // (An argument of exactly the small bound is not a large part: the pruned form keeps it.)
             for (const row of [small(10, SMALL_ARGUMENT), many, junk, small(40)]) await store.put(CHAIN, row);
-            const all = (await store.space(CHAIN, "alice")).bytes;
+            const all = (await store.space(CHAIN, "alice")).rowBytes;
             expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: all - 1 }, NOW)).toMatchObject({ toPruned: 1, toRemembered: 0 });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual(["40 whole", "30 whole", "20 pruned", "10 whole"]);
-            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).bytes - 1 }, NOW)).toMatchObject({ toPruned: 1, toRemembered: 0 });
+            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).rowBytes - 1 }, NOW)).toMatchObject({ toPruned: 1, toRemembered: 0 });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual(["40 whole", "30 names", "20 pruned", "10 whole"]);
             // Nothing large is left: now the oldest row goes, and the small whole rows were never pruned.
-            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).bytes - 1 }, NOW)).toMatchObject({ toPruned: 0, toRemembered: 1 });
+            expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).rowBytes - 1 }, NOW)).toMatchObject({ toPruned: 0, toRemembered: 1 });
             expect(holds(await store.list(CHAIN, "alice"))).toEqual(["40 whole", "30 names", "20 pruned"]);
         });
         it("THE AGE AND THE QUOTA TOGETHER: the age first; a row that went for its age is not pruned too, and what it freed counts toward the quota", async () => {
             const { store } = make();
             const rows = [large(days(40)), small(days(35)), large(days(20)), small(days(10)), large(days(5))];
             for (const row of rows) await store.put(CHAIN, row);
-            const all = (await store.space(CHAIN, "alice")).bytes;
+            const all = (await store.space(CHAIN, "alice")).rowBytes;
             const aged = weightOf(rows[0]) + weightOf(rows[1]);
             // The age alone frees enough for this quota: nothing is pruned.
             expect(await store.settle(CHAIN, "alice", { keepDays: 30, quota: all - aged }, NOW, true)).toEqual({ toPruned: 0, toRemembered: 2, bytes: aged });
@@ -316,6 +355,8 @@ for (const [where, make] of stores)
                 const [sent, held] = [new Set(rows.map((row) => row.id)), new Set(left.map((row) => row.id))];
                 expect(await store.space(CHAIN, "alice"), JSON.stringify(keep)).toMatchObject({
                     bytes: left.reduce((sum, row) => sum + weightOf(row), 0) + sent.size * LINE_BYTES,
+                    rowBytes: left.reduce((sum, row) => sum + weightOf(row), 0),
+                    lines: sent.size,
                     whole: left.filter((row) => row.bytes).length,
                     pruned: left.filter((row) => !row.bytes).length,
                     remembered: [...sent].filter((id) => !held.has(id)).length,
@@ -338,10 +379,10 @@ for (const [where, make] of stores)
             expect(names(await store.list(CHAIN, "alice"))).toEqual([30]);
             expect(await store.space(CHAIN, "alice")).toMatchObject({ remembered: 1, bytes: weightOf(second) + 2 * LINE_BYTES });
             await store.settle(CHAIN, "alice", { keepDays: 1, quota: 0 }, 35 + DAY_MS);
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 2 * LINE_BYTES, whole: 0, pruned: 0, remembered: 2, oldest: 0 });
+            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 2 * LINE_BYTES, rowBytes: 0, whole: 0, pruned: 0, remembered: 2, lines: 2, oldest: 0 });
             // The same transaction is sent again, long after: it has a row again, and its line is the one it had.
             await store.put(CHAIN, rowOf(name(900), note(bytes.length, 900), bytes));
-            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: weightOf(first) + 2 * LINE_BYTES, whole: 1, pruned: 0, remembered: 1, oldest: 900 });
+            expect(await store.space(CHAIN, "alice")).toEqual({ bytes: weightOf(first) + 2 * LINE_BYTES, rowBytes: weightOf(first), whole: 1, pruned: 0, remembered: 1, lines: 2, oldest: 900 });
         });
     });
 
@@ -381,7 +422,7 @@ describe("in the browser's database", () => {
         // (Written again with its answer: listed once.)
         await store.put(CHAIN, { ...large(20), answer: { at: 21, status: 200 } });
         expect(listed()).toEqual([20, 30]);
-        await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).bytes - 1 }, 50);
+        await store.settle(CHAIN, "alice", { keepDays: 0, quota: (await store.space(CHAIN, "alice")).rowBytes - 1 }, 50);
         expect(listed()).toEqual([30]);
         await store.settle(CHAIN, "alice", { keepDays: 1, quota: 0 }, 35 + DAY_MS);
         expect(listed()).toEqual([]);
@@ -390,6 +431,32 @@ describe("in the browser's database", () => {
         await store.put(CHAIN, large(50));
         await store.settle(CHAIN, "alice", { keepDays: 0, quota: 1 }, 60, true);
         expect(listed()).toEqual([50]);
+    });
+    it("A KEY IN THAT LIST WITH NO ROW UNDER IT does not end the run, or every run after it: it goes, and the next large row is pruned", async () => {
+        const fake = fakeIndexedDb();
+        const store = idbSigned(fake.idb, () => undefined);
+        for (const row of [small(10), large(20)]) await store.put(CHAIN, row);
+        // (It should not be there. Put there by hand, before the row that is.)
+        const stale = [CHAIN, "alice", 5, name(5)];
+        await new Promise<void>((resolve, reject) => {
+            const open = fake.idb.open(HOST_SIGNED_DB);
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+                const tx = open.result.transaction(HOST_SIGNED_LARGE, "readwrite");
+                tx.objectStore(HOST_SIGNED_LARGE).put(1, stale as IDBValidKey);
+                tx.oncomplete = () => resolve();
+            };
+        });
+        const listed = () => fake.keys(HOST_SIGNED_DB, HOST_SIGNED_LARGE)!.map((key) => (key as unknown[])[2]);
+        expect(listed()).toEqual([5, 20]);
+        const quota = (await store.space(CHAIN, "alice")).rowBytes - 1;
+        // A dry run passes it by and writes nothing: the key is still there.
+        const said = await store.settle(CHAIN, "alice", { keepDays: 0, quota }, 50, true);
+        expect(said).toMatchObject({ toPruned: 1, toRemembered: 0 });
+        expect(listed()).toEqual([5, 20]);
+        expect(await store.settle(CHAIN, "alice", { keepDays: 0, quota }, 50)).toEqual(said);
+        expect(listed()).toEqual([]);
+        expect(holds(await store.list(CHAIN, "alice"))).toEqual(["20 pruned", "10 whole"]);
     });
     it("A DRY RUN opens the database for reading only: it cannot write, whatever it works out", async () => {
         const fake = fakeIndexedDb();
@@ -442,7 +509,7 @@ describe("in the browser's database", () => {
         const store = idbSigned(fake.idb, () => undefined);
         expect(await store.list(CHAIN, "alice")).toEqual([]);
         expect(await store.mayRead(CHAIN, "alice", "activity")).toBe(false);
-        expect(await store.space(CHAIN, "alice")).toEqual({ bytes: 0, whole: 0, pruned: 0, remembered: 0, oldest: 0 });
+        expect(await store.space(CHAIN, "alice")).toEqual(EMPTY);
         for (const made of HOST_SIGNED_STORES) expect(fake.keys(HOST_SIGNED_DB, made), made).toEqual([]);
         expect(fake.keys(HOST_SIGNED_DB, "of-no-form-at-all")).toBeUndefined();
         expect([...HOST_SIGNED_STORES]).toEqual([HOST_SIGNED_STORE, HOST_SIGNED_READERS, HOST_SIGNED_LINES, HOST_SIGNED_ACCOUNTS, HOST_SIGNED_LARGE]);
@@ -453,9 +520,12 @@ describe("in the browser's database", () => {
 });
 
 describe("the fold applies the person's settings to each account it wrote to", () => {
-    const folded = async (deps: { everything?: () => Promise<boolean>; keep?: SignedKeep; now?: number }) => {
+    afterEach(() => tellLevel(undefined));
+    /** `persisted`: what the browser answers when asked whether it keeps this storage (absent: it has no such call); `level`: what Home told this window. */
+    const folded = async (deps: { everything?: () => Promise<boolean>; keep?: SignedKeep; now?: number; persisted?: boolean; level?: unknown }) => {
         setFold(undefined);
-        vi.stubGlobal("navigator", {});
+        vi.stubGlobal("navigator", deps.persisted === undefined ? {} : { storage: { persisted: async () => deps.persisted } });
+        if ("level" in deps) tellLevel(deps.level);
         const store = memorySigned();
         if (deps.keep) await store.setKeep(CHAIN, "alice", deps.keep);
         const seen: { account: string; keep: SignedKeep; now: number; dry: boolean | undefined }[] = [];
@@ -480,6 +550,31 @@ describe("the fold applies the person's settings to each account it wrote to", (
         for (const { now } of tab.seen) expect(now - tab.real >= 0 && now - tab.real < 5000).toBe(true);
         const kept = await folded({ everything: async () => true });
         expect(kept.seen.map(({ keep }) => keep)).toEqual([NONE, NONE]);
+    });
+    it("EVERYTHING IS KEPT where the browser says it keeps this storage, OR Home told this window it is more than a browser tab; \"web\" takes nothing back, and a word that is none of the four is not told", async () => {
+        const table: [boolean | undefined, "web" | "installed" | "light" | "full" | undefined, boolean][] = [
+            [true, undefined, true],
+            [true, "web", true],
+            [false, "installed", true],
+            [undefined, "light", true],
+            [undefined, "full", true],
+            [false, "web", false],
+            [undefined, "web", false],
+            [false, undefined, false],
+            [undefined, undefined, false],
+        ];
+        for (const [persisted, level, kept] of table) expect(keptHere(persisted, level), `${persisted} ${level}`).toBe(kept);
+        // What a fold applies where the person set nothing: no limit of space where everything is kept, the tab's quota where it is not.
+        const quotas = async (deps: { persisted?: boolean; level?: unknown }) => (await folded(deps)).seen.map(({ keep }) => keep.quota);
+        // (A visit in a plain tab, under a browser that keeps the storage: the tab's quota is not put on it.)
+        expect(await quotas({ persisted: true, level: "web" })).toEqual([0, 0]);
+        expect(await quotas({ persisted: false, level: "installed" })).toEqual([0, 0]);
+        expect(await quotas({ persisted: false, level: "web" })).toEqual([TAB_QUOTA, TAB_QUOTA]);
+        expect(await quotas({ persisted: false, level: "a word of no level" })).toEqual([TAB_QUOTA, TAB_QUOTA]);
+        // (What was told is this window's until it is told again: a fold with nothing said in between follows it; a word that is none of the four takes it back.)
+        tellLevel("full");
+        expect(await quotas({})).toEqual([0, 0]);
+        expect(await quotas({ level: 4 })).toEqual([TAB_QUOTA, TAB_QUOTA]);
     });
     it("with the person's own: theirs, for their account, at the time of the fold; a row too old by them is gone when the fold ends, and remembered", async () => {
         const { store, seen } = await folded({ keep: { keepDays: 1, quota: 0 }, now: 2000 + DAY_MS, everything: async () => true });

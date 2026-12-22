@@ -15,8 +15,8 @@ the transaction, checked on the device, is a later stage; a row has room for it.
 | a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 | what is remembered | store `remembered`, at `[chain, account, the first 16 bytes of the id]`: `{ at, rows }`, the date the transaction was first sent and how many rows hold it now. The key's last part is bytes, not text |
-| the count and the settings | store `accounts`, at `[chain, account]`: `{ whole, pruned, remembered, bytes, keep? }`. Written in the same database transaction as every write and removal of a row, so it is never counted again from the rows |
-| the whole rows that have a large part | store `large`, at a row's own key, no value: the oldest row there is to prune is found without reading every row |
+| the count and the settings | store `accounts`, at `[chain, account]`: `{ whole, pruned, remembered, lines, bytes, keep? }` (`bytes`: the rows'; `lines`: how many remembered lines there are, held by a row or not). Written in the same database transaction as every write and removal of a row, so it is never counted again from the rows |
+| the whole rows that have a large part | store `large`, at a row's own key, no value: the oldest row there is to prune is found without reading every row. A key there with no row under it (it should not be) is removed where it is met and ends no run |
 
 The database is at version 2 (`HOST_SIGNED_VERSION`). One of an earlier form is made anew when
 it is opened, not read: its rows and its leave are gone (`makeSignedStores` in
@@ -26,7 +26,7 @@ it is opened, not read: its rows and its leave are gone (`makeSignedStores` in
 
 | | What the row holds | When |
 |---|---|---|
-| whole | the bytes that were sent | the transaction is at most 1 MiB (`KEPT_BYTES`); whatever its size where the browser says it keeps this origin's storage (`navigator.storage.persisted()` answered yes) |
+| whole | the bytes that were sent | the transaction is at most 1 MiB (`KEPT_BYTES`); whatever its size where everything is kept (below) |
 | pruned | what is read from the bytes, as in any row, and each named action's arguments where they are at most 16 KiB (`SMALL_ARGUMENT`); arguments of more as their size and their SHA-256. The row says `pruned` | the transaction is larger; or the person's quota was reached (below) |
 | remembered | no row: the first 16 bytes of the id and the date it was first sent | always, of every transaction that had an id, from its first writing; all that is left when the row has gone for its age or for the quota |
 
@@ -42,12 +42,24 @@ A row names at most 64 actions (`MOST_ACTIONS`) and says how many there were. By
 are not a transaction are kept up to the same bound; above it the row says their size and
 why they could not be read.
 
+EVERYTHING IS KEPT (`keptHere`) where the browser says it keeps this origin's storage
+(`navigator.storage.persisted()` answered yes) OR Home told this window it is more than a
+browser tab (the installed app, or a node of the person's own). Either is enough, and a tab's
+word takes nothing back: a visit in a plain tab does not put a tab's limits on what the
+installed app kept under a browser that keeps the storage. What Home told is held in the
+window's memory only (`tellLevel`): a level is a window's, and the installed app's window and
+a plain tab of the same browser share this origin's storage. Left over: where the browser
+does NOT say it keeps the storage, the installed window is told "installed" and a plain tab
+of the same browser shares its storage, a fold in the tab applies the tab's limits to both.
+
 ### How long, and how much: the person's two settings
 
 Two settings, the account's own on this network in this browser (`SignedKeep`): `keepDays`
-(a row sent more than that many days ago goes) and `quota` (bytes the account's records may
+(a row sent more than that many days ago goes) and `quota` (bytes the account's rows may
 use). 0 is no limit. Until the person sets them: no limit of age, and 256 MiB (`TAB_QUOTA`)
-where the browser may clear this origin's storage, no limit of space where it keeps it.
+where not everything is kept, no limit of space where it is. The store takes only whole
+numbers, 0 or more, for both (and for the time they are applied at), whatever a request
+checked before it.
 
 They are applied after every fold, to each account the fold wrote to (`settle`), in this
 order:
@@ -61,13 +73,18 @@ order:
    line.
 
 Never a newer row before an older one of its kind, and never more than brings the count
-under. What is remembered is counted and is not removed: a quota below the lines themselves
-removes every row and then ends.
+under.
+
+THE QUOTA BOUNDS THE ROWS, NOT WHAT IS REMEMBERED. The lines are counted apart and held
+against no limit, because nothing removes them: were they held against the quota, then once
+the lines alone passed it (43,690 transactions at 1 MiB) every new row would go at once and
+the log would keep nothing from then on. With every row gone the count is under, always.
 
 A row is counted as what it keeps of the transaction and 256 bytes for the rest
 (`ROW_BYTES`): a whole row its bytes; a pruned one its small arguments and 32 for each hash.
-A remembered line is 24 (`LINE_BYTES`). The count is a figure to set a quota against, not
-what the browser's own accounting would say.
+A remembered line is 24 (`LINE_BYTES`). `space` says `bytes` (all of it), `rowBytes` (the
+rows': what the quota is held against) and `lines`. These are figures to set a quota
+against, not what the browser's own accounting would say.
 
 `settle(..., dry)` works out the same figures and writes nothing (it opens the database for
 reading only): `{ toPruned, toRemembered, bytes }`. It is what the person will be shown
@@ -233,8 +250,12 @@ No page of an app and no plugin can reach that object.
   the person used, each action, the bytes.
 - It cannot keep its own push out of the log or write a row.
 - It can crowd the log. With a quota, older rows are pruned and then go as it sends more,
-  oldest first; it cannot pick which. What is remembered of each transaction stays, and so
-  does a line of 24 bytes for each one it sends: the quota does not bound those.
+  oldest first; it cannot pick which. What is remembered of each transaction stays: a line
+  of 24 bytes for each one sent, which no setting bounds and which cannot crowd the rows
+  out (the quota is held against the rows alone). What bounds how fast lines are made: a
+  line is made only for a transaction this origin pushed, which takes the person's own
+  action or the app's leave to send in the background (off until the person gives it, and
+  limited in rate), and fuel under that app's budget.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
 
 ## Not built
@@ -267,10 +288,11 @@ No page of an app and no plugin can reach that object.
 - A PAGE CANNOT YET READ THE COUNT OR SET THE SETTINGS. The store has them (`space`,
   `setKeep`, `settle`); the requests of the page library, and Home's question before a
   setting that removes something, are the next step.
-- "The browser keeps this origin's storage" is what `navigator.storage.persisted()` answers
-  in this frame. Home knows better (a tab, the installed app, a node of the person's own)
-  and will say so to the frame; until then a frame that is not told measures. The frame
-  does not ask the browser to keep its storage (`persist()`): that is Home's to ask.
+- HOME DOES NOT YET TELL THE FRAME WHAT ITS WINDOW IS (a tab, the installed app, a node of
+  the person's own): `tellLevel` is there and nothing calls it, so "everything is kept" is
+  what `navigator.storage.persisted()` answers until Home's word is taken (the next step,
+  with Home's side). The frame does not ask the browser to keep its storage (`persist()`):
+  that is Home's to ask.
 
 ## Tests
 

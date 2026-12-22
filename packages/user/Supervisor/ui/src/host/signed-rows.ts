@@ -273,19 +273,30 @@ export type SignedKeep = {
 /** What the settings remove, or would: how many whole rows become their pruned form, how many rows become their remembered line, and the bytes that frees. */
 export type SignedRemoves = { toPruned: number; toRemembered: number; bytes: number };
 /**
- * WHAT AN ACCOUNT'S RECORDS USE: the bytes counted; how many transactions are held whole, how many as less than
- * whole (the pruned form, or what a row names), and how many ONLY as their remembered line; when the oldest row was
- * sent (ms; 0: there is no row); and the person's settings (absent: they set none, and `defaultKeep` holds).
+ * WHAT AN ACCOUNT'S RECORDS USE: `bytes`, all that is counted, of which `rowBytes` is the rows' (WHAT THE QUOTA
+ * BOUNDS; the rest is the remembered lines, `lines` of them, `LINE_BYTES` each, which no setting removes); how many
+ * transactions are held whole, how many as less than whole (the pruned form, or what a row names), and how many
+ * ONLY as their remembered line; when the oldest row was sent (ms; 0: there is no row); and the person's settings
+ * (absent: they set none, and `defaultKeep` holds).
  */
-export type SignedSpace = { bytes: number; whole: number; pruned: number; remembered: number; oldest: number; keep?: SignedKeep };
+export type SignedSpace = { bytes: number; rowBytes: number; whole: number; pruned: number; remembered: number; lines: number; oldest: number; keep?: SignedKeep };
 
 /** The settings where the person set none: no limit of age; no limit of space where everything is kept (`rowOf`), `TAB_QUOTA` where it is not. */
 export const defaultKeep = (everything: boolean): SignedKeep => ({ keepDays: 0, quota: everything ? 0 : TAB_QUOTA });
 
 /** An account's row beside its rows: the running count, written in the same transaction as every row's writing and removal, and the settings. */
-type Account = { whole: number; pruned: number; remembered: number; bytes: number; keep?: SignedKeep };
-const accountOf = (kept: unknown): Account => (kept ? { ...(kept as Account) } : { whole: 0, pruned: 0, remembered: 0, bytes: 0 });
-const spaceOf = ({ whole, pruned, remembered, bytes, keep }: Account): SignedSpace => ({ bytes, whole, pruned, remembered, oldest: 0, ...(keep ? { keep } : {}) });
+type Account = { whole: number; pruned: number; remembered: number; lines: number; bytes: number; keep?: SignedKeep };
+const accountOf = (kept: unknown): Account => (kept ? { ...(kept as Account) } : { whole: 0, pruned: 0, remembered: 0, lines: 0, bytes: 0 });
+const spaceOf = ({ whole, pruned, remembered, lines, bytes, keep }: Account): SignedSpace => ({ bytes: bytes + lines * LINE_BYTES, rowBytes: bytes, whole, pruned, remembered, lines, oldest: 0, ...(keep ? { keep } : {}) });
+
+const limit = (n: unknown): boolean => Number.isSafeInteger(n) && (n as number) >= 0;
+/**
+ * THE STORE'S OWN CHECK of what it is handed as settings (and as the time they are applied at): whole numbers, 0 or
+ * more. Whatever a request checked before: a NaN, a negative or a fraction would read as "no limit" in `settle`.
+ */
+const checkKeep = (keep: SignedKeep, now: number = 0): void => {
+    if (!limit(keep?.keepDays) || !limit(keep?.quota) || !limit(now)) throw new Error("a limit of the log is a whole number, 0 or more");
+};
 
 /** What a row is counted as: what it keeps of the transaction, and `ROW_BYTES`. */
 export const weightOf = (row: SignedRow): number => ROW_BYTES + (row.bytes ? row.bytes.length : row.actions.reduce((sum, action) => sum + (action.data ?? action.hash ?? []).length, 0));
@@ -332,7 +343,7 @@ const entersLine = (there: SignedRow | undefined, next: SignedRow) => next.id !=
 /** The line with one more row holding its transaction (`by` 1) or one fewer (-1), and the count told. */
 const lineWith = (count: Account, line: Line | undefined, at: number, by: 1 | -1): Line => {
     const rows = (line?.rows ?? 0) + by;
-    if (!line) count.bytes += LINE_BYTES;
+    if (!line) ++count.lines;
     count.remembered += (rows === 0 ? 1 : 0) - (line?.rows === 0 ? 1 : 0);
     return { at: line ? Math.min(line.at, at) : at, rows };
 };
@@ -552,13 +563,16 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                     got(of(HOST_SIGNED_STORE).openKeyCursor(ofAccount(chain, account)), (first) => void (space.oldest = first ? Number((first.primaryKey as unknown[])[2]) : 0));
                 }),
             ),
-        setKeep: (chain, account, keep) =>
-            inStore<void>(HOST_SIGNED_ACCOUNTS, "readwrite", (store) => {
+        setKeep: async (chain, account, keep) => {
+            checkKeep(keep);
+            await inStore<void>(HOST_SIGNED_ACCOUNTS, "readwrite", (store) => {
                 const at = [chain, filedAs(account)];
                 got(store.get(at), (kept) => void store.put({ ...accountOf(kept), keep: { keepDays: keep.keepDays, quota: keep.quota } }, at));
-            }),
-        settle: (chain, account, keep, now, dry = false) =>
-            inStores<SignedRemoves>(COUNTED, dry ? "readonly" : "readwrite", (of, done) => {
+            });
+        },
+        settle: async (chain, account, keep, now, dry = false) => {
+            checkKeep(keep, now);
+            return inStores<SignedRemoves>(COUNTED, dry ? "readonly" : "readwrite", (of, done) => {
                 const [sent, lines, accounts, large] = COUNTED.map(of);
                 const key = filedAs(account);
                 const removes: SignedRemoves = { toPruned: 0, toRemembered: 0, bytes: 0 };
@@ -596,6 +610,12 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                                 if (!over()) return stop();
                                 if (would.has(JSON.stringify(at.primaryKey))) return next();
                                 got(sent.get(at.primaryKey), (held) => {
+                                    // (A key with no row under it should not be there. It must not end this fold
+                                    // and every later one: it goes, and the next is looked at.)
+                                    if (held === undefined) {
+                                        if (!dry) large.delete(at.primaryKey);
+                                        return next();
+                                    }
                                     const row = fromKept(held as KeptRow);
                                     const less = prunedOf(row);
                                     tally(count, row, -1);
@@ -632,7 +652,8 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                         ),
                     );
                 });
-            }),
+            });
+        },
         readers: (chain, account) =>
             inStore<Reader[]>(HOST_SIGNED_READERS, "readonly", (store, done) => {
                 const found: Reader[] = [];
@@ -720,8 +741,12 @@ export const memorySigned = (): SignedStore => {
             const sent = kept(chain, account).map((r) => r.row.at);
             return { ...spaceOf(countOf(chain, account)), oldest: sent.length ? Math.min(...sent) : 0 };
         },
-        setKeep: async (chain, account, keep) => void accounts.set(key(chain, filedAs(account)), { ...countOf(chain, account), keep: { keepDays: keep.keepDays, quota: keep.quota } }),
+        setKeep: async (chain, account, keep) => {
+            checkKeep(keep);
+            accounts.set(key(chain, filedAs(account)), { ...countOf(chain, account), keep: { keepDays: keep.keepDays, quota: keep.quota } });
+        },
         settle: async (chain, account, keep, now, dry = false) => {
+            checkKeep(keep, now);
             const count = countOf(chain, account);
             const before = count.bytes;
             const removes: SignedRemoves = { toPruned: 0, toRemembered: 0, bytes: 0 };
@@ -815,13 +840,32 @@ export const browserKeeps = async (): Promise<boolean | undefined> => {
     }
 };
 
+/** What Home says the window it runs in is: a browser tab, the installed app, or a node of the person's own (light or full). */
+export type Level = "web" | "installed" | "light" | "full";
+const LEVELS: ReadonlySet<unknown> = new Set(["web", "installed", "light", "full"]);
+/**
+ * WHAT HOME TOLD THIS WINDOW it runs in. In this window's memory and nowhere else: the level is a window's (the
+ * installed app's window and a plain tab of the same browser share this origin's storage, and each is told its
+ * own), so it is not written where another window would read it. A word that is none of the four: not told.
+ */
+let told: Level | undefined;
+export const tellLevel = (word: unknown): void => void (told = LEVELS.has(word) ? (word as Level) : undefined);
+/**
+ * WHETHER EVERYTHING IS KEPT HERE (a transaction whole whatever its size; no limit of space until the person sets
+ * one): the browser says it keeps this storage, OR Home said this window is more than a browser tab. Either is
+ * enough, and "web" takes nothing back: a visit in a plain tab does not put the tab's quota on what the installed
+ * app kept under a browser that keeps the storage.
+ */
+export const keptHere = (persisted: boolean | undefined, level: Level | undefined): boolean => persisted === true || (level !== undefined && level !== "web");
+export const keepsEverything = async (): Promise<boolean> => keptHere(await browserKeeps(), told);
+
 export type FoldDeps = {
     chain(): Promise<string>;
     store: SignedStore;
     notes?: Storage;
     /** The time the settings are applied at (ms). Absent: now. */
     now?(): number;
-    /** Whether a transaction is kept whole whatever its size (`rowOf`). Absent: where the browser says it keeps this storage. */
+    /** Whether a transaction is kept whole whatever its size (`rowOf`). Absent: `keepsEverything`. */
     everything?(): Promise<boolean>;
 };
 
@@ -837,7 +881,7 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
     const names = [...new Set([...notedNames(deps.notes), ...held.keys()])];
     if (names.length === 0) return 0;
     const chain = await deps.chain();
-    const everything = await (deps.everything?.() ?? browserKeeps().then((kept) => kept === true)).catch(() => false);
+    const everything = await (deps.everything?.() ?? keepsEverything()).catch(() => false);
     const touched = new Set<string>();
     let written = 0;
     for (const name of names) {
