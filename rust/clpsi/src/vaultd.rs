@@ -4654,7 +4654,9 @@ mod tests {
     /// signs, he is answered as before, answer for answer; and the key her kept passphrase opened is gone
     /// from the vault's folder. THE NEXT SIGN-IN with the same secret opens what was sealed for her
     /// before. And the session on another network, by what `clpsi logout --network <address>` calls
-    /// ([`crate::keep::sign_out_side`]).
+    /// ([`crate::keep::sign_out_side`]). AT THE END each sign-out has left the other account's: bob's key
+    /// is gone from the vault's folder too (what was kept for it was still there to open it), and alice's
+    /// key of the sign-in since, with what is kept for it, is there.
     ///
     /// WHAT THIS IS NOT: the `clpsi` binary itself. The process is this test program started once more
     /// ([`Process`]) and the sign-out is the function the command's arm calls, not the command; the
@@ -4666,8 +4668,9 @@ mod tests {
     /// every account's roots; what the command calls signing nobody out; an unlocked vault taken for one
     /// that did not say; the file a key was put aside as not deleted; the key left in the vault's list; a
     /// process that takes no key in again under a name it forgot; another network's sign-out asking the
-    /// vault nothing, or not finding the session. (And, for the line that says both are signed in: the
-    /// module not keeping a key it sealed unlocked.)
+    /// vault nothing, or not finding the session; a store that removes every kept passphrase at one
+    /// sign-out. (And, for the line that says both are signed in: the module not keeping a key it sealed
+    /// unlocked.)
     #[test]
     fn a_sign_out_through_an_unlocked_vault_process_forgets_that_account_and_no_other() {
         let process = Process::started("so");
@@ -4727,15 +4730,19 @@ mod tests {
             never_answered_for("process", "alice", &alices)
         );
         assert_eq!(answers("bob", &bobs), bob);
-        let mut keys = std::collections::BTreeMap::new();
-        files_under(&home.path("keys"), &home.path("keys"), &mut keys);
-        assert_eq!(keys.into_keys().collect::<Vec<_>>(), ["bob.key"]);
+        let keys = || {
+            let mut keys = std::collections::BTreeMap::new();
+            files_under(&home.path("keys"), &home.path("keys"), &mut keys);
+            keys.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), ["bob.key"]);
 
         // THE NEXT SIGN-IN: a key made anew, as a sign-in through the browser makes one, and the same secret.
         let words = |error: anyhow::Error| format!("{error:#}");
         let again = client
             .take_in("alice", &signing_key(11), "another", &alices_roots)
             .map_err(words);
+        keep.keep("alice", "another").unwrap();
         let opened = client
             .ask(super::Ask {
                 op: "app_open".into(),
@@ -4761,6 +4768,13 @@ mod tests {
                 Some(Vec::new()),
                 never_answered_for("process-side", "bob", &bobs)
             )
+        );
+
+        // WHAT IS LEFT. alice's sign-out left what is kept for bob's key: so his key left the vault at HIS
+        // sign-out. And his left hers, the one of her sign-in since, with what is kept for it.
+        assert_eq!(
+            (keys(), keep.kept("alice")),
+            (vec!["alice.key".to_string()], vec!["another".to_string()])
         );
     }
 }
