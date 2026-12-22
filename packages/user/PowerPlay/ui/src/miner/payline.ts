@@ -1,4 +1,4 @@
-export const symbols = ["Seven", "Cherries", "Bell", "Clover", "Diamond", "Plum", "BAR", "Lemon", "Horseshoe"];
+export const symbols = ["Seven", "Cherries", "Bell", "Chip", "Diamond", "Plum", "BAR", "Lemon", "Bolt"];
 
 // Grouped numerical frequencies from the three-credit column on page one
 // of https://easy.vegas/games/slots/par_sheets/Blazing7s.pdf.

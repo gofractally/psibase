@@ -3,8 +3,10 @@
     position: absolute;
     z-index: 1;
     left: 50%;
-    top: 26.8%;
-    translate: -50% -50%;
+    /* Its top edge is just under the marquee's small line and it reaches down from there, whatever its
+       height: it covers the whole name, never half of it. */
+    top: 18.5%;
+    translate: -50% 0;
     width: max-content;
     pointer-events: none;
     background: var(--brass);

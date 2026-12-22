@@ -5,10 +5,12 @@ import symbols from "./symbols.webp";
 
 // Artwork coordinates on the 1672 x 941 cabinet, measured from the top left.
 const cell = 384;
+// Where each symbol is in symbols.webp (1254 x 1254, nine cells of 418), in the order of `symbols`
+// (miner/payline.ts): its own box, so each is drawn as large as its cell of the reel allows.
 const atlas = [
     [43, 50, 370, 370], [433, 53, 374, 365], [824, 36, 394, 388],
-    [45, 442, 363, 377], [421, 453, 405, 342], [840, 453, 377, 358],
-    [11, 914, 423, 241], [445, 830, 357, 385], [822, 830, 398, 397],
+    [38, 456, 342, 342], [421, 453, 405, 342], [840, 453, 377, 358],
+    [11, 914, 423, 241], [445, 830, 357, 385], [909, 850, 284, 391],
 ];
 const pitch = Math.PI * 2 / atlas.length;
 const radius = 185 / pitch;
