@@ -76,6 +76,12 @@ pub enum Change {
     HistoryOff = 8,
     /// The record of the cancelled token was swept. Value: 0.
     Removed = 9,
+    /// The issuer said what the token is, or took its words away
+    /// (`Describe`). Value: 0.
+    Described = 10,
+    /// The issuer said which two tokens the token stands for, or took
+    /// that away (`SetHalves`). Value: `a | b << 32`.
+    HalvesSet = 11,
 }
 
 impl Change {
@@ -91,6 +97,8 @@ impl Change {
             7 => Change::HistoryOn,
             8 => Change::HistoryOff,
             9 => Change::Removed,
+            10 => Change::Described,
+            11 => Change::HalvesSet,
             _ => return None,
         })
     }

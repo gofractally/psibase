@@ -472,10 +472,81 @@ pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
             None => "0".to_string(),
         },
     };
+    let waiting = waits_for_user(token_id, info.precision).await?;
     Ok(Some(api::OneBalance {
         units: logic::parse_amount(&text, info.precision)?,
         text,
+        waiting_text: waiting.map(|units| tokens_core::decimal::format(units, info.precision)),
+        waiting,
     }))
+}
+
+/// The most rows one read of the table of waiting transfers takes when
+/// what waits of a token is summed ([`waits_for_user`]): a token's own
+/// rows are few, and a page reaches into the next token's.
+const WAITING_PAGE: u32 = 16;
+
+thread_local! {
+    /// How many pages of the table of waiting transfers were read to sum
+    /// what waits ([`waiting_reads`]).
+    static WAITING_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pages of the table of waiting transfers this instance has
+/// read to sum what waits of a token: the cost of `OneBalance.waiting`,
+/// which an app with the read grant can ask of many tokens as often as it
+/// likes. The table is in the plugin's own memory, so no host sees these
+/// reads: a test counts them here.
+pub fn waiting_reads() -> u64 {
+    WAITING_READS.with(std::cell::Cell::get)
+}
+
+/// WHAT WAITS FOR THE USER TO ACCEPT, OF ONE TOKEN (`OneBalance.waiting`):
+/// the sum of the transfers sent to the user that are theirs to take
+/// now, from the wallet's tables alone. Not summed: a transfer the issuer
+/// froze, one this plugin has already sent a transaction for, and what
+/// the user sent. `None`: the user has more rows of what is held for
+/// them than the tables hold, so a sum of these would say too little.
+///
+/// ONLY THE TOKEN'S OWN ROWS ARE READ. A row's key begins with its
+/// token's number (a key is its members' keys one after the other), so
+/// the key of the number ALONE sorts before every row of that token: the
+/// table is read from there, a page at a time, until a row of another
+/// token comes or the table ends. No other token's rows are walked to
+/// answer for this one.
+async fn waits_for_user(token: u32, precision: u8) -> Result<Option<u64>> {
+    if state::more_of(logic::List::Mine) {
+        return Ok(None);
+    }
+    let user = host::user();
+    let mut sum = 0u64;
+    let mut after = psibase_client_plugin::page::cursor_of(&psio::to_key(&token));
+    loop {
+        WAITING_READS.with(|reads| reads.set(reads.get() + 1));
+        let rows = Table::<Waiting>::new()
+            .range(Page::after(WAITING_PAGE, after))
+            .await?;
+        for row in rows.nodes() {
+            if row.token_id != token {
+                return Ok(Some(sum));
+            }
+            if api::same_account(&row.debitor, &user) && !row.frozen && !state::is_settling(row) {
+                // (The rows are what the node said: their sum is held to
+                // what a number holds, in words, and never wraps.)
+                sum = sum
+                    .checked_add(logic::parse_amount(&row.amount, precision)?)
+                    .ok_or_else(|| {
+                        Error::new(format!(
+                            "more of token {token} waits for you than can be counted"
+                        ))
+                    })?;
+            }
+        }
+        if !rows.page_info.has_next_page {
+            return Ok(Some(sum));
+        }
+        after = rows.page_info.end_cursor.clone();
+    }
 }
 
 /// THE SETTINGS OF A TOKEN CREATED TO LET ITS ISSUER SEE ALL: that (16),
@@ -2436,9 +2507,12 @@ pub(crate) async fn balance_of_user_as_of(token: u32, floor: u32) -> Result<AsOf
             }
         }
     };
+    let waiting = waits_for_user(token, info.precision).await?;
     Ok(AsOf::Taken(api::OneBalance {
         units: logic::parse_amount(&text, info.precision)?,
         text,
+        waiting_text: waiting.map(|units| tokens_core::decimal::format(units, info.precision)),
+        waiting,
     }))
 }
 
@@ -4859,7 +4933,7 @@ impl ApiHandler for Tokens {
         };
         Err(to_the_user(
             request,
-            "to read, on this device: your balances; which tokens you have accepted or rejected",
+            "to read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected",
         )
         .await)
     }

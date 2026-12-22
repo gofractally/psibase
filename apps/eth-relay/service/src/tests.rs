@@ -1,10 +1,11 @@
 //! TESTS, on a simulated chain (`cargo psibase test -p ethrelay`).
 //!
 //! The evidence is `core/fixtures/relay-fixture.json`: real BLS signatures
-//! of a TEST committee around real receipts and account proofs of a private
-//! development EVM (`core/examples/make_fixture.rs`). The package the tests
-//! install gives the validator its `isVerify` flag, as a network's
-//! producers would.
+//! of a TEST committee (`core/examples/make_fixture.rs`) around real
+//! receipts and account proofs of the bridge's test chain (the checked-in
+//! vault run in an EVM, `apps/ethereum/offchain/fixtures`). The package
+//! the tests install gives the validator its `isVerify` flag, as a
+//! network's producers would.
 //!
 //! What is tested is what the relay PROMISES an app that reads it: nothing
 //! is believed without a proof the validator checked; the proof must be of
@@ -59,9 +60,7 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
 /// The chain's clock at a slot of the fixture's test beacon chain.
 fn at(chain: &Chain, slot: u64) {
     chain.start_block_at(
-        TimePointSec::from_ticks((1_700_000_000 + slot * 12) as i64)
-            .to_unit::<psibase::psio::time::Micros>()
-            .unwrap(),
+        psibase::block_time_from_seconds((1_700_000_000 + slot * 12) as i64).unwrap(),
     );
 }
 fn init(f: &Value, sender: AccountNumber) -> Action {
@@ -135,10 +134,10 @@ fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
 ) -> Result<(), Error> {
     let f = fixture();
     at(&chain, 9001);
-    chain.new_account(account!("alice"))?;
+    chain.new_account(account!("alicesmith"))?;
     assert!(push(
         &chain,
-        vec![init(&f, account!("alice"))],
+        vec![init(&f, account!("alicesmith"))],
         &[f["proofs"]["bootstrap"].clone()]
     )
     .error_text()
@@ -174,12 +173,12 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
     )
     .ok()?;
     let before = state(&chain).unwrap();
-    chain.new_account(account!("alice"))?;
+    chain.new_account(account!("alicesmith"))?;
 
     // A later period's committee, which the relay has not been shown, is refused.
     let far = chain.fork();
     at(&far, 16394);
-    let rotation = Wrapper::pack_from(account!("alice")).update(fact(&f, "rotation"));
+    let rotation = Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "rotation"));
     assert!(
         push(&far, vec![rotation], &[f["proofs"]["rotation"].clone()])
             .error_text()
@@ -190,7 +189,7 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
 
     // An update signed by the committee it knows is applied, sent by anyone.
     at(&chain, 9014);
-    let update = || Wrapper::pack_from(account!("alice")).update(fact(&f, "deposit_update"));
+    let update = || Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "deposit_update"));
     assert!(push(&chain, vec![update()], &[])
         .error_text()
         .unwrap()
@@ -210,4 +209,322 @@ fn anyone_moves_finality_forward_with_a_proof_by_a_committee_the_relay_knows(
     );
     assert_ne!(after.finalized_root, before.finalized_root);
     Ok(())
+}
+
+use crate::ui::RelayUi;
+
+/// What the relay's client plugin asks the query service and how it reads
+/// the answer, in the plugin's own words. The plugin's tests play the
+/// node; HERE a real query service is asked that text and its answer is
+/// read with that code, so a field it no longer answers, or a number it
+/// writes another way, fails here.
+#[allow(dead_code)]
+#[path = "../../client-plugin/src/queries.rs"]
+mod plugin;
+
+/// The generator of the test evidence: for the one proof the fixture does
+/// not hold (see `conflicting`).
+#[allow(dead_code)]
+#[path = "../../core/examples/make_fixture.rs"]
+mod make_fixture;
+
+/// The relay's UI events of the blocks finished since last asked (the
+/// block being built is finished first): each with who it was sent to
+/// (`None`: everybody).
+fn ui_events(chain: &Chain) -> Vec<(Option<Vec<AccountNumber>>, RelayUi)> {
+    chain.finish_block();
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|e| e.service == APP && e.kind == 0)
+        .map(|e| {
+            let event = psibase::unpack_event(&e.event).expect("a UI event");
+            (
+                event.readers,
+                RelayUi::decode(event.r#type, &event.data).expect("a declared event"),
+            )
+        })
+        .collect()
+}
+
+/// What the client plugin reads of the relay, as the query service
+/// answers it now: asked at the relay's own host, as the plugin asks.
+fn read(chain: &Chain) -> plugin::Data {
+    let reply: Value = chain
+        .graphql(APP, plugin::RELAY_QUERY)
+        .unwrap_or_else(|error| panic!("{}: {error}", plugin::RELAY_QUERY));
+    plugin::data_of(&reply.to_string()).unwrap_or_else(|why| panic!("{why}: {reply}"))
+}
+
+fn text<const N: usize>(value: &Value) -> psio::pssz::BoundedString<N> {
+    psio::pssz::BoundedString::try_from_string(value.as_str().unwrap().to_string()).unwrap()
+}
+
+/// The fixture's test network began at this time, twelve seconds a slot;
+/// `init` (above) sets the relay up to hold 32 headers, to be stale 256
+/// slots after the finalized one and to take no update 57344 slots after.
+const GENESIS: u64 = 1_700_000_000;
+
+/// The relay's state as it says it: the beacon block `root` of `slot` is
+/// final, `kept` headers are held; `reason`: why it stopped, or empty.
+fn said(f: &Value, slot: u64, root: &Value, kept: u32, reason: &str) -> RelayUi {
+    RelayUi::State {
+        network: text(&f["network"]["genesis_root"]),
+        slot,
+        root: text(root),
+        time: GENESIS + 12 * slot,
+        period: slot / 8192,
+        kept,
+        capacity: 32,
+        stale_at: GENESIS + 12 * (slot + 256 + 1),
+        expires_at: GENESIS + 12 * (slot + 57344 + 1),
+        paused: !reason.is_empty(),
+        reason: psio::pssz::BoundedString::try_from_string(reason.to_string()).unwrap(),
+    }
+}
+
+/// The header of a block of the fixture's test chain as the relay says it.
+fn said_header(f: &Value, name: &str) -> RelayUi {
+    let block = &f["evm"][name]["block"];
+    RelayUi::Header {
+        number: block["number"].as_u64().unwrap(),
+        hash: text(&block["hash"]),
+    }
+}
+
+/// Holds what the query service answers now to what the service said: its
+/// state, and the headers it said, the newest taken first.
+fn reads(chain: &Chain, state: &RelayUi, headers: &[RelayUi]) {
+    let RelayUi::State {
+        network,
+        slot,
+        root,
+        time,
+        period,
+        kept,
+        capacity,
+        stale_at,
+        expires_at,
+        paused,
+        reason,
+    } = state.clone()
+    else {
+        panic!("not the relay's state: {state:?}")
+    };
+    let expected = plugin::Data {
+        relay: Some(plugin::RawRelay {
+            network: network.into_inner(),
+            slot,
+            root: root.into_inner(),
+            time,
+            period,
+            kept,
+            capacity,
+            stale_at,
+            expires_at,
+            paused,
+            reason: reason.into_inner(),
+        }),
+        headers: headers
+            .iter()
+            .map(|header| match header.clone() {
+                RelayUi::Header { number, hash } => plugin::RawHeader {
+                    number,
+                    hash: hash.into_inner(),
+                },
+                other => panic!("not a header: {other:?}"),
+            })
+            .collect(),
+    };
+    assert_eq!(read(chain), expected);
+}
+
+/// A SECOND FINALITY FOR SLOT 9020, which the fixture does not hold: the
+/// test committee's proof that the beacon block of that slot is the one
+/// around block 2 of the test chain (the fixture's `completed_update` says
+/// it is the one around block 3). Made as the fixture's proofs are made
+/// (`make_fixture::update`), with the same known key; the validator checks
+/// its signature as it checks theirs.
+fn conflicting(f: &Value) -> Value {
+    let network: eth::Network = serde_json::from_value(f["network"].clone()).unwrap();
+    let (key, committee) = make_fixture::committee(41);
+    let (_, next) = make_fixture::committee(42);
+    let witness = eth::Witness::Update(make_fixture::update(
+        &network,
+        &committee,
+        &key,
+        &next,
+        9020,
+        &f["evm"]["deposit"]["block"],
+    ));
+    let fact = witness.check().unwrap();
+    json!({"witness": witness, "fact": fact, "claim": eth::hex(fact.commitment())})
+}
+
+/// THE RELAY SAYS ITS STATE, WHOLE AND TO EVERYBODY, EACH TIME WHAT A PAGE
+/// SHOWS OF IT CHANGES (gofractally/psibase#2583), AND EACH EXECUTION
+/// HEADER AS IT TAKES IT; WHAT A CLIENT READS OF IT IS WHAT WAS SAID: a
+/// page that shows the relay follows it with no read, and one that starts
+/// now shows the same.
+///
+/// The faults this catches: an emit left out (a page's finality stands
+/// still while Ethereum's goes on, or a header is missing from its list);
+/// the state said before the header of the same action; an event for a
+/// proof sent again, which changes nothing; a refused action saying
+/// something; a relay that stopped and did not say so; the query service
+/// answering another figure than the event (the page jumps when it is
+/// opened again), or the headers in another order than they were taken.
+#[psibase::test_case(packages("EthRelay"))]
+fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result<(), Error> {
+    let f = fixture();
+    ui_events(&chain);
+    // Before it is set up: no state, and no headers.
+    assert_eq!(
+        read(&chain),
+        plugin::Data {
+            relay: None,
+            headers: vec![]
+        }
+    );
+
+    // SET UP: the checkpoint is the beacon block of slot 9000, around
+    // block 1 of the test chain. Its header, then the state.
+    at(&chain, 9001);
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
+    let bootstrap = &f["proofs"]["bootstrap"]["fact"]["fact"];
+    let set_up = said(&f, 9000, &bootstrap["beacon"], 1, "");
+    let block_1 = said_header(&f, "config");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_1.clone()), (None, set_up.clone())]
+    );
+    reads(&chain, &set_up, &[block_1.clone()]);
+
+    // FINALITY MOVES ON, to slot 9020, around block 3: from anyone.
+    chain.new_account(account!("alicesmith"))?;
+    at(&chain, 9024);
+    let update = || Wrapper::pack_from(account!("alicesmith")).update(fact(&f, "completed_update"));
+    let proven = f["proofs"]["completed_update"].clone();
+    push(&chain, vec![update()], &[proven.clone()]).ok()?;
+    let finalized_root = &proven["fact"]["fact"]["finalized_root"];
+    let moved = said(&f, 9020, finalized_root, 2, "");
+    let block_3 = said_header(&f, "completed");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_3.clone()), (None, moved.clone())]
+    );
+    reads(&chain, &moved, &[block_3.clone(), block_1.clone()]);
+
+    // THE PARENT OF A HELD HEADER IS BROUGHT (`backfill`): block 2, which
+    // block 3 names. The relay holds one header more: that is its state.
+    let raw = f["evm"]["deposit"]["block"]["header"].clone();
+    let parent = eth::Fact::Header(eth::execution_header(raw.as_str().unwrap()).unwrap());
+    let parent_proof = json!({
+        "claim": eth::hex(parent.commitment()),
+        "witness": {"kind": "Header", "witness": raw},
+    });
+    let backfill = || {
+        Wrapper::pack_from(account!("alicesmith")).backfill(
+            f["evm"]["completed"]["block"]["hash"]
+                .as_str()
+                .unwrap()
+                .into(),
+            serde_json::to_string(&parent).unwrap(),
+        )
+    };
+    push(&chain, vec![backfill()], &[parent_proof.clone()]).ok()?;
+    let brought = said(&f, 9020, finalized_root, 3, "");
+    let block_2 = said_header(&f, "deposit");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_2.clone()), (None, brought.clone())]
+    );
+    // (Listed as taken, the newest taken first: not by number.)
+    let held = [block_2, block_3, block_1];
+    reads(&chain, &brought, &held);
+
+    // A PROOF SENT AGAIN is taken and changes nothing: nothing is said.
+    push(&chain, vec![update()], &[proven.clone()]).ok()?;
+    assert_eq!(ui_events(&chain), [], "finality sent again says nothing");
+    push(&chain, vec![backfill()], &[parent_proof]).ok()?;
+    assert_eq!(ui_events(&chain), [], "a header sent again says nothing");
+    // Nor does a refused action say anything.
+    assert!(push(&chain, vec![update()], &[]).error.is_some());
+    assert_eq!(ui_events(&chain), [], "a refused action says nothing");
+    reads(&chain, &brought, &held);
+
+    // IT STOPS: the committee it knows signed ANOTHER beacon block for
+    // slot 9020. The action is taken, nothing moves, and the relay says
+    // that it stopped and why.
+    let other = conflicting(&f);
+    assert_ne!(&other["fact"]["fact"]["finalized_root"], finalized_root);
+    let conflict = Wrapper::pack_from(account!("alicesmith"))
+        .update(serde_json::to_string(&other["fact"]).unwrap());
+    push(&chain, vec![conflict], &[other]).ok()?;
+    let stopped = said(
+        &f,
+        9020,
+        finalized_root,
+        3,
+        "Conflicting signed Ethereum finality",
+    );
+    assert_eq!(ui_events(&chain), [(None, stopped.clone())]);
+    reads(&chain, &stopped, &held);
+    // Stopped, it takes nothing and says nothing.
+    assert!(push(&chain, vec![update()], &[proven])
+        .error_text()
+        .unwrap()
+        .contains("Ethereum relay paused"));
+    assert_eq!(ui_events(&chain), [], "a stopped relay says nothing more");
+    reads(&chain, &stopped, &held);
+    Ok(())
+}
+
+/// AN EVENT'S DATA IS BOUNDED BY ITS TYPE: each text member has its most
+/// bytes, so the largest `State` and the largest `Header` are these, and
+/// both are far below the 2,048 bytes an event's data may be
+/// (`psibase/UiEvent.hpp`).
+///
+/// The fault this catches: a member added or widened without the bound
+/// being looked at again.
+#[test]
+fn the_largest_event_is_as_large_as_its_declaration_says() {
+    use crate::ui::{HASH, MAX_HEADER_DATA, MAX_REASON, MAX_STATE_DATA};
+    fn full<const N: usize>() -> psio::pssz::BoundedString<N> {
+        psio::pssz::BoundedString::try_from_string("f".repeat(N)).unwrap()
+    }
+    // (A text one byte longer than its bound is not a value of its type.)
+    assert!(psio::pssz::BoundedString::<HASH>::try_from_string("f".repeat(HASH + 1)).is_err());
+    assert!(
+        psio::pssz::BoundedString::<MAX_REASON>::try_from_string("f".repeat(MAX_REASON + 1))
+            .is_err()
+    );
+    let state = RelayUi::State {
+        network: full(),
+        slot: u64::MAX,
+        root: full(),
+        time: u64::MAX,
+        period: u64::MAX,
+        kept: u32::MAX,
+        capacity: u32::MAX,
+        stale_at: u64::MAX,
+        expires_at: u64::MAX,
+        paused: true,
+        reason: full(),
+    };
+    let header = RelayUi::Header {
+        number: u64::MAX,
+        hash: full(),
+    };
+    assert_eq!(
+        (state.into_data().len(), header.into_data().len()),
+        (MAX_STATE_DATA, MAX_HEADER_DATA)
+    );
+    assert!(MAX_STATE_DATA <= 2048 && MAX_HEADER_DATA <= 2048);
 }
