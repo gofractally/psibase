@@ -70,6 +70,18 @@ test("words a manager reads are refused as the field is made, wherever they are"
     assert.doesNotThrow(() => quietWords({ example: "alice or alice@network", id: "send-to", label: "Who to invite" }));
 });
 
+test('"sign in" and "log in" are a manager\'s words however they are written: joined, with a hyphen, with a space', () => {
+    // (Every one is refused: none is passed over because the words would not have matched it.)
+    for (const word of ["Sign in", "sign in as bob", "Signin", "sign-in", "SIGN IN", "Sign\u00a0in", "Log in", "log in to another", "login", "log-in", "LOG IN", "Log\u00a0in"]) {
+        assert.equal(WORDS_A_MANAGER_READS.test(word), true, word);
+        assert.throws(() => quietWords({ example: word }), /password manager/, word);
+        assert.throws(() => quietProps({ example: "alice", label: word }), /password manager/, word);
+        assert.throws(() => quietField(element(), { example: "alice", id: word }), /password manager/, word);
+    }
+    // (The same letters with other words between them are nobody's sign-in.)
+    for (const word of ["Who signs for it", "A sign, in red", "The log of it", "logs in order"]) assert.doesNotThrow(() => quietWords({ example: "alice", label: word }), word);
+});
+
 test("the buttons Safari draws inside a field are hidden in a quiet one, and only there", () => {
     assert.match(QUIET_FIELD_CSS, /input\[data-form-type="other"\]::-webkit-credentials-auto-fill-button/);
     assert.match(QUIET_FIELD_CSS, /input\[data-form-type="other"\]::-webkit-contacts-auto-fill-button/);

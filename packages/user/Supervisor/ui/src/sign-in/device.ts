@@ -492,9 +492,9 @@ export const callPlugin = async (call: Call, returnPath = "/"): Promise<unknown>
     return getSupervisor({ progress: false }).functionCall(call, { enabled: false, returnPath });
 };
 
-const accountsAdmin = (method: string, ...params: unknown[]): Call => ({
+const loginAdmin = (method: string, ...params: unknown[]): Call => ({
     service: "host",
-    plugin: "accounts",
+    plugin: "login",
     intf: "admin",
     method,
     params,
@@ -525,7 +525,7 @@ const adopting = async (adopt: () => Promise<unknown>) => {
  * signs with it.
  */
 export const adoptFor = (app: string, account: string, activePem: string) =>
-    adopting(() => callPlugin(accountsAdmin("adoptAccountFor", app, account, activePem)));
+    adopting(() => callPlugin(loginAdmin("adoptAccountFor", app, account, activePem)));
 
 /**
  * Signs an account in to `app` with its passkey. The vault derives the
@@ -540,12 +540,12 @@ export const adoptFromVault = async (
     keys: Pick<AccountKeys, "owner" | "active">,
 ) => {
     await adoptInVault(unlocked, account, keys.owner.seq, keys.active.seq);
-    await adopting(() => callPlugin(accountsAdmin("adoptVaultAccountFor", app, account)));
+    await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
 };
 
 export const loginFor = async (app: string, account: string) => {
     try {
-        return await callPlugin(accountsAdmin("loginFor", app, account));
+        return await callPlugin(loginAdmin("loginFor", app, account));
     } catch (e) {
         // An account this browser lists that the plugins HERE have not met: it was made on the
         // vault's own page and came by none of these pages (arrived-list.ts), so only the frame
@@ -553,7 +553,7 @@ export const loginFor = async (app: string, account: string) => {
         // pages told them; the sign-in is signed in the vault, which asks for the passkey where this
         // page's frame of it holds no key for the account.
         if (!/not known to this device/i.test(String((e as Error)?.message ?? e))) throw e;
-        return await adopting(() => callPlugin(accountsAdmin("adoptVaultAccountFor", app, account)));
+        return await adopting(() => callPlugin(loginAdmin("adoptVaultAccountFor", app, account)));
     }
 };
 /**
@@ -567,11 +567,11 @@ export const tokenFor = async (app: string, account: string): Promise<string | u
 };
 /** The accounts `app` has been entered as on this browser. */
 export const connectedAccounts = async (app: string): Promise<string[]> => {
-    const list = await callPlugin(accountsAdmin("getConnectedAccounts", app));
+    const list = await callPlugin(loginAdmin("getConnectedAccounts", app));
     return Array.isArray(list) ? list.filter((a): a is string => typeof a === "string") : [];
 };
 export const logoutFor = (app: string) =>
-    callPlugin(accountsAdmin("logoutFor", app));
+    callPlugin(loginAdmin("logoutFor", app));
 /**
  * Who this page's key store has THIS HOST entered as (the supervisor's own: the account a page here brought to the
  * browser last, `adoptFromVault("supervisor", ...)`); nobody: undefined. READ FROM THE KEY STORE'S OWN RECORD, without
@@ -587,7 +587,7 @@ export const enteredHereAs = async (): Promise<string | undefined> => {
     return read.session.user ?? undefined;
 };
 export const forgetAccount = (account: string) =>
-    callPlugin(accountsAdmin("forgetAccount", account));
+    callPlugin(loginAdmin("forgetAccount", account));
 
 // ----------------------------------------------------- chain records
 

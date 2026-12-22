@@ -4539,7 +4539,7 @@ tree; build directory `~/psibase-pssz-build`, wasmtime backend, Node 22 on
   `PSIBASE_BOOST_INCLUDE_DIR=/opt/homebrew/include` (for
   `test_fracpack`'s build script); `packages/system` and `packages/`:
   `cargo check --workspace --target wasm32-wasip1`; `packages/user`: the
-  same with `CC_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/clang`
+  same with `CC_wasm32_wasip1=<build>/wasi-sdk-prefix/src/wasi-sdk/bin/clang`
   and `--keep-going`. Five plugin crates fail there on a generated
   `bindings.rs` (`btcbridge-plugin`, `btcrelay-plugin`, `ethbridge-plugin`,
   `exchange-plugin`, `favor-plugin-legacy`), before and after any change.
@@ -4914,7 +4914,7 @@ where C++ writes `@N` (RG18, fixed on the PSIO line: switch to
 | Rust workspace | `cd rust && cargo check --workspace` | clean |
 | core tests compile | `cargo check -p psibase -p cargo-psibase -p psibase-macros-lib -p psibase_plugin --all-targets` | clean |
 | system packages | `cd packages/system && cargo check --workspace --target wasm32-wasip1 --tests --keep-going` | clean |
-| user packages (the six unbuilt included) | `cd packages/user && CC_wasm32_wasip1=/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk/bin/clang cargo check --workspace --target wasm32-wasip1 --tests --keep-going` | clean except the known ones below |
+| user packages (the six unbuilt included) | `cd packages/user && CC_wasm32_wasip1=<build>/wasi-sdk-prefix/src/wasi-sdk/bin/clang cargo check --workspace --target wasm32-wasip1 --tests --keep-going` | clean except the known ones below |
 | plugins | `cd packages && cargo check --workspace --target wasm32-wasip1 --keep-going` | clean |
 | wasm test crates | `cd rust && cargo check --target wasm32-wasip1 --tests -p test-contract -p example -p subjective -p test-panic -p psimacrotest -p tpack -p r-tpack -p tpack-admin` | clean |
 | XAdmin wasm helper | `cd packages/local/XAdmin/ui/wasm && cargo check --target wasm32-unknown-unknown` | clean |

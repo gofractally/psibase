@@ -8,7 +8,7 @@ use psibase::{AccountNumber, ServiceWrapper, Table};
 use tokens_core::events::{self, Audience, Event, Kind};
 use tokens_core::ledger::{
     take_rows, Addr, Ask, Config, Ledger, LedgerRead, Reply, Row, RowKey, Rows, Slice, Token,
-    Totals,
+    Totals, Words,
 };
 use tokens_core::log::{Entry, Seq, LOG_RETENTION_SECONDS};
 use tokens_core::name::TokenName;
@@ -89,6 +89,15 @@ impl Chain {
             .collect();
         days.reverse();
         days
+    }
+    /// The names `trustee` gave its kinds of account (`nameKind`), by
+    /// kind: at most 240 rows, there being that many kinds to name.
+    pub fn kind_names(&self, trustee: Account) -> Vec<(u8, String)> {
+        table!(self, KindNameTable)
+            .get_index_pk()
+            .range((acct(trustee), 0u8)..=(acct(trustee), u8::MAX))
+            .map(|row| (row.kind, row.name))
+            .collect()
     }
 }
 
@@ -185,6 +194,80 @@ impl Ledger for Chain {
         let table = table!(self, IconTable);
         match handle {
             Some(handle) => table.put(&IconRow { token, handle }).unwrap(),
+            None => table.erase(&token),
+        }
+    }
+    fn words(&self, token: Tid) -> Option<Words> {
+        table!(self, WordsTable)
+            .get_index_pk()
+            .get(&token)
+            .map(|r| Words {
+                display_name: r.display_name,
+                description: r.description,
+                rim: r.rim,
+            })
+    }
+    fn set_words(&mut self, token: Tid, words: Option<&Words>) {
+        let table = table!(self, WordsTable);
+        match words {
+            Some(words) => table
+                .put(&WordsRow {
+                    token,
+                    display_name: words.display_name.clone(),
+                    description: words.description.clone(),
+                    rim: words.rim.clone(),
+                })
+                .unwrap(),
+            None => table.erase(&token),
+        }
+    }
+    fn mark(&self, issuer: Account) -> Option<Handle> {
+        table!(self, MarkTable)
+            .get_index_pk()
+            .get(&acct(issuer))
+            .map(|r| r.handle)
+    }
+    fn set_mark(&mut self, issuer: Account, handle: Option<Handle>) {
+        let table = table!(self, MarkTable);
+        match handle {
+            Some(handle) => table
+                .put(&MarkRow {
+                    issuer: acct(issuer),
+                    handle,
+                })
+                .unwrap(),
+            None => table.erase(&acct(issuer)),
+        }
+    }
+    fn kind_name(&self, trustee: Account, kind: u8) -> Option<String> {
+        table!(self, KindNameTable)
+            .get_index_pk()
+            .get(&(acct(trustee), kind))
+            .map(|r| r.name)
+    }
+    fn set_kind_name(&mut self, trustee: Account, kind: u8, name: Option<&str>) {
+        let table = table!(self, KindNameTable);
+        match name {
+            Some(name) => table
+                .put(&KindNameRow {
+                    trustee: acct(trustee),
+                    kind,
+                    name: name.into(),
+                })
+                .unwrap(),
+            None => table.erase(&(acct(trustee), kind)),
+        }
+    }
+    fn halves(&self, token: Tid) -> Option<(Tid, Tid)> {
+        table!(self, HalvesTable)
+            .get_index_pk()
+            .get(&token)
+            .map(|r| (r.a, r.b))
+    }
+    fn set_halves(&mut self, token: Tid, halves: Option<(Tid, Tid)>) {
+        let table = table!(self, HalvesTable);
+        match halves {
+            Some((a, b)) => table.put(&HalvesRow { token, a, b }).unwrap(),
             None => table.erase(&token),
         }
     }

@@ -5,7 +5,7 @@ command line): the config file and the loggers. The command line and the
 host configuration are in `rust/node/psinode` (its `NOTES.md` has the results of
 the configuration checks, which exercise this crate's config file code).
 "Verified" means "compared with what the reference `psinode` 0.29.0 did"
-(`/Users/dlarimer/psibase-cpp-reference`, run in place, never written to).
+(`<home>/psibase-cpp-reference`, run in place, never written to).
 
 ## What exists
 
@@ -223,7 +223,7 @@ cargo clippy --no-deps -p psinode-config --all-targets
 
 # A new capture (about a minute) and its sample:
 perl -e 'alarm 590; exec @ARGV' python3 psinode-config/capture/log_capture.py \
-    --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-prover-logs \
+    --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-prover-logs \
     --reduce psinode-config/fixtures/log
 
 # The tests over the full capture as well:
