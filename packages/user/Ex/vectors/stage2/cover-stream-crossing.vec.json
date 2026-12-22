@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -123,7 +124,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -160,7 +162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -239,7 +242,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 4000000000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -276,7 +280,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -451,7 +456,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 4000000000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -491,7 +497,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -525,11 +532,11 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "75150321", "500501", "75076"]
+            "fields": ["taker", 1, 1, "75150321", "500501", "75076", 1, 300, "4294967298"]
           },
           {
             "name": "covered",
-            "fields": ["maker", 1, 2, "500751", "75037556", "501"]
+            "fields": ["maker", 1, 2, "500751", "75037556", "501", 1, 300, "4294967299"]
           },
           {
             "name": "positionChanged",
@@ -615,7 +622,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
         "answer": {
           "public": {
             "market": {
@@ -644,7 +651,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             }
           }

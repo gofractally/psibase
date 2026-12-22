@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -2716,7 +2717,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "2205613273", "10640910748", "2203410"]
+            "fields": ["taker", 1, 2, "2205613273", "10640910748", "2203410", 1, 18300, "30064771072"]
           },
           {
             "name": "positionChanged",
@@ -2773,7 +2774,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "1589203", "7508911", "1588"]
+            "fields": ["taker", 1, 2, "1589203", "7508912", "1588", 1, 104702, "34359738368"]
           },
           {
             "name": "positionChanged",

@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -123,7 +124,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -160,7 +162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -835,16 +838,17 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "196589", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 2, "from": "ex.ex.19.4299031120", "to": "ex.ex.18.1", "amount": "29036693", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "196194", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "196194", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 1, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "196589", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -876,7 +880,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -902,7 +907,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "196589", "29036692", "197"]
+            "fields": ["taker", 1, 2, "196589", "29036693", "197", 1, 24300, "38654705664"]
           },
           {
             "name": "positionChanged",
@@ -1025,7 +1030,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
         "answer": {
           "public": {
             "market": {
@@ -1054,7 +1059,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             }
           }

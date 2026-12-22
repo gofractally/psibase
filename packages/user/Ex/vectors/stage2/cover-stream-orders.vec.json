@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -123,7 +124,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -160,7 +162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -606,7 +609,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2059146", "13577", "2058"]
+            "fields": ["taker", 1, 1, "2059146", "13577", "2058", 1, 12300, "25769803776"]
           },
           {
             "name": "positionChanged",
@@ -700,7 +703,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2815323", "18524", "2813"]
+            "fields": ["taker", 1, 1, "2815323", "18525", "2813", 1, 15300, "30064771072"]
           },
           {
             "name": "positionChanged",
@@ -794,7 +797,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2716782", "17839", "2715"]
+            "fields": ["taker", 1, 1, "2716782", "17840", "2715", 1, 18300, "34359738368"]
           },
           {
             "name": "positionChanged",
@@ -887,9 +890,9 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "1523196", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315808352", "to": "ex.ex.18.1", "amount": "10001", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "1520152", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "1520152", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "1523196", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -918,7 +921,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "1523196", "10000", "1522"]
+            "fields": ["taker", 1, 1, "1523196", "10001", "1522", 1, 21300, "38654705664"]
           },
           {
             "name": "positionChanged",
@@ -1130,7 +1133,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
         "answer": {
           "public": {
             "market": {
@@ -1159,7 +1162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             }
           }

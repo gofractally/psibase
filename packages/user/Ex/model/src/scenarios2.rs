@@ -623,6 +623,10 @@ impl Driver {
         let key = (STREAM_PEOPLE[who].to_string(), 1);
         self.st.m.s2.margin.positions.get(&key).map(|p| p.step)
     }
+    /// What `who` owes now, in units (the read `position`): 0 where nothing is owed.
+    fn units_of(&self, who: usize) -> u128 {
+        units_now(&self.st.m, who)
+    }
     /// All the USD owed, atoms; and the rate it bears.
     fn usd_owed(&self) -> u64 {
         let debts = &self.st.m.s2.margin.debts;
@@ -644,16 +648,17 @@ fn covers_made(out: &crate::Outcome) -> usize {
     out.more.events.iter().filter(made).count()
 }
 
-/// How often an action's covers took of `who`'s position.
-fn covered(out: &crate::Outcome, who: usize) -> usize {
-    let his = |e: &&crate::stage2::Event2| {
-        matches!(
-            e,
-            crate::stage2::Event2::Cover(crate::cover::CoverEvent::Covered { account, .. })
-                if account == STREAM_PEOPLE[who]
-        )
-    };
-    out.more.events.iter().filter(his).count()
+/// What `who` owes in market 1, in units, as the read `position` answers it: a cover
+/// writes the group's record and no position, and sends the account nothing until it is
+/// handed over.
+fn units_now(m: &crate::Model, who: usize) -> u128 {
+    m.position(STREAM_PEOPLE[who], 1).map_or(0, |n| n.units)
+}
+
+/// Whether an action's covers took of `who`'s position: the action made a cover, and
+/// `who` owes fewer units after it than the `before` it owed.
+fn covered(out: &crate::Outcome, before: u128, after: u128) -> usize {
+    (covers_made(out) > 0 && after < before) as usize
 }
 
 /// The least USD of his own, in multiples of `by` atoms, with which `who`'s margin take is
@@ -884,7 +889,9 @@ fn play_three() -> Vec<StreamOp> {
             return d.ops;
         }
         d.wait(3_600);
-        his += covered(&d.op(Take(OTHER, false, 5 * BTC)), LENDER);
+        let before = d.units_of(LENDER);
+        let out = d.op(Take(OTHER, false, 5 * BTC));
+        his += covered(&out, before, d.units_of(LENDER));
     }
     panic!("a play: cyd is covered {his} times in 80 hours");
 }
@@ -961,8 +968,8 @@ fn play_interest() -> Vec<StreamOp> {
     for (step, most) in [(86_400, 400), (3_600, 30)] {
         for n in 0.. {
             assert!(n < most, "a play: no cover of hers");
-            let (_, out) = d.peek(&[Wait(step), Poke(OTHER)]).expect("a clock step");
-            if covered(&out, TAKER) > 0 {
+            let (after, out) = d.peek(&[Wait(step), Poke(OTHER)]).expect("a clock step");
+            if covered(&out, d.units_of(TAKER), units_now(&after.m, TAKER)) > 0 {
                 break;
             }
             d.wait(step);
@@ -1026,6 +1033,69 @@ pub fn play_model_then(
         }
     }
     (d.st.m, d.st.now)
+}
+
+/// A STREAM WALKED in its world, `faults` planted from the market's making on and the
+/// parameters `set` (schema names) set before its first step: every action of it is made
+/// as a file's runner makes it, the makers' claims after each among them, and `see` is
+/// shown the state before the action, the chain time, who sent it, and what came of it
+/// (the state it left and its outcome, or its refusal). Answers the state the stream
+/// leaves and the chain time then.
+pub fn walk(
+    world: &StreamWorld,
+    stream: &[StreamOp],
+    faults: crate::fault::Faults,
+    set: &[(&'static str, u64)],
+    see: &mut dyn FnMut(
+        &crate::Model,
+        u32,
+        &str,
+        &crate::model::Action,
+        &Result<(crate::Model, crate::Outcome), String>,
+    ),
+) -> (crate::Model, u32) {
+    let (v, mut fields) = stream_head(world, "walk", &[], "");
+    let mut st = StreamState {
+        m: v.model(),
+        now: world.start,
+        block: 1,
+        at: world.start,
+        fields: vec![],
+        orders: vec![],
+    };
+    st.m.faults = faults;
+    let mut orders: Vec<(usize, u64)> = vec![];
+    let mut send = |st: &mut StreamState, who: &str, step: Step| {
+        let act = crate::vector::action(step.0, &step.1).expect("an action");
+        if st.now != st.at {
+            st.block += 1;
+            st.at = st.now;
+        }
+        st.m.at_block(st.block);
+        let done = st.m.step(st.now, who, &act);
+        see(&st.m, st.now, who, &act, &done);
+        if let Ok((next, _)) = done {
+            st.m = next;
+        }
+    };
+    if !set.is_empty() {
+        fields.extend(set.iter().copied());
+        send(&mut st, "ex", set_params(1, &fields));
+    }
+    for op in stream {
+        let Some((who, step)) = op_step(*op, &mut fields, &mut orders) else {
+            let StreamOp::Wait(secs) = *op else {
+                unreachable!()
+            };
+            st.now += secs;
+            continue;
+        };
+        send(&mut st, who, step);
+        for (maker, number) in &orders {
+            send(&mut st, STREAM_PEOPLE[*maker], claim(*number));
+        }
+    }
+    (st.m, st.now)
 }
 
 /// The plays: name, what it shows, the steps. Built once a process.

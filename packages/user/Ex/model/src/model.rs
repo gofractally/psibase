@@ -616,9 +616,13 @@ impl Model {
         // E4: the PAID check.
         for mk in &run.paid {
             let m = &run.m.markets[mk];
-            if run.m.ledger.balance(&Address::paid(*mk), m.base) != m.unclaimed[0]
-                || run.m.ledger.balance(&Address::paid(*mk), m.quote) != m.unclaimed[1]
-            {
+            // (Less what the pool's row still owes the PAID row for a cover's purchases.)
+            let book = &run.m.s2.margin;
+            let row = |token: u32| {
+                run.m.ledger.balance(&Address::paid(*mk), token) as u128
+                    + book.paid_due(*mk, token) as u128
+            };
+            if row(m.base) != m.unclaimed[0] as u128 || row(m.quote) != m.unclaimed[1] as u128 {
                 return no("fault: paid");
             }
         }
@@ -865,6 +869,17 @@ impl Run {
         {
             return no(crate::margin::text::LENT_OUT);
         }
+        // Covers by the group's record: nor what the covered have not handed over yet; and
+        // the PAID row cannot pay what the pool's row still owes it.
+        let book = &self.m.s2.margin;
+        let waits = match from.kind {
+            kind::POOL => book.owed(from.tag as u32, token) > 0,
+            kind::PAID => book.paid_due(from.tag as u32, token) > 0,
+            _ => false,
+        };
+        if waits && from.trustee == EX && self.m.ledger.balance(&from, token) < amount {
+            return no(crate::cover::text::OWED);
+        }
         self.m
             .ledger
             .transfer(EX, token, &from, &to, amount, stated)?;
@@ -900,6 +915,8 @@ impl Run {
         if matches!(action, Action::Cancel { .. }) {
             // T: a cancel makes no cover. Nothing but the sender's own position can be
             // past its line after one.
+            // (It collects as every action that names a market does.)
+            self.collect(mk)?;
             let answer = self.act_plain(action)?;
             if !self.failing(mk).is_empty() {
                 return no(crate::margin::text::PAST_LINE);
@@ -1884,7 +1901,7 @@ impl Run {
             return no("no market");
         }
         if mode != 0 {
-            self.margin_begin(mk, mode)?;
+            self.margin_begin(mk, mode, Fault::CaTakeUnhanded)?;
         }
         if side > 1 {
             return no("bad side");
@@ -1968,7 +1985,7 @@ impl Run {
             return no("no market");
         }
         if o.mode != 0 {
-            self.margin_begin(mk, o.mode)?;
+            self.margin_begin(mk, o.mode, Fault::CaPlaceUnhanded)?;
         }
         if o.side > 1 {
             return no("bad side");
@@ -2249,7 +2266,7 @@ impl Run {
     // Rule 7.
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
-        let margin = self.margin_order(id)?;
+        let margin = self.margin_order(id, Fault::CaCancelUnhanded)?;
         self.settle(id, true)?;
         self.margin_settled(margin)
     }
@@ -2290,7 +2307,7 @@ impl Run {
                 left = true;
                 break;
             }
-            margin = margin.or(self.margin_order(id)?);
+            margin = margin.or(self.margin_order(id, Fault::CaCancelAllUnhanded)?);
             self.settle(id, true)?;
             done += 1;
         }
@@ -2308,7 +2325,7 @@ impl Run {
     // Rule 8.
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
-        let margin = self.margin_order(id)?;
+        let margin = self.margin_order(id, Fault::CaClaimUnhanded)?;
         if !self.settle(id, false)? {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");

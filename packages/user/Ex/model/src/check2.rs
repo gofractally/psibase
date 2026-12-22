@@ -26,7 +26,13 @@ pub fn pool_more(m: &Model, market: u32) -> [i128; 2] {
     // Margin, part 2: less what the pool's row has lent (more, once interest is paid in).
     let mk = &m.markets[&market];
     let lent = [mk.base, mk.quote].map(|token| m.s2.margin.lent(market, token));
-    [0, 1].map(|t| m2.exit_due[t] as i128 - lent[t])
+    // Covers by the group's record: less what the covered have not handed over
+    // (`Book::owed`), and with what the row has yet to pass on to the PAID row
+    // (`Book::paid_due`).
+    let book = &m.s2.margin;
+    let waits = [mk.base, mk.quote]
+        .map(|token| book.paid_due(market, token) as i128 - book.owed(market, token));
+    [0, 1].map(|t| m2.exit_due[t] as i128 - lent[t] + waits[t])
 }
 
 /// I5': the shares slices retired and nobody has burnt yet.

@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -123,7 +124,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -160,7 +162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -867,7 +870,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "1139", "166911", "2"]
+            "fields": ["taker", 1, 2, "1139", "166912", "2", 1, 27300, "47244640256"]
           },
           {
             "name": "positionChanged",
@@ -959,7 +962,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "19187", "2812466", "20"]
+            "fields": ["taker", 1, 2, "19187", "2812466", "20", 1, 30300, "51539607552"]
           },
           {
             "name": "positionChanged",
@@ -1051,7 +1054,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "18485", "2704184", "19"]
+            "fields": ["taker", 1, 2, "18485", "2704184", "19", 1, 33300, "55834574848"]
           },
           {
             "name": "positionChanged",
@@ -1143,7 +1146,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "17812", "2600569", "18"]
+            "fields": ["taker", 1, 2, "17812", "2600569", "18", 1, 36300, "60129542144"]
           },
           {
             "name": "positionChanged",
@@ -1235,7 +1238,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "17199", "2505786", "18"]
+            "fields": ["taker", 1, 2, "17199", "2505786", "18", 1, 39300, "64424509440"]
           },
           {
             "name": "positionChanged",
@@ -1327,7 +1330,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "16564", "2408590", "17"]
+            "fields": ["taker", 1, 2, "16564", "2408590", "17", 1, 42300, "68719476736"]
           },
           {
             "name": "positionChanged",
@@ -1419,7 +1422,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "15958", "2315872", "16"]
+            "fields": ["taker", 1, 2, "15958", "2315872", "16", 1, 45300, "73014444032"]
           },
           {
             "name": "positionChanged",
@@ -1511,7 +1514,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "15408", "2231419", "16"]
+            "fields": ["taker", 1, 2, "15408", "2231419", "16", 1, 48300, "77309411328"]
           },
           {
             "name": "positionChanged",
@@ -1603,7 +1606,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "14845", "2145694", "15"]
+            "fields": ["taker", 1, 2, "14845", "2145695", "15", 1, 51300, "81604378624"]
           },
           {
             "name": "positionChanged",
@@ -1695,7 +1698,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "14318", "2065293", "15"]
+            "fields": ["taker", 1, 2, "14318", "2065293", "15", 1, 54300, "85899345920"]
           },
           {
             "name": "positionChanged",
@@ -1787,7 +1790,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "13788", "1985019", "14"]
+            "fields": ["taker", 1, 2, "13788", "1985019", "14", 1, 57300, "90194313216"]
           },
           {
             "name": "positionChanged",
@@ -1879,7 +1882,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "13317", "1913195", "14"]
+            "fields": ["taker", 1, 2, "13317", "1913196", "14", 1, 60300, "94489280512"]
           },
           {
             "name": "positionChanged",
@@ -1971,7 +1974,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "12814", "1837493", "13"]
+            "fields": ["taker", 1, 2, "12814", "1837494", "13", 1, 63300, "98784247808"]
           },
           {
             "name": "positionChanged",
@@ -2063,7 +2066,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "12375", "1770812", "13"]
+            "fields": ["taker", 1, 2, "12375", "1770813", "13", 1, 66300, "103079215104"]
           },
           {
             "name": "positionChanged",
@@ -2155,7 +2158,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 2, "11916", "1701908", "12"]
+            "fields": ["taker", 1, 2, "11916", "1701909", "12", 1, 69300, "107374182400"]
           },
           {
             "name": "positionChanged",
@@ -2225,7 +2228,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
         "answer": {
           "public": {
             "market": {
@@ -2254,7 +2257,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             }
           }

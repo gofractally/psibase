@@ -295,6 +295,32 @@ faults! {
     TpBeforeSkipsOne = "", "the read's `before` passes over the newest row under it: that row is in no page";
     TpRingOneMore = "", "the ring keeps one row more than its 240";
     TpCoverZeroRowKept = "", "a cover one of whose amounts is 0 gets a row on the tape all the same, at a price of 0";
+    // Covers by the group's record (22 Dec): the hand-over. One for each kind of action
+    // that must bring the sender's position to date first; then the arithmetic.
+    CaTakeUnhanded = "", "a margin take goes on from the sender's position as its row stands: nothing is handed over first";
+    CaPlaceUnhanded = "", "a margin order is placed from the sender's position as its row stands: nothing is handed over first";
+    CaClaimUnhanded = "", "a claim of a margin order goes on from the sender's position as its row stands: nothing is handed over first";
+    CaCancelUnhanded = "", "a cancel of a margin order goes on from the sender's position as its row stands: nothing is handed over first";
+    CaCancelAllUnhanded = "", "a cancelAll that reaches a margin order goes on from the sender's position as its row stands: nothing is handed over first";
+    CaInUnhanded = "", "toMargin goes on from the sender's position as its row stands: nothing is handed over first";
+    CaOutUnhanded = "", "toSpot goes on from the sender's position as its row stands: nothing is handed over first";
+    CaWithdrawUnhanded = "", "withdrawMargin goes on from the sender's position as its row stands: nothing is handed over first";
+    CaKeptForgotten = "", "a position is brought to date with its units as its row has them, whatever its group's covers took";
+    CaUnitsRoundDown = "", "a position's units are rounded down when it is brought to date: to the borrower";
+    CaLeftoverKept = "", "what the roundings left of a group's units stays in the token's units when the group's last member leaves: nobody's";
+    CaNoSpare = "", "a cover in part keeps no spare units for its members' roundings";
+    CaKeptNotCut = "", "a cover in part leaves the group's running figure where it was";
+    CaOwedNotCounted = "", "what the covered have not handed over is not counted as owed to the pool's row";
+    CaEventAtCover = "", "the covered account's event 15 carries the time and the number of the action that handed over, not the cover's own";
+    CaSeenNotWritten = "", "a hand-over leaves the row's count of covers seen where it was: the same covers are handed over again";
+    CaReadStale = "", "the read of a position answers its row as it stands, whatever its group's covers took";
+    CaLineReadStale = "", "the read of the forced-cover price answers for a position whose group was covered whole, from its row as it stands";
+    CaSweepUnbounded = "", "an action hands over for every position that is behind, however many: its work grows with the group";
+    CaSweepLiveFirst = "", "the collection takes the groups covered in part before those covered whole";
+    CaCountedAtLadder = "", "a position brought to date counts its collateral at the ladder's figure of its step, whatever a cover wrote there";
+    CaPartsNotKept = "", "a cover in part does not add to its group's running sums of what the covers bought and charged: a member's event says nothing of them";
+    CaPaidDueForgotten = "", "what the pool's row could not pay the orders a cover bought from is recorded nowhere: the PAID row stays short of it";
+    CaPaidDueNotFirst = "", "a hand-over does not pay the PAID row what the pool's row owes it: the orders wait though the pool's row holds it";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

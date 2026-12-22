@@ -377,6 +377,18 @@ pub struct More {
     /// names.)
     pub cover_pots: [u64; 2],
     pub cover_market: u32,
+    /// THE OPEN POINT, MEASURED: atoms of what the action's covers owed the orders they
+    /// bought from that the pool's row could not pay at once, because the covered had not
+    /// handed over (`Book::paid_due` grew by it). 0: the row reached every time.
+    pub paid_short: u64,
+    /// What each cover of the action did to each group it covered, in the order made:
+    /// for the checks alone (no event says it).
+    pub cover_steps: Vec<crate::cover::StepCover>,
+    /// The hand-overs the action made, in the order made: the market, whose, and what each
+    /// wrote (the one arithmetic's answer, `margin::Now`). For the checks alone: the
+    /// account's event 15 says what left its row; its position is read
+    /// (`Model::position`).
+    pub handed: Vec<(u32, String, crate::margin::Now)>,
 }
 
 /// What an action notes while it runs.
@@ -409,6 +421,13 @@ pub struct Scratch {
     pub(crate) cover_market: u32,
     /// (For the planted fault `CvAfterAction` only.)
     pub(crate) covering: bool,
+    /// What the pool's row could not pay the PAID row at once (`More::paid_short`).
+    pub(crate) paid_short: u64,
+    /// How many positions the action has handed over for by collection (`Run::collect`).
+    pub(crate) swept: u32,
+    /// `More::cover_steps`, `More::handed`.
+    pub(crate) cover_steps: Vec<crate::cover::StepCover>,
+    pub(crate) handed: Vec<(u32, String, crate::margin::Now)>,
 }
 
 fn part(v: u64, n: u64, t: u64) -> u64 {
@@ -1594,6 +1613,9 @@ impl Run {
             cover_legs: std::mem::take(&mut self.x2.cover_legs),
             cover_pots: self.x2.cover_pots,
             cover_market: self.x2.cover_market,
+            paid_short: self.x2.paid_short,
+            cover_steps: std::mem::take(&mut self.x2.cover_steps),
+            handed: std::mem::take(&mut self.x2.handed),
         }
     }
 }

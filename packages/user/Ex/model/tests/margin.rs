@@ -7,7 +7,7 @@ use ex_model::check::check_invariants;
 use ex_model::cover::{self, Chase, CoverEvent};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
-use ex_model::margin::{self, text, Pool, Position};
+use ex_model::margin::{self, text, Pool};
 use ex_model::model::{Action, Answer, OrderInput};
 use ex_model::stage2::{Action2, Event2};
 use ex_model::wide::w as wide;
@@ -170,8 +170,10 @@ impl World {
         self.m.ledger.balance(&Address::margin(who, MK), token)
     }
 
-    fn position(&self, who: &str) -> Option<&Position> {
-        self.m.s2.margin.positions.get(&(who.to_string(), MK))
+    /// The read `position`: what `who` owes and holds now, whatever covers its group has
+    /// had since its row was written. None: nothing is owed.
+    fn position(&self, who: &str) -> Option<margin::Now> {
+        position_of(&self.m, who)
     }
 
     fn debt(&self, token: u32) -> &margin::Debt {
@@ -736,7 +738,44 @@ fn a_cover_is_made_when_the_average_passes_the_line() {
 
 // ----- margin, part 3: forced covers ---------------------------------------------------------
 
-/// The covers an action made (events 13) and the positions they touched (events 15).
+/// The read `position` of `who` in the market: none where nothing is owed.
+fn position_of(m: &Model, who: &str) -> Option<margin::Now> {
+    m.position(who, MK).filter(|n| n.units != 0)
+}
+
+/// WHAT THE COVERS TOOK OF `who`, as (atoms sold out of its row, atoms repaid, its part of
+/// the charge): from the event 15 of the action `out` where that action handed over for
+/// it; else what the read says its row has yet to hand over (the same arithmetic, before
+/// it is written). `next`: the state the action left.
+fn taken_of(next: &Model, out: &Outcome, who: &str) -> Option<(u64, u64, u64)> {
+    let said = out.more.events.iter().find_map(|e| match e {
+        Event2::Cover(CoverEvent::Covered {
+            account,
+            sold,
+            repaid,
+            charge,
+            ..
+        }) if account == who => Some((*sold, *repaid, *charge)),
+        _ => None,
+    });
+    said.or_else(|| {
+        next.position(who, MK)
+            .filter(|n| n.covers > 0)
+            .map(|n| (n.owes, n.repaid, n.charge))
+    })
+}
+
+/// What of `who`'s margin row of `token` is its own in `m`: the row less what it has yet
+/// to hand the pool's row for its group's covers (the read's `owes`; 0 once handed over).
+fn own_row(m: &Model, who: &str, token: u32) -> u64 {
+    let owes = m
+        .position(who, MK)
+        .filter(|n| n.token != token)
+        .map_or(0, |n| n.owes);
+    m.ledger.balance(&Address::margin(who, MK), token) - owes
+}
+
+/// The covers an action made (events 13) and the hand-overs it made (events 15).
 fn cover_events(out: &Outcome) -> (Vec<CoverEvent>, Vec<CoverEvent>) {
     let (mut made, mut touched) = (vec![], vec![]);
     for e in &out.more.events {
@@ -786,25 +825,25 @@ fn a_cover_in_part(f: Faults) -> Play {
                 accounts,
                 ..
             }],
-            [CoverEvent::Covered {
-                account,
-                sold: paid,
-                charge: her_charge,
-                ..
-            }],
-        ) = (&made[..], &touched[..])
+            Some((paid, _, her_charge)),
+        ) = (&made[..], taken_of(&next, &out, "ann"))
         else {
             return Err(format!(
                 "[one cover of one position] the action made {made:?} and touched {touched:?}"
             ));
         };
+        let (paid, her_charge) = (&paid, &her_charge);
         let was = w.position("ann").expect("she owes").clone();
-        let is = next.s2.margin.positions.get(&("ann".to_string(), MK));
+        let is = position_of(&next, "ann");
+        let is = is.as_ref();
         check(
             "only the part that brings her group back is covered",
             (1..1_000_000).contains(part_ppm)
                 && is.is_some_and(|p| p.units > 0 && p.units < was.units && p.step == was.step)
-                && (*token, *accounts, account.as_str()) == (BASE, 1, "ann")
+                && (*token, *accounts) == (BASE, 1)
+                && touched
+                    .iter()
+                    .all(|c| matches!(c, CoverEvent::Covered { account, .. } if account == "ann"))
                 // (Made in the gap since the last block, at the first second of it at
                 // which the average, moved over the gap, has her group past its line.)
                 && *cause == 0,
@@ -827,14 +866,16 @@ fn a_cover_in_part(f: Faults) -> Play {
             *charge as u128 == (*sold as u128 * 1_000).div_ceil(PPM) && her_charge == charge,
             || format!("the cover cost {sold} and the charge is {charge}, hers {her_charge}"),
         )?;
+        // (Her row's own: what it holds less what it has yet to hand over. With `sweep` at
+        // its default the action that made the cover handed over for her at once.)
+        let hers = own_row(&next, "ann", QUOTE);
         check(
             "her own row pays it",
-            w.held("ann", QUOTE) - next.ledger.balance(&Address::margin("ann", MK), QUOTE) == *paid,
+            w.held("ann", QUOTE) - hers == *paid,
             || {
                 format!(
-                    "her row held {} and holds {}; the cover says {paid} left it",
+                    "her row held {} and {hers} of it is hers now; the cover says {paid} leaves it",
                     w.held("ann", QUOTE),
-                    next.ledger.balance(&Address::margin("ann", MK), QUOTE)
                 )
             },
         )?;
@@ -868,8 +909,10 @@ fn a_cover_in_part(f: Faults) -> Play {
                 )
             },
         )?;
-        // The same action with every invariant and the picture.
+        // The same action with every invariant and the picture; then an action of her
+        // own, which hands over first what her row owes the pool's.
         w.ok("the cover's action", "cyd", a)?;
+        w.ok("her own next action", "ann", to_margin(QUOTE, 1))?;
         return Ok(());
     }
     Err(
@@ -936,18 +979,24 @@ fn a_loan_covers_others_first(f: Faults) -> Play {
     let last_cover = out.transfers.iter().rposition(|t| t.data.w == "cover");
     let first_own = out.transfers.iter().position(|t| t.data.w != "cover");
     let said: Vec<&str> = out.transfers.iter().map(|t| t.data.w).collect();
+    // The numbers on the tape say the order too: a cover made before the action's own
+    // trade carries the lower one.
+    let trade = out.events.iter().find_map(|e| match e {
+        ex_model::Event::Traded { seq, .. } => Some(*seq),
+        _ => None,
+    });
     check(
         "a cover an action makes due is made before the action's own effect",
         covers(&out) > 0
-            && made
-                .iter()
-                .all(|c| matches!(c, CoverEvent::CoverMade { cause: 2, .. }))
+            && made.iter().all(
+                |c| matches!(c, CoverEvent::CoverMade { cause: 2, seq, .. } if Some(*seq) < trade),
+            )
             && touched
                 .iter()
                 .all(|c| matches!(c, CoverEvent::Covered { account, .. } if account == "ann"))
-            && last_cover < first_own
+            && (last_cover.is_none() || last_cover < first_own)
             && said.contains(&"borrow"),
-        || format!("the transfers are {said:?}; the covers {made:?}"),
+        || format!("the transfers are {said:?}; the covers {made:?}; the trade {trade:?}"),
     )?;
     // The same action with every invariant and the picture.
     w.ok("bea's loan", "bea", loan).map(|_| ())
@@ -1107,25 +1156,25 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
             accounts: 1,
             ..
         }],
-        [CoverEvent::Covered {
-            sold: ann_paid,
-            repaid: ann_repaid,
-            ..
-        }, CoverEvent::Covered {
-            sold: bea_paid,
-            repaid: bea_repaid,
-            ..
-        }],
-    ) = (&made[..], &touched[..])
+        Some((ann_paid, ann_repaid, _)),
+        Some((bea_paid, bea_repaid, _)),
+    ) = (
+        &made[..],
+        taken_of(&next, &out, "ann"),
+        taken_of(&next, &out, "bea"),
+    )
     else {
         return Err(format!(
             "[both are covered whole in one round] the action made {made:?} and touched {touched:?}"
         ));
     };
+    let (ann_paid, ann_repaid, bea_paid, bea_repaid) =
+        (&ann_paid, &ann_repaid, &bea_paid, &bea_repaid);
     let book = &next.s2.margin;
     check(
         "both are covered whole in one round",
-        book.positions.is_empty()
+        position_of(&next, "ann").is_none()
+            && position_of(&next, "bea").is_none()
             && [BASE, QUOTE]
                 .iter()
                 .all(|t| book.debts[&(MK, *t)].sd == 0 && book.debts[&(MK, *t)].shares == 0)
@@ -1176,10 +1225,8 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
         || format!("the covers {made:?}"),
     )?;
     // Each row pays its own cover and charge, and what is left of the collateral stays.
-    let left = [
-        next.ledger.balance(&Address::margin("ann", MK), QUOTE),
-        next.ledger.balance(&Address::margin("bea", MK), BASE),
-    ];
+    // (Each row's own: what it holds less what it has yet to hand over.)
+    let left = [own_row(&next, "ann", QUOTE), own_row(&next, "bea", BASE)];
     check(
         "each row pays its cover and the charge, and the rest stays its own",
         rows[0] - left[0] == b_sold + b_charge
@@ -1189,8 +1236,12 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
             && left[1] > 0,
         || format!("the rows held {rows:?} and hold {left:?}; the covers {made:?} {touched:?}"),
     )?;
-    // The same action with every invariant and the picture.
-    w.ok("the margin is raised", "ex", raise).map(|_| ())
+    // The same action with every invariant and the picture; then an action of each of
+    // the two, which hands over first what its row owes the pool's.
+    w.ok("the margin is raised", "ex", raise)?;
+    w.ok("ann's own next action", "ann", to_margin(QUOTE, 1))?;
+    w.ok("bea's own next action", "bea", to_margin(BASE, 1))
+        .map(|_| ())
 }
 
 /// NO CHASE, THE ROW (T `nc_note`, `nc_now`). Ann owes base with the least collateral
@@ -2828,7 +2879,7 @@ fn the_figures_of_the_covers() {
     let mut w = World::new(Faults::NONE);
     let say = |w: &World, what: &str| {
         let m = &w.m.markets[&MK];
-        let p = w.position("ann").cloned();
+        let p = w.position("ann");
         let step = p
             .as_ref()
             .and_then(|p| w.m.s2.margin.steps.get(&(MK, p.token, p.step)));

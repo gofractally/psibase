@@ -272,9 +272,22 @@ pub fn event2(e: &Event2) -> Value {
             sold,
             repaid,
             charge,
+            covers,
+            time,
+            seq,
         }) => (
             "covered",
-            json!([account, market, token, s(sold), s(repaid), s(charge)]),
+            json!([
+                account,
+                market,
+                token,
+                s(sold),
+                s(repaid),
+                s(charge),
+                covers,
+                time,
+                s(seq)
+            ]),
         ),
         Event2::Margin(MarginEvent::DebtChanged {
             market,

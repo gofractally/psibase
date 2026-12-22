@@ -69,7 +69,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           },
@@ -123,7 +124,8 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 2
         }
       },
       "expect": {
@@ -160,7 +162,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             ]
           }
@@ -575,7 +578,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "1501667", "10000", "1501"]
+            "fields": ["taker", 1, 1, "1501667", "10001", "1501", 1, 30904328, "55834574848"]
           },
           {
             "name": "positionChanged",
@@ -682,7 +685,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "1501697", "10000", "1501"]
+            "fields": ["taker", 1, 1, "1501697", "10001", "1501", 1, 37640147, "68719476736"]
           },
           {
             "name": "positionChanged",
@@ -789,7 +792,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "1501727", "10000", "1501"]
+            "fields": ["taker", 1, 1, "1501727", "10001", "1501", 1, 44503906, "81604378624"]
           },
           {
             "name": "positionChanged",
@@ -859,7 +862,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
         "answer": {
           "public": {
             "market": {
@@ -888,7 +891,8 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 2
               }
             }
           }

@@ -51,8 +51,17 @@ fn whole(name: &str, faults: Faults) -> (Model, u32, u32) {
 }
 
 /// The numbers of an action's events 13, in order; of its event 3; and the trade each
-/// of its transfers names.
+/// of its transfers names. (A cover's own transfers name no trade: a hand-over's, which
+/// the action makes or leaves to a later one, and what the pool's row pays the orders.
+/// They are asserted so here and left out of the list.)
 fn numbers(out: &Outcome) -> (Vec<u64>, Option<u64>, Vec<Option<u64>>) {
+    assert!(
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w == "cover")
+            .all(|t| t.data.t.is_none()),
+        "a cover's transfer names a trade"
+    );
     let covers = out
         .more
         .events
@@ -69,7 +78,11 @@ fn numbers(out: &Outcome) -> (Vec<u64>, Option<u64>, Vec<Option<u64>>) {
     (
         covers,
         trade,
-        out.transfers.iter().map(|t| t.data.t).collect(),
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w != "cover")
+            .map(|t| t.data.t)
+            .collect(),
     )
 }
 
@@ -184,7 +197,7 @@ fn a_cover_takes_the_next_number_and_the_trade_after_it_the_one_after() {
     let named = Some(28 << 32 | 1);
     assert_eq!(
         long(Faults::NONE),
-        (vec![28 << 32], named, vec![None, named, named])
+        (vec![28 << 32], named, vec![named, named])
     );
     // `cover-stream-quiet`: two years with no action, then one clock step (block 2) makes
     // three covers. A purchase follows in the same block.
@@ -205,7 +218,7 @@ fn a_cover_takes_the_next_number_and_the_trade_after_it_the_one_after() {
     // cover's number, and so does every cover after the first.
     let f = Faults::one(Fault::TpCoverSeqNotTaken);
     let same = Some(28 << 32);
-    assert_eq!(long(f), (vec![28 << 32], same, vec![None, same, same]));
+    assert_eq!(long(f), (vec![28 << 32], same, vec![same, same]));
     assert_eq!(
         quiet(f),
         (2, vec![2 << 32, 2 << 32, 2 << 32], Some(2 << 32))

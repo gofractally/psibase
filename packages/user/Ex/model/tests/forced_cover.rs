@@ -92,7 +92,8 @@ fn the_run_says(faults: Faults) -> Result<(), String> {
         .find(|p| p.0 == "long")
         .expect("the play")
         .2;
-    let units = |m: &Model| m.s2.margin.positions[&("taker".to_string(), 1)].units;
+    // (The read: her units as they truly are, whatever her row was last written with.)
+    let units = |m: &Model| m.position("taker", 1).map_or(0, |n| n.units);
     let (_, _, opened) = line("long", 2, faults);
     // The first step that takes of her position.
     let first = (3..=play.len())
@@ -215,7 +216,8 @@ fn the_due_time_says(faults: Faults) -> Result<(), String> {
     if due <= now + 86_400 {
         return Err(format!("due at {due}, within a day of {now}"));
     }
-    let units = |m: &Model| m.s2.margin.positions[&("taker".to_string(), 1)].units;
+    // (The read: her units as they truly are, whatever her row was last written with.)
+    let units = |m: &Model| m.position("taker", 1).map_or(0, |n| n.units);
     let covered = |at: u32| {
         let step = [StreamOp::Wait(at - now), StreamOp::Poke(OTHER)];
         units(&play_model_then("interest", n, faults, &step).0) < units(&m)

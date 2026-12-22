@@ -15,6 +15,7 @@ use crate::math::Pair;
 
 /// What this part appends to `MarginParams`, AFTER part 2's fifteen, in this
 /// order. Every field is a u32. Event 16 carries them in this order.
+/// (`sweep`, the third, came with the covers by the group's record, 22 Dec.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CoverParams {
     /// T `min_order` as `r4_least` reads it: the least debt a cover in part
@@ -24,7 +25,18 @@ pub struct CoverParams {
     /// the pool, the price a trade back sells at stays where it was and falls
     /// in a straight line to the pool's. 0: no chase is off.
     pub chase_window: u32,
+    /// COLLECTION: the most positions any action that names the market hands
+    /// over for, of those a cover has touched and nobody has brought to date
+    /// (`Run::collect`). Not T's: a cover writes its group's record alone, and
+    /// what its members owe the pool's row is collected by their own next
+    /// actions and, so that no claim stays open for ever, by everybody's.
+    /// 0: by their own actions alone. At most `SWEEP_MOST`.
+    pub sweep: u32,
 }
+
+/// The most `sweep` may be (rule 21's `bad params`): what one action is ever
+/// asked to hand over for besides its own sender.
+pub const SWEEP_MOST: u32 = 16;
 
 impl Default for CoverParams {
     /// T's figures (`Params::r4()`).
@@ -32,16 +44,18 @@ impl Default for CoverParams {
         CoverParams {
             cover_min: 10_000,
             chase_window: 600,
+            sweep: 2,
         }
     }
 }
 
 impl CoverParams {
     /// Every field under its schema name (camel case), in the declared order.
-    pub fn fields(&self) -> [(&'static str, u64); 2] {
+    pub fn fields(&self) -> [(&'static str, u64); 3] {
         [
             ("coverMin", self.cover_min as u64),
             ("chaseWindow", self.chase_window as u64),
+            ("sweep", self.sweep as u64),
         ]
     }
 
@@ -50,15 +64,17 @@ impl CoverParams {
         let slot = match name {
             "coverMin" => &mut self.cover_min,
             "chaseWindow" => &mut self.chase_window,
+            "sweep" => &mut self.sweep,
             _ => return false,
         };
         *slot = v;
         true
     }
 
-    /// Rule 21's `bad params` for these fields: every value is allowed.
+    /// Rule 21's `bad params` for these fields: any least cover and any window;
+    /// `sweep` at most `SWEEP_MOST`.
     pub fn valid(&self) -> bool {
-        true
+        self.sweep <= SWEEP_MOST
     }
 }
 
@@ -181,22 +197,34 @@ pub enum CoverEvent {
         /// the cover's row under it (src/tape.rs).
         seq: u64,
     },
-    /// 15, to the account only: one for each position a cover touched, in
-    /// the order covered (a `CoverMade` at a time; in it, steps ascending;
-    /// on a step, by `Position`'s second key). Event 10 for the same account
-    /// follows in the action and says the position left.
+    /// 15, to the account only. SENT BY THE HAND-OVER, not by the cover: by
+    /// the action that brings the account's position to date (its own next
+    /// action in the market, or another's that collects it), ONE for all the
+    /// covers of its group since it was last brought to date, in the order
+    /// handed over. Event 10 for the same account follows in the action and
+    /// says the position left. (A cover itself sends event 13 and nothing to
+    /// any account: a page that hears 13 for its market and token reads its
+    /// position again, `Model::position`.)
     Covered {
         account: String,
         market: u32,
         /// The token owed.
         token: u32,
-        /// Atoms of the other token that left the account's margin row, the
-        /// charge in it.
+        /// Atoms of the other token that leave the account's margin row in
+        /// this action, the charge in it: the one transfer of the hand-over.
         sold: u64,
         /// Atoms of the token owed the account owes less.
         repaid: u64,
         /// The account's part of the charge, atoms of the token sold.
         charge: u64,
+        /// How many covers of the account's group this one event says (at
+        /// least 1): all since the position was last brought to date.
+        covers: u32,
+        /// The last of them: its own time (event 13's `time`) and its number
+        /// on the tape (event 13's `seq`). NOT the time or the number of the
+        /// action that sends this event.
+        time: u32,
+        seq: u64,
     },
 }
 
@@ -441,6 +469,13 @@ pub mod text {
     /// ... or that the pool and the orders cannot supply (T books `Loss`
     /// "the market could not supply the cover").
     pub const UNSUPPLIED: &str = "fault: cover unsupplied";
+
+    /// A REFUSAL (covers by the group's record): a payment the pool's row, or
+    /// the PAID row, cannot make because covered borrowers have not handed
+    /// over yet. As `pool is lent out`, of what the row has lent. Every
+    /// action in the market collects from some of them (`sweep`), so the
+    /// same action goes through once enough have been collected.
+    pub const OWED: &str = "pool is owed collateral";
 }
 
 // ===== the arithmetic ==========================================================
@@ -486,23 +521,60 @@ struct Bought {
     fills: Vec<(Price, u64, u64)>,
 }
 
-/// A step taken out for a whole cover (T `Lv`).
+/// A step taken out for a whole cover (T `Lv`): its record as the cover found it.
 struct Whole {
-    units: u128,
-    locked: u64,
-    old: W,
-    members: Vec<(String, u128)>,
+    step: i32,
+    st: Step,
     debt: u64,
 }
 
-/// A step in a cover in part (T `Part`).
+/// A step in a cover in part (T `Part`): its record as the cover found it, and what the
+/// cover leaves it: the units kept, the running figure, the spare units.
 struct Part {
     step: i32,
-    locked: u64,
+    st: Step,
     old: W,
-    /// The account, its units before, the units it keeps.
-    keep: Vec<(String, u128, u128)>,
+    keep: u128,
+    kept: W,
+    spare: u128,
     debt: u64,
+}
+
+/// WHAT ONE COVER DID TO ONE GROUP, for whoever checks the accounting against the
+/// per-borrower way (`More::cover_steps`; no event carries it, and no step or group is
+/// ever shown to anyone): the figures a cover takes from the group's record and leaves in
+/// it, from which each member's own part follows.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StepCover {
+    pub market: u32,
+    /// The token owed.
+    pub token: u32,
+    pub step: i32,
+    pub round: u32,
+    /// The part covered, of `GRAIN`; 0: the group was covered whole.
+    pub num: u64,
+    pub members: u32,
+    /// The group's units before the cover and the units it took.
+    pub units: u128,
+    pub covered: u128,
+    /// The collateral a unit before the cover; and the figure a cover in part wrote.
+    pub ratio: W,
+    pub written: W,
+    /// The atoms of the token owed the cover bought for the group.
+    pub bought: u64,
+    /// The group's `locked` before the cover; what the cover cost it and its charge.
+    pub locked: u64,
+    pub cost: u64,
+    pub charge: u64,
+    /// A whole cover: what it left of the group's collateral, for its members.
+    pub surplus: u64,
+    /// The cover's number on the tape (event 13's).
+    pub seq: u64,
+}
+
+/// What one unit of a group at `kept` 1 gains of `amount`: `ceil(amount * kept / units)`.
+fn a_unit(amount: u64, kept: W, units: u128) -> W {
+    w(amount).mul(kept).div_ceil(w(units.max(1)))
 }
 
 fn mul_div_ceil(a: u128, b: u128, d: u128) -> u128 {
@@ -548,19 +620,6 @@ impl Run {
         } else {
             (m.quote, m.base)
         }
-    }
-
-    /// The positions filed on a step, by account (the service reads them by
-    /// `Position`'s second key).
-    fn members(&self, mk: u32, token: u32, step: i32) -> Vec<(String, u128)> {
-        self.m
-            .s2
-            .margin
-            .positions
-            .iter()
-            .filter(|((_, market), p)| *market == mk && p.token == token && p.step == step)
-            .map(|((who, _), p)| (who.clone(), p.units))
-            .collect()
     }
 
     /// The steps of one token past their line, with `more` added to all
@@ -709,7 +768,174 @@ impl Run {
         if self.f().has(Fault::CvFillsUnpaid) {
             return Ok(());
         }
-        self.send(tc, Address::pool(mk), Address::paid(mk), pays, data)
+        // THE POOL'S ROW PAYS THE ORDERS BEFORE THE COVERED HAVE HANDED OVER, as far as it
+        // reaches. What it is short of it owes the PAID row (`Book::paid_due`), and pays
+        // first out of every hand-over.
+        let have = self.m.ledger.balance(&Address::pool(mk), tc);
+        let reaches = pays.min(have);
+        self.send(tc, Address::pool(mk), Address::paid(mk), reaches, data)?;
+        if pays > reaches {
+            // PLANTED (CaPaidDueForgotten): it is recorded nowhere.
+            if !self.f().has(Fault::CaPaidDueForgotten) {
+                *self.m.s2.margin.paid_due.entry((mk, tc)).or_default() += pays - reaches;
+            }
+            self.x2.paid_short += pays - reaches;
+        }
+        Ok(())
+    }
+
+    /// What the pool's row owes the PAID row of `token` is paid as far as the row reaches.
+    fn pay_paid_due(&mut self, mk: u32, token: u32) -> R<()> {
+        let due = self.m.s2.margin.paid_due(mk, token);
+        let pays = due.min(self.m.ledger.balance(&Address::pool(mk), token));
+        if pays == 0 {
+            return Ok(());
+        }
+        let data = Data::new(transfer::COVER.0, mk);
+        self.send(token, Address::pool(mk), Address::paid(mk), pays, data)?;
+        if due == pays {
+            self.m.s2.margin.paid_due.remove(&(mk, token));
+        } else {
+            self.m.s2.margin.paid_due.insert((mk, token), due - pays);
+        }
+        Ok(())
+    }
+
+    /// What the pool's row is owed of `token` moves by `by`.
+    fn owe(&mut self, mk: u32, token: u32, by: i128) {
+        // PLANTED (CaOwedNotCounted): it is counted nowhere.
+        if by == 0 || self.f().has(Fault::CaOwedNotCounted) {
+            return;
+        }
+        let book = &mut self.m.s2.margin;
+        let is = book.owed(mk, token) + by;
+        if is == 0 {
+            book.owed.remove(&(mk, token));
+        } else {
+            book.owed.insert((mk, token), is);
+        }
+    }
+
+    /// THE HAND-OVER: `who`'s position in `mk` is brought to date against its group's
+    /// record (`Book::now`, the one arithmetic) and written; what its margin row owes the
+    /// pool's row for all the covers since it was last brought to date goes in ONE transfer;
+    /// and the account's event 15 is sent, with the last of those covers' own time and
+    /// number. Ten covers cost what one costs. Answers whether anything was written.
+    ///
+    /// WHO DOES IT: the account's own action, before anything else of it reads the position
+    /// or the margin row (`margin_enter`: a margin `take` and `placeLimit`, the `claim` and
+    /// the `cancel` of a margin order, a `cancelAll` that reaches one, `toMargin`, `toSpot`,
+    /// `withdrawMargin`); and any action that names the market, for at most `sweep`
+    /// positions (`Run::collect`).
+    pub(crate) fn hand_over(&mut self, who: &str, mk: u32) -> R<bool> {
+        let f = self.f();
+        let key = (who.to_string(), mk);
+        let Some(p) = self.m.s2.margin.positions.get(&key).cloned() else {
+            return Ok(false);
+        };
+        let now = self.m.s2.margin.now(mk, &p, f)?;
+        if now.same(&p) {
+            return Ok(false);
+        }
+        let alarm = "fault: cover books";
+        let d = (p.token != self.m.markets[&mk].base) as usize;
+        let (td, tc) = self.pair(mk, d);
+        let book = &mut self.m.s2.margin;
+        let was = (mk, p.token, p.step, p.round, p.seen, who.to_string());
+        // What the members' roundings left, for the pool; what the pool's row is owed less.
+        let mut dust = 0u64;
+        let mut owed = -(now.owes as i128);
+        let sk = (mk, p.token, p.step);
+        match book.steps.get_mut(&sk).filter(|s| s.round == p.round) {
+            Some(st) => {
+                // A rounding of this row's units took one of the group's spare.
+                if p.kept != st.kept {
+                    st.spare = st.spare.saturating_sub(1);
+                }
+                st.held = st.held.checked_sub(now.owes).ok_or(alarm)?;
+                if p.seen < st.covers {
+                    st.behind = st.behind.checked_sub(1).ok_or(alarm)?;
+                }
+                if st.behind == 0 {
+                    // Everybody is up to date: the group's collateral is the sum of its
+                    // members', and what was kept for their roundings is the pool's.
+                    dust = st.locked.checked_sub(st.held).ok_or(alarm)?;
+                    owed += dust as i128;
+                    (st.locked, st.slack) = (st.held, 0);
+                }
+                let mut q = p.clone();
+                (q.units, q.principal, q.cost) = (now.units, now.principal, now.cost);
+                (q.held, q.kept) = (now.keeps, st.kept);
+                (q.bought, q.charged) = (st.bought, st.charged);
+                // PLANTED (CaSeenNotWritten): the row forgets that it has seen them.
+                if !f.has(Fault::CaSeenNotWritten) {
+                    q.seen = st.covers;
+                }
+                book.filed.remove(&was);
+                book.filed
+                    .insert((mk, q.token, q.step, q.round, q.seen, who.to_string()));
+                book.positions.insert(key, q);
+            }
+            None => {
+                let ck = (mk, p.token, p.step, p.round);
+                let cl = book.closed.get_mut(&ck).ok_or(alarm)?;
+                cl.units = cl.units.checked_sub(now.answers).ok_or(alarm)?;
+                cl.left = cl.left.checked_sub(now.keeps).ok_or(alarm)?;
+                cl.members -= 1;
+                book.filed.remove(&was);
+                book.positions.remove(&key);
+                if cl.members == 0 {
+                    // The last of the group: the record goes, and what the members'
+                    // roundings left of the surplus is the pool's.
+                    dust = cl.left;
+                    owed += dust as i128;
+                    book.closed.remove(&ck);
+                }
+            }
+        }
+        self.owe(mk, tc, owed);
+        // PLANTED (CvDustNotBooked): what the rounding leaves is booked nowhere.
+        if dust > 0 && !f.has(Fault::CvDustNotBooked) {
+            self.debt_rows(mk);
+            let dc = self.m.s2.margin.debts.get_mut(&(mk, tc)).ok_or(alarm)?;
+            dc.residual += fp(dust);
+        }
+        // PLANTED (CvCollateralStays): the covered keep what the cover cost.
+        if !f.has(Fault::CvCollateralStays) {
+            let data = Data::new(transfer::COVER.0, mk);
+            self.send(
+                tc,
+                Address::margin(who, mk),
+                Address::pool(mk),
+                now.owes,
+                data,
+            )?;
+        }
+        // PLANTED (CaPaidDueNotFirst): the orders wait.
+        if !f.has(Fault::CaPaidDueNotFirst) {
+            self.pay_paid_due(mk, tc)?;
+        }
+        self.x2.handed.push((mk, who.to_string(), now.clone()));
+        if now.covers > 0 {
+            // PLANTED (CaEventAtCover): the time and the number of this action.
+            let (time, seq) = if f.has(Fault::CaEventAtCover) {
+                (self.time, self.seq())
+            } else {
+                (now.time, now.seq)
+            };
+            self.x2.covers.push(CoverEvent::Covered {
+                account: who.to_string(),
+                market: mk,
+                token: td,
+                sold: now.owes,
+                repaid: now.repaid,
+                charge: now.charge,
+                covers: now.covers,
+                time,
+                seq,
+            });
+        }
+        Ok(true)
     }
 
     /// T `nc_note`, the average's part: a cover has bought from the pool, and
@@ -798,22 +1024,32 @@ impl Run {
         );
     }
 
-    /// What a covered row hands the pool's row (or, by rounding, is handed):
-    /// its counted collateral was `was` and is `is`.
-    fn cover_pays(&mut self, mk: u32, tc: u32, who: &str, was: u64, is: u64) -> R<u64> {
-        let (row, pool) = (Address::margin(who, mk), Address::pool(mk));
-        let data = Data::new(transfer::COVER.0, mk);
-        // PLANTED (CvCollateralStays): the covered keep what the cover cost.
-        if self.f().has(Fault::CvCollateralStays) {
-            return Ok(was.saturating_sub(is));
-        }
-        if was >= is {
-            self.send(tc, row, pool, was - is, data)?;
-            Ok(was - is)
+    /// THE BOUNDED COLLECTION: every action that names a market hands over for at most
+    /// `sweep` positions of it that a cover has touched and nobody has brought to date
+    /// (`Book::late`: the groups covered whole first), whoever they belong to, before its
+    /// own effect. All the action's covers and its own effect share the one count.
+    pub(crate) fn collect(&mut self, mk: u32) -> R<()> {
+        let most = match self.m.s2.markets.get(&mk) {
+            Some(m2) => m2.params.cover.sweep,
+            None => return Ok(()),
+        };
+        // PLANTED (CaSweepUnbounded): for as many as there are.
+        let most = if self.f().has(Fault::CaSweepUnbounded) {
+            u32::MAX
         } else {
-            self.send(tc, pool, row, is - was, data)?;
-            Ok(0)
+            most
+        };
+        while self.x2.swept < most {
+            let Some(who) = self.m.s2.margin.late(mk, self.f()) else {
+                break;
+            };
+            self.x2.swept += 1;
+            if !self.hand_over(&who, mk)? {
+                // (Only with a fault planted: the one found has nothing to hand over.)
+                break;
+            }
         }
+        Ok(())
     }
 
     /// The charge on what a step's cover cost (`penaltyPpm`).
@@ -864,6 +1100,7 @@ impl Run {
             let db = &self.m.s2.margin.debts[&(mk, td)];
             (db.sd, db.shares)
         };
+        let stays = (GRAIN - num) as u128;
         let mut parts = vec![];
         let mut want = 0u64;
         for &step in steps {
@@ -871,13 +1108,29 @@ impl Run {
             let Some(st) = self.m.s2.margin.steps.get(&(mk, td, step)).cloned() else {
                 return no(PART);
             };
-            let (mut keep, mut covered) = (vec![], 0u128);
-            for (who, u) in self.members(mk, td, step) {
-                let uc = mul_div(u, num as u128, GRAIN as u128);
-                covered += uc;
-                keep.push((who, u, u - uc));
-            }
+            // THE SPARE UNITS: each member's units are rounded UP when he is brought to
+            // date, so the group keeps one unit a member but one out of the cover (what
+            // is still spare of an earlier cover's counts, cut as the units are). Their
+            // sum then never passes `Step.units`, and `Debt.shares` never falls under what
+            // the members answer for. One member: none, and T's own figure.
+            // PLANTED (CaNoSpare): none is kept.
+            let spare = mul_div(st.spare, stays, GRAIN as u128);
+            let top = if f.has(Fault::CaNoSpare) {
+                0
+            } else {
+                (st.members as u128).saturating_sub(1).saturating_sub(spare)
+            };
+            let covered = mul_div(st.units, num as u128, GRAIN as u128).saturating_sub(top);
             if covered == 0 {
+                return no(PART);
+            }
+            // PLANTED (CaKeptNotCut): the running figure stays.
+            let kept = if f.has(Fault::CaKeptNotCut) {
+                st.kept
+            } else {
+                st.kept.mul(w(stays)).div_floor(w(GRAIN))
+            };
+            if kept.bits() <= margin::KEPT_LEAST {
                 return no(PART);
             }
             let db = self.m.s2.margin.debts.get_mut(&(mk, td)).expect("row");
@@ -892,9 +1145,11 @@ impl Run {
             want = want.checked_add(debt).ok_or("overflow")?;
             parts.push(Part {
                 step,
-                locked: st.locked,
+                keep: st.units - covered,
+                st,
                 old,
-                keep,
+                kept,
+                spare: spare + top,
                 debt,
             });
         }
@@ -907,19 +1162,20 @@ impl Run {
         let fee = fee_on(b.paid, m.fee_ppm);
         let sold = b.paid.checked_add(fee).ok_or("overflow")?;
         let price = if d == 0 { (spot.1, spot.0) } else { spot };
-        let (mut collected, mut charged, mut dust) = (0u64, 0u64, 0u64);
-        // The account, what left its row, its units before and after, its part of the charge.
-        let mut touched: Vec<(String, u64, u128, u128, u64)> = vec![];
+        let (mut collected, mut charged, mut dust, mut accounts) = (0u64, 0u64, 0u64, 0u32);
+        let mut owed = 0i128;
         for p in &parts {
             let cost = self.cost(p.debt, sold, want, price);
             let pen = self.charge(cost, pen_ppm);
-            let n = p.keep.len() as u64;
-            if cost as u128 + pen as u128 + n as u128 >= p.locked as u128 {
+            let n = p.st.members as u64;
+            // What the group's members hold for certain: `locked` less the atoms an
+            // earlier cover kept in it for their roundings (those are the pool's now).
+            let base = p.st.locked.saturating_sub(p.st.slack);
+            if cost as u128 + pen as u128 + n as u128 >= base as u128 {
                 return no(PART);
             }
-            let rest = p.locked - cost - pen;
-            let keep: u128 = p.keep.iter().map(|k| k.2).sum();
-            if keep == 0 {
+            let rest = base - cost - pen;
+            if p.keep == 0 {
                 return no(PART);
             }
             // T: the exact ratio of what is left, a hair down so that every
@@ -929,75 +1185,76 @@ impl Run {
             let hair = if f.has(Fault::CvRatioNoHair) { 0 } else { n };
             let ratio = if p.step >= -LADDER_TICKS {
                 w(((rest - hair) as u128) << 64)
-                    .div_floor(w(keep))
+                    .div_floor(w(p.keep))
                     .shl(FINE)
             } else {
-                w(rest - hair).shl(64 + FINE).div_floor(w(keep))
+                w(rest - hair).shl(64 + FINE).div_floor(w(p.keep))
             };
             if ratio < p.old {
                 return no(PART);
             }
-            let mut st = Step {
-                units: 0,
-                locked: 0,
-                members: 0,
-                // PLANTED (CvRatioNotWritten): the step keeps its number's figure.
-                ratio: if f.has(Fault::CvRatioNotWritten) {
-                    W::default()
-                } else {
-                    ratio
-                },
-            };
-            let cut: u128 = p.keep.iter().map(|k| k.1 - k.2).sum();
-            for (who, u0, u1) in &p.keep {
-                let was = counted(*u0, p.old).ok_or("overflow")?;
-                let is = if *u1 == 0 {
-                    0
-                } else {
-                    counted(*u1, ratio).ok_or("overflow")?
-                };
-                let key = (who.clone(), mk);
-                let pos = self.m.s2.margin.positions.get_mut(&key).expect("filed");
-                // What the loan cost falls as at a payment of the units covered
-                // (`margin::paid_part`, the one writing of that rule).
-                pos.principal -= margin::paid_part(pos.principal, u0 - u1, *u0, f);
-                pos.cost -= margin::paid_part(pos.cost, u0 - u1, *u0, f);
-                pos.units = *u1;
-                if *u1 == 0 {
-                    self.m.s2.margin.positions.remove(&key);
-                } else {
-                    st.units += u1;
-                    st.locked += is;
-                    st.members += 1;
-                }
-                let paid = self.cover_pays(mk, tc, who, was, is)?;
-                let share = mul_div(pen as u128, u0 - u1, cut) as u64;
-                touched.push((who.clone(), paid, *u0, *u1, share));
+            // THE MOST THE MEMBERS CAN BE LEFT WITH: each one's counted collateral is
+            // rounded up, so their sum is at most that of all the units and one atom a
+            // member but one. The hair keeps it inside what is left; the rest is the
+            // pool's at once, and what of the bound the members do not take is the pool's
+            // when the last of them has been brought to date.
+            let locked = counted(p.keep, ratio)
+                .and_then(|c| c.checked_add(n - 1))
+                .ok_or("overflow")?;
+            // (Only with a fault planted is the bound more than is left.)
+            dust += rest.checked_sub(locked).ok_or("overflow")? + (p.st.locked - base);
+            owed += p.st.locked as i128 - locked as i128;
+            let mut st = p.st.clone();
+            // PLANTED (CaPartsNotKept): the running sums stay where they were.
+            if !f.has(Fault::CaPartsNotKept) {
+                st.bought = st.bought.add(a_unit(p.debt, st.kept, st.units));
+                st.charged = st.charged.add(a_unit(pen, st.kept, st.units));
             }
-            // (Only with a fault planted do the members count more than is left: the hair
-            // above is what keeps every rounding inside it.)
-            dust += rest.checked_sub(st.locked).ok_or("overflow")?;
+            (st.units, st.locked, st.slack) = (p.keep, locked, n - 1);
+            (st.kept, st.spare) = (p.kept, p.spare);
+            // PLANTED (CvRatioNotWritten): the step keeps its number's figure.
+            st.ratio = if f.has(Fault::CvRatioNotWritten) {
+                W::default()
+            } else {
+                ratio
+            };
+            (st.behind, st.covers, st.time) = (st.members, st.covers + 1, at);
+            self.x2.cover_steps.push(StepCover {
+                market: mk,
+                token: td,
+                step: p.step,
+                round: st.round,
+                num,
+                members: st.members,
+                units: p.st.units,
+                covered: p.st.units - p.keep,
+                ratio: p.old,
+                written: ratio,
+                bought: p.debt,
+                locked: p.st.locked,
+                cost,
+                charge: pen,
+                surplus: 0,
+                seq: 0,
+            });
+            accounts += st.members;
             charged += pen;
             collected = collected.checked_add(cost).ok_or("overflow")?;
             self.m.s2.margin.steps.insert((mk, td, p.step), st);
         }
+        self.owe(mk, tc, owed);
         self.cover_books(mk, d, fee, charged, collected, sold, dust)?;
         self.pay_fills(mk, d, &b.fills)?;
-        let (sd1, sh1) = {
-            let db = &self.m.s2.margin.debts[&(mk, td)];
-            (db.sd, db.shares)
-        };
-        for (who, paid, u0, u1, share) in &touched {
-            self.x2.covers.push(CoverEvent::Covered {
-                account: who.clone(),
-                market: mk,
-                token: td,
-                sold: *paid,
-                repaid: owed(*u0, sd0, sh0).saturating_sub(owed(*u1, sd1, sh1)),
-                charge: *share,
-            });
-        }
         let seq = self.cover_seq();
+        for p in &parts {
+            if let Some(st) = self.m.s2.margin.steps.get_mut(&(mk, td, p.step)) {
+                st.seq = seq;
+            }
+        }
+        let first = self.x2.cover_steps.len() - parts.len();
+        for c in &mut self.x2.cover_steps[first..] {
+            c.seq = seq;
+        }
         self.x2.covers.push(CoverEvent::CoverMade {
             market: mk,
             token: td,
@@ -1010,7 +1267,7 @@ impl Run {
             from_pool: b.from_pool,
             crossed: 0,
             part_ppm: ((num as u128 * PPM / GRAIN as u128) as u32).max(1),
-            accounts: touched.len() as u32,
+            accounts,
             seq,
         });
         Ok(())
@@ -1102,24 +1359,17 @@ impl Run {
         let pen_ppm = self.m.s2.markets[&mk].params.pos.penalty_ppm;
         let mut sides: [Vec<Whole>; 2] = [vec![], vec![]];
         let mut want = [0u64; 2];
-        let mut debt0 = [(0u128, 0u128); 2];
         for d in 0..2 {
             let (td, _) = self.pair(mk, d);
             let Some(db) = self.m.s2.margin.debts.get(&(mk, td)) else {
                 continue;
             };
             let (sd0, sh0) = (db.sd, db.shares);
-            debt0[d] = (sd0, sh0);
             let mut steps = sets[d].clone();
             steps.sort();
             for step in steps {
-                let old = self.m.s2.margin.ratio(mk, td, step, f);
-                let members = self.members(mk, td, step);
                 let book = &mut self.m.s2.margin;
                 let st = book.steps.remove(&(mk, td, step)).expect("a due step");
-                for (who, _) in &members {
-                    book.positions.remove(&(who.clone(), mk));
-                }
                 let db = book.debts.get_mut(&(mk, td)).expect("row");
                 let mut removed = mul_div_ceil(st.units, sd0, sh0).min(db.sd);
                 db.shares -= st.units;
@@ -1131,13 +1381,7 @@ impl Run {
                 let debt = ceil_atoms(removed);
                 db.residual += fp(debt) - removed;
                 want[d] = want[d].checked_add(debt).ok_or("overflow")?;
-                sides[d].push(Whole {
-                    units: st.units,
-                    locked: st.locked,
-                    old,
-                    members,
-                    debt,
-                });
+                sides[d].push(Whole { step, st, debt });
             }
         }
         // T `settle`.
@@ -1185,57 +1429,91 @@ impl Run {
                 continue;
             }
             let (td, tc) = self.pair(mk, d);
-            let (sd0, sh0) = debt0[d];
             let price = if d == 0 {
                 (spot[1], spot[0])
             } else {
                 (spot[0], spot[1])
             };
             let (mut collected, mut charged, mut dust, mut accounts) = (0u64, 0u64, 0u64, 0u32);
+            let mut owed = 0i128;
             for lv in &sides[d] {
+                let st = &lv.st;
                 // PLANTED (CvCostEvenly): equal shares, whatever each group owed.
                 let cost = if f.has(Fault::CvCostEvenly) {
                     sold[d].div_ceil(sides[d].len() as u64)
                 } else {
                     self.cost(lv.debt, sold[d], want[d], price)
                 };
-                let pay = cost.min(lv.locked);
-                let pen = self.charge(cost, pen_ppm).min(lv.locked - pay);
+                // What the group's members hold for certain (as in a cover in part).
+                let base = st.locked.saturating_sub(st.slack);
+                let pay = cost.min(base);
+                let pen = self.charge(cost, pen_ppm).min(base - pay);
                 if cost > pay {
                     return no(text::SHORT);
                 }
-                let surplus = lv.locked - pay - pen;
-                let mut given = 0u64;
-                for (who, u) in &lv.members {
-                    // PLANTED (CvSurplusTaken): nothing is left to the member.
-                    // PLANTED (CvSurplusToFirst): all of it to the group's first member.
-                    let part = if f.has(Fault::CvSurplusTaken) {
-                        0
-                    } else if f.has(Fault::CvSurplusToFirst) {
-                        surplus - given
-                    } else {
-                        mul_div(surplus as u128, *u, lv.units) as u64
-                    };
-                    given += part;
-                    let was = counted(*u, lv.old).ok_or("overflow")?;
-                    let paid = self.cover_pays(mk, tc, who, was, part)?;
-                    self.x2.covers.push(CoverEvent::Covered {
-                        account: who.clone(),
-                        market: mk,
-                        token: td,
-                        sold: paid,
-                        repaid: owed(*u, sd0, sh0),
-                        charge: mul_div(pen as u128, *u, lv.units) as u64,
-                    });
-                    accounts += 1;
-                }
-                dust += surplus - given;
+                // THE GROUP IS CLOSED: one record, whatever its members. Each keeps his
+                // part of `surplus` when he hands over; what their roundings leave of it
+                // is the pool's when the last of them has.
+                let surplus = base - pay - pen;
+                dust += st.locked - base;
+                owed += st.locked as i128 - surplus as i128;
+                self.m.s2.margin.closed.insert(
+                    (mk, td, lv.step, st.round),
+                    margin::Closed {
+                        all: st.units,
+                        units: st.units,
+                        kept: st.kept,
+                        surplus,
+                        left: surplus,
+                        members: st.members,
+                        covers: st.covers + 1,
+                        seq: 0,
+                        time: at,
+                        bought: st.bought.add(a_unit(lv.debt, st.kept, st.units)),
+                        charged: st.charged.add(a_unit(pen, st.kept, st.units)),
+                    },
+                );
+                let ratio = if st.ratio.is_zero() {
+                    margin::rung(lv.step, f)
+                } else {
+                    st.ratio
+                };
+                self.x2.cover_steps.push(StepCover {
+                    market: mk,
+                    token: td,
+                    step: lv.step,
+                    round: st.round,
+                    num: 0,
+                    members: st.members,
+                    units: st.units,
+                    covered: st.units,
+                    ratio,
+                    written: W::default(),
+                    bought: lv.debt,
+                    locked: st.locked,
+                    cost,
+                    charge: pen,
+                    surplus,
+                    seq: 0,
+                });
+                accounts += st.members;
                 charged += pen;
                 collected = collected.checked_add(cost).ok_or("overflow")?;
             }
+            self.owe(mk, tc, owed);
             self.cover_books(mk, d, fees[d], charged, collected, sold[d], dust)?;
             self.pay_fills(mk, d, &bought[d].fills)?;
             let seq = self.cover_seq();
+            let first = self.x2.cover_steps.len() - sides[d].len();
+            for c in &mut self.x2.cover_steps[first..] {
+                c.seq = seq;
+            }
+            for lv in &sides[d] {
+                let key = (mk, td, lv.step, lv.st.round);
+                if let Some(cl) = self.m.s2.margin.closed.get_mut(&key) {
+                    cl.seq = seq;
+                }
+            }
             self.x2.covers.push(CoverEvent::CoverMade {
                 market: mk,
                 token: td,
@@ -1279,7 +1557,10 @@ impl Run {
                 *self = trial;
                 Ok(answer)
             }
-            None => after(self),
+            None => {
+                self.collect(mk)?;
+                after(self)
+            }
         }
     }
 
@@ -1297,6 +1578,9 @@ impl Run {
         let now = self.time;
         for round in 0..rounds {
             let mut trial = self.clone();
+            // (The collection, before the action's own effect: of what the covers made
+            // so far have left to hand over, too.)
+            trial.collect(mk)?;
             let answer = after(&mut trial)?;
             let failing = trial.failing(mk);
             let mut sets: Sets = Default::default();
@@ -1317,6 +1601,7 @@ impl Run {
                 let test = |x: u64| {
                     let mut t = self.clone();
                     t.cover_frac(mk, &sets, x, cause, now).is_ok()
+                        && t.collect(mk).is_ok()
                         && after(&mut t).is_ok()
                         && !t.failing(mk).iter().any(|(d, j)| sets[*d].contains(j))
                 };
@@ -1457,6 +1742,34 @@ impl crate::model::Model {
         run.schedule2(market, base_in, m.fee_ppm, &chase).bands
     }
 
+    /// THE READ `position(account, market)`: the account's position AS IT TRULY IS NOW,
+    /// whatever covers its group has had since the row was last written: the row brought
+    /// to date by the hand-over's own arithmetic (`Book::now`), and nothing written. What
+    /// a page shows, and what every test of "what does this account owe and hold" reads.
+    /// `units` 0: its group was covered whole and nothing is owed; `owes` is then what its
+    /// margin row has yet to hand the pool's row. None: no row.
+    pub fn position(&self, account: &str, market: u32) -> Option<margin::Now> {
+        let p = self
+            .s2
+            .margin
+            .positions
+            .get(&(account.to_string(), market))?;
+        // PLANTED (CaReadStale): the row as it stands.
+        if self.faults.has(Fault::CaReadStale) {
+            return Some(margin::Now {
+                token: p.token,
+                step: p.step,
+                units: p.units,
+                principal: p.principal,
+                cost: p.cost,
+                keeps: p.held,
+                answers: p.units,
+                ..margin::Now::default()
+            });
+        }
+        self.s2.margin.now(market, p, self.faults).ok()
+    }
+
     /// ALL THAT THE COVER RULE READS for `account`'s position in `market`
     /// ([`LineOf`]), and the token owed. None: no position.
     pub fn line_of(&self, account: &str, market: u32) -> Option<(u32, LineOf)> {
@@ -1465,6 +1778,12 @@ impl crate::model::Model {
             .margin
             .positions
             .get(&(account.to_string(), market))?;
+        // A position whose group was covered whole owes nothing, whatever its row still
+        // says: no line.
+        // PLANTED (CaLineReadStale): the row as it stands.
+        if self.s2.margin.group(market, p).is_none() && !self.faults.has(Fault::CaLineReadStale) {
+            return None;
+        }
         let (m, m2) = (self.markets.get(&market)?, self.s2.markets.get(&market)?);
         let db = self.s2.margin.debts.get(&(market, p.token))?;
         let f = self.faults;
