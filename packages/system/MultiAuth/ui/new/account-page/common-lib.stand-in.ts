@@ -11,7 +11,9 @@ export const account = {
     manage: () => {},
     signIn: () => {},
 };
-export const ownsTab = () => true;
+export const ownsTab = () => world.ownsTab;
+/** The dock, asked to load another page of this app in place of this one. */
+export const dock = { go: (href: string) => world.go(href) };
 export const getSupervisor = () => ({
     functionCall: (call: Parameters<typeof world.functionCall>[0]) => world.functionCall(call),
     preLoadPlugins: (plugins: Parameters<typeof world.preLoadPlugins>[0]) => world.preLoadPlugins(plugins),

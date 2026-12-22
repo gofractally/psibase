@@ -16,7 +16,7 @@
 // service's line about its own action) are shown set apart, in quotes, under the name of whoever wrote them
 // (`theirs`), and are never a title. The approving controls stay in the window however long the description is
 // (`.decide`); what must be known before approving is in view beside them.
-import { account, leaveField, ownsTab, quietField } from "/common/common-lib.js";
+import { account, dock, leaveField, ownsTab, quietField } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
 // WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
 // in (auth-sig) or about a shared account named in the address (auth-multi: #/<account>/<tab>).
@@ -781,8 +781,16 @@ const draw = async () => {
             if (told === me && !subject()) location.replace(`#/${told}/${tab}`);
             return;
         }
-        document.title = "Shared account";
-        return page.replaceChildren(h("div", { class: "pcard", data: { card: "no-account" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Which account?" }), h("p", { class: "sub2", text: "Open a shared account from your account menu: its page shows its people and what waits for approval." })))));
+        const which = () => {
+            document.title = "Shared account";
+            page.replaceChildren(h("div", { class: "pcard", data: { card: "no-account" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Which account?" }), h("p", { class: "sub2", text: "Open a shared account from your account menu: its page shows its people and what waits for approval." })))));
+        };
+        // NOTHING IN THE ADDRESS AT ALL, on a service that has a list of the person's accounts (page-config.js
+        // `list`): the list takes this page's place and NO STEP OF HISTORY IS ADDED, so Back leads to where the
+        // person was and never here again. In Home's frame the dock loads it in place of this page (the library's
+        // `dock.go`); in a tab of its own the address is replaced. Where the dock refuses, the question is drawn.
+        if (config.list && !location.hash.replace(/^#\/?/, "")) return ownsTab() ? location.replace(config.list) : void dock.go(config.list).catch(which);
+        return which();
     }
     document.title = `${config.shared ? subject() : "Account"} · ${TABS.find(([k]) => k === tab)[1]}`;
     try {
