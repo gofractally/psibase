@@ -37,14 +37,23 @@ export const TextField = ({
 
     return (
         <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-                <Label
-                    className={cn(isError && isTouched && "text-destructive")}
-                >
-                    {label}
-                </Label>
-                {rightLabel && rightLabel}
-            </div>
+            {/* (No label given: no label element and no row for one, so nothing empty stands above the field.) */}
+            {(label || rightLabel) && (
+                <div className="flex items-center justify-between">
+                    {label ? (
+                        <Label
+                            className={cn(
+                                isError && isTouched && "text-destructive",
+                            )}
+                        >
+                            {label}
+                        </Label>
+                    ) : (
+                        <span />
+                    )}
+                    {rightLabel}
+                </div>
+            )}
             <TextInput
                 startContent={startContent}
                 endContent={endContent}

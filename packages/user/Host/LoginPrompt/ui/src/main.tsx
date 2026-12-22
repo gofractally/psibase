@@ -7,6 +7,8 @@ import { ThemeProvider } from "@shared/components/theme-provider";
 import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
+import "./quiet.css";
+
 import Router from "./router";
 
 const queryClient = new QueryClient();

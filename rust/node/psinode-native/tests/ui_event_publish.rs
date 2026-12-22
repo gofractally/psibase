@@ -13,6 +13,10 @@
 //!   head is said to be abandoned by every way it can end: the context
 //!   dropped, `ForkDb::abort_block`, a received block that fails in
 //!   `execute_block_state`. A block that is handed over as the head is not.
+//!
+//! And where a marked event leaves the node (gofractally/psibase#2856): the
+//! fork database's own commit point, with that block's id, and nothing
+//! before it.
 
 mod common;
 use common::Scratch;
@@ -26,7 +30,8 @@ use psinode_native::fork_db::{execute_block_state, BlockHeaderState, ForkDb};
 use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::ui_events::{
-    EventLimits, EventSocketMessage, UiEventFilter, UiEventHub, UiEventSink, UiSubscription,
+    EventLimits, EventSocketMessage, MarkedOutlet, UiEventFilter, UiEventHub, UiEventSink,
+    UiSubscription,
 };
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -78,7 +83,12 @@ fn the_event() -> Vec<u8> {
 /// A `transact` that emits [`the_event`] for every transaction (and for
 /// the block's own first transaction, `startBlock`) and does nothing else.
 fn emitting_transact() -> Vec<u8> {
-    let event = the_event();
+    transact_emitting(&the_event())
+}
+
+/// A `transact` that emits `event` for every transaction and does nothing
+/// else.
+fn transact_emitting(event: &[u8]) -> Vec<u8> {
     let data: String = event.iter().map(|b| format!("\\{b:02x}")).collect();
     wat::parse_str(format!(
         r#"
@@ -97,6 +107,11 @@ fn emitting_transact() -> Vec<u8> {
 }
 
 fn genesis() -> SignedTransaction {
+    genesis_with(emitting_transact())
+}
+
+/// The genesis transaction of a chain whose `transact` is `transact`.
+fn genesis_with(transact: Vec<u8>) -> SignedTransaction {
     let data = GenesisActionData {
         debug: None,
         memo: String::new(),
@@ -105,7 +120,7 @@ fn genesis() -> SignedTransaction {
             flags: CodeRow::IS_PRIVILEGED,
             vmType: 0,
             vmVersion: 1,
-            code: emitting_transact(),
+            code: transact,
         }],
     };
     signed(Transaction {
@@ -561,4 +576,133 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
     assert!(executed.ui_stream.is_none());
     drop(executed);
     assert_eq!(abandoned(), 3);
+}
+
+// ---- the hand-off of marked events (gofractally/psibase#2856) ----
+
+/// An outlet that keeps what it is handed.
+#[derive(Default)]
+struct Handed(Mutex<Vec<psibase::MarkedBlock>>);
+impl MarkedOutlet for Handed {
+    fn marked(&self, block: psibase::MarkedBlock) -> bool {
+        self.0.lock().unwrap().push(block);
+        true
+    }
+}
+
+/// On a real fork database: a marked event is kept in the node until the
+/// fork database's commit point is its block, is handed over then, once,
+/// and nothing is kept or said while the hand-off is off.
+#[test]
+fn a_marked_event_leaves_the_node_when_the_fork_database_commits_its_block() {
+    let scratch = Scratch::new("handoff");
+    let (system_context, _shared) = system(&scratch);
+    let hub = hub_of(&system_context);
+    let mut db = ForkDb::new(system_context.clone()).unwrap();
+    db.set_term(1);
+    let producer: AccountNumber = "prod".parse().unwrap();
+    let alice: AccountNumber = "alice".parse().unwrap();
+    let outlet = Arc::new(Handed::default());
+    let handed = || {
+        hub.drain();
+        std::mem::take(&mut *outlet.0.lock().unwrap())
+    };
+    let waiting = || {
+        hub.drain();
+        hub.counters.marked_waiting.load(Ordering::Relaxed)
+    };
+
+    // Block 2: the genesis block. Its `transact` emits, for every
+    // transaction, an event that names alice and carries the notify mark
+    // with the step 4.
+    let step = 4;
+    let event =
+        psibase::pack_history_event(Some(&[alice]), 1 | psibase::ui_event_mark(step), b"emitted");
+    db.start_block(time(1), producer, 1, 0).unwrap();
+    let bc = db.get_block_context().expect("a pending block").clone();
+    let (trace, result) = bc.push_transaction(genesis_with(transact_emitting(&event)), true, true);
+    result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+    drop(bc);
+    assert_eq!(db.finish_block().expect("the genesis block").block_num(), 2);
+
+    // Block 3, with the hand-off off: its two marked events (the block's
+    // first transaction, `startBlock`, emits one too) are not kept, and
+    // the commit point is not said.
+    db.start_block(time(2), producer, 1, 2).unwrap();
+    db.push_transaction(transaction(1)).unwrap();
+    assert_eq!(db.finish_block().expect("block 3").block_num(), 3);
+    assert_eq!(waiting(), 0);
+    assert!(db.commit(2).unwrap());
+    assert!(handed().is_empty());
+
+    // The hand-off is turned on. Block 4 has three marked events; they
+    // wait in the node: its block is the head and not irreversible.
+    hub.set_marked_outlet(Some(outlet.clone()));
+    db.start_block(time(3), producer, 1, 2).unwrap();
+    db.push_transaction(transaction(2)).unwrap();
+    db.push_transaction(transaction(3)).unwrap();
+    let four = db.finish_block().expect("block 4");
+    assert_eq!(waiting(), 3);
+    assert!(handed().is_empty());
+
+    // The commit point moves to block 3, which the outbox never saw:
+    // nothing is handed over and block 4's events still wait.
+    assert!(db.commit(3).unwrap());
+    assert!(handed().is_empty());
+    assert_eq!(waiting(), 3);
+
+    // Block 5 comes; then the commit point moves to block 4: block 4 is
+    // handed over, whole, and block 5 waits.
+    db.start_block(time(4), producer, 1, 3).unwrap();
+    let five = db.finish_block().expect("block 5");
+    assert_eq!(waiting(), 4);
+    assert!(db.commit(4).unwrap());
+    let blocks = handed();
+    assert_eq!(blocks.len(), 1);
+    let block = &blocks[0];
+    assert_eq!(block.block, 4);
+    assert_eq!(block.id, *four.block_id());
+    assert_eq!(
+        block.time,
+        psinode_native::block_context::block_micros(time(3))
+    );
+    assert_eq!(block.events.len(), 3);
+    for event in &block.events {
+        assert_eq!(event.service, psibase::TRANSACTION_SERVICE);
+        assert_eq!(event.readers, [alice]);
+        assert_eq!(event.data, b"emitted");
+        assert_eq!(psibase::ui_event_soon(event.r#type), Some(step));
+        assert_eq!(event.r#type & psibase::UI_EVENT_TYPE_BITS, 1);
+    }
+    assert_eq!(waiting(), 1);
+
+    // Saying the same commit point again hands nothing over (the fork
+    // database does not say it: nothing moved)
+    assert!(!db.commit(4).unwrap());
+    assert!(handed().is_empty());
+
+    // Block 5 is irreversible: handed over, once
+    assert!(db.commit(5).unwrap());
+    let blocks = handed();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].block, 5);
+    assert_eq!(blocks[0].id, *five.block_id());
+    assert_eq!(blocks[0].events.len(), 1);
+    assert_eq!(waiting(), 0);
+    let count = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
+    assert_eq!(count(&hub.counters.marked_handed), 4);
+    assert_eq!(count(&hub.counters.marked_blocks), 2);
+    assert_eq!(count(&hub.counters.marked_taken_back), 0);
+    assert_eq!(count(&hub.counters.marked_dropped), 0);
+
+    // The hand-off is turned off: block 6's events are not kept, and its
+    // commit hands nothing over
+    hub.set_marked_outlet(None);
+    db.start_block(time(5), producer, 1, 5).unwrap();
+    db.push_transaction(transaction(4)).unwrap();
+    db.finish_block().expect("block 6");
+    assert_eq!(waiting(), 0);
+    assert!(db.commit(6).unwrap());
+    assert!(handed().is_empty());
+    assert_eq!(count(&hub.counters.marked_handed), 4);
 }
