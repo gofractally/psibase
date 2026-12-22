@@ -210,6 +210,17 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator("#handle").inputValue()) === "rent-fund-9" && (await page.locator("#handle").evaluate((field) => field.selectionStart)) === 9, "taken out again, the name is as it was and the caret is where the person was");
     await page.waitForFunction(() => document.querySelector("#price")?.getAttribute("aria-busy") === "false");
     await shot("form-named");
+    // THE "?" BESIDE THE PRICE: a small guide of names with what each costs, dearest first; the keyboard closes it.
+    await press("#price-help", 'the "?" beside the price');
+    await page.waitForSelector("#price-guide [data-example]");
+    const costs = await page.locator("#price-guide [data-example]").evaluateAll((all) => all.map((line) => `${line.querySelector(".account-name").textContent} ${line.querySelector(".cost")?.textContent.trim() ?? "?"}`));
+    const dear = costs.map((line) => Number(line.split(" ")[1].replace(/,/g, "")));
+    held(costs.length === 4 && dear.every((cost, at) => cost > 0 && (!at || cost <= dear[at - 1])) && dear[0] > 100 * dear[3] && costs.every((line) => line.endsWith(" psi")), `the guide's names each have what they cost, dearest first: ${costs.join(" | ")}`);
+    held((await inView("#price-guide")) && (await inView("#price-help")), "the guide is in the window where it opens, and so is its “?”");
+    await shot("form-price-guide");
+    held(await page.locator("#price-help").evaluate((help) => document.activeElement === help), "the “?” keeps the person's place");
+    await page.keyboard.press("Enter");
+    held((await page.locator("#price-guide").count()) === 0 && (await page.locator("#price-help").getAttribute("aria-expanded")) === "false", "the same control closes it again, from the keyboard");
 
     // CREATE ACCOUNT: back on the list at once, the row being made; then made.
     await press("#create", "Create account");
@@ -270,7 +281,7 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await open("own", "&name=bobby#new");
     await page.waitForSelector('#price[data-short="false"]');
     const under = (await page.locator("#handle-facts").innerText()).replace(/\s+/g, " ").trim();
-    held((await page.locator("#new-account .marks, #new-account ul, #new-account li").count()) === 0 && /^(Price )?[\d,.]+ psi$/.test(under), `no list of what a name must be stands under the name, only what it costs: "${under}"`);
+    held((await page.locator("#new-account .marks, #new-account ul, #new-account li").count()) === 0 && /^(Price )?[\d,.]+ psi( \?)?$/.test(under), `no list of what a name must be stands under the name, only what it costs: "${under}"`);
     held((await page.locator("#create").isEnabled()) && (await page.locator("#why-off").count()) === 0, `a short name the person can pay can be made: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-short");
     // And a name that fits, which the person cannot pay (here they have 1 psi): the price alone puts the press off.

@@ -98,8 +98,17 @@ small.state { color: var(--muted); font-size: 0.9rem; }
 .back { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; font-weight: 600; }
 #page > .back { margin-bottom: 0.4rem; }
 .name-facts { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 1.4rem; }
-.price { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
-.price .cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; }
+.name-facts.priced { min-height: 44px; align-items: center; }
+.priced-line { margin-left: auto; display: flex; align-items: center; gap: 0.1rem; }
+.price { display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* The "?" beside the price, and the small guide it opens: one line, then names with what each costs. */
+button.info.ask span { font-style: normal; font-family: inherit; }
+.price-guide { flex-basis: 100%; display: flex; flex-direction: column; gap: 0.3rem; background: var(--soft); border-radius: 12px; padding: 0.6rem 0.8rem 0.7rem; font-size: 0.9rem; }
+.price-guide-title { font-weight: 600; margin-bottom: 0.1rem; }
+.price-example { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; min-width: 0; }
+.price-example .account-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.cost[aria-busy="true"] { opacity: 0.5; }
 .price.short .cost { color: var(--bad); }
 .price[aria-busy="true"] .cost { opacity: 0.5; }
 .coin { width: 18px; height: 18px; flex: none; }

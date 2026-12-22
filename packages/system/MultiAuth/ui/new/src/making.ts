@@ -15,6 +15,9 @@
 //
 // WHAT THE NAME COSTS is what the hooks say for the name as it stands (`making.watchQuote`), asked anew at each key:
 // the figure, with its thousands commas, and the token by its coin and its name. The form holds no rule of prices.
+// BESIDE THE PRICE IS A "?" (`PRICE_GUIDE`): it opens what makes a name dear, as one line and a few names that show
+// it, each with what it costs BY THE SAME HOOKS (asked while the guide is open, and no longer). It closes at the
+// same press, as the page's "i" texts do. Where names have no price there is no price and no "?".
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted
 // (`cleanName`, `cleanPerson` of page.ts, by the facts of the rule the hooks answer: a capital is its small letter,
@@ -121,6 +124,15 @@ export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "A
 /** Under the field: what the name costs. The field is described by it. */
 const FACTS_ID = `${CALLED.id}-facts`;
 
+// ---------------------------------------------------------------- what makes a name dear, by example
+
+/**
+ * WHAT THE "?" AT THE PRICE OPENS: one line, and names that show it, dearest first: a short everyday word, a longer
+ * one, as many letters that are no word, and a long name that is no word. What each costs is not written here: the
+ * hooks say it, as they say what the typed name costs.
+ */
+export const PRICE_GUIDE = { title: "Shorter, more common names cost more", examples: ["house", "sunshine", "kq7xw2zp", "x7kq2zvw9jp4"] } as const;
+
 // ---------------------------------------------------------------- what is typed
 
 /**
@@ -189,6 +201,10 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     let quote: { name: string; total: Amount } | null = null;
     let stopQuote = () => {};
     let stopRule = () => {};
+    /** The "?" at the price: whether its guide is open, and what each of its names costs (null: it could not be read). */
+    let guide = false;
+    const examples = new Map<string, Amount | null>();
+    let stopExamples = () => {};
 
     const again = makings.list().find((one) => one.refused !== null && one.draft.name === edit)?.draft;
     let at: Form = again
@@ -234,6 +250,28 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         };
     };
 
+    /** The guide at the price is opened or closed. Its names are asked their price while it is open, and no longer. */
+    const showGuide = (open: boolean) => {
+        stopExamples();
+        stopExamples = () => {};
+        examples.clear();
+        guide = open;
+        const quoted = hooks.making.watchQuote;
+        if (open && quoted) {
+            const stops = PRICE_GUIDE.examples.map((name) =>
+                quoted(name, (item) => {
+                    if (item.data) examples.set(name, item.data.total);
+                    // (Not read, and nothing known of it yet: that is said, never drawn as a name that costs nothing.
+                    // Not answered yet is neither: its line waits.)
+                    else if (!item.pending && !examples.get(name)) examples.set(name, null);
+                    refresh();
+                }),
+            );
+            stopExamples = () => stops.forEach((end) => end());
+        }
+        refresh();
+    };
+
     const create = () => {
         if (!rule || off(rule)) return;
         makings.start({ name: at.name, people: [...at.people], needed: at.needed }, again ? edit : "");
@@ -262,21 +300,51 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         draw();
     };
 
-    /** Under the name: what it costs, and nothing else. */
+    /** An amount as it is drawn: the token's coin, the figure, the token's name. */
+    const amount = (of: Amount, id?: string): Child[] => [of.token.coin ? el("img", { class: "coin", src: of.token.coin, alt: "" }) : null, el("span", { id }, figure(of)), ` ${of.token.name}`];
+
+    /** What the "?" opens: the one line, and each name with what it costs (or that this could not be read). */
+    const guidePanel = () =>
+        el(
+            "div",
+            { class: "price-guide", id: "price-guide", role: "region", "aria-labelledby": "price-guide-title" },
+            el("div", { class: "price-guide-title", id: "price-guide-title" }, PRICE_GUIDE.title),
+            ...PRICE_GUIDE.examples.map((name) => {
+                const costs = examples.get(name);
+                return el(
+                    "div",
+                    { class: "price-example", "data-example": name },
+                    handle(name),
+                    costs ? el("span", { class: "cost" }, ...amount(costs)) : costs === null ? el("small", { class: "state" }, "Not available") : el("span", { class: "cost", "aria-busy": "true" }, "…"),
+                );
+            }),
+        );
+
+    /** Under the name: what it costs, with the "?" beside it and what that opens, and nothing else. */
     const facts = () => {
         const total = at.name ? quote?.total : undefined;
         const short = lacks(cost(), has);
+        const help = el("button", { class: "info ask", id: "price-help", type: "button", "aria-expanded": String(guide), "aria-controls": "price-guide", "aria-label": "About the price" }, el("span", { "aria-hidden": "true" }, "?"));
+        help.addEventListener("click", () => showGuide(!guide));
         return el(
             "div",
-            { class: "name-facts", id: FACTS_ID },
+            // (Where names have a price its line has its height from the start: nothing moves at the first key.)
+            { class: `name-facts${hooks.making.watchQuote ? " priced" : ""}`, id: FACTS_ID },
             total
                 ? el(
                       "div",
-                      // (Not yet answered for the name as it stands: the last figure stays, marked, and nothing flashes.)
-                      { class: `price${short ? " short" : ""}`, id: "price", "data-short": String(short), "aria-busy": String(!cost()) },
-                      el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), total.token.coin ? el("img", { class: "coin", src: total.token.coin, alt: "" }) : null, el("span", { id: "price-figure" }, figure(total)), ` ${total.token.name}`),
+                      { class: "priced-line" },
+                      el(
+                          "div",
+                          // (Not yet answered for the name as it stands: the last figure stays, marked, and nothing flashes.)
+                          { class: `price${short ? " short" : ""}`, id: "price", "data-short": String(short), "aria-busy": String(!cost()) },
+                          el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), ...amount(total, "price-figure")),
+                      ),
+                      help,
                   )
                 : null,
+            // (Open only where its "?" is: with the name taken out it was closed.)
+            guide ? guidePanel() : null,
         );
     };
 
@@ -363,6 +431,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             const name = keepTyped(input, (typed) => cleanName(now, typed));
             at = { ...at, name };
             ask();
+            // (No name, no price, and no "?" to close its guide with: it goes with them.)
+            if (!name && guide) return showGuide(false);
             refresh();
         });
         adding.addEventListener("input", () => {
@@ -427,6 +497,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             stops.forEach((end) => end?.());
             stopRule();
             stopQuote();
+            stopExamples();
         },
     };
 };

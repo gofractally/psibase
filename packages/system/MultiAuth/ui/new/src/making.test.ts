@@ -413,12 +413,12 @@ describe("under the name", () => {
     /** What stands under the name, as it reads. */
     const under = (page: Awaited<ReturnType<typeof open>>) => wordsDrawn(page.q("#handle-facts")!);
 
-    it("no list of what a name must be is drawn, with nothing typed or with a name: only what the name costs", async () => {
+    it("no list of what a name must be is drawn, with nothing typed or with a name: only what the name costs, and the “?” beside that", async () => {
         const page = await open({ rule: BOUGHT, quote: priced, funds: psi(100_000) });
         expect.soft(under(page)).toBe("");
         expect.soft(page.root.querySelectorAll("#new-account ul, #new-account li, #new-account .marks").length).toBe(0);
         page.type("#handle", "bobby");
-        expect.soft(under(page)).toBe("Price\n10,000\npsi");
+        expect.soft(under(page)).toBe("Price\n10,000\npsi\nAbout the price\n?");
         expect.soft(page.root.querySelectorAll("#new-account ul, #new-account li, #new-account .marks").length).toBe(0);
         // (The field is described by what stands under it.)
         expect.soft(page.q("#handle")!.getAttribute("aria-describedby")).toBe("handle-facts");
@@ -457,6 +457,103 @@ describe("under the name", () => {
     });
 });
 
+describe("the “?” beside the price", () => {
+    /** The guide's lines as they read: each name, and what is said of its price. */
+    const lines = (page: Awaited<ReturnType<typeof open>>) => [...page.root.querySelectorAll<HTMLElement>("#price-guide [data-example]")].map((line) => [line.querySelector(".account-name")!.textContent, (line.lastElementChild!.textContent ?? "").trim()]);
+
+    it("is there with the price and only with it: none before a name is typed, none where names have no price", async () => {
+        const page = await open({ quote: priced });
+        expect.soft(page.q("#price-help")).toBeNull();
+        page.type("#handle", "ourteam12");
+        const help = page.q("#price-help")!;
+        expect.soft([help.tagName, help.getAttribute("aria-label"), help.textContent, help.getAttribute("aria-expanded"), help.getAttribute("aria-controls")]).toEqual(["BUTTON", "About the price", "?", "false", "price-guide"]);
+        // (Beside the price: the two are one line.)
+        expect.soft(help.parentElement).toBe(page.q("#price")!.parentElement);
+        expect.soft(page.q("#price-guide")).toBeNull();
+        const free = await open();
+        free.type("#handle", "ourteam12");
+        expect.soft([free.q("#price"), free.q("#price-help")]).toEqual([null, null]);
+    });
+
+    it("opens a small guide: one line, then names dearest first, each with what it costs by the same hooks the field asks; the same press closes it", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        page.type("#handle", "ourteam12");
+        expect.soft(page.hooks.watching()).toBe(4);
+        await page.press("#price-help");
+        expect.soft(page.q("#price-help")!.getAttribute("aria-expanded")).toBe("true");
+        expect.soft(page.q("#price-guide-title")!.textContent).toBe("Shorter, more common names cost more");
+        expect.soft(page.q("#price-guide")!.getAttribute("aria-labelledby")).toBe("price-guide-title");
+        // (The test's own prices, by the length of a name: the guide has no figure of its own.)
+        expect.soft(lines(page)).toEqual([
+            ["@house", "10,000 psi"],
+            ["@sunshine", "10 psi"],
+            ["@kq7xw2zp", "10 psi"],
+            ["@x7kq2zvw9jp4", "1 psi"],
+        ]);
+        expect.soft(page.root.querySelectorAll("#price-guide img.coin").length).toBe(4);
+        // (No paragraph: a title and the four lines.)
+        expect.soft([page.q("#price-guide")!.children.length, page.root.querySelectorAll("#price-guide p").length]).toEqual([5, 0]);
+        // (Each name is asked its price while the guide is open, and no longer.)
+        expect.soft(page.hooks.watching()).toBe(8);
+        await page.press("#price-help");
+        expect.soft([page.q("#price-guide"), page.q("#price-help")!.getAttribute("aria-expanded")]).toEqual([null, "false"]);
+        expect.soft(page.hooks.watching()).toBe(4);
+    });
+
+    it("stays open as the person types on and keeps their place; with the name taken out it goes with the price; and its watches close with the form", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        page.type("#handle", "ourteam12");
+        page.q("#price-help")!.focus();
+        await page.press("#price-help");
+        expect.soft(document.activeElement).toBe(page.q("#price-help"));
+        page.type("#handle", "ourteam1");
+        expect.soft([lines(page).length, page.q("#price-figure")!.textContent, page.q("#price-help")!.getAttribute("aria-expanded")]).toEqual([4, "10", "true"]);
+        page.type("#handle", "");
+        expect.soft([page.q("#price-guide"), page.q("#price-help"), page.q("#price")]).toEqual([null, null, null]);
+        // (The rule of a name, the person's accounts and what they have: nothing is asked its price any more.)
+        expect.soft(page.hooks.watching()).toBe(3);
+        page.type("#handle", "ourteam12");
+        expect.soft(page.q("#price-guide")).toBeNull();
+        await page.press("#price-help");
+        expect.soft(page.hooks.watching()).toBe(8);
+        page.mounted.stop();
+        expect.soft(page.hooks.watching()).toBe(0);
+    });
+
+    it("says of a name whose price could not be read that it is not available, and of one not answered yet nothing: never a name that costs nothing, never a line left out", async () => {
+        const page = await open({ quote: priced });
+        const quoted = page.hooks.making!.watchQuote!;
+        let late = (_item: Live<NameQuote>) => {};
+        const hooks = {
+            ...page.hooks,
+            making: {
+                ...page.hooks.making!,
+                watchQuote: (name: string, answer: (item: Live<NameQuote>) => void) => {
+                    if (name !== "sunshine" && name !== "kq7xw2zp") return quoted(name, answer);
+                    if (name === "kq7xw2zp") late = answer;
+                    answer(name === "sunshine" ? { pending: false, followed: false, error: "The network did not answer." } : { pending: true, followed: false });
+                    return () => {};
+                },
+            },
+        };
+        page.mounted.stop();
+        mountMaking(page.root, hooks as typeof hooks & MakingHooks, page.makings, { list: "#", leave: () => {} });
+        await settle();
+        page.type("#handle", "ourteam12");
+        await page.press("#price-help");
+        expect.soft(lines(page)).toEqual([
+            ["@house", "10,000 psi"],
+            ["@sunshine", "Not available"],
+            ["@kq7xw2zp", "…"],
+            ["@x7kq2zvw9jp4", "1 psi"],
+        ]);
+        expect.soft(page.q('#price-guide [data-example="kq7xw2zp"] .cost')!.getAttribute("aria-busy")).toBe("true");
+        // (Its answer comes: the line has it, and the person's place is kept.)
+        late({ pending: false, followed: true, data: priced("kq7xw2zp") });
+        expect.soft(lines(page)[2]).toEqual(["@kq7xw2zp", "10 psi"]);
+    });
+});
+
 describe("the form's words", () => {
     it("are a person's own, whatever is said at the button: none of the words the people who build it use among themselves", async () => {
         const page = await open({ quote: priced, funds: psi(5), groups: [SAVINGS] });
@@ -469,6 +566,10 @@ describe("the form's words", () => {
             expect.soft(notAPersonsWord(drawn())).toBe("");
         }
         page.type("#handle", "ourteam12");
+        // (With the guide at the price open.)
+        await page.press("#price-help");
+        expect.soft(page.q("#price-guide")).not.toBeNull();
+        expect.soft(notAPersonsWord(drawn())).toBe("");
         await page.press("#more-owners");
         page.type("#add-owner", "bob2");
         said.push(page.q("#why-off")!.textContent ?? "");
