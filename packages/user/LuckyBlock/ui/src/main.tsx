@@ -1,7 +1,5 @@
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/dm-sans/index.css";
-import "@fontsource/alfa-slab-one/latin-400.css";
-import "@fontsource/barlow-condensed/latin-600.css";
+import "./fonts/fonts.css";
 import "@shared/styles/globals.css";
 
 import { App } from "./app";

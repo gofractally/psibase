@@ -92,6 +92,19 @@ Lucky blocks (the page's word for wins) are sent together: when 16
 wait, a minute after the first, or 20 seconds before their round takes
 no more.
 
+The machine's moving parts, three reels and the lever, are drawn on a
+canvas over the cabinet's picture: directly with WebGL2
+(`ui/src/machine/gl.ts`, `display.ts`, `lever.ts`), or with the 2D
+canvas where a browser has no WebGL2 (`fallback.ts`). The page brings
+no package of its own for this, and its three typefaces are files in
+`ui/src/fonts` beside their licence: nothing is fetched from outside
+the network.
+
+What it weighs over the wire (brotli): the first screen 455 KB, of
+which the cabinet's picture is 253 KB; signed in, the host's library
+and the plugin are 266 KB more; the reels' picture (479 KB) is fetched
+once the cabinet's shows.
+
 ## Starting it on a network
 
 The package's install script lists the app in the store and sends
@@ -110,7 +123,7 @@ It does nothing where the network bills in no token yet. `start` and
 | `credit` | 266 µs |
 | `claim` | 253 µs |
 
-The service's wasm is 245,855 bytes (it holds the generator): it does
+The service's wasm is 247,274 bytes (it holds the generator): it does
 not run in one 64 KiB page. The page's miner makes about 2,000 tries a
 second on one thread.
 
@@ -121,3 +134,5 @@ second on one thread.
 - `client-plugin/tests`: the plugin with a played host.
 - `miner`: the page's module against the rules of `core`.
 - `ui`: `yarn test` (the engine's test runs the built `/miner.wasm`).
+- `ui/e2e/live.mjs`: a walk on a running chain as a new person, from the
+  store's page to lucky blocks taken and, with `WALK_LATER=1`, collected.

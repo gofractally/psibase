@@ -1,9 +1,5 @@
-import {
-    CanvasTexture, Mesh, OrthographicCamera, PlaneGeometry, RepeatWrapping,
-    Scene, ShaderMaterial, WebGLRenderer,
-} from "three";
-
 import { createFallback } from "./fallback";
+import { chain, move, turnX, workshop, type Matrix, type Shape } from "./gl";
 import { createLever } from "./lever";
 import symbols from "./symbols.webp";
 
@@ -36,85 +32,113 @@ async function makeStrip() {
     return strip;
 }
 
-function drum(texture: CanvasTexture) {
-    const geometry = new PlaneGeometry(182, 1, 1, 168);
-    const { position, uv } = geometry.attributes;
-    for (let i = 0; i < position.count; ++i) {
-        const theta = (uv.getY(i) - 0.5) * 2 * Math.PI;
-        position.setXYZ(i, position.getX(i), radius * Math.sin(theta), radius * Math.cos(theta));
+// The whole cabinet, 1672 x 941, seen flat from the front. Depth only says
+// which part of the lever hides which.
+const camera: Matrix = [2 / 1672, 0, 0, 0, 0, 2 / 941, 0, 0, 0, 0, -1 / 1500, 0, -1, -1, 0, 1];
+
+// A reel: the strip, 182 wide, bent into a drum, `uv` running once round it.
+function drum(): Shape {
+    const RINGS = 168;
+    const position: number[] = [], uv: number[] = [], index: number[] = [];
+    for (let i = 0; i <= RINGS; ++i) {
+        const v = 1 - i / RINGS, theta = (v - 0.5) * 2 * Math.PI;
+        for (const side of [0, 1]) {
+            position.push(side * 182 - 91, radius * Math.sin(theta), radius * Math.cos(theta));
+            uv.push(side, v);
+        }
+        if (i < RINGS) index.push(2 * i, 2 * i + 2, 2 * i + 1, 2 * i + 2, 2 * i + 3, 2 * i + 1);
     }
-    const material = new ShaderMaterial({
-        transparent: true,
-        uniforms: { strip: { value: texture }, speed: { value: 0 } },
-        vertexShader: `
-            varying vec2 tex;
-            varying float height;
-            void main() {
-                tex = uv;
-                vec4 p = modelMatrix * vec4(position, 1.);
-                height = p.y - 490.;
-                gl_Position = projectionMatrix * viewMatrix * p;
-            }`,
-        fragmentShader: `
-            uniform sampler2D strip;
-            uniform float speed;
-            varying vec2 tex;
-            varying float height;
-            void main() {
-                if (height > 124. || height < -129.) discard;
-                // Average in premultiplied alpha so even fast-moving ornament
-                // edges stay bright against the ivory reel under the glass.
-                vec4 pixel = vec4(0.);
-                for (int i = -5; i <= 5; ++i) {
-                    vec4 tap = texture2D(strip, tex + vec2(0., float(i)*speed*.005));
-                    pixel += vec4(tap.rgb * tap.a, tap.a);
-                }
-                pixel /= 11.;
-                if (pixel.a < .001) discard;
-                float edge = height / 128.;
-                float shade = 1. - .44*edge*edge + .06*edge;
-                vec3 color = pixel.rgb / pixel.a * shade;
-                color += vec3(.047,.041,.03) * exp(-pow(abs(edge-.32)*4.,2.));
-                gl_FragColor = vec4(color, pixel.a);
-            }`,
-    });
-    return new Mesh(geometry, material);
+    return { position, uv, index };
 }
 
-function makeWebGL(canvas: HTMLCanvasElement, context: WebGL2RenderingContext, strip: HTMLCanvasElement) {
-    const renderer = new WebGLRenderer({ canvas, context, alpha: true, antialias: true });
-    const scene = new Scene();
-    const camera = new OrthographicCamera(0, 1672, 941, 0, 1, 3000);
-    camera.position.z = 1500;
-    const lever = createLever();
-    scene.add(lever.object);
-    const texture = new CanvasTexture(strip);
-    texture.wrapT = RepeatWrapping;
-    const reels = [633, 832, 1030].map((x) => {
-        const mesh = drum(texture);
-        mesh.position.set(x, 490, 0);
-        scene.add(mesh);
-        return mesh;
-    });
+const reelVertex = `
+    uniform mat4 camera, model;
+    layout(location = 0) in vec3 position;
+    layout(location = 2) in vec2 uv;
+    out vec2 tex;
+    out float height;
+    void main() {
+        tex = uv;
+        vec4 p = model * vec4(position, 1.);
+        height = p.y - 490.;
+        gl_Position = camera * p;
+    }
+`;
+
+const reelFragment = `
+    uniform sampler2D strip;
+    uniform float speed;
+    in vec2 tex;
+    in float height;
+    out vec4 ink;
+    void main() {
+        if (height > 124. || height < -129.) discard;
+        // Average in premultiplied alpha so even fast-moving ornament
+        // edges stay bright against the ivory reel under the glass.
+        vec4 pixel = vec4(0.);
+        for (int i = -5; i <= 5; ++i) {
+            vec4 tap = texture(strip, tex + vec2(0., float(i)*speed*.005));
+            pixel += vec4(tap.rgb * tap.a, tap.a);
+        }
+        pixel /= 11.;
+        if (pixel.a < .001) discard;
+        float edge = height / 128.;
+        float shade = 1. - .44*edge*edge + .06*edge;
+        vec3 color = pixel.rgb / pixel.a * shade;
+        color += vec3(.047,.041,.03) * exp(-pow(abs(edge-.32)*4.,2.));
+        // Nothing lies behind a reel on this canvas, so it is written as it
+        // is to be shown: colour already scaled by its cover.
+        ink = vec4(color * pixel.a, pixel.a);
+    }
+`;
+
+type Picture = [positions: number[], speeds: number[], pull: number];
+
+function makeWebGL(canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, strip: HTMLCanvasElement) {
+    function build() {
+        const kit = workshop(gl);
+        // The lever's parts stand in front of one another, and a reel's far
+        // half is not to show through its near half.
+        gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.CULL_FACE);
+        const lever = createLever(kit, camera);
+        const reel = kit.program(reelVertex, reelFragment);
+        reel.use();
+        reel.matrix("camera", camera);
+        const turn = kit.shape(drum());
+        kit.strip(strip);
+        return {
+            paint(positions: number[], speeds: number[], pull: number) {
+                gl.viewport(0, 0, canvas.width, canvas.height);
+                gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                lever(pull);
+                reel.use();
+                [633, 832, 1030].forEach((x, i) => {
+                    reel.matrix("model", chain(move(x, 490, 0), turnX(positions[i] * pitch)));
+                    reel.number("speed", speeds[i]);
+                    turn();
+                });
+            },
+            free: kit.free,
+        };
+    }
+
+    let scene = build();
+    let shown: Picture | null = null;
+    // A context that comes back after it was lost has kept nothing it was given.
+    const again = () => {
+        scene = build();
+        if (shown) scene.paint(...shown);
+    };
+    canvas.addEventListener("webglcontextrestored", again);
     return {
-        draw(positions: number[], speeds: number[], pull: number) {
-            renderer.setViewport(0, 0, canvas.width, canvas.height);
-            lever.setPull(pull);
-            reels.forEach((mesh, i) => {
-                mesh.rotation.x = positions[i] * pitch;
-                mesh.material.uniforms.speed.value = speeds[i];
-            });
-            renderer.render(scene, camera);
+        draw(...picture: Picture) {
+            shown = picture;
+            scene.paint(...picture);
         },
         dispose() {
-            texture.dispose();
-            scene.traverse((obj) => {
-                if (obj instanceof Mesh) {
-                    obj.geometry.dispose();
-                    obj.material.dispose();
-                }
-            });
-            renderer.dispose();
+            canvas.removeEventListener("webglcontextrestored", again);
+            scene.free();
         },
     };
 }
