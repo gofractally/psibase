@@ -963,6 +963,17 @@ describe("an amount with its decimal places, by the schema: its decimal number",
             for (const format of ["ijson", "json"] as const)
                 expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad.slice(0, 24)}`).toThrow(NOT_A_VALUE);
     });
+    // One more than a quantity holds, at no places and at eight, is refused by the handler itself and so
+    // in the same words: Rust and C++ say them for it too. Left to the packing of the quantity it was
+    // refused in others ("custom handler produced a value that is not the inner type").
+    it("more than a quantity holds is refused as text", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["18446744073709551616", "184467440737.09551616", "1844674407370955161.6", `9${"0".repeat(40)}`])
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad}`).toThrow(NOT_A_VALUE);
+        // The most a quantity holds is read, at no places and at eight.
+        for (const [text, places] of [["18446744073709551615", 0], ["184467440737.09551615", 8]] as const)
+            expect(toHex(priced.jsonToPssz(spelled(`"${text}"`))), text).toBe(withPrice(decimal(MOST, places)));
+    });
     it("more places than 8 are no decimal: the bytes are refused in the words of the type's own invariant", () => {
         expect(JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(15n, 8))))).price).toBe("0.00000015");
         for (const format of ["ijson", "json"] as const)
