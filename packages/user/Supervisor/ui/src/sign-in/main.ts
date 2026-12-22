@@ -18,6 +18,7 @@ import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
+import { leaveBrowser } from "./leave-browser";
 import {
     type GuestSession,
     clearGuestSession,
@@ -594,12 +595,9 @@ const signOutEverywhere = async () => {
     );
     // The active keys leave the supervisor's key store too; the passkey
     // brings them back at the next sign-in.
-    for (const account of loadDevice().accounts) {
-        await forgetAccount(account.name).catch((e) => console.warn(e));
-        // And whatever key the vault kept for it: the plugins forget the
-        // key the chain has now, and the vault's may be an older one.
-        await forgetVaultKey(account.name);
-    }
+    // (And the vault is told of each, whatever the plugins did: they forget the
+    // key the chain has now, and the vault's may be an older one. leave-browser.ts.)
+    for (const account of loadDevice().accounts) await leaveBrowser(account.name, { forgetAccount, forgetVaultKey });
     window.localStorage.removeItem(APPS_KEY);
     // Nor which apps switch account without asking: that was this visitor's word.
     clearFast();
