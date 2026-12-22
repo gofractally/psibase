@@ -1,0 +1,36 @@
+[package]
+name = "ethbridge-fixtures"
+description = "Makes the bridge's Ethereum test evidence: the checked-in vault run in an EVM, in blocks with true roots and proofs. Native only, never part of what is deployed"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+# A workspace of its own, with its own lock file: the EVM (revm) is linked
+# into this program and its tests, and into nothing that is built for the
+# chain (the service, the query service, the client plugin, the terminal
+# view). The bridge's own workspace does not name this crate. Its other
+# member is the development node (a TEST TOOL, built on this crate's chain
+# as a library); `cargo test` here runs this crate's tests alone.
+[workspace]
+members = [".", "../devnode"]
+default-members = ["."]
+
+[dependencies]
+# The EVM. No default features: no C library (c-kzg, blst, secp256k1); the
+# precompiles the vault needs (ecrecover) are the pure Rust ones.
+revm = { version = "43.0.3", default-features = false, features = ["std"] }
+# The Merkle-Patricia tries: every root and every proof node.
+alloy-trie = { version = "0.9.9", default-features = false, features = ["std"] }
+alloy-rlp = { version = "0.3", default-features = false, features = ["std"] }
+# Signs the test chain's transactions (the same curve code the EVM's
+# ecrecover and the signing app use).
+k256 = { version = "0.13", features = ["ecdsa"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+# The evidence types and their checks, as the validator runs them.
+ethrelay-core = { path = "../../../eth-relay/core" }
+# The three providers' keys and signatures, by the code their daemon runs.
+signing-core = { path = "../../../signing/core" }
+# An account's number, by the tree's own code.
+psibase_names = { path = "../../../../rust/psibase_names" }

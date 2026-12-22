@@ -58,10 +58,15 @@ namespace UserService
          /// moves it.
          static constexpr UserService::TokensKind kindHeld = UserService::TokensKind::own(1);
 
-         /// The `favor` service's unit, in which a gift invite's favor is recorded
-         /// (8 decimal places; the denomination is favor's own choice, `PSI`),
-         /// and the most favor records as one amount (its `MAX_AMOUNT`).
-         static constexpr std::uint8_t     favorDecimals = 8;
+         /// The `favor` service's unit in which a gift invite's favor is recorded:
+         /// `PSI`, favor's own choice (its `INVITE_UNIT`). `favorDecimals` is the
+         /// places of `PSI` in favor's table of units (packages/user/Favor/core):
+         /// the network token's own 4. `favor` records an invite's favor AS IT IS
+         /// GIVEN, a whole number of that unit's smallest steps, and scales
+         /// nothing: so this service passes `fuel + gift` in steps of 4 places.
+         /// `favorMax`: the most favor records as one amount (its `MAX_AMOUNT`),
+         /// a count of those steps.
+         static constexpr std::uint8_t     favorDecimals = 4;
          static constexpr std::uint64_t    favorMax      = 9'000'000'000'000'000ull;
 
          /// Publishes this service's offers for the two escrow types in the token
@@ -117,8 +122,13 @@ namespace UserService
          ///
          /// When the invite is used, the `favor` service records the favor shown:
          /// `fuel + gift` in the sender's favor on a line between the two, in its
-         /// denomination `PSI`. It is an accounting of good will, which nothing
-         /// enforces. An invite nobody used gives `fuel + gift` back to
+         /// unit `PSI` (`favorDecimals` places). A token of fewer places is
+         /// scaled up to them exactly; in a token of more places no gift invite
+         /// is made (`giftFinerThanFavor`): nothing is rounded. Nor is one made
+         /// of more than `favorMax` (`giftTooLarge`). It is an accounting of
+         /// good will, which nothing enforces.
+         ///
+         /// An invite nobody used gives `fuel + gift` back to
          /// the sender's deposit: when the sender deletes it (`delInvite`), or,
          /// once it has expired (a week), when anybody sends `reclaim`. What was
          /// set aside for the creating transaction is not given back: it is the

@@ -10,8 +10,10 @@
 #   SKIP_BUILD=1  upload what is already built
 #
 # What it does, each through the account's own actions:
-#   - builds host:vault and host:accounts and uploads them to `host` as
-#     /vault.wasm and /accounts.wasm;
+#   - builds host:vault and the sign-in plugins and uploads them where
+#     their packages put them: host:vault, host:accounts, host:auth,
+#     host:login and login-prompt to `host`; Transact's plugin and
+#     query-auth to `transact`; the Accounts plugin to `accounts`;
 #   - builds and uploads Supervisor's files (its side of the vault, and the
 #     sign-in page, which uses the account's passkey through the vault);
 #   - creates `vault`, uploads its site, sets its content policy and makes
@@ -35,19 +37,30 @@ site() { # <account> <directory>: the account exists and holds the directory's f
 
 if [ -z "${SKIP_BUILD:-}" ]; then
     (cd "$SRC/packages" && cargo component build -r --target wasm32-wasip1 --manifest-path Cargo.toml \
-        --target-dir "$TARGET" -p host-vault -p host-accounts 2>&1 | grep -E "^error|Finished" || true)
+        --target-dir "$TARGET" -p host-vault -p host-accounts -p host-auth -p host-login \
+        -p login-prompt -p transact -p transact-query-auth -p accounts 2>&1 | grep -E "^error|Finished" || true)
     for ui in packages/user/Supervisor/ui packages/user/Vault/ui; do
         [ -f "$SRC/$ui/index.html" ] || continue
         (cd "$SRC/$ui" && yarn build 2>&1 | grep -E "error|built in" | sed "s|^|$ui: |")
     done
 fi
 
-P upload -S host -t application/wasm "$TARGET/wasm32-wasip1/release/host_vault.wasm" /vault.wasm > /dev/null
-echo "host: /vault.wasm uploaded"
-# host:accounts adopts an account whose key the vault holds (no private key
-# is passed to it): the sign-in page needs this build of it.
-P upload -S host -t application/wasm "$TARGET/wasm32-wasip1/release/host_accounts.wasm" /accounts.wasm > /dev/null
-echo "host: /accounts.wasm uploaded"
+plugin() { # <account> <crate file> <path>
+    P upload -S "$1" -t application/wasm "$TARGET/wasm32-wasip1/release/$2.wasm" "$3" > /dev/null
+    echo "$1: $3 uploaded"
+}
+plugin host host_vault /vault.wasm
+# host:login adopts an account whose key the vault holds (no private key is
+# passed to it), keeping its records in host:accounts and its session in
+# host:auth; query-auth mints its query token. They call each other's
+# current interfaces, so they go up together.
+plugin host host_accounts /accounts.wasm
+plugin host host_auth /auth.wasm
+plugin host host_login /login.wasm
+plugin host login_prompt /login-prompt.wasm
+plugin transact transact /plugin.wasm
+plugin transact transact_query_auth /query-auth.wasm
+plugin accounts accounts /plugin.wasm
 P upload -r -S supervisor "$SRC/packages/user/Supervisor/ui/dist" / 2>&1 | grep -c "<===" | sed 's|^|supervisor: files uploaded: |'
 
 site vault "$SRC/packages/user/Vault/ui/dist"

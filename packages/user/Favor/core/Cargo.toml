@@ -1,0 +1,14 @@
+[package]
+name = "favor-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "Favor's built-in units and how an amount of one is typed and written, with no dependency on the chain"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The unit's wire forms (a number of 16 bits, in every form).
+psio.workspace = true

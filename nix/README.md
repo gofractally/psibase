@@ -19,7 +19,7 @@ You do **not** need to pre-install Rust, Node, or other dev tools; `nix develop`
 
 # Prerequisites
 
-- **Nix** (the pkg mgr, not the OS) *with flakes enabled*
+- **Nix 2.27 or newer** (the pkg mgr, not the OS) *with flakes enabled* (2.27+ is required for `self.submodules = true` in `flake.nix`, which applies to both `nix develop` and `nix build`)
 - **direnv** (optional but recommended)
 
 ## Install Nix (Linux)
@@ -109,6 +109,43 @@ nix develop
 
 - `flake.nix` / `flake.lock` — Nix flake at repo root
 - `nix/rust-toolchain.toml` — Rust version and targets
+- `nix/release.nix` — `nix build` of the chain and the SDK
+
+# Building the chain
+
+```bash
+nix build .#psibase
+```
+
+This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
+
+The release builds `.#cargo-psibase` and `.#psitest-rs` separately so Nix can reuse them across application changes. CMake builds both from source unless given prebuilt executables via `PSIBASE_CARGO_PSIBASE` and `PSIBASE_TESTER_EXECUTABLE`.
+
+To build only the Rust node with passkey vault support, without rebuilding the SDK or applications:
+
+```bash
+nix build --max-jobs 1 --cores 4 --out-link result-node .#psinode-rs
+test -x result-node/bin/psinode-rs
+```
+
+This output contains only the executable. Set `PSINODE_RS_PREFIX` to the absolute path of a matching Psibase installation (the directory containing `share/psibase`). The Rust node sets `PSIBASE_DATADIR` from that prefix. In normal mode, plan for an admin passkey sign-in to unlock the vault before the node serves applications or produces blocks. See [the vault documentation](../rust/node/psinode/VAULT.md).
+
+The main build uses `$NIX_BUILD_CORES` jobs, and `--cores N` lowers that. It does not cap everything: Botan and BearSSL run `make -j` with the host's CPU count, and concurrent Cargo targets each use up to `$NIX_BUILD_CORES` jobs.
+
+The sandbox has no network, so Nix supplies what CMake would download, through the hooks CMake already has:
+
+- `.#wasm-deps` — the archives of the wasm libraries (Botan, secp256k1, BearSSL, blst, zlib, GMP, OpenSSL, SQLite, Boost), copied into a writable directory passed as `-DPSIBASE_WASM_DEPS_DIR`. CMake checks its own hashes, so when CMake gains or bumps a download, add it to the list in `nix/release.nix`.
+- CommonApi's JS (htm, react, react-dom) is placed in `packages/user/CommonApi/common/resources/thirdParty/src`, where CMake uses a file whose hash is right instead of fetching it.
+- psio, psitri, ucc and psizam are fetched at the commits `cmake/PsibaseDependencies.cmake` declares, and simdjson at the release psio pins; each is passed as `-DFETCHCONTENT_SOURCE_DIR_<NAME>` and linked into `external/<name>` for Cargo workspaces and `external/psio/js`.
+- The WASI SDK is the flake's `wasi-sdk`, passed as `WASI_SDK_PREFIX`.
+- `.#cargo-vendor` — crates for every `Cargo.lock` in the tree, fetched by the checksums in the lockfiles; crates from git are fetched at the commits the lockfiles name. It needs no hash, and a new or changed `Cargo.lock` is picked up on its own.
+- `.#yarn-cache` — packages for `yarn.lock`, including optional packages for Linux x64 and arm64 (glibc). Nix verifies each npm archive independently and Yarn applies its built-in patches offline.
+- Standalone npm projects (`external/psio/js` and `packages/user/Favor/ui`) — `pkgs.importNpmLock.buildNodeModules` reads each `package-lock.json` directly. The sandbox's `npm ci` selects the matching dependencies by lockfile content, even in a copied build directory. Add new standalone release projects to `npmRoots` in `nix/release.nix`; no manual hashes are needed.
+- Submodules come from the flake's `self` (`self.submodules = true`, requiring Nix 2.27+), so run `git submodule update --init --recursive` first.
+
+For ordinary dependency changes, `nix build .#yarn-cache` reads checksums directly from `yarn.lock`. Yarn omits checksums for platform-specific optional packages. If you change those packages, run `nix run .#update-yarn-hashes` from the repo root. This downloads the supported optional packages from npm; review and commit the generated `nix/yarn-optional.json` changes alongside `yarn.lock`. There is no whole-cache hash to update.
+
+`launch-nix.sh` runs the node from the store path `result` points at when it starts and prints a boot command for the same path. Like `launch.sh`, it deletes `db/` before starting.
 
 # Relationship to Docker
 

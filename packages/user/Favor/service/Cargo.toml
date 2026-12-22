@@ -34,6 +34,8 @@ postboot = [
 ]
 
 [dependencies]
+# The built-in units: this service links their codes, and nothing else of them.
+favor-core = { path = "../core", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

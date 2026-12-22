@@ -35,15 +35,15 @@ path = "apps/eth-relay"
 account = "ethrelay"
 tier = "optional"
 state = "live"
-owner = "unassigned"
+owner = "btc-eth session"
 
-[eth-bridge]
-path = "apps/eth-bridge"
-account = "ethbridge"
+[ethereum]
+path = "apps/ethereum"
+account = "eth"
 tier = "optional"
 state = "needs work"
-reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
-owner = "unassigned"
+reason = "the bridge and the relay are followed live, the app is a wallet of ETH and ERC20 coins with its keys in the vault and its nodes in Settings (the person's own too), and all of it is walked in a browser inside Home with the terminal view beside it; moving in still needs a proof somebody else publishes, and a person cannot yet allow a node's host from the page (the walk allows it in the client): the person's own proofs, ERC20 coins through the bridge and Home's question are the stages to come"
+owner = "btc-eth session"
 needs = ["signing", "eth-relay"]
 
 [btc-relay]
