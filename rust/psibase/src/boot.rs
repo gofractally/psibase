@@ -556,7 +556,7 @@ impl BootExpiration {
 /// action that fails leaves a chain that cannot be finished, and it must
 /// not rely on a signature: a boot's actions carry none. The opening is
 /// one transaction, and is refused if its actions' data add up to more
-/// than the size at which the builder cuts between groups (1 MiB): that
+/// than the size at which the builder cuts between groups (2 MiB): that
 /// size is where a boot is cut, not a cap, and a larger group would be
 /// neither refused nor cut here and would fail only at the node.
 #[allow(clippy::too_many_arguments)]
@@ -635,7 +635,7 @@ pub fn create_boot_transactions_expiring<R: Read + Seek>(
         essential_services,
     )?];
 
-    const TARGET_SIZE: usize = 1024 * 1024;
+    const TARGET_SIZE: usize = crate::TRANSACTION_TARGET_SIZE;
     anyhow::ensure!(
         opening.iter().map(|act| act.rawData.len()).sum::<usize>() <= TARGET_SIZE,
         "the opening is too large for one transaction"
@@ -1197,7 +1197,7 @@ mod tests {
                     sender: producer,
                     service: "tokens".parse().unwrap(),
                     method: "big".into(),
-                    rawData: vec![0u8; 1024 * 1024].into(),
+                    rawData: vec![0u8; crate::TRANSACTION_TARGET_SIZE].into(),
                 }],
             )
             .unwrap()
@@ -1269,8 +1269,8 @@ mod tests {
                 }],
             )
         };
-        assert!(of(1024 * 1024).is_ok());
-        let refused = of(1024 * 1024 + 1)
+        assert!(of(2 * 1024 * 1024).is_ok());
+        let refused = of(2 * 1024 * 1024 + 1)
             .err()
             .expect("an opening over the limit was taken");
         assert_eq!(

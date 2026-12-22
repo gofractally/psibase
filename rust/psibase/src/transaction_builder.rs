@@ -1,5 +1,14 @@
 use crate::{Action, ActionGroup, ActionSink};
 
+/// Where the senders here cut their transactions: a boot's
+/// (`create_boot_transactions`), and the command line's install and upload.
+/// A transaction is ended before the action that would take its actions'
+/// data past this; an action, or a group of actions that goes together,
+/// that is larger by itself is a transaction of its own, so this is where
+/// a sender cuts and not a cap. What the chain holds a transaction to is
+/// its block: `ConfigRow::maxBlockSize`, 4 MiB by default.
+pub const TRANSACTION_TARGET_SIZE: usize = 2 * 1024 * 1024;
+
 pub struct TransactionBuilder<R, F: Fn(Vec<Action>) -> Result<R, anyhow::Error>> {
     size: usize,
     action_limit: usize,

@@ -2591,7 +2591,7 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     )?);
     progress.set_message("Preparing transactions");
 
-    let action_limit: usize = 1024 * 1024;
+    let action_limit: usize = psibase::TRANSACTION_TARGET_SIZE;
     let mut builder = TransactionBuilder::new(
         action_limit,
         |actions: Vec<Action>| -> Result<Vec<Action>, anyhow::Error> { Ok(actions) },
@@ -2951,7 +2951,7 @@ async fn do_install<T: Read + Seek>(
         Ok(proposed(actions, &sig_args.proposer, auto_exec))
     };
 
-    let action_limit: usize = 1024 * 1024;
+    let action_limit: usize = psibase::TRANSACTION_TARGET_SIZE;
 
     let mut trx_builder = TransactionBuilder::new(action_limit, build_transaction);
 
