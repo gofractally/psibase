@@ -343,6 +343,19 @@ fn every_action(l: &MemLedger, t: Tid, sender: Account) -> Vec<Action> {
             handle: crate::model::icon_handle(1),
         },
         Action::RemoveIcon { token: t },
+        // (Of the display data, the two that are a token's. A mark and
+        // a kind's name are an account's, of no token: not here.)
+        Action::Describe {
+            token: t,
+            display_name: "Gold".into(),
+            description: String::new(),
+            rim: String::new(),
+        },
+        Action::SetHalves {
+            token: t,
+            a: 0,
+            b: 0,
+        },
         Action::SetProxies {
             token: t,
             proxies: 0,

@@ -340,7 +340,7 @@ export const useConnectedAccounts = (enabled = true) =>
             const res = await supervisor.functionCall({
                 service: "host",
                 plugin: "accounts",
-                intf: "activeApp",
+                intf: "api",
                 method: "getConnectedAccounts",
                 params: [],
             });

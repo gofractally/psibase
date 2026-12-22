@@ -9,7 +9,7 @@
 //
 // WHAT IS DONE, in this order:
 //   1. the key store's part, as the sign-in page had it done
-//      (`host:accounts` logout for the app): the user's token for the app
+//      (`host:login` logout for the app): the user's token for the app
 //      is retired at the node, the app's host is told to drop its session
 //      cookie, the record of who the app is entered as is removed;
 //   2. the vault's frame under the app's page is told the app was left
