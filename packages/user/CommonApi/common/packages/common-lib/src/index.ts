@@ -51,3 +51,5 @@ export type { RobotLayer, RobotPart, RobotParts } from "./robot-parts";
 export { robotParts } from "./robots";
 // The image of a name as it is typed, beside the field it is typed in: one piece for every page that has such a field (name-preview.ts).
 export { type NamePreviewOptions, namePreview, namePreviewOf, typedName } from "./name-preview";
+// The guide of a person's image and the credit for the robots' drawings: the words every page that draws the image shows, once (image-guide.ts).
+export { type GuideExample, type GuideImage, GUIDE_PICTURE, IMAGE_GUIDE, ROBOT_CREDIT, robotCredit } from "./image-guide";
