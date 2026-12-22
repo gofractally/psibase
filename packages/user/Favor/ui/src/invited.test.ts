@@ -11,7 +11,7 @@ afterEach(() => {
 });
 // The record as the invite service gives it to who is not the inviter: it names no account
 // (gofractally/psibase#2532). Whether the invite made THIS account is the plugin's word (`made_by_invite`).
-const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.00000000", favorSymbol: "PSI", label: "PSI" };
+const record = { state: "used", inviter: "dan", fuel: "100.0000", gift: "100.0000", favor: "200.0000", favorSymbol: "PSI", label: "PSI" };
 /** The invite service's answer to the page's own request; what was asked is kept. */
 const answering = (data: unknown) => {
     const asked: string[] = [];

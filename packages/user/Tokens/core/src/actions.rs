@@ -15,13 +15,14 @@
 //! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
-use crate::ledger::{claimable, Addr, Ask, Ledger, Reply, Row, Token, Totals};
+use crate::ledger::{claimable, Addr, Ask, Ledger, Reply, Row, Token, Totals, Words};
 use crate::log::{self, Change, Entry, Seq};
 use crate::name::TokenName;
 use crate::stats::{self, DayTotals, Stats};
 use crate::{
     flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Handle, Holder, Result,
-    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
+    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_DESCRIPTION, MAX_DESCRIPTION_CHARS,
+    MAX_DISPLAY_NAME, MAX_KIND_NAME, MAX_MEMO, MAX_PRECISION, MAX_RIM, MAX_SWEEP,
 };
 
 /// One thing a `Sweep` removes of a cancelled token.
@@ -211,6 +212,42 @@ pub enum Action {
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
     SetName { token: Tid, name: TokenName },
+    /// THE DISPLAY DATA (gofractally/psibase#2987): what a wallet shows
+    /// beside a token's unique name, registered here so that no issuer's
+    /// or keeper's code has to be asked for it. Each of the four is kept
+    /// in a table of its own that no transfer reads. Never proxied.
+    ///
+    /// WHAT THE TOKEN IS, IN ITS ISSUER'S WORDS: a display name (at most
+    /// `MAX_DISPLAY_NAME` bytes), a description (at most
+    /// `MAX_DESCRIPTION_CHARS` characters) and the words on its coin's
+    /// rim (at most `MAX_RIM` bytes), each one line of text, all three
+    /// given together. An empty text is none; all three empty removes
+    /// the row. Issuer only. The same texts again change nothing.
+    Describe {
+        token: Tid,
+        display_name: String,
+        description: String,
+        rim: String,
+    },
+    /// THE SENDER'S MARK: the handle of an image in the content store,
+    /// under `SetIcon`'s rule (a content id; the store has the file; at
+    /// most `MAX_ICON_BYTES`). Any account, for itself: it is the back
+    /// of the coins of the tokens that account issues. The handle the
+    /// account has already changes nothing.
+    SetMark { handle: Handle },
+    /// Takes the sender's mark away; refused where it has none.
+    RemoveMark,
+    /// WHAT THE SENDER CALLS THE ACCOUNTS OF A KIND IT KEEPS: the sender
+    /// is the trustee, and names only its own kinds, from
+    /// `kind::FIRST_FREE` up (the kinds below are the token rule's). At
+    /// most `MAX_KIND_NAME` bytes, one line of text; empty takes the
+    /// name away. The same name again changes nothing.
+    NameKind { kind: u8, name: String },
+    /// THE TWO TOKENS A TOKEN STANDS FOR (a pool's share): `a` and `b`
+    /// are tokens that exist, neither is `token`, and they are not the
+    /// same token. Both 0 takes them away. Issuer only. The same two
+    /// again change nothing.
+    SetHalves { token: Tid, a: Tid, b: Tid },
     /// `Create` and `SetName` as one act: a token that has its name from
     /// the start. All of it or none.
     CreateNamed {
@@ -398,6 +435,16 @@ pub fn execute<L: Ledger>(
         Action::SetTokenConf { token, setting } => set_token_conf(l, sender, *token, *setting),
         Action::SetIcon { token, handle } => set_icon(l, sender, *token, handle),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
+        Action::Describe {
+            token,
+            display_name,
+            description,
+            rim,
+        } => describe(l, sender, *token, display_name, description, rim),
+        Action::SetMark { handle } => set_mark(l, sender, handle),
+        Action::RemoveMark => remove_mark(l, sender),
+        Action::NameKind { kind, name } => name_kind(l, sender, *kind, name),
+        Action::SetHalves { token, a, b } => set_halves(l, sender, *token, *a, *b),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
         Action::CreateNamed {
             precision,
@@ -1816,6 +1863,131 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Done
     Ok(Done::Nothing)
 }
 
+/// WHAT THE TOKEN IS, IN ITS ISSUER'S WORDS (gofractally/psibase#2987).
+/// The three texts are the issuer's alone to give, while the token is
+/// live, and are held to their bounds and to being one line each BEFORE
+/// anything is read. They are kept in a row of their own: this action,
+/// sweeping the token's record and queries read it, and no transfer.
+/// THE EVENT NAMES THE TOKEN ONLY: whoever shows the token reads the
+/// words, so the public stream carries none of an issuer's text.
+fn describe<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    display_name: &str,
+    description: &str,
+    rim: &str,
+) -> Result<Done> {
+    require(
+        display_name.len() <= MAX_DISPLAY_NAME,
+        Error::DisplayNameTooLong,
+    )?;
+    // (The bytes first: they bound the walk that counts characters.)
+    require(
+        description.len() <= MAX_DESCRIPTION
+            && description.chars().count() <= MAX_DESCRIPTION_CHARS,
+        Error::DescriptionTooLong,
+    )?;
+    require(rim.len() <= MAX_RIM, Error::RimTooLong)?;
+    require(
+        crate::one_line(display_name) && crate::one_line(description) && crate::one_line(rim),
+        Error::NotOneLine,
+    )?;
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    let words = Words {
+        display_name: display_name.into(),
+        description: description.into(),
+        rim: rim.into(),
+    };
+    if l.words(token).unwrap_or_default() != words {
+        l.set_words(token, (!words.is_empty()).then_some(&words));
+        change(l, token, Change::Described, 0, sender, t.flags);
+        l.emit(Audience::Public, Event::Described { token });
+    }
+    Ok(Done::Nothing)
+}
+
+/// AN ACCOUNT'S MARK is its own: the row is keyed by the sender, so
+/// nobody sets another's. THE FILE IS IN THE CONTENT STORE WHEN THE MARK
+/// IS SET, AND IS SMALL, exactly as an icon's (`set_icon`). No token is
+/// read: an account that issues nothing may have a mark, which nothing
+/// shows.
+fn set_mark<L: Ledger>(l: &mut L, sender: Account, handle: &Handle) -> Result<Done> {
+    require(crate::is_content_id(handle), Error::NotContentId)?;
+    if l.mark(sender) != Some(*handle) {
+        let size = l.file_size(handle).ok_or(Error::MarkNotStored)?;
+        require(size <= crate::MAX_ICON_BYTES, Error::MarkTooLarge)?;
+        l.set_mark(sender, Some(*handle));
+        l.emit(
+            Audience::Public,
+            Event::MarkSet {
+                issuer: sender,
+                handle: *handle,
+            },
+        );
+    }
+    Ok(Done::Nothing)
+}
+
+fn remove_mark<L: Ledger>(l: &mut L, sender: Account) -> Result<Done> {
+    require(l.mark(sender).is_some(), Error::NoMark)?;
+    l.set_mark(sender, None);
+    l.emit(Audience::Public, Event::MarkRemoved { issuer: sender });
+    Ok(Done::Nothing)
+}
+
+/// A TRUSTEE'S NAME FOR A KIND OF ACCOUNT IT KEEPS. The row is keyed by
+/// (sender, kind): an account names only its own kinds, and only those a
+/// trustee gives a meaning to (`kind::FIRST_FREE` and up; the kinds
+/// below are the token rule's and are named by whoever shows them). No
+/// token is read: a kind is the trustee's across every token.
+fn name_kind<L: Ledger>(l: &mut L, sender: Account, kind: u8, name: &str) -> Result<Done> {
+    require(kind >= kind::FIRST_FREE, Error::KindNotFree)?;
+    require(name.len() <= MAX_KIND_NAME, Error::KindNameTooLong)?;
+    require(crate::one_line(name), Error::NotOneLine)?;
+    if l.kind_name(sender, kind).unwrap_or_default() != name {
+        l.set_kind_name(sender, kind, (!name.is_empty()).then_some(name));
+        l.emit(
+            Audience::Public,
+            Event::KindNamed {
+                trustee: sender,
+                kind,
+                name: name.into(),
+            },
+        );
+    }
+    Ok(Done::Nothing)
+}
+
+/// THE TWO TOKENS A TOKEN STANDS FOR: the issuer's alone to say, while
+/// the token is live. Each half is a token that has a record when this
+/// is said (a cancelled one too: it is still a token), is not the token
+/// itself, and is not the other half. A half whose record is swept
+/// later leaves the row as it is: a reader that finds no such token
+/// shows that half plain. Both 0: the token stands for none.
+fn set_halves<L: Ledger>(l: &mut L, sender: Account, token: Tid, a: Tid, b: Tid) -> Result<Done> {
+    let t = get_token(l, token)?;
+    require_owner(&t, sender)?;
+    let halves = if a == 0 && b == 0 {
+        None
+    } else {
+        require(a != token && b != token && a != b, Error::BadHalves)?;
+        require(
+            l.token(a).is_some() && l.token(b).is_some(),
+            Error::BadHalves,
+        )?;
+        Some((a, b))
+    };
+    if l.halves(token) != halves {
+        l.set_halves(token, halves);
+        let value = u64::from(a) | u64::from(b) << 32;
+        change(l, token, Change::HalvesSet, value, sender, t.flags);
+        l.emit(Audience::Public, Event::HalvesSet { token, a, b });
+    }
+    Ok(Done::Nothing)
+}
+
 fn set_name<L: Ledger>(l: &mut L, sender: Account, token: Tid, name: &TokenName) -> Result<Done> {
     // A NAME IS THE EXACT CODE OF ITS TEXT: a number that is no name's
     // code is refused here, on chain, before anything is read.
@@ -2160,6 +2332,15 @@ fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem])
                 require(left.issued == left.retired, Error::FundsLeft)?;
                 if l.icon(token).is_some() {
                     l.set_icon(token, None);
+                }
+                // (And what its issuer said of it. A MARK IS THE
+                // ACCOUNT'S AND A KIND'S NAME THE TRUSTEE'S, of no one
+                // token: they stay.)
+                if l.words(token).is_some() {
+                    l.set_words(token, None);
+                }
+                if l.halves(token).is_some() {
+                    l.set_halves(token, None);
                 }
                 // (ITS NAME'S ROW STAYS: a name, once given, is never
                 // given again, so the issuer's later `SetName` and

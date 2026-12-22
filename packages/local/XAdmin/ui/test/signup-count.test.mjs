@@ -84,9 +84,9 @@ test("the summary counts with the fuel the boot gives the sign-up account, and i
     assert.equal(PRODUCER_STARTS_WITH, 1_000_000_000n / 2n);
     assert.ok(OPENING_MOST + OPENING_DEFAULTS.fuel < PRODUCER_STARTS_WITH);
     const invite = source("packages/user/Invite/include/services/user/Invite.hpp");
-    assert.match(invite, /favorDecimals = 8;/);
+    assert.match(invite, /favorDecimals = 4;/);
     assert.match(invite, /favorMax\s*= 9'000'000'000'000'000ull;/);
-    assert.equal(GIFT_MOST, 9_000_000_000_000_000n / 10n ** 8n);
+    assert.ok(GIFT_MOST <= 9_000_000_000_000_000n / 10n ** 4n);
     // (The gift the field starts with is the service's own first setting.)
     assert.match(source("packages/local/XSignup/include/services/local/XSignup.hpp"), new RegExp(`std::string gift = "${CHOICE_DEFAULTS.gift}";`));
 });

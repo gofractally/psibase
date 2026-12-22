@@ -188,6 +188,41 @@ describe("a transfer's number among an action's arguments", () => {
     });
 });
 
+// An amount with its decimal places (`Decimal`) is shown as its decimal number: the quantity with exactly
+// its places after the point, and no point at none. PRICED is the schema Rust derives for `Priced {
+// nothing, small, price, most }` (rust/psibase/tests/service_schema.rs,
+// `a_decimal_is_its_decimal_number_through_a_schema`, which holds this text and these bytes; so does
+// Supervisor/ui/src/host/pql.test.ts).
+describe("an amount with its decimal places among an action's arguments", () => {
+    const PRICED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Priced","type":{"value":{"Object":{"members":[{"name":"nothing","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"small","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"price","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"most","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Decimal","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"quantity","type":{"value":{"Type":{"type":"Quantity"}}},"attributes":[]},{"name":"precision","type":{"value":{"Type":{"type":"Precision"}}},"attributes":[]}],"attributes":[]}}},"id":"Decimal"}}},"attributes":[]},{"name":"Quantity","type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@3"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"@3","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"Precision","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":8,"isSigned":false}}},"id":"Precision"}}},"attributes":[]}],"ir_version":1}';
+    const priced: PublishedSchema = { state: "published", text: `{"types":${PRICED},"actions":{"show":{"params":{"value":{"Type":{"type":"Priced"}}}}}}` };
+    // 0 at no places; 5 at 4 (zeros the quantity does not have); 125000 at 4 (a fraction that ends in
+    // zeros); the largest quantity at the most places.
+    it("a Decimal is its decimal number, with exactly its places", () => {
+        expect(readArguments(priced, "show", "0404101c280202000800000000000000000202040805000000000000000202040848e801000000000002020808ffffffffffffffff")).toEqual({
+            shown: true,
+            arguments: [
+                { name: "nothing", value: "0" },
+                { name: "small", value: "0.0005" },
+                { name: "price", value: "12.5000" },
+                { name: "most", value: "184467440737.09551615" },
+            ],
+        });
+    });
+    // THE FAULT this keeps out: 15 at 9 places shown as "0.000000015" to the person asked to accept a
+    // proposal, where every other reader of these bytes refuses them.
+    it("more places than 8 are no decimal: the arguments are not shown, in the words of the type's own invariant", () => {
+        const withPrice = (price: string) => `0404101c28020200080000000000000000020204080500000000000000${price}02020808ffffffffffffffff`;
+        expect(readArguments(priced, "show", withPrice("020208080f00000000000000"))).toMatchObject({ shown: true, arguments: [{}, {}, { name: "price", value: "0.00000015" }, {}] });
+        for (const [bytes, places] of [["020209080f00000000000000", 9], ["0202ff080f00000000000000", 255]] as const) {
+            const read = readArguments(priced, "show", withPrice(bytes));
+            expect(read.shown, bytes).toBe(false);
+            expect(!read.shown && read.why, bytes).toBe(`The arguments do not read as the schema's "show": Value ${places} outside allowed Precision range: 0 to 8`);
+        }
+    });
+});
+
 describe("what is shown of a value", () => {
     it("a byte string is its length and at most its first 16 bytes; hex is for the eye only", () => {
         expect(bytesWords(new Uint8Array([]))).toBe("0 bytes");

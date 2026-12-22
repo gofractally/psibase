@@ -77,7 +77,7 @@ export const warmSupervisor = (): void => {
         // (This page says what it is doing itself: no strip.)
         getSupervisor({ progress: false })
             .preLoadPlugins([
-                { service: "host", plugin: "accounts" },
+                { service: "host", plugin: "login" },
                 { service: "auth-sig", plugin: "plugin" },
                 { service: "transact", plugin: "plugin" },
             ])

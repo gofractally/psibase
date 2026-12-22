@@ -4,6 +4,13 @@
 //! Deposit, Withdraw, the user's Activity, the Explorer, and the Relay's
 //! tools (among them: publishing a proof from a file).
 //!
+//! THE BRIDGE HOLDS ETH AND ANY ERC20 COIN ITS VAULT REGISTERED. Each coin
+//! is shown as itself: by what the plugin says it is called here (`eth`,
+//! `eth.usdt`, or `eth.#9` until its token is named), with its amounts
+//! written with its own decimal places. A deposit or a withdrawal is of
+//! the coin chosen on its screen; a coin is brought over by its contract's
+//! address (the vault's `register`, shown as a call).
+//!
 //! It is a second view of the bridge's client plugin, beside the page.
 //! What it shows it reads through LIVE QUERIES on its own app's plugin
 //! (`queries.rs`), kept open for as long as the view is: each is answered
@@ -11,6 +18,11 @@
 //! reads nothing itself, keeps nothing but the last answer of each, hears
 //! no event, and never asks again. One more query is open only while a
 //! batch is in front: what that batch pays and how it is signed.
+//!
+//! THE ACCOUNT'S OWN ETHEREUM WALLET is in the browser: its keys are in
+//! the user's vault, and a terminal has none. The view asks the plugin
+//! once, as it opens, to ask the vault (`wallet_open`), and shows in one
+//! line what the plugin then says of it (`wallet.vaultSaid`).
 //!
 //! What the user does is an intent of the plugin's. What needs a
 //! transaction on Ethereum is SHOWN (to, value, data, a ready command
@@ -38,6 +50,7 @@ struct Book {
     public: Option<live::Watch>,
     mine: Option<live::Watch>,
     relay: Option<live::Watch>,
+    wallet: Option<live::Watch>,
     /// The live query of the batch in front, while one is.
     batch: Option<live::Watch>,
 }
@@ -151,10 +164,21 @@ fn watch() {
             redraw();
         },
     );
+    let wallet = live::watch(
+        &host::service(),
+        queries::wallet::Variables {}
+            .request()
+            .expect("a query without parameters"),
+        move |item| {
+            with(|b| b.model.wallet(item.map_err(said)));
+            redraw();
+        },
+    );
     with(|b| {
         b.public = Some(public);
         b.mine = Some(mine);
         b.relay = Some(relay);
+        b.wallet = Some(wallet);
     });
 }
 
@@ -199,13 +223,17 @@ async fn steps(path: String) -> Result<String> {
 async fn run(asks: Vec<Ask>) {
     for ask in asks {
         let sent = |result: Result<String>| result.map(Heard::Sent);
-        let call = |result: Result<api::EthCall>| result.map(Heard::Call);
+        let call = |result: Result<api::EthCall>| result.map(|call| Heard::Calls(vec![call]));
         let result = match ask.clone() {
             Ask::Leave => {
                 term::client().quit();
                 continue;
             }
-            Ask::Withdraw { address, amount } => sent(plugin().withdraw(address, amount).await),
+            Ask::Withdraw {
+                token,
+                address,
+                amount,
+            } => sent(plugin().withdraw(token, address, amount).await),
             Ask::Cancel { request } => sent(plugin().cancel(request).await),
             Ask::MakeBatch => sent(plugin().make_batch().await),
             Ask::Gather { batch, signer } => sent(plugin().gather(batch, signer).await),
@@ -213,9 +241,30 @@ async fn run(asks: Vec<Ask>) {
                 Ok(steps) => plugin().prove(steps).await.map(Heard::Proved),
                 Err(error) => Err(error),
             },
-            Ask::DepositCall { amount } => call(plugin().deposit_call(amount).await),
+            // A coin with a contract: the coin is asked to allow the vault
+            // first, then the vault is asked to take it. Both calls, in
+            // that order, or neither.
+            Ask::DepositCall {
+                token,
+                amount,
+                approve: true,
+            } => match plugin().approve_call(token, amount).await {
+                Ok(allow) => plugin()
+                    .deposit_call(token, amount)
+                    .await
+                    .map(|deposit| Heard::Calls(vec![allow, deposit])),
+                Err(error) => Err(error),
+            },
+            Ask::DepositCall {
+                token,
+                amount,
+                approve: false,
+            } => call(plugin().deposit_call(token, amount).await),
+            Ask::RegisterCall { contract } => call(plugin().register_call(contract).await),
             Ask::BatchCall { nonce } => call(plugin().batch_call(nonce).await),
-            Ask::ClaimCall { recipient } => call(plugin().claim_call(recipient).await),
+            Ask::ClaimCall { token, recipient } => {
+                call(plugin().claim_call(token, recipient).await)
+            }
         };
         with(|b| b.model.heard(ask, result.map_err(refusal)));
         redraw();
@@ -253,6 +302,14 @@ impl ViewHandler for View {
             watch();
         }
         redraw();
+        if first {
+            // ONCE, AS THE VIEW OPENS: the plugin asks the vault, and its
+            // answer (`wallet`) then says what a terminal has of the
+            // account's own Ethereum wallet. Where it cannot be asked
+            // (nobody is signed in), the wallet's answer is null and
+            // there is nothing to say.
+            let _ = plugin().wallet_open(String::new(), 0).await;
+        }
         Ok(())
     }
 

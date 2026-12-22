@@ -1,5 +1,5 @@
 {
- "build": "/Users/dlarimer/psibase-rs-config-build/cmake",
+ "build": "<home>/psibase-rs-config-build/cmake",
  "psinode_version": "psinode 0.29.0",
  "ran_at": "2026-12-06T10:21:19Z",
  "counts": {

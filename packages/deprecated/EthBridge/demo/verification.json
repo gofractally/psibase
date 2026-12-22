@@ -141,7 +141,7 @@
     "env.abortMessage"
   ],
   "package": {
-    "path": "/Users/dlarimer/psibase-exchange/packages/user/target/wasm32-wasip1/release/packages/EthBridge.psi",
+    "path": "packages/user/target/wasm32-wasip1/release/packages/EthBridge.psi",
     "sha256": "0205455c6c883fa80f23d4ec32f1663d6e0f990f7e586ada19210f7f16182ed3",
     "bytes": 791427
   },
