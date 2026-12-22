@@ -3404,3 +3404,60 @@ fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
     assert_eq!(request_ids(&chain), [earlier, id]);
     Ok(())
 }
+
+/// THE CONTROL of the test after it: the bridge holds one large coin and,
+/// in a LATER Bitcoin block, as many of the smallest deposits as a payment
+/// may have inputs. A withdrawal the large coin can pay is taken, and its
+/// batch is made.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_withdrawal_is_paid_by_the_large_coin_with_the_most_small_coins_after_it(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let small = vec![world.policy.min_deposit; world.policy.max_inputs as usize];
+    let large = paid(&chain, &mut world, alice, &[2_000_000])?;
+    large.deposit(&chain, &world, 0)?;
+    let crowd = paid(&chain, &mut world, alice, &small)?;
+    for vout in 0..small.len() as u32 {
+        crowd.deposit(&chain, &world, vout)?;
+    }
+    let asked = withdraw(&chain, &world, alice, 500_000)?;
+    batch(&chain, &world)?;
+    assert_eq!(request(&chain, asked).unwrap().status, status::IN_BATCH);
+    Ok(())
+}
+
+/// The faults this catches (gofractally/psibase#3167): THE BRIDGE PAYING
+/// ONLY FROM ITS OLDEST COINS. The same coins as in the control, but the
+/// small deposits are in the OLDER block: as many of the policy's smallest
+/// deposit as a payment may have inputs (64 of 1,000 sat), and after them
+/// one coin of 2,000,000. The large coin alone pays a withdrawal of
+/// 500,000 four times over, so the withdrawal is taken and its batch is
+/// made, whatever the small coins are worth together (64,000, less than
+/// the withdrawal). A planner that tries only the oldest coins answers
+/// that the bridge cannot pay.
+///
+/// RED ON HEAD at `0e63fb866d`: `withdraw` refuses the request with "The
+/// bridge can pay at most 49390 sat to this address now, with a network
+/// fee of 13610 sat", while the bridge holds 2,064,000 sat.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_withdrawal_the_large_coin_can_pay_is_paid_with_the_most_small_coins_before_it(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let small = vec![world.policy.min_deposit; world.policy.max_inputs as usize];
+    let crowd = paid(&chain, &mut world, alice, &small)?;
+    for vout in 0..small.len() as u32 {
+        crowd.deposit(&chain, &world, vout)?;
+    }
+    let large = paid(&chain, &mut world, alice, &[2_000_000])?;
+    large.deposit(&chain, &world, 0)?;
+    let asked = withdraw(&chain, &world, alice, 500_000)?;
+    batch(&chain, &world)?;
+    assert_eq!(request(&chain, asked).unwrap().status, status::IN_BATCH);
+    Ok(())
+}
