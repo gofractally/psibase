@@ -26,7 +26,7 @@ const bytes = (hex: string) => new Uint8Array((hex.match(/../g) ?? []).map((b) =
 const hex = (b: Uint8Array) => Array.from(b, (v) => v.toString(16).padStart(2, "0")).join("");
 
 type State = { status: string; reason: string; user: string };
-type Opened = { request: string; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; stopped: boolean };
+type Opened = { request: string; onItem: (item: { block: number; pending: boolean; followed: boolean; answer: Uint8Array }) => void; /** The library's word that the query is over, and not by the page's stop. */ onEnd?: (error?: string) => void; stopped: boolean };
 
 const play = (user = "alice") => {
     let state: State = { status: "live", reason: "", user };
@@ -35,8 +35,8 @@ const play = (user = "alice") => {
     const calls: [string, unknown][] = [];
     const answers: { next: unknown } = { next: { state: "APPLIED", id: "7" } };
     const plugin = {
-        live(prepared: Uint8Array, onItem: Opened["onItem"]) {
-            const query = { request: hex(prepared), onItem, stopped: false };
+        live(prepared: Uint8Array, onItem: Opened["onItem"], onEnd?: Opened["onEnd"]) {
+            const query = { request: hex(prepared), onItem, onEnd, stopped: false };
             opened.push(query);
             return () => void (query.stopped = true);
         },
@@ -85,6 +85,12 @@ const keys = (value: unknown, out: string[] = []): string[] => {
             keys(v, out);
         }
     return out;
+};
+
+/** A list of markets that was read. (One that was not is no list: the test that meets it fails here, saying why.) */
+const listOf = (answer: H.Market[] | H.Unread): H.Market[] => {
+    if (!Array.isArray(answer)) throw new Error("the list of markets was not read: " + answer.unread);
+    return answer;
 };
 
 beforeEach(() => setPlugin(undefined));
@@ -156,13 +162,13 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect(market.pool.quote).toBe(big(cases.model.pool.quote));
         expect(market.day!.close).toEqual(market.last);
         expect([typeof market.id, typeof market.base.id, typeof market.fee_ppm]).toEqual(["number", "number", "number"]);
-        expect(answered("markets", hooks.markets(100, null)).value[0].last).toEqual(market.last);
+        expect(listOf(answered("markets", hooks.markets(100, null)).value)[0].last).toEqual(market.last);
     });
 
     it("a market's two short names are what its maker gave it, as the plugin says them: none is the empty text", () => {
         const host = play();
         const seen: string[][] = [];
-        hooks.markets(100, null)((list) => seen.push([list[0].base_name, list[0].quote_name]));
+        hooks.markets(100, null)((answer) => seen.push([listOf(answer)[0].base_name, listOf(answer)[0].quote_name]));
         host.answer("markets-named");
         host.answer("markets");
         expect(seen).toEqual([["BTC", "USD2027"], ["", ""]]);
@@ -335,6 +341,38 @@ describe("a live query", () => {
         hooks.session((s) => seen.push(s.user));
         host.state({ user: "alice" });
         expect(seen).toEqual([null, "alice"]);
+    });
+
+    it("nobody signed in is said only by a plugin that is up: while it is starting the session says that it is not known yet, whoever the state names", () => {
+        const host = play("");
+        host.state({ status: "starting" });
+        const seen: H.Session[] = [];
+        hooks.session((s) => seen.push(s));
+        host.state({ status: "live" });
+        host.state({ user: "alice" });
+        host.state({ status: "starting" });
+        host.state({ status: "stale", user: "" });
+        expect(seen).toEqual([{ user: null, starting: true }, { user: null }, { user: "alice" }, { user: null, starting: true }, { user: null }]);
+    });
+
+    it("a list of markets that could not be read is handed on as unread and never as an empty list: an answer that has no list, and a query that is over before any answer; a list is a list, and the end of a query that has said its list changes nothing", () => {
+        const host = play();
+        const seen: (H.Market[] | H.Unread)[] = [];
+        hooks.markets(100, null)((answer) => seen.push(answer));
+        // (An answer the list cannot be read from, whatever it says instead.)
+        host.opened[0].onItem({ block: 0, pending: false, followed: false, answer: new Uint8Array([2]) });
+        expect(seen.map((s) => (Array.isArray(s) ? "list" : Object.keys(s).join()))).toEqual(["unread"]);
+        host.answer("markets");
+        expect(Array.isArray(seen[1]) && seen[1].length > 0).toBe(true);
+        host.opened[0].onEnd?.("the host could not start");
+        expect(seen.length).toBe(2);
+        // OVER BEFORE ANY ANSWER: nothing will ever come, and that is said, with the words it ended with.
+        const other = play();
+        const said: (H.Market[] | H.Unread)[] = [];
+        hooks.markets(100, null)((answer) => said.push(answer));
+        expect(typeof other.opened[0].onEnd).toBe("function");
+        other.opened[0].onEnd?.("the host could not start");
+        expect(said).toEqual([{ unread: "the host could not start" }]);
     });
 });
 

@@ -19,7 +19,8 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 
 let root: Root | null = null;
 async function page(query: string) {
-    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    // (the market's page: the address names the market, on the six sample markets)
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query + "&market=1&markets=few");
     vi.resetModules();
     const { App } = await import("./app");
     document.body.innerHTML = '<div id="root"></div>';
@@ -484,10 +485,10 @@ describe("the transfer of a margin account opens from its entries, and by an add
         await press(doc, "#dlg .foot .ghost");
         await until("the dialog gone", () => !doc.querySelector("#dlg"));
         expect([kinds(doc), (one(doc, "#amount") as HTMLInputElement).value]).toEqual(before);
-        // (signed out there is no account to transfer to: the kinds of order alone)
+        // (signed out no form is drawn at all: the landing page stands at the market's address, with Sign in)
         doc = await page("margin=long&show=signedout");
-        await until("the form", () => doc.querySelectorAll("#form .types button").length > 0);
-        expect([kinds(doc).map((k) => k.replace("*", "")), doc.querySelector("#mmove")]).toEqual([["Limit", "Market", "Stop"], null]);
+        await until("the landing page", () => !!doc.querySelector("#landing #signin"));
+        expect([doc.querySelector("#form"), doc.querySelector("#mmove")]).toEqual([null, null]);
     });
 });
 

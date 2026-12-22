@@ -1,0 +1,151 @@
+/* THE MARKETS' CARDS AND THEIR LIST (components/markets.tsx). The exchange's own palette and type (ex.css). Up and
+   down are never said by colour alone: an arrow and a sign go with it. (A star is star.css's.)
+   EVERY RULE HERE IS INSIDE `.mkts` (the list of all markets, and the landing page's top markets) or one of their own
+   ids: none reaches a market's page, which has classes of the same names (.acts, .buy, .sell). */
+
+/* ---- a change, a line ---- */
+.mkts .arr{flex:none;width:9px;height:9px;fill:currentColor}
+.mkts .chg{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
+.mkts .chg.up{color:var(--up-ink)} .mkts .chg.down{color:var(--down-ink)} .mkts .chg.flat{color:var(--ink2)} .mkts .chg.none{color:var(--ink3);font-weight:500}
+
+.mkts .spark{display:block;width:100%;height:100%;overflow:visible}
+.mkts .spark.up{color:var(--up)} .mkts .spark.down{color:var(--down)} .mkts .spark.flat,.mkts .spark.none{color:var(--ink3)}
+.mkts .spark .ln{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.mkts .spark .area{fill:currentColor;opacity:.1}
+.mkts .spark .base{stroke:currentColor;stroke-width:1;stroke-dasharray:2 3;opacity:.5;vector-effect:non-scaling-stroke}
+
+.mkts .ttl small>.tag.mine:first-child{margin-left:0}
+
+.mkts .ttl{min-width:0;display:flex;flex-direction:column;line-height:1.25;text-align:left}
+.mkts .ttl b{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkts .ttl small{display:flex;align-items:center;flex-wrap:wrap;row-gap:2px;min-width:0;font-size:12px;font-weight:400;color:var(--ink3);white-space:nowrap}
+
+/* ---- the home ---- */
+#allmarkets>*+*{margin-top:8px}
+#hometop{display:flex;align-items:center;gap:10px;padding:6px 12px;min-height:58px}
+#hometop h1{margin:0;font-size:20px;font-weight:650;letter-spacing:-.01em}
+#hometop .count{padding:2px 9px;border-radius:999px;background:var(--chip);color:var(--ink2);font-size:12px;font-weight:550}
+#hometop #live{margin-left:auto}
+
+#tiles{display:grid;grid-template-columns:repeat(var(--tiles,3),minmax(0,1fr));gap:8px}
+#tilepick{display:none}
+.mkts .tile .phead{min-height:38px}
+.mkts .tile .phead small{font-size:11px;color:var(--ink3)}
+/* (a row: the market's name, which gives way; its figure and its change, each whole, the change in a column of its own) */
+.mkts .trow{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(74px,auto);gap:8px;align-items:center;width:100%;min-height:48px;padding:0 12px;text-align:left}
+.mkts .trow+.trow{border-top:1px solid var(--line2)}
+.mkts .trow:hover{background:var(--line2)}
+.mkts .trow .ttl b{font-size:13px}
+.mkts .trow .ttl small{font-size:11.5px}
+.mkts .trow .val{font-size:13px;font-weight:550;white-space:nowrap;text-align:right}
+.mkts .trow .chg{justify-content:flex-end;font-size:13px}
+.mkts .trow>b{font-size:13px;font-weight:600;white-space:nowrap;text-align:right}
+.mkts .val em,.mkts table.mk em{font-style:normal;font-weight:400;color:var(--ink3);font-size:12px}
+
+#hometools{display:flex;align-items:center;gap:8px 12px;padding:6px 12px;flex-wrap:wrap}
+.mkts .pills{display:flex;gap:4px;flex-wrap:wrap;min-width:0}
+.mkts .pills button{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 14px;border-radius:999px;font-size:13.5px;font-weight:550;color:var(--ink2);white-space:nowrap}
+.mkts .pills button:hover{background:var(--chip);color:var(--ink)}
+.mkts .pills button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
+.mkts .pills .s{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linejoin:round}
+.mkts .pills button[aria-pressed=true] .s{fill:currentColor}
+.mkts .search{display:flex;align-items:center;gap:8px;flex:0 1 250px;min-width:150px;min-height:40px;margin-left:auto;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--field);cursor:text}
+.mkts .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.mkts .search svg{flex:none;width:16px;height:16px;color:var(--ink3)}
+.mkts .search input{flex:1;min-width:0;height:38px;padding:0;border:0;outline:0;background:none;font-size:14px}
+.mkts .search input::placeholder{color:var(--ink3)}
+#homeview button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px}
+#homeview svg{width:15px;height:15px}
+#homebody .empty{min-height:240px}
+#homebody .empty svg{width:40px;height:40px}
+
+/* layout a: a shelf an asset, a card a market */
+#groups{display:grid;gap:8px;grid-auto-flow:row dense;align-items:start}
+.mkts .group{min-width:0;padding:8px;border:1px solid var(--line);border-radius:14px}
+.mkts .group h3{display:flex;align-items:center;gap:8px;min-height:30px;margin:0 0 8px;padding:0 4px;font-size:14.5px;font-weight:650}
+.mkts .group h3 b{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkts .group h3 small{font-size:12px;font-weight:500;color:var(--ink3)}
+.mkts .group h3 .n{margin-left:auto;font-size:12px;font-weight:500;color:var(--ink3);white-space:nowrap}
+.mkts .cards{display:grid;gap:8px}
+
+.mkts .card{position:relative;display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.mkts .card:hover{border-color:var(--ink3)}
+.mkts .card .open{display:block;width:100%;min-width:0;padding:10px 12px 0;text-align:left;border-radius:10px 10px 0 0}
+.mkts .card .head{display:flex;align-items:center;gap:10px;min-height:40px;padding-right:26px}
+.mkts .card .ttl b{font-size:14.5px}
+.mkts .card .px{display:flex;align-items:baseline;gap:6px;margin-top:10px}
+.mkts .card .px b{font-size:22px;font-weight:650;letter-spacing:-.01em;white-space:nowrap}
+.mkts .card .px em{font-style:normal;font-size:12px;color:var(--ink3);white-space:nowrap}
+.mkts .card .day{margin-left:auto;display:inline-flex;align-items:baseline;gap:5px}
+.mkts .card .day .chg{font-size:14px}
+.mkts .card .day small{font-size:11px;color:var(--ink3)}
+/* (where nothing answers the 24 hours: the day's change, the strip's own figure, in the strip's two colours) */
+.mkts .card .px .day b{font-size:14px;font-weight:600;letter-spacing:0}
+.mkts .sparkbox{position:relative;display:block;height:46px;margin-top:8px}
+.mkts .sparkbox i{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-size:12px;color:var(--ink3)}
+.mkts .card .stats{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.25fr) minmax(0,.7fr);gap:8px;margin:10px 0}
+.mkts .card .stats .stat b{font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mkts .card .star{position:absolute;top:10px;right:6px}
+.mkts .acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 12px 12px}
+.mkts .buy,.mkts .sell{min-height:40px;border-radius:8px;font-weight:650}
+.mkts .buy{background:var(--up-soft);color:var(--up-ink)} .mkts .buy:hover{background:var(--up);color:#fff}
+.mkts .sell{background:var(--down-soft);color:var(--down-ink)} .mkts .sell:hover{background:var(--down);color:#fff}
+
+/* the list */
+#mklist{overflow:clip}
+.mkts table.mk th{height:40px;padding-top:0;padding-bottom:0}
+.mkts table.mk th button{display:inline-flex;align-items:center;gap:4px;min-height:40px;font-size:11px;font-weight:500;color:var(--ink3);white-space:nowrap}
+.mkts table.mk th button:hover{color:var(--ink)}
+.mkts table.mk th[aria-sort=ascending] button,.mkts table.mk th[aria-sort=descending] button{color:var(--ink);font-weight:650}
+.mkts table.mk th .arr{width:8px;height:8px}
+.mkts table.mk td{height:58px}
+.mkts table.mk tbody tr{cursor:pointer}
+.mkts table.mk tbody tr:hover{background:var(--line2)}
+.mkts table.mk tbody tr:last-child td{border-bottom:0}
+.mkts table.mk .st{width:46px;padding:0 0 0 6px}
+.mkts table.mk .rk{width:30px;padding-left:0;padding-right:4px;color:var(--ink3);text-align:right}
+.mkts table.mk th.nm,.mkts table.mk td.nm{text-align:left}
+.mkts .mkname{display:flex;align-items:center;gap:10px;min-height:44px;min-width:0;max-width:100%;text-align:left}
+.mkts .mkname .ttl b{font-size:14px}
+.mkts table.mk td.pr{font-weight:600}
+.mkts table.mk td[data-day=change] b{font-weight:600;white-space:nowrap}
+.mkts table.mk th.sp{width:128px}
+.mkts table.mk td.sp .spark{width:104px;height:34px;margin-left:auto}
+.mkts table.mk td.go{width:1%;padding-right:12px}
+.mkts table.mk td.go .buy{min-height:36px;padding:0 18px}
+
+@media (max-width:700px){
+  #allmarkets>*+*{margin-top:0}
+  #hometop{padding:6px 10px;border-top:0}
+  #tiles{display:block}
+  #tilepick{display:flex;margin:8px}
+  #tilepick button{flex:1;padding:0 6px}
+  .mkts .tile[data-shown=false]{display:none}
+  /* (the tile shown is named by the pick above it; a tile that is the only one keeps its own heading) */
+  #tilepick~.tile .phead{display:none}
+  #hometools{padding:8px;margin-top:8px!important}
+  .mkts .pills button{min-height:44px}
+  .mkts .search{flex:1 1 150px;min-height:46px;margin-left:0}
+  .mkts .search input{height:44px;font-size:16px}
+  #homeview button{min-height:44px}
+  #homebody{padding:8px 8px 0}
+  #homebody:has(#mklist){padding:8px 0 0}
+  #groups{gap:14px}
+  .mkts .group{padding:0;border:0;border-radius:0}
+  .mkts .group h3{padding:0 4px}
+  .mkts .card .star{top:8px;right:4px;width:44px;height:44px}
+  .mkts .card .head{padding-right:34px}
+  .mkts .buy,.mkts .sell{min-height:44px}
+  /* the list on a narrow window: star, market, price over its change. (Its line is on the cards.) */
+  .mkts table.mk{table-layout:fixed}
+  .mkts table.mk th.st{width:50px} .mkts table.mk .sp{display:none}
+  .mkts table.mk th.pr{width:128px}
+  .mkts table.mk .st{padding-left:4px} .mkts table.mk .st .star{width:44px;height:44px}
+  .mkts table.mk td{height:64px}
+  .mkts table.mk td.pr{white-space:normal;line-height:1.3}
+  .mkts table.mk td.pr .chg{font-size:12px;justify-content:flex-end}
+  .mkts table.mk td.pr .show-n b{font-size:12px;font-weight:600;white-space:nowrap}
+  .mkts table.mk th button{min-height:44px;min-width:44px}
+  .mkts table.mk th:not(.nm) button{justify-content:flex-end}
+  .mkts .mkname .ttl b{white-space:normal}
+}

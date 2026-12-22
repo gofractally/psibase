@@ -20,7 +20,8 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 let root: Root | null = null;
 /** `before`: with the dummy hooks made and nothing drawn yet. */
 async function page(query: string, before?: (mock: Dummy) => void) {
-    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    // (These are the tests of a MARKET's page, on the six sample markets: the address names the first market unless the test's own names one.)
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query + "&market=1&markets=few");
     vi.resetModules();
     const { App } = await import("./app");
     before?.(mock());
@@ -147,11 +148,12 @@ describe("the order forms: an account that could not be read is not an empty one
         // (words that are empty: no Details to open)
         await rows("");
         expect(await button()).toEqual([WORDS, true, "", null]);
-        // AN ACCOUNT TRULY EMPTY is offered funds; SIGNED OUT, the sign-in
+        // AN ACCOUNT TRULY EMPTY is offered funds; SIGNED OUT, the sign-in: no form is drawn for nobody (the landing page
+        // stands at the market's address, with Sign in)
         await page("margin=empty");
         expect([text("#go"), off("#go"), text("#msg")]).toEqual(["Add funds", false, ""]);
         await page("show=signedout&margin=long");
-        expect([text("#go"), off("#go"), text("#mcoll"), text("#msg")]).toEqual(["Sign in", false, "—", ""]);
+        expect([text("#landing #signin"), off("#landing #signin"), there("#form")]).toEqual(["Sign in", false, false]);
     });
     it("the margin accounts are one thing to the page: the market's own account alone not read, or the list of every market alone, and the form and the Positions pane both say so", async () => {
         const failing = (which: (market: number | null) => boolean) => (m: Dummy) => {
@@ -185,8 +187,9 @@ describe("the order forms: an account that could not be read is not an empty one
         // NOTHING HELD is offered a deposit; SIGNED OUT, the sign-in
         await page("show=empty");
         expect([text("#go"), off("#go"), text("#avail") === "—", text("#msg")]).toEqual(["Deposit", false, false, ""]);
+        // (no form is drawn for nobody: the landing page stands at the market's address, with Sign in)
         await page("show=signedout");
-        expect([text("#go"), off("#go"), text("#avail")]).toEqual(["Sign in", false, "—"]);
+        expect([text("#landing #signin"), off("#landing #signin"), there("#form")]).toEqual(["Sign in", false, false]);
     });
 });
 
@@ -205,7 +208,7 @@ describe("the panes: a list that could not be read is marked, never \"none\"", (
         await page("atab=balances", (m) => void vi.spyOn(m, "balances").mockImplementation(() => (tell) => (tell([], { block: 1, live: true }), () => undefined)));
         expect([there("#unread-balances"), there("#firstdeposit")]).toEqual([false, true]);
         await page("show=signedout&atab=balances");
-        expect([there("#unread-balances"), there("#firstdeposit")]).toEqual([false, false]);
+        expect([there("#unread-balances"), there("#firstdeposit"), there("#landing #signin")]).toEqual([false, false, true]);
         // (balances that have NOT ANSWERED YET are not balances that could not be read: no mark, and the form does not say so)
         await page("atab=balances", (m) => void vi.spyOn(m, "balances").mockImplementation(() => () => () => undefined));
         expect([there("#unread-balances"), text("#go") === WORDS]).toEqual([false, false]);

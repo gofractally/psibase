@@ -50,13 +50,16 @@ button{cursor:pointer;border:0;background:none;padding:0}
 #pick{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px 0 10px;border-radius:8px;background:var(--chip);
   font-size:17px;font-weight:650}
 #pick .car{width:0;height:0;border:5px solid transparent;border-top-color:var(--ink2);margin-top:5px}
+/* (the market's star, star.css, stands against its name) */
+#strip>.star{margin:0 -10px 0 -14px}
 #last{font-size:22px;font-weight:650;min-width:120px}
 .stat{display:flex;flex-direction:column;line-height:1.2}
 .stat small{font-size:11px;color:var(--ink3)}
 .stat b{font-weight:550;font-size:13px}
 #live{margin-left:auto;display:flex;align-items:center;gap:8px}
 .unread{display:flex;align-items:center;gap:8px}
-#app[data-markets="none"]{display:block}
+/* (the list of markets could not be read: said where the markets would be) */
+#unlisted{padding:14px 16px;gap:14px}
 .first{min-height:48px;padding:0 22px;border-radius:8px;font-size:16px;font-weight:650;background:var(--accent);color:var(--accent-ink)}
 .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--ink2)}
 .badge i{width:8px;height:8px;border-radius:50%;background:var(--up)}
@@ -72,6 +75,13 @@ button{cursor:pointer;border:0;background:none;padding:0}
   border-radius:8px;text-align:left}
 #picker .row:hover,#picker .row[aria-current=true]{background:var(--chip)}
 #picker .row b{font-weight:600} #picker .row span{text-align:right}
+#picker .row b small{display:block;margin-top:2px;line-height:1.2}
+#picker .row b small>.tag.mine{margin-left:0}
+/* (under the favourites: the way to every other market, and a new one) */
+#picker .all{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:0 10px;border-radius:8px;font-weight:550}
+#picker .all::after{content:"";flex:none;width:7px;height:7px;margin-right:4px;border:solid var(--ink3);border-width:2px 2px 0 0;transform:rotate(45deg)}
+#picker .all:hover{background:var(--chip)}
+#picker .row+.all{margin-top:4px;border-top:1px solid var(--line2);border-radius:0}
 #picker .new{width:100%;min-height:44px;margin-top:4px;border-top:1px solid var(--line2);color:var(--accent);font-weight:550;border-radius:0 0 8px 8px}
 
 /* chart */
@@ -299,6 +309,9 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #acct{min-height:260px;max-height:560px}
   .pool,.posgrid{grid-template-columns:1fr 1fr}
   #picker{left:8px;top:54px}
+  /* (a narrow strip has no room beside a name with its handles: the star ends the strip, after Live. It is 44 px to
+     press and takes a line no higher than the figures beside it) */
+  #strip>.star{order:1;width:44px;height:44px;margin:-8px -10px}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}
   #acct td,#acct th{padding-left:5px;padding-right:5px} #acct th:first-child,#acct td:first-child{padding-left:10px}
@@ -522,3 +535,29 @@ dialog.wide{width:min(480px,calc(100vw - 24px))}
 #acct td.tk .tok,#acct td.tk .pair{max-width:100%}
 #acct td .tok{--tokw:clamp(4.6em,calc((100vw - 1280px)*.25 + 4.6em),9em)}
 #acct td.tk .tok{--tokw:none}
+
+/* ---- the exchange's name, and the bar of the places that are not a market (components/top.tsx) ---- */
+#brand{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 6px 0 2px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:16px;font-weight:700;letter-spacing:-.01em}
+#brand:hover{background:var(--chip)}
+#brand .mark{flex:none;width:28px;height:28px}
+#brand .mark rect{fill:var(--accent)}
+#brand .mark path{fill:none;stroke:var(--accent-ink);stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+/* (in a market's strip the name takes the room the strip had to spare at 1280: the strip stays one row there. Its box
+   is a whole number of px wide, whatever the face its word is set in: what follows it in the strip stands on whole px) */
+#strip>#brand{flex:none;width:110px;margin-right:-12px;padding:0 4px 0 0;gap:7px;font-size:15px;white-space:nowrap}
+#strip>#brand .mark{width:26px;height:26px}
+@media (min-width:701px){ #strip{column-gap:18px} }
+#app[data-at]{display:block}
+#app[data-at]>*+*{margin-top:8px}
+#top{display:flex;align-items:center;gap:6px 18px;padding:6px 12px;min-height:58px;flex-wrap:wrap}
+#top nav{display:flex;gap:4px;margin-left:auto}
+#top nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:999px;color:var(--ink2);text-decoration:none;font-weight:550}
+#top nav a:hover{background:var(--chip);color:var(--ink)}
+#top nav a[aria-current=page]{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:650}
+#loading{min-height:240px}
+@media (max-width:700px){
+  #strip>#brand b{display:none}
+  #strip>#brand{width:auto;margin-right:-4px;padding:0}
+  #app[data-at]>*+*{margin-top:0}
+  #top{padding:6px 10px;border-radius:0;border-width:0 0 1px}
+}

@@ -3,7 +3,7 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, HistoryState, LendingMarket, MarginBalance, Market, Mode, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stage2Position, Stop, TokenInfo } from "../hooks";
-import type { HistoryPage, HistoryPages } from "../lib/history";
+import { HISTORY_PAGE, type HistoryPage, type HistoryPages } from "../lib/history";
 import { about, amount, dayText, shortStamp, stamp, timeText, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
@@ -17,8 +17,6 @@ import { MarginPositions, type MarginSheet, OrderLoanRow, Rate, cancelRepays, ma
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
-/** The rows of one page of the history, and of its live tail. */
-export const HISTORY_PAGE = 25;
 const PAGE = HISTORY_PAGE;
 
 const Icon = ({ d }: { d: ReactNode }) => (

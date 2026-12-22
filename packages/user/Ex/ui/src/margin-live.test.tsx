@@ -1348,7 +1348,7 @@ describe("the history's lines of a margin account, in the terminal's words", () 
     });
 
     it("the History table draws them so: the word, the order's number after it, the amount in its token, and the loan's lines under their line in the loan's token", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
@@ -1396,7 +1396,7 @@ describe("the history's lines of a margin account, in the terminal's words", () 
     });
 
     it("the History table draws the plugin's forced cover with a network's flags: Forced cover, what was sold, the cover's price, and under it Repaid in the loan's token and Charge in the token sold, converted to nothing", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
@@ -1436,7 +1436,7 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
      * its two tokens), its tape the rows handed in; `tape`: the plugin says the tape anew. `lines`: the History's.
      */
     async function pageWith(first: Trade[], lines?: Entry[]) {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
@@ -1496,7 +1496,7 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
 
 describe("what the plugin has no answer for is not on a network's page", () => {
     it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no profit and loss, no stops of a position; the Positions tab is there", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
@@ -1530,7 +1530,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
 describe("the market shown: the form's lines and the Positions row are of one answer", () => {
     /** The page with a network's flags over the mock-up's long; from then on the test says each of the two queries' answers itself. */
     async function pageOver() {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions&market=1&markets=few");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);

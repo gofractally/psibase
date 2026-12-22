@@ -15,6 +15,8 @@
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
 // After every press nothing is wider than the window.
+//
+// THE PERSON'S SCHEME IS GIVEN TWO WAYS AT ONCE, by the address (?scheme=, read by the dummy hooks) and by the cookie a network keeps it in (read by the node's script in a network build's head): on a network the two are one setting, so the walk holds over a build with a network's files as well (EX_FILE).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -44,6 +46,10 @@ const BASE = `https://127.0.0.1:${PORT}/`;
 const ZONE = "Asia/Kolkata";
 
 if (!fs.existsSync(FILE)) throw new Error("no mock build: run `yarn mock` first");
+/** A network's build keeps the page's script in a file of its own, a module its document names; the mock is one file with its script inside it. */
+const OWN_MODULE = /<script type="module"[^>]*\ssrc="([^"]+)"/.exec(fs.readFileSync(FILE, "utf8"))?.[1] ?? null;
+/** The person's scheme as a network keeps it on a device: the cookie of the user's preferences, for the account in front. */
+const schemeCookie = (scheme) => ({ name: "psibase-preferences", value: encodeURIComponent(JSON.stringify({ now: "walker", of: { walker: { appearance: scheme } } })), url: BASE });
 
 let checks = 0;
 const fail = (text) => { throw new Error(text); }; // prettier-ignore
@@ -132,6 +138,25 @@ function walker(page, narrow) {
         async pick(id, value) {
             await w.press(`#${id}`);
             await w.press(`#${id}-list [data-v="${value}"]`);
+        },
+        /**
+         * THE MENU UNDER THE MARKET'S NAME, as it stands open: her favourites, each row by its market's number and, where
+         * the market is there by itself, why ("1 3 orders, 2 1 order, 4").
+         */
+        menu: () => page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => `${r.getAttribute("data-mk")} ${r.querySelector(".tag.mine")?.textContent ?? ""}`.trim()).join(", ")),
+        /** A MARKET THAT IS NOT IN HER MENU is opened as a person does it: the menu's All markets, and the market's card in the list of them all. */
+        async other(id) {
+            await w.press("#pick");
+            await w.press("#allmk");
+            await w.until(`the list of all markets, with market ${id}'s card`, async () => (await w.count("#strip")) === 0 && (await w.count(`#allmarkets .card[data-mk="${id}"] .open`)) === 1);
+            await w.press(`#allmarkets .card[data-mk="${id}"] .open`);
+            await w.until(`market ${id}'s page`, async () => (await w.count("#strip #pair")) === 1);
+        },
+        /** The star by the market's name is pressed: the market shown is then a favourite she chose (or, pressed again, no longer one). */
+        async star(on) {
+            ok((await w.attr("#strip .star", "aria-pressed")) === String(!on), `the star by the name is ${on ? "on already" : "not on"}`);
+            await w.press("#strip .star");
+            await w.until(`the star by the name ${on ? "on" : "off"}`, async () => (await w.attr("#strip .star", "aria-pressed")) === String(on));
         },
         value: (selector) => page.locator(selector).first().inputValue(),
         count: (selector) => page.locator(selector).count(),
@@ -330,17 +355,48 @@ function walker(page, narrow) {
     return w;
 }
 
-async function open(context, query, narrow) {
+/** `ready`: what is there once the page asked for is drawn (a market's page: its strip; with nobody signed in the landing page stands at a market's address). */
+async function open(context, query, narrow, ready = "#strip #pair") {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); }); // prettier-ignore
-    await page.goto(BASE + "?" + query);
-    await page.waitForSelector("#strip #pair");
+    // (the person's scheme, where the address gives one, is given as a network gives it too: the header says why)
+    const chosen = /(?:^|&)scheme=(dark|light)(?:&|$)/.exec(query)?.[1];
+    if (chosen) await context.addCookies([schemeCookie(chosen)]);
+    // (A MARKET'S PAGE: the root is the landing page, so the address names the market, of the six sample markets unless the walk asks for others.)
+    await page.goto(BASE + "?" + query + "&market=1&markets=few");
+    await page.waitForSelector(ready).catch(() => fail(`the page asked for was not drawn (${ready}) at ?${query}`));
     const w = walker(page, narrow);
     w.errors = errors;
     await w.overflow("at the start");
     return w;
+}
+/**
+ * BEFORE THE PAGE'S OWN SCRIPT HAS RUN the root already says the person's scheme: the document's head asks for the
+ * script that sets it (on a network the page's own copy of the node's), and it is answered. The page's module is held
+ * back while the root is read, then let go. Only a build that keeps the page's script in a file of its own has a
+ * "before": the mock is one file.
+ */
+async function beforeItsScript(context, scheme) {
+    await context.addCookies([schemeCookie(scheme)]);
+    const page = await context.newPage();
+    let letGo;
+    const held = new Promise((go) => (letGo = go));
+    await page.route((url) => url.pathname === OWN_MODULE, async (route) => { await held; await route.continue().catch(() => undefined); }); // prettier-ignore
+    const answered = [];
+    page.on("response", (r) => answered.push(`${r.status()} ${new URL(r.url()).pathname}`));
+    await page.goto(BASE + `?tick=off&scheme=${scheme}&market=1&markets=few`, { waitUntil: "commit" });
+    // (the document is read to its end: every script of it that is not held has run)
+    await page.waitForFunction(() => document.readyState !== "loading", null, { timeout: 8000 }).catch(() => undefined);
+    const root = await page.evaluate(() => ({ scheme: document.documentElement.dataset.scheme ?? null, canvas: document.documentElement.style.colorScheme || null, drawn: !!document.querySelector("#root > *"), asks: document.querySelector("head script[src]:not([type=module])")?.getAttribute("src") ?? null }));
+    // (the walk's own footing, not a check of the page: nothing was held back, so there is no "before" to read)
+    if (root.drawn) fail("the page's own script ran while the walk held it back");
+    ok(root.asks !== null && answered.includes(`200 ${root.asks}`), `the document's head asks for no script of the person's scheme that is answered: it asks for ${root.asks}; answered: ${answered.join(", ")}`);
+    ok(root.scheme === scheme && root.canvas === scheme, `before the page's own script has run the root says ${root.scheme} (canvas: ${root.canvas}), not the person's ${scheme}`);
+    letGo();
+    await page.waitForSelector("#strip #pair");
+    await page.close();
 }
 const done = async (w, name) => {
     ok(w.errors.length === 0, `${name}: errors on the page: ${w.errors.join(" | ")}`);
@@ -426,16 +482,37 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#mode button:nth-child(1)");
     await w.targets("the chart");
 
-    // ---- the market picker
+    // ---- the menu under the market's name: her favourites, and only those. She has orders in two of the six markets.
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 6, "the picker does not list the six sample markets");
-    ok((await page.locator("#picker .sidetag").first().textContent()) === "Side pool of BTC/USD", "the side pool is not named as one");
-    await w.targets("the picker");
+    ok((await w.menu()) === "1 3 orders, 2 1 order", `the menu under the name is not the two markets she has orders in, each with how many: ${await w.menu()}`);
+    ok((await w.text("#picker > #allmk")) === "All markets" && (await w.text("#picker > #newmk")) === "+ New market", "under her favourites the menu does not lead to all markets and to a new one");
+    await w.targets("the menu");
     await w.press('#picker [data-mk="2"]');
     await w.until("ETH/USD shown", async () => (await w.pair()) === "My ether/USD");
+    // A MARKET SHE HAS NOTHING IN is in the list of all markets, which the menu leads to. The star by its name puts it
+    // into the menu, where it has no reason beside it (she chose it); a side pool is named as one there.
+    await w.other(4);
+    ok((await w.pair()) === "BTCUSD/USD", `the card of the list of all markets opened ${await w.pair()}`);
+    await w.star(true);
     await w.press("#pick");
+    ok((await w.menu()) === "1 3 orders, 2 1 order, 4", `with the market shown starred the menu is: ${await w.menu()}`);
+    ok((await page.locator("#picker .sidetag").first().textContent()) === "Side pool of BTC/USD", "the side pool is not named as one");
+    ok((await w.attr('#picker [data-mk="4"]', "aria-current")) === "true", "the market shown is not marked in the menu");
+    await w.targets("the menu, with a market she starred");
+    if (!narrow) await shot(w, `${tag} menu`);
     await w.press('#picker [data-mk="1"]');
     await w.until("BTC/USD shown", async () => (await w.pair()) === "BTC/USD");
+    // (a market that is there by itself keeps its star: it is on, and cannot be taken off)
+    ok((await w.attr("#strip .star", "aria-pressed")) === "true" && (await page.isDisabled("#strip .star")), "the star of a market she has orders in is not on and kept");
+    // WHERE THE STAR STANDS. Wide: against the market's name, before the price, on the name's line. Narrow (a name with
+    // its handles leaves no room beside it): it ends the strip, after Live, on Live's line, and that line is no higher
+    // for it than the figures beside it.
+    const star = await page.evaluate(() => {
+        const box = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, r: b.right, b: b.bottom, mid: (b.top + b.bottom) / 2 }; }; // prettier-ignore
+        return { star: box("#strip .star"), name: box("#pick"), last: box("#last"), live: box("#live"), strip: box("#strip") };
+    });
+    if (narrow) ok(star.star.l >= star.live.r - 12 && Math.abs(star.star.mid - star.live.mid) <= 3 && star.strip.b - star.last.b <= 9, `on a narrow window the star does not end the strip after Live, on its line, the line no higher for it: ${JSON.stringify(star)}`);
+    else ok(star.star.l >= star.name.r - 1 && star.star.r <= star.last.l + 12 && Math.abs(star.star.mid - star.name.mid) <= 3, `on a wide window the star does not stand against the market's name, before the price: ${JSON.stringify(star)}`);
 
     // ---- a price picked in the book goes into the form
     await w.section("book");
@@ -761,8 +838,9 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#ok");
     await w.toast("Market created");
     await w.until("the new market is shown", async () => (await w.pair()) === "ETHLP/USD" && (await w.text("#feestat")) === "0.30%");
+    // (she made it, and has its pool's shares: it is in her menu by itself)
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 7, "the new market is not in the picker");
+    ok(/(^|, )7 Pool shares(,|$)/.test(await w.menu()), `the market she made is not in her menu for its pool's shares: ${await w.menu()}`);
     await w.press("#newmk");
     ok((await w.text("dialog h3")) === "New market" && !(await page.isDisabled("#m-base")), "New market does not open");
     // Nothing typed: the sheet's button is off, and its line says nothing.
@@ -782,12 +860,16 @@ async function stage1(context, narrow, scheme, tag) {
 
 // ------------------------------------------------- states a press does not reach
 async function states(context, narrow, tag) {
-    // nobody signed in
-    let w = await open(context, "tick=off&show=signedout", narrow);
+    // nobody signed in: no market's page is drawn for them. At a market's address the landing page stands, with Sign in
+    // as its one button; signed in by it (the mock's round signs the sample person in) they are at the market, whose
+    // form is somebody's.
+    let w = await open(context, "tick=off&show=signedout", narrow, "#landing #signin");
+    ok((await w.count("#strip")) === 0 && (await w.count("#go")) === 0, "signed out, a market's page is drawn at its address");
+    ok((await w.text("#signin")) === "Sign in" && (await w.count("#landing #markets")) === 0, "signed out, the landing page does not offer Sign in alone, with nothing of the markets");
+    await w.press("#signin");
+    await w.page.waitForSelector("#strip #pair");
     await w.section("order");
-    ok((await w.text("#go")) === "Sign in", "signed out, the form does not offer Sign in");
-    await w.press("#go");
-    await w.until("signed in", async () => (await w.text("#go")) === "Enter an amount");
+    await w.until("signed in, at the market the address names", async () => (await w.text("#go")) === "Enter an amount");
     await done(w, `${tag} signedout`);
 
     // nothing at the exchange yet
@@ -1059,9 +1141,7 @@ async function tokens(context, narrow, scheme, tag) {
     }
 
     // ---- two tokens called the same: each its own coin everywhere, and its own handle in the strip
-    await w.press("#pick");
-    await w.targets("the picker");
-    await w.press('#picker [data-mk="6"]');
+    await w.other(6);
     await w.until("the look-alike market", async () => (await w.pair()) === "USD/USD");
     const alike = await page.evaluate(() => ({
         strip: [...document.querySelectorAll("#pair .tok")].map((t) => [t.querySelector(".hd").textContent, t.querySelector(".face").getAttribute("src")]),
@@ -1081,6 +1161,10 @@ async function tokens(context, narrow, scheme, tag) {
     ok(held.filter((r) => r.includes(" ")).join(", ") === "2 mybank.usd, 9 mybanc.usd", `her balances write a handle under: ${held.join(", ")}`);
     await w.overflow("balances with two tokens that read alike");
     await w.tokenAreas("balances with two tokens that read alike");
+    // (the other BTC/USD is a market she has nothing in: opened from the list of all markets and starred, it is in her menu beside the first)
+    await w.other(7);
+    await w.until("the other BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybanc.usd"));
+    await w.star(true);
     await w.press("#pick");
     await w.targets("the menu with two markets that read alike");
     const menu = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
@@ -1090,8 +1174,8 @@ async function tokens(context, narrow, scheme, tag) {
     ok(menu.filter((m) => m.marked).map((m) => m.is).join(", ") === "1 BTC/USD bridge-a.btc-main mybank.usd, 7 BTC/USD bridge-a.btc-main mybanc.usd", `the menu writes handles in: ${menu.map((m) => m.is).join(", ")}`);
     await w.overflow("the menu with two markets that read alike");
     await shot(w, `${tag} alike menu`);
-    await w.press('#picker [data-mk="7"]');
-    await w.until("the other BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybanc.usd"));
+    await w.press('#picker [data-mk="1"]');
+    await w.until("the first BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybank.usd"));
     await done(w, `${tag} alike`);
 
     // ---- a new market of such tokens: each row shows its token in full, the lists too; the short names are its maker's
@@ -1368,9 +1452,16 @@ async function twins(context, narrow, tag) {
         ok(JSON.stringify(texts) === JSON.stringify(want), `${where}: the fees after the names are ${JSON.stringify(texts)}`);
         ok(got.every((f) => f.whole), `${where}: a fee after a name is not shown whole inside its cell`);
     };
-    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs; the market that is
-    // the side pool of one of the two says of which, by its fee, and its row is no wider for it.
+    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs (she has orders in
+    // both); the market that is the side pool of one of the two says of which, by its fee, and its row is no wider
+    // for it (she has nothing there: it is opened from the list of all markets and starred, and the first is come back to).
+    await w.other(4);
+    await w.star(true);
     await w.press("#pick");
+    await w.press('#picker [data-mk="1"]');
+    await w.until("the first market is shown again", async () => (await w.text("#feestat")) === "0.10%" && (await w.pair()) === "BTC/USD");
+    await w.press("#pick");
+    ok((await w.menu()) === "1 3 orders, 2 1 order, 4, 8 1 order", `her menu on the network with two markets of one pair: ${await w.menu()}`);
     const rows = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
         const fee = r.querySelector(":scope > .fee"), b = fee?.getBoundingClientRect(), box = r.getBoundingClientRect(); // prettier-ignore
         const tag = r.querySelector(".sidetag"), words = document.createRange(), price = r.querySelector(":scope > span:not(.fee)").getBoundingClientRect(); // prettier-ignore
@@ -1414,7 +1505,8 @@ async function firstMarket(context, narrow, tag) {
     let presses = 0;
     const press = async (selector) => (presses++, await w.press(selector));
     const shown = async (selector) => (await page.locator(selector).evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().width > 0).length));
-    ok((await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets New market", "a network with no market does not say so with the one thing to do");
+    // (THE LANDING PAGE: the one thing to do is its first screen's button, and the markets' place says that there are none)
+    ok((await w.text("#firstmarket")) === "New market" && (await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets", "a network with no market does not say so with the one thing to do");
     ok((await shown("main button")) === 1, "more than one thing to do is offered on a network with no market");
     await press("#firstmarket");
     // Nothing at the exchange and the wallet not shown: the press that opened the sheet is the ask. (The sample wallet says yes.)
@@ -1548,12 +1640,13 @@ try {
                 continue;
             }
             // the device's own scheme is the opposite of the person's setting each time: the setting wins
+            if (OWN_MODULE) for (const scheme of SCHEMES) await run(`the person's scheme before the page's own script, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => beforeItsScript(c, scheme));
             for (const scheme of SCHEMES) await run(`stage 1, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => stage1(c, narrow, scheme, `${tag}-${scheme}`));
-            // Auto: the device's
+            // Auto: the device's (the root says no scheme, or, where a node's script holds it, the device's own)
             await run("auto follows the device", "dark", async (c) => {
                 const w = await open(c, "tick=off", narrow);
                 const lum = (await w.page.evaluate(() => getComputedStyle(document.body).backgroundColor)).match(/\d+/g).slice(0, 3).reduce((s, v) => s + Number(v), 0);
-                ok(lum < 200 && (await w.page.evaluate(() => document.documentElement.dataset.scheme)) === undefined, "Auto does not follow a dark device");
+                ok(lum < 200 && [undefined, "dark"].includes(await w.page.evaluate(() => document.documentElement.dataset.scheme)), "Auto does not follow a dark device");
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));

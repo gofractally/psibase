@@ -73,6 +73,8 @@ export { pxRatio, shape };
  * have it, WHATEVER failed (a field, the whole request, an answer that cannot be read), with the words of whoever
  * failed it; nothing here reads those words. Returns the stop.
  * EVERY ANSWER IS HANDED ON WITH ITS STAMP: the block the plugin stamped it with, and `followed` as `live`.
+ * A QUERY THAT IS OVER BEFORE IT WAS EVER ANSWERED (the library's word, with what ended it) will never be: for a hook
+ * with `failed` that is the failure, handed on once, under no block. Over after an answer, what was shown stays.
  */
 export const watch = <Variables extends object, Data, T>(
     artifact: PqlArtifact,
@@ -87,9 +89,11 @@ export const watch = <Variables extends object, Data, T>(
     let up = false;
     const open = () => {
         stop?.();
+        let answered = false;
         stop = plugin().live(
             prepared.request(variables),
             (item) => {
+                answered = true;
                 let picked: T | undefined, why = ""; // prettier-ignore
                 try {
                     const answer = prepared.read(item.answer);
@@ -105,7 +109,9 @@ export const watch = <Variables extends object, Data, T>(
                 else if (nobody !== undefined) onValue(nobody, stamp);
             },
             // (It is over: nothing arrives by itself any more. What was shown stays; the stamp says "not live".)
-            () => undefined,
+            (error) => {
+                if (!answered && failed) onValue(failed(error ?? ""), { block: 0, live: false });
+            },
         );
     };
     const follow = (state: ClientPluginState) => {

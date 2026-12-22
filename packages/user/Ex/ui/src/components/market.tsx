@@ -1,30 +1,38 @@
-// THE MARKET'S OWN PANELS: the strip with the market picker, the chart
-// panel, the order book, the trades, and Details (the one place where the
-// plumbing is said).
+// THE MARKET'S OWN PANELS: the strip with the market's name, its star and
+// the menu of the person's favourites under it, the chart panel, the order
+// book, the trades, and Details (the one place where the plumbing is said).
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Quantity, Stamp } from "../hooks";
-import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
+import { type Favs, isFav } from "../lib/markets";
+import { about, clock, fixed, pct, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
 import { useLive, useNarrow, useSize } from "../lib/use";
-import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { DAY, FORCED_COVER, dayChange, dayOf, daySince, dayVolume, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { Star } from "./star";
 import { Pair, Tok } from "./token";
+import { Brand } from "./top";
 import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
 export type ChartMode = "price" | "depth" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp | undefined; punit: number }) {
+/**
+ * THE MENU UNDER THE MARKET'S NAME IS THE PERSON'S FAVOURITES, and only those (lib/markets.ts `Favs`): the markets
+ * they starred, and by themselves the markets in which they have orders, a margin account or shares of the pool,
+ * each of those with why. Every other market is in the list of all markets, which the menu leads to; the star by
+ * the name puts the market shown into the menu and takes it out. (Where the build keeps no stars none is drawn,
+ * and the menu is the markets the person has something in.)
+ */
+export function Strip({ market, stamp, punit, favs }: { market: Market; stamp: Stamp | undefined; punit: number; favs: Favs }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
-    // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
+    // (a market that reads as another of the network does is written with its handles: the page's one rule, `marketsAlike`)
     const alike = marketsAlike(page.markets);
-    // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
-    const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
-    const since = day?.start ?? clockNow - (clockNow % 86400);
-    const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
-    const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
+    // THE MARKET'S DAY (view.ts `dayOf`: the one source of it, which the markets' cards and list say it from as well)
+    // (which way the day goes is worn by the price and by the change: up, down, or neither where it has not moved or no change is said)
+    const day = dayOf(market), way = day.way === "up" || day.way === "down" ? day.way : undefined; // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
     // (the strip's height is told to the page's rows: ex.css `--strip`. Long names make it two lines high, and the
     // panes under it are sized so that they end at the window's edge)
@@ -43,15 +51,17 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     }, []);
     return (
         <section className="panel" id="strip" ref={strip}>
+            <Brand />
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
                 <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
             </button>
-            <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
-            <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
-            <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
-            <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} <Tok t={market.base} m={market} /></b></div>
+            <Star market={market.id} favs={favs} />
+            <div id="last" className={way}>{px.shown}</div>
+            <div className="stat" id="today" title={daySince(day, page.hooks.now())}><small>{DAY.change}</small><b id="chg" className={way}>{dayChange(day) || "—"}</b></div>
+            <div className="stat wideonly"><small>{DAY.high}</small><b id="hi">{day.high === null ? "—" : px.text(day.high)}</b></div>
+            <div className="stat wideonly"><small>{DAY.low}</small><b id="lo">{day.low === null ? "—" : px.text(day.low)}</b></div>
+            <div className="stat wideonly"><small>{DAY.volume}</small><b id="vol">{dayVolume(day, market)} <Tok t={market.base} m={market} /></b></div>
             <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} <Tok t={punit ? market.base : market.quote} m={market} /></b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
             <div id="live">
@@ -66,17 +76,22 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
             </div>
             {picking && (
                 <div id="picker" role="listbox">
-                    {page.markets.map((m) => {
-                        const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
+                    {page.markets.filter((m) => isFav(favs, m.id)).map((m) => {
+                        const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined, why = favs.auto.get(m.id); // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b><Pair m={m} full={alike.has(m.id)} plain />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
+                                <b>
+                                    <Pair m={m} full={alike.has(m.id)} plain />
+                                    {of && <span className="sidetag">Side pool of <Pair m={of} /></span>}
+                                    {why && <small><span className="tag mine">{why}</span></small>}
+                                </b>
                                 <span>{p.text(p.last)}</span>
                                 {/* (every row says its market's fee: two markets of the same two tokens are told apart by it here) */}
                                 <span className="dim fee">{pct(m.fee_ppm)}</span>
                             </button>
                         ); // prettier-ignore
                     })}
+                    <button className="all" id="allmk" onClick={() => { setPicking(false); page.to({ at: "markets" }); }}>All markets</button>
                     <button className="new" id="newmk" onClick={() => { setPicking(false); if (page.user) page.open({ kind: "new" }); else page.hooks.sign_in(); }}>+ New market</button>
                 </div>
             )}

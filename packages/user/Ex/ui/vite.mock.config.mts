@@ -11,7 +11,12 @@ const appDirectory = path.resolve(__dirname);
 //   yarn mock        (from this directory)
 //
 // The build's one script and one stylesheet are put into the page itself,
-// and what the page asks of a node (`data-live` lines) is taken out.
+// and what the page asks of a node is taken out: the two lines of
+// index.html's head named below, FOUND BY THEIR EXACT TEXT. The first is the
+// text a network's build looks for as well, to give the page its own copy of
+// that script (packages/vite.shared.ts, PREFERENCES_TAG): a tag that is no
+// longer that text is left asking the node at every load there, silently,
+// and stops this build here, which is run far more often.
 //
 // THE PAGE AT mock-dist/index.html IS SHOWN TO PEOPLE WHILE WE WORK (served
 // with reload on change): it is never left half written or broken. The
@@ -26,25 +31,35 @@ const appDirectory = path.resolve(__dirname);
 // The mock's entry draws the page where it is and imports nothing of the
 // network's library.
 const ENTRY = "/src/main.tsx", MOCK_ENTRY = "/src/main-mock.tsx"; // prettier-ignore
+/** What the page asks of a node: each a whole line of index.html, exactly this text. */
+const NODE_LINES = ['<script src="/common/preferences.js"></script>', '<link rel="modulepreload" href="/common/common-lib.js" />'];
 const mockEntry = (): Plugin => ({
     name: "ex-mock-entry",
     transformIndexHtml: {
         order: "pre",
         handler(html) {
             if (!html.includes(`src="${ENTRY}"`)) throw new Error(`the mock's page does not name ${ENTRY}`);
-            return html.replace(`src="${ENTRY}"`, `src="${MOCK_ENTRY}"`);
+            const lines = html.replace(`src="${ENTRY}"`, `src="${MOCK_ENTRY}"`).split("\n");
+            for (const line of NODE_LINES) {
+                const at = lines.flatMap((text, i) => (text.trim() === line ? [i] : []));
+                if (at.length !== 1) throw new Error(`index.html has the line ${line} ${at.length} times, not once: the mock takes it out by this exact text, and a network's build gives the page its own copy of the script only for this exact text`);
+                lines.splice(at[0], 1);
+            }
+            return lines.join("\n");
         },
     },
 });
 const built = path.resolve(appDirectory, "mock-build");
 const shown = path.resolve(appDirectory, process.env.EX_MOCK_OUT ?? "mock-dist");
+// (A build that writes nothing, which the page's tests make to read what is built, moves nothing over the page.)
+let written = false;
 const oneFile = (): Plugin => ({
     name: "ex-mock-one-file",
     enforce: "post",
     generateBundle(_options, bundle) {
         const page = bundle["index.html"];
         if (!page || page.type !== "asset") throw new Error("the mock has no index.html");
-        let html = String(page.source).replace(/^.*data-live.*\r?\n/gm, "");
+        let html = String(page.source);
         for (const [name, chunk] of Object.entries(bundle)) {
             if (chunk.type !== "chunk") continue;
             if (chunk.imports.length || chunk.dynamicImports.length) throw new Error(`the mock's script imports: ${name}`);
@@ -64,7 +79,11 @@ const oneFile = (): Plugin => ({
         }
         page.source = html;
     },
+    writeBundle() {
+        written = true;
+    },
     closeBundle() {
+        if (!written) return;
         const page = path.join(built, "index.html");
         if (!fs.existsSync(page) || fs.statSync(page).size < 1000) throw new Error("the mock was not built");
         fs.mkdirSync(shown, { recursive: true });
@@ -77,7 +96,13 @@ export default defineConfig({
     base: "./",
     plugins: [mockEntry(), oneFile()],
     resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
+        alias: [
+            { find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") },
+            // (ONE FILE: what the page on a network fetches when it is first opened is in the one script here)
+            { find: "#parts", replacement: path.resolve(appDirectory, "src/parts-mock.ts") },
+            // (the claims' sources, for `?review=1`: in the mock alone)
+            { find: "#sources", replacement: path.resolve(appDirectory, "src/docs/sources.ts") },
+        ],
     },
     esbuild: { jsx: "automatic" },
     define: { "process.env.NODE_ENV": JSON.stringify("production") },

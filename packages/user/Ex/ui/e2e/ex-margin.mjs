@@ -94,6 +94,9 @@ if (!at || !fs.existsSync(at)) {
 const pw = createRequire(path.join(at, path.sep))("playwright-core");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
+// A MARKET'S PAGE: the root is the landing page, so every address of this walk names the market (of the six sample
+// markets, unless the walk asks for others before it).
+const MARKET = "&market=1&markets=few";
 // (EX_KEPT=1: only the measure of the kept box, at every size)
 const ONLY_KEPT = !!process.env.EX_KEPT;
 // (EX_ONLY: only the parts it names; a part with a name is otherwise walked wherever the kept box is not all there is)
@@ -138,7 +141,7 @@ for (const engine of ENGINES) {
         const open = async (query) => {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
-            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? "&tab=order" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? "&tab=order" : ""}${MARKET}`);
             await page.waitForSelector("#form #go");
             await page.waitForTimeout(500);
             return page;
@@ -178,7 +181,7 @@ for (const engine of ENGINES) {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
             if (high !== height) await page.setViewportSize({ width, height: high });
-            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}${MARKET}`);
             await page.waitForSelector("#form #go", { state: "attached" });
             return page;
         };
@@ -1229,15 +1232,17 @@ for (const engine of ENGINES) {
                 ok(same(back.says, row.says) && back.typed === "0.05" && (await page.locator("#dlg").count()) === 0, `the order-type row, ${scheme}: with the dialog closed the kind of order chosen, or the amount typed, is not as it was`, back);
                 await page.close();
                 if (scheme === "dark") {
-                    // (a network has no Stop: Transfer is the third; signed out there is no account: no Transfer)
+                    // (a network has no Stop: Transfer is the third)
                     page = await fresh("margin=long&flags=network");
                     await page.waitForSelector("#mmove");
                     row = await kinds(page);
                     ok(same(row.says, ["Limit*", "Market", "Transfer"]) && row.transfer && row.oneLine && row.head === 0, "the order-type row with a network's flags: it is not Limit, Market, Transfer on one line", row);
                     await page.close();
-                    page = await fresh("margin=long&show=signedout");
-                    row = await kinds(page);
-                    ok(same(row.says.map((k) => k.replace("*", "")), ["Limit", "Market", "Stop"]) && (await page.locator("#mmove").count()) === 0, "the order-type row, signed out: Transfer is drawn", row);
+                    // (signed out no form is drawn at all: the landing page stands at the market's address, with Sign in)
+                    page = await context.newPage();
+                    await page.goto(`file://${FILE}?tick=off&margin=long&show=signedout${MARKET}`);
+                    const landed = await page.waitForSelector("#landing #signin", { timeout: 8000 }).then(() => true, () => false); // prettier-ignore
+                    ok(landed && (await page.locator("#form, #mmove").count()) === 0, "signed out: the landing page does not stand at the market's address with Sign in, or a form, or its Transfer, is drawn");
                     await page.close();
                 }
 
@@ -1511,10 +1516,14 @@ for (const engine of ENGINES) {
             ok(it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole, "a withdrawal, the balances not read: a figure is drawn, or the button is not off with the reason", it);
             await page.close();
 
-            // SIGNED OUT, and AN ACCOUNT TRULY EMPTY, are drawn as they were: the sign-in; the offer of funds
-            page = await fresh("show=signedout&margin=long");
-            at = await form(page);
-            ok(at.go === "Sign in" && !at.off && at.said === 0, "signed out: the margin form does not offer the sign-in", at);
+            // SIGNED OUT, and AN ACCOUNT TRULY EMPTY, are drawn as they were: the sign-in (no form is drawn for nobody: the
+            // landing page stands at the market's address, with Sign in); the offer of funds
+            page = await context.newPage();
+            page.on("pageerror", (e) => ok(false, "a page error, signed out", e.message));
+            await page.goto(`file://${FILE}?tick=off&show=signedout&margin=long${MARKET}`);
+            const landed = await page.waitForSelector("#landing #signin", { timeout: 8000 }).then(() => true, () => false); // prettier-ignore
+            const out = await page.evaluate(() => [document.querySelector("#landing #signin")].map((signin) => ({ signin: signin?.textContent ?? null, off: signin?.disabled ?? null, form: document.querySelectorAll("#form, #go").length }))[0]);
+            ok(landed && out.signin === "Sign in" && out.off === false && out.form === 0, "signed out: the landing page does not stand at the market's address with Sign in, or a form is drawn", out);
             await page.close();
             page = await fresh("margin=empty");
             await until(page, () => document.querySelector("#go")?.textContent === "Add funds");
@@ -1989,7 +1998,7 @@ for (const engine of ENGINES) {
         // count; the pane says there is none); a loan is one, and its row is there.
         for (const [state, query, want] of [["collateral and nothing owed", "margin=none", { count: null, rows: 0, none: true }], ["a loan", "margin=long", { count: "1", rows: 1, none: false }]]) {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#nopos, #positions .pm");
             const tab = await page.evaluate(() => ({ count: document.querySelector("#n-pos")?.textContent ?? null, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos") }));
             ok(JSON.stringify(tab) === JSON.stringify(want), `the Positions tab's count is not of what its pane lists: ${state}`, tab);
@@ -2021,7 +2030,7 @@ for (const engine of ENGINES) {
             const sheet = async (query, part) => {
                 const page = await context.newPage();
                 page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
-                await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}`);
+                await page.goto(`file://${FILE}?tick=off&${query}&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
                 await page.waitForSelector("#positions [data-close]");
                 const before = await account(page);
                 await hit(page, "#positions [data-close]");
@@ -2086,7 +2095,7 @@ for (const engine of ENGINES) {
         // ---- the History table is no wider than its pane, with long token names
         {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&margin=covered&tokens=long&atab=history${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&margin=covered&tokens=long&atab=history${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#hlines");
             await page.waitForTimeout(500);
             const wide = await page.evaluate(() => {
@@ -2121,7 +2130,7 @@ for (const engine of ENGINES) {
         // ---- two markets of the same two tokens: the Positions row names its market with its fee
         {
             const page = await context.newPage();
-            await page.goto(`file://${FILE}?tick=off&margin=long&markets=twin&tokens=long&atab=positions${narrow ? "&tab=account" : ""}`);
+            await page.goto(`file://${FILE}?tick=off&margin=long&markets=twin&tokens=long&atab=positions${narrow ? "&tab=account" : ""}${MARKET}`);
             await page.waitForSelector("#positions .pm");
             await page.waitForTimeout(500);
             const fee = await page.evaluate(() => {

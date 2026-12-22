@@ -19,7 +19,8 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 let root: Root | null = null;
 /** `before`: with the dummy hooks made and nothing drawn yet. */
 async function page(query: string, before?: (mock: Dummy) => void) {
-    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    // (These are the tests of a MARKET's page, on the six sample markets: the address names the first market unless the test's own names one.)
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query + "&market=1&markets=few");
     vi.resetModules();
     const { App } = await import("./app");
     before?.(mock());

@@ -4,8 +4,16 @@
     frame. A VIEW of the app's client plugin through ONE contract,
     src/hooks.ts: it opens live queries and sends intents; it builds no
     transaction, signs nothing and names no service. The mock
-    (vite.mock.config.mts) is this same file with the dummy hooks; the lines
-    marked data-live are what only a node can answer.
+    (vite.mock.config.mts) is this same file with the dummy hooks, without
+    the two lines of the head that ask a node.
+
+    THOSE TWO LINES ARE WRITTEN EXACTLY AS THEY STAND: the person's scheme
+    before the first picture, and the library ahead. A network's build
+    (packages/vite.shared.ts) finds the first by its exact text and gives
+    the page its own copy of the script, named by its content, so that no
+    load waits for a node to say "still the same"; a tag written any other
+    way would be left asking the node at every load. The mock's build
+    finds both by their exact text too, and stops if either is not there.
 
     Sizes: every control is at least 44 px high; one column of tabs at
     700 px and narrower. Dark, light or the device's: the person's setting.
@@ -18,8 +26,8 @@
         <meta name="color-scheme" content="light dark" />
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232f5fd0'/%3E%3Cpath d='M8 22l5-7 4 4 7-10' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
         <title>Exchange</title>
-        <script src="/common/preferences.js" data-live></script>
-        <link rel="modulepreload" href="/common/common-lib.js" data-live />
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
     </head>
     <body>
         <div id="root"></div>

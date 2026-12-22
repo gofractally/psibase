@@ -13,6 +13,16 @@
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
+//   ?markets=few                                  the six sample markets and no more (absent: those and 21 more, a
+//                                                 network that looks live: the landing page's cards, the list of all)
+//   ?markets=late                                 the list of markets does not answer: the page as it stands on a
+//                                                 network until the list has come
+//   ?markets=failed                               the list of markets could not be read (it is not an empty one);
+//                                                 Refresh reads it
+//   ?session=late                                 it is not known yet who is signed in (on a network: the plugin is
+//                                                 being started, and no list comes before it is up)
+//   (the place, after `#`: lib/place.ts)          #home the landing page (also: nothing), #markets the list of all,
+//                                                 #market=1 a market, #docs and #doc=<name> the docs
 //   ?stage2=on                                    margin, lending and stops (dummy data)
 //   ?show=position | risk                         (with stage2) something borrowed; near its limit
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both
@@ -26,7 +36,9 @@
 //                                                 ?guide=level: where the account owes, the guide to the margin
 //                                                 level's bar is open as the page is drawn ("How to read this")
 //   ?flags=network                                the flags a network has (margin where the market's is open, nothing
-//                                                 of stage 2): the page as a network draws it, over the same figures
+//                                                 of stage 2): the page as a network draws it, over the same figures.
+//                                                 As on a network, nothing answers the cards' 24 hours or keeps a
+//                                                 star (hooks.ts, part 5): the cards are drawn of the list alone
 //   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
 //                                                 name of 8 characters; a long label of the person's own, cut with
 //                                                 "…"): for the layout check
@@ -52,14 +64,16 @@
 //   ?sheet=transfer                               with ?margin=: the Transfer dialog of the margin account, open, set
 //                                                 as one of its entries sets it (app.tsx): ?dir=in|out (into the
 //                                                 account, or out of it) ?place=wallet|spot ?token=<id>
-//   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
-import type { Scheme, Undecided } from "./hooks";
+//   ?market=1..  (a market's page; without it and with no place after `#`, the landing page)
+//   ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
+import type { ExHooks, HomeHooks, Market, Scheme, Undecided, Unread } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
 const scheme = query.get("scheme");
 const show = (query.get("show") ?? "") as Show;
 const margin = MARGIN_SHOWS.find((m) => m === query.get("margin")) as MarginShow | undefined;
+const which = query.get("markets");
 
 // (texts as they come: what the wallet's question came back as on a node, and a made-up one for the other kinds)
 const ASKED = "needs-user: tokens c8c6aa01f3: Wallet needs your OK: @ex wants to move 0.00197838 ex.#5.";
@@ -74,7 +88,7 @@ export const hooks = makeDummy({
     network: query.get("flags") === "network",
     margin,
     tokens: query.get("tokens") === "long" ? "long" : undefined,
-    markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
+    markets: which === "none" || which === "alike" || which === "twin" ? which : which === "few" ? undefined : "many",
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),
@@ -86,5 +100,39 @@ export const hooks = makeDummy({
     next: 1000,
     ...(query.get("receipt") === "noblock" ? { receipt: "noblock" as const } : {}),
 });
+// (?flags=network: what the live hooks do not answer is not answered here)
+if (query.get("flags") === "network") for (const k of ["market_stats", "favourites", "set_favourite"] as const) delete (hooks as Partial<HomeHooks>)[k];
+// (?markets=late: the list is asked for and never answered; nor is it while nobody has said who is signed in)
+if (which === "late" || query.get("session") === "late") hooks.markets = () => () => () => undefined;
+// (?session=late: who is signed in is not said, only that it is not known yet)
+if (query.get("session") === "late")
+    hooks.session = (handler) => {
+        handler({ user: null, starting: true });
+        return () => undefined;
+    };
+// (?markets=failed: the read of the list failed, in words written for a log; a press of Refresh reads it)
+if (which === "failed") {
+    const list = hooks.markets.bind(hooks), refresh = hooks.refresh.bind(hooks); // prettier-ignore
+    let failed = true;
+    const waiting = new Set<() => void>();
+    (hooks as ExHooks).markets = (first, after) => (handler: (value: Market[] | Unread) => void) => {
+        let stop = () => {};
+        const read = () => void (stop = list(first, after)(handler));
+        if (failed) {
+            waiting.add(read);
+            handler({ unread: "lost: request 41 of alice42 at node-7" });
+        } else read();
+        return () => {
+            waiting.delete(read);
+            stop();
+        };
+    };
+    hooks.refresh = () => {
+        failed = false;
+        for (const read of waiting) read();
+        waiting.clear();
+        refresh();
+    };
+}
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

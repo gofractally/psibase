@@ -113,12 +113,23 @@ const addInStore = async (p) => {
     await page.locator('#store [data-store-app="ex"] a.app-open[data-open="ex"]').waitFor({ state: "visible", timeout: T });
     return listed;
 };
-/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock. */
+/**
+ * THE EXCHANGE OPENS AT ITS LANDING PAGE. Where the walk needs a market's page it goes in as a person does: by the
+ * landing page's one button (Start trading). A market's page that is shown already stays; a network with no market
+ * is left where it is ("none": the landing page says so itself, with New market).
+ */
+const intoTrading = async (p, page, frame) => {
+    const at = await until("the exchange: its landing page, or a market", async () => ((await frame.locator("#strip #pair").count()) ? "market" : (await frame.locator("#nomarkets").count()) ? "none" : (await frame.locator("#trade").count()) ? "landing" : undefined));
+    if (at === "landing") await press(p, page, frame, "#trade", "the landing page's one button: Start trading");
+    if (at !== "none") await frame.locator("#strip #pair").waitFor({ timeout: T });
+    return at;
+};
+/** Home's own way to a new app: the store's list, Add beside Exchange, and its icon on the home screen. The exchange's frame under the dock, at a market. */
 const addFromStore = async (p) => {
     await addInStore(p);
     await homeScreen(p);
     const frame = await openApp(p, "ex");
-    await frame.locator("#strip #pair").waitFor({ timeout: T });
+    await intoTrading(p, p.page, frame);
     return frame;
 };
 /** SET-UP: the person takes a token the producer's account sent (it waits until they do): Activity, the token's screen, its one button. */
@@ -237,13 +248,17 @@ const ex = (p, page, scope) => {
             await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
             await x.press(selector, what);
         },
-        /** The market shown is `id` (the picker, where it is another). */
+        /**
+         * The market shown is `id`. Where it is another: the menu under the market's name is the person's favourites,
+         * and every market is in the list of all markets, which the menu leads to; its card there opens it.
+         */
         shown: async () => Number(((await x.scope.locator("#detailtext").textContent().catch(() => "")) ?? "").match(/^market (\d+) /)?.[1] ?? 0),
         market: async (id) => {
             if ((await x.shown()) !== id) {
                 await x.section("chart");
                 await x.press("#pick", "the market's name");
-                await x.press(`#picker [data-mk="${id}"]`, `the picker: market ${id}`);
+                await x.press("#allmk", "the menu: All markets");
+                await x.press(`#allmarkets .card[data-mk="${id}"] .open`, `the list of all markets: market ${id}'s card`);
             }
             await until(`market ${id} shown`, async () => (await x.shown()) === id);
         },
@@ -597,7 +612,7 @@ try {
     };
 
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
-    const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
+    const bare = await intoTrading(one, one.page, exOne.scope);
     if (bare === "none") {
         await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent)", async () => {
             const { page } = one;
@@ -1286,13 +1301,15 @@ try {
         let shown = "no page of the exchange's";
         if (frame) {
             const at = ex(one, tab, frame);
-            await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).catch(() => {});
-            const form = { go: await at.text("#go"), avail: await at.text("#avail"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
-            shown = `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account`;
+            // NOBODY SIGNED IN IS SHOWN NO MARKET'S PAGE: at a market's address the landing page stands, with Sign in as
+            // its one button, and nothing of a market or of an account is drawn.
+            await until("the page under the dock", async () => (await at.count("#signin, #go")) > 0, 20000).catch(() => {});
+            const drawn = { signin: await at.text("#signin"), strip: await at.count("#strip"), form: await at.count("#go"), cards: await at.count("#app .card"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
+            shown = `the exchange under the dock, for nobody: the button "${drawn.signin}", ${drawn.strip} market's strip, ${drawn.form} order form, ${drawn.cards} cards, ${drawn.rows} rows of the account`;
             // WHO THE PERSON IS, the page is told by the supervisor (it asks its plugin, as always, and knows nobody else's
             // word). Where Home in this very tab knows nobody and the page is drawn for the person who left all the
             // same, the supervisor still names them: said in red as what it is, with both, and the walk goes on.
-            if (!(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
+            if (!(drawn.signin === "Sign in" && drawn.strip + drawn.form + drawn.cards + drawn.rows === 0)) {
                 const home = await homeState(tab);
                 const bar = words(await tab.locator("body").innerText().catch(() => "")).slice(0, 90);
                 red(one.tag, `${home.account === null ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE EXCHANGE UNDER THE DOCK IS DRAWN FOR THE PERSON WHO LEFT: ${shown}. Home in that tab knows ${home.account ?? "nobody"} (its bar: "${bar}")${home.account === null ? "; the supervisor in the same tab still names the account that signed out to the exchange's plugin" : ""}`);
@@ -1350,7 +1367,7 @@ try {
         one.markPrompts();
         await signIn(one, A);
         const frame = await openApp(one, "ex");
-        await frame.locator("#strip #pair").waitFor({ timeout: T });
+        await intoTrading(one, one.page, frame);
         exOne = ex(one, one.page, frame);
         const { said } = await figures([["one", exOne], ["two", exTwo]], "after signing in again");
         const mine = [await exOne.available(GOLD), await exOne.available(SILVER)], theirs = [await exTwo.available(GOLD), await exTwo.available(SILVER)]; // prettier-ignore

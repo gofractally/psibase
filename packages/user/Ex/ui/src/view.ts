@@ -2,9 +2,10 @@
 // price and a refusal are put into a person's words.
 import { createContext, useContext } from "react";
 
-import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, TokenId, TokenInfo } from "./hooks";
+import type { AutoState, Entry, ExHooks, Features, Market, MarketId, OrderId, Price, Quantity, Ratio, Receipt, Refusal, Settings, Side, StopState, Time, TokenId, TokenInfo } from "./hooks";
 import { NOT_READ, type Said, failureSaid, unreadSaid } from "./lib/failure";
-import { amount, gridNumber, marketPrice, pct, priceText, ratioNumber } from "./lib/num";
+import type { Place } from "./lib/place";
+import { about, amount, gridNumber, marketPrice, pct, priceText, ratioNumber, shortStamp, units } from "./lib/num";
 
 /** A limit order sent and not yet answered: shown in Open orders as pending. */
 export type Pending = { key: number; market: MarketId; side: Side; price: Price; base: Quantity };
@@ -33,6 +34,8 @@ export type Page = {
     read(): Promise<Said | null>;
     /** The market shown is changed. */
     go(market: MarketId): void;
+    /** The page moves to another place (lib/place.ts): the landing page, the list of all markets, a market, a page of the docs. */
+    to(place: Place): void;
     /** The market of these two tokens and this fee is shown as soon as the markets list has it (a market just made). */
     goWhenListed(base: TokenId, quote: TokenId, fee: number): void;
     /** A sheet is opened over the page. */
@@ -45,6 +48,12 @@ export type Sheet =
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId }; /** The Token amount the sheet opens with. */ amount?: string }
     | { kind: "edit" | "expiry"; order: OrderId };
+/**
+ * WHAT THE FIRST SCREEN STANDS ON (app.tsx decides it, each before the next): nobody is signed in; the list of markets
+ * could not be read; it is not known yet (who is signed in, or the list); the network has no market yet; there are
+ * markets to trade in.
+ */
+export type Front = "nobody" | "unread" | "coming" | "empty" | "trade";
 /**
  * THE PERSON'S ROWS COULD NOT BE READ: NEVER DRAWN AS "NOTHING THERE". A figure that would rest on them is "—" and
  * never a nought; nothing is offered that an empty account is offered (Deposit, Add funds); the screen says it once
@@ -160,6 +169,42 @@ export function prices(m: Market) {
         quote: (q: Quantity, places = qp) => amount(q, qp, places),
     }; // prettier-ignore
 }
+
+/**
+ * A MARKET'S DAY, from what the list of markets answers of it (`prev_close`, `day`): since the service's day began
+ * (00:00 UTC) the last price against the last one before it, and the day's candle. THE ONE SOURCE of these figures
+ * and of their words: the market's strip, a card and a row of the list of all markets all say them from here, so a
+ * word or a figure changed here is changed in each.
+ * `change`: in parts of a million, against the last price before the day began; nothing traded today: 0. NULL: THERE
+ * IS NO PRICE FROM BEFORE THE DAY TO COMPARE WITH (the market was made today, or has never traded), and then NO CHANGE
+ * IS SAID anywhere: no arrow, no percentage, no colour of a way. `way`: which way the change goes AS IT IS WRITTEN, to
+ * its two places: a move too small to write is flat, with no arrow. `volume`: of the token traded, in whole tokens.
+ */
+export type Way = "up" | "down" | "flat" | "none";
+export type Day = { start: Time | null; change: number | null; way: Way; high: number | null; low: number | null; volume: number };
+/** The words beside a day's figures. */
+export const DAY = { change: "Today", high: "High", low: "Low", volume: "Volume" } as const;
+export function dayOf(m: Market): Day {
+    const px = prices(m), day = m.day, was = m.prev_close ? px.ratio(m.prev_close) : 0; // prettier-ignore
+    const change = m.last && was ? Math.round((px.last / was - 1) * 1e6) : null, written = change === null ? 0 : hundredths(change); // prettier-ignore
+    const way: Way = change === null ? "none" : written > 0 ? "up" : written < 0 ? "down" : "flat";
+    return { start: day?.start ?? null, change, way, high: day ? px.ratio(day.high) : null, low: day ? px.ratio(day.low) : null, volume: day ? units(day.base, px.bp) : 0 };
+}
+/** A change in parts of a million, in the hundredths of a percent it is written to. */
+const hundredths = (change: number): number => Math.round(change / 100);
+/**
+ * The day's change as it is read: an arrow, a sign, two places; one that has not moved, the figure alone; where no
+ * change is said (`Day.change` null), nothing. (The strip, whose places are fixed, writes a dash there itself.)
+ */
+export const dayChange = (d: Day): string => {
+    if (d.change === null) return "";
+    const h = hundredths(d.change);
+    return (h > 0 ? "▲ +" : h < 0 ? "▼ -" : "") + (Math.abs(h) / 100).toFixed(2) + "%";
+};
+/** The day's volume, a number: the token is written beside it (the market's base token). */
+export const dayVolume = (d: Day, m: Market): string => about(d.volume, m.base.precision, 2);
+/** When the day began, in the device's time (`now`: the device's clock, where the market has no candle of the day). */
+export const daySince = (d: Day, now: Time): string => "Since " + shortStamp(d.start ?? now - (now % 86400));
 
 /** The service's words of refusal (build/actions.md), in a person's. */
 const WORDS: Record<string, string> = {

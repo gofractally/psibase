@@ -5,5 +5,15 @@
 // NUMBER, so that the same account said by its other text is the same person; the text itself is for showing only.
 import { accountNumberFromString } from "../../../../../shared-ui/lib/account-codec";
 
+import type { Session } from "../hooks";
+
 /** The account `text` names, as its number in decimal: what a person's queries are keyed by. Nobody: "". */
 export const accountKey = (text: string | null): string => (text ? accountNumberFromString(text).toString() : "");
+
+/**
+ * NOBODY IS SIGNED IN, AND THE PAGE KNOWS IT: the session has answered, names nobody, and is not still being started.
+ * THE ONE PLACE THAT SAYS SO. What a visitor is shown, and what leads them into the sign-in round, hangs on this alone:
+ * the pitch and the docs whole, Sign in as the first screen's button, nothing of a market (app.tsx, landing.tsx).
+ * No answer yet, or a session being started, is "not known yet": the page stands as it does until its list comes.
+ */
+export const nobodyHere = (session: Session | undefined): boolean => session !== undefined && session.user === null && !session.starting;

@@ -1,0 +1,127 @@
+/* THE LANDING PAGE (landing/landing.tsx). The exchange's own palette and type (ex.css); every rule is inside #landing
+   (its top markets are the list's own cards: markets.css). */
+#landing>*+*{margin-top:8px}
+#landing section{scroll-margin-top:8px}
+#landing h2,#landing h3,#landing p,#landing ul{margin:0}
+#landing ul{padding:0;list-style:none}
+#landing a{color:var(--accent)}
+
+/* the pitch */
+#pitch{padding:40px 32px 30px}
+#pitch h1{margin:0;font-size:42px;line-height:1.06;letter-spacing:-.03em;max-width:17ch}
+#pitch .lead{margin-top:14px;max-width:60ch;font-size:18px;line-height:1.45;color:var(--ink2)}
+#pitch .promises{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:26px}
+#pitch .promises li{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink2);line-height:1.42}
+#pitch .promises b{color:var(--ink);font-size:15px;font-weight:650}
+#pitch .acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin-top:24px}
+/* (the first screen's one button: a link into trading, or a button: the first market, the sign-in round) */
+#pitch .acts .primary{display:inline-flex;align-items:center;min-height:48px;padding:0 26px;font-size:16px;color:var(--accent-ink);text-decoration:none}
+#pitch .quiet{display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none}
+#pitch .quiet:hover,#landing .shead .more:hover{text-decoration:underline}
+/* (a wide window: the headline, the sentence and the button on the left, the promises beside them two by two, so that
+   the first screen holds the top markets' first row as well; what the promises need over the left side is left under
+   the button, not between its parts) */
+@media (min-width:1101px){
+  #pitch{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto 1fr;column-gap:36px;align-items:start;padding:30px 32px 26px}
+  #pitch>h1,#pitch>.lead,#pitch>.acts{grid-column:1}
+  #pitch>.acts{margin-top:20px}
+  #pitch>.promises{grid-column:2;grid-row:1/5;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:0}
+  #landing #markets .shead{padding-top:14px}
+}
+
+/* (the top markets while their order is not known yet: the room of a row of cards) */
+#landing #groups[aria-busy]{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));grid-auto-rows:0;grid-template-rows:266px;height:266px;overflow:hidden}
+#landing #groups[aria-busy] i{height:266px;border:1px solid var(--line);border-radius:10px;background:var(--panel);opacity:.55}
+#landing a.primary[aria-disabled]{opacity:.55;pointer-events:none}
+
+/* a section's head */
+#landing .shead{display:flex;align-items:baseline;gap:12px;padding:20px 4px 8px}
+#landing .shead h2{font-size:21px;font-weight:650;letter-spacing:-.015em}
+#landing .shead .more{margin-left:auto;display:inline-flex;align-items:center;width:auto;min-height:44px;font-weight:600;text-decoration:none;background:none}
+
+/* who it is for */
+/* (five cards: three and two; on a narrower page two and two and one; on a phone one under the other) */
+#landing .cards5{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+#landing .aud{grid-column:span 2}
+#landing .aud:nth-child(n+4){grid-column:span 3}
+#landing .aud{padding:16px 16px 14px}
+#landing .aud h3{font-size:16px;font-weight:650}
+#landing .aud .who{margin-top:2px;color:var(--ink3)}
+#landing .aud ul{margin-top:10px}
+#landing .aud li,#landing .diff li,#landing .limits li{position:relative;padding:5px 0 5px 16px;color:var(--ink2);line-height:1.45}
+#landing .aud li::before,#landing .diff li::before,#landing .limits li::before{content:"";position:absolute;left:2px;top:13px;width:6px;height:6px;border-radius:2px;background:var(--ink3)}
+#landing .off{display:inline-block;margin-left:2px;padding:1px 8px;border:1px solid var(--line);border-radius:999px;background:var(--chip);color:var(--ink2);font-size:11.5px;font-weight:600;line-height:1.5;white-space:nowrap;text-decoration:none;vertical-align:1px}
+#landing .off:hover{border-color:var(--ink3)}
+
+/* what is different */
+#landing .diff .row{display:grid;grid-template-columns:200px minmax(0,1fr) minmax(0,1.15fr);gap:6px 24px;padding:16px 18px}
+#landing .diff .row+.row{border-top:1px solid var(--line2)}
+#landing .diff h3{font-size:15px;font-weight:650}
+#landing .diff small{display:block;margin-bottom:3px;font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--ink3)}
+#landing .diff p{color:var(--ink2);line-height:1.45}
+#landing .diff li{padding-top:1px;padding-bottom:4px;color:var(--ink)}
+#landing .diff li::before{top:9px;background:var(--d-you)}
+
+/* the doors into the docs */
+#landing .doors{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+#landing .door{display:grid;grid-template-columns:72px minmax(0,1fr);gap:2px 14px;align-items:start;padding:14px;color:var(--ink);text-decoration:none}
+#landing .door:hover{border-color:var(--ink3)}
+#landing .door .art{grid-row:1/3;width:72px;height:50px}
+#landing .door b{font-size:15px;font-weight:650;color:var(--accent)}
+#landing .door span{color:var(--ink2);line-height:1.4}
+#landing .art .a-you{fill:var(--d-you)} #landing .art .a-pool{fill:var(--d-pool)} #landing .art .a-owed{fill:var(--d-owed)}
+#landing .art .a-held{fill:var(--ink3);opacity:.55}
+#landing .art .a-line,#landing .art .a-curve{fill:none;stroke:var(--ink2);stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+#landing .art .a-curve{stroke:var(--ink);stroke-width:2}
+
+/* questions */
+#landing .faq{padding:2px 18px}
+#landing .faq details+details{border-top:1px solid var(--line2)}
+#landing .faq summary{display:flex;align-items:center;gap:10px;min-height:50px;font-size:15px;font-weight:600;cursor:pointer;list-style:none}
+#landing .faq summary::-webkit-details-marker{display:none}
+#landing .faq summary::after{content:"";flex:none;width:8px;height:8px;margin-left:auto;border-right:2px solid var(--ink3);border-bottom:2px solid var(--ink3);transform:rotate(45deg) translate(-2px,-2px)}
+#landing .faq details[open] summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
+#landing .faq p{max-width:72ch;padding:0 0 16px;color:var(--ink2);font-size:15px;line-height:1.5}
+#landing .faq p a{font-weight:600}
+
+/* limits and fine print */
+#landing .limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px;align-items:start}
+#landing .limits>*{padding:16px 16px 14px}
+#landing .limits h3{font-size:15px;font-weight:650;margin-bottom:6px}
+#landing .limits ul+h3{margin-top:14px}
+#landing .limits .after{margin-top:8px;color:var(--ink);font-weight:600}
+#status li{display:grid;grid-template-columns:18px minmax(0,1fr);gap:0 10px;padding:8px 0;color:var(--ink2);line-height:1.4}
+#status li::before{display:none}
+#status li+li{border-top:1px solid var(--line2)}
+#status li svg{width:16px;height:16px;margin-top:2px;fill:none;stroke:var(--ink3);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#status li[data-here=yes] svg{stroke:var(--d-you)}
+#status li b{color:var(--ink);font-weight:650}
+#status li em{grid-column:2;font-style:normal;font-weight:650;color:var(--ink)}
+#status li[data-here=no] em{color:var(--ink2)}
+#status p{margin-top:10px;color:var(--ink3);font-size:12.5px;line-height:1.4}
+
+@media (max-width:1100px){
+  #pitch .promises{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:900px){
+  #landing .aud,#landing .aud:nth-child(n+4){grid-column:span 3}
+  #landing .aud:last-child{grid-column:span 6}
+}
+@media (max-width:700px){
+  /* (a phone: the one button stands under the sentence and the promises follow it, so that it is whole in the first
+     screen of a short frame too; nothing of the promises is to be pressed, so the order of what is pressed is as written) */
+  #pitch{display:flex;flex-direction:column;padding:26px 16px 22px;border-radius:0;border-width:0 0 1px}
+  #pitch h1{font-size:31px}
+  #pitch .lead{font-size:16px}
+  #pitch .promises{order:1;grid-template-columns:minmax(0,1fr);margin-top:20px}
+  #pitch .acts .primary{width:100%;justify-content:center}
+  /* (the list of markets not read: its mark stands here on a phone, a line of the pitch and no box of its own) */
+  #pitch .acts #unlisted{flex:1 0 100%;padding:0;border:0;background:none}
+  #landing .shead{padding:16px 12px 8px}
+  /* (a phone shows the four first shelves of the top markets; "All markets" has the rest) */
+  #landing #markets .group:nth-child(n+5){display:none}
+  #landing .aud,#landing .aud:nth-child(n+4),#landing .aud:last-child{grid-column:span 6}
+  #landing .diff .row{grid-template-columns:minmax(0,1fr);padding:14px}
+  #landing .diff .row>div+div{margin-top:6px}
+  #landing .faq{padding:2px 14px}
+}

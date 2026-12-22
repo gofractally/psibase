@@ -407,8 +407,12 @@ export type Live<T> = (handler: (value: T, stamp?: Stamp) => void) => Stop_;
 
 export interface PluginQueries {
     // ---- live, public picture ----
-    /** By id, at most 100 a page (`after`: the cursor of the page before; null: the first); the view may sort what it holds. */
-    markets(first: number, after: string | null): Live<Market[]>;
+    /**
+     * By id, at most 100 a page (`after`: the cursor of the page before; null: the first); the view may sort what it holds.
+     * `Unread`: the list could not be read (an answer without it, or no answer to be had). That is never a network
+     * with no market: an empty list is.
+     */
+    markets(first: number, after: string | null): Live<Market[] | Unread>;
     market(id: MarketId): Live<Market | null>;
     side_pools_of(market: MarketId, first: number, after: string | null): Live<Market[]>;
     /** At most 100 a side, best first. */
@@ -489,7 +493,12 @@ export interface PluginIntents {
 // =============================================================== PART 2
 // What the confirmed mock shows that plugin.schema does not answer yet.
 
-export type Session = { /** Null: nobody is signed in. */ user: string | null };
+export type Session = {
+    /** Null: nobody is signed in; or, while `starting`, it is not known yet who is. */
+    user: string | null;
+    /** True while it has not been said yet who is signed in (on a network: the plugin is being started). Nothing is concluded from `user` then. */
+    starting?: boolean;
+};
 export type Scheme = "auto" | "dark" | "light";
 /** The person's settings that this page honours. */
 export type Settings = {
@@ -642,3 +651,27 @@ export interface Stage2Hooks {
 }
 
 export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, MarginQueries, Stage2Hooks {}
+
+// =============================================================== PART 5
+// THE MARKETS' CARDS AND LIST (a mock-up over the dummy hooks since 2026-12-20). What the landing page's cards and the
+// list of all markets ask beside the list of markets. NOT PART OF `ExHooks`: the live hooks do not answer these, and a
+// figure is drawn only where it is answered (lib/markets.ts `home`). Nothing here is a figure the exchange does not
+// have: a market's 24 hours are its hourly candles (the index keeps 1,440 of each interval and counts the trades of
+// each), its 7 days its daily ones. No market cap, no supply, no sentiment.
+
+/**
+ * One market's figures for a list of markets. "24 hours": the open hour and the 23 before it. `line`: the price at
+ * the close of each of them, oldest first, an hour without a trade at the price before it; empty: never traded.
+ * `was_24h`, `was_7d`: the last price 24 hours and 7 days ago; null: no trade that old. `volume`: traded in the 24
+ * hours, of each token; `trades`: how many trades.
+ */
+export type MarketStat = { market: MarketId; line: Ratio[]; was_24h: Ratio | null; was_7d: Ratio | null; volume: Pair; trades: number };
+
+export interface HomeHooks {
+    /** By id and paged as `markets` is. */
+    market_stats(first: number, after: string | null): Live<MarketStat[]>;
+    /** The markets the person starred: a setting of theirs. Nobody signed in: none. */
+    favourites: Live<MarketId[]>;
+    /** A star set or taken off. No transaction: nothing is signed. */
+    set_favourite(market: MarketId, on: boolean): Promise<Receipt>;
+}
