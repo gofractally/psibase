@@ -21,6 +21,7 @@ clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `w
 clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
+clpsi settings ;  clpsi settings appearance dark|auto|light        # your settings on this network: the appearance, kept in your Files
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
