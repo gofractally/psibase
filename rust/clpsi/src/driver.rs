@@ -11117,6 +11117,49 @@ pub(crate) mod tests {
         assert_eq!(refusal(&m.plugin, other), GUESTS_WORDS);
     }
 
+    /// NOBODY IS SIGNED IN AND A PLUGIN SUBSCRIBES IN GraphQL TEXT, to a
+    /// service of which this terminal does not know how it takes a query.
+    /// NOTHING IS ASKED OF THE NODE FOR IT. A node refuses a guest such a
+    /// service's `/pql-schema` (401), and nothing is kept of a refusal: when
+    /// the schema was asked for before nobody-signed-in was looked at, the
+    /// answer made the same call again, which asked again, without end. The
+    /// terminal never came to rest, and its node was asked as fast as it
+    /// answered (gofractally/psibase#3058). The subscription is failed at
+    /// once, in the guest's words, and the driver's step then has nothing
+    /// to wait for.
+    ///
+    /// FAULTS CAUGHT: the schema asked for first, as it was; the schema
+    /// asked for beside the refusal, whether its answer is brought to the
+    /// driver or dropped.
+    #[tokio::test]
+    async fn a_guests_subscription_in_text_asks_the_node_for_no_schema_and_leaves_the_terminal_at_rest(
+    ) {
+        // The node, played: it refuses whatever it is asked, as a node refuses a guest.
+        let (node, asked, _) = crate::node::tests::node_playing(|_, _| {
+            (
+                "401 Unauthorized",
+                String::new(),
+                br#"{"error":"sign-in required"}"#.to_vec(),
+            )
+        })
+        .await;
+        let mut m = Live::of("guest-text", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        let first = m.subscribes_to(host::Query::graphql(LIST));
+        // FAILED AT ONCE, in the words.
+        assert_eq!(refusal(&m.plugin, first), GUESTS_WORDS);
+        // THE TERMINAL IS AT REST: nothing comes to the driver. (The step is the one a headless
+        // terminal's opening waits with. A request that was made has reached the node long before
+        // it ends: the node is in this process.)
+        assert!(
+            !m.driver.step(Duration::from_millis(150)).await,
+            "something came to the driver after the guest's subscription was failed"
+        );
+        // AND THE NODE WAS ASKED NOTHING.
+        assert_eq!(*asked.lock().unwrap(), NOTHING);
+    }
+
     #[test]
     fn an_app_that_has_no_view_of_its_own_here_is_passed_on_by_a_moment_of_any_view_after_its_own_wait(
     ) {

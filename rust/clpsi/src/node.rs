@@ -958,7 +958,7 @@ fn stamp_of(headers: &reqwest::header::HeaderMap) -> Option<psibase_client_plugi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
