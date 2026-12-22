@@ -40,6 +40,11 @@
     filter: drop-shadow(0 .17cqw #8c4205) drop-shadow(0 0 .36cqw #ffd25e77);
 }
 .award-face[data-wide="true"] { font-size: 2.72cqw }
+.award-lines { display: flex; flex-direction: column; align-items: center; gap: .5cqw }
+.award-lines p { display: flex; gap: .9cqw; align-items: center; margin: 0 }
+/* A lucky block and points in one spin: two lines, the points the smaller. */
+.award-face[data-both="true"] { height: 8.6cqw }
+.award-face[data-both="true"] p + p { font-size: .62em }
 .award-face::before, .award-face::after {
     content: "";
     width: 1.75cqw;

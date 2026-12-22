@@ -1,6 +1,12 @@
 // THE PAGE: the slot machine, the line of what waits to be sent, and three panels. It is a view: every
 // figure of the chain here is read from the hook's answers (hooks/use-lucky.ts), and every word about
 // what a win is paid follows what the plugin says of the round.
+//
+// TWO THINGS A SPIN CAN WIN, kept apart in every line here:
+//   POINTS       the reels' own game, about 12% of spins, on this device only (miner/points.ts).
+//   A LUCKY BLOCK  a try that beats the round's target: an occasional find. It earns SHARES, as many as the
+//                times it beats the target (miner/payline.ts, `rewardUnits`: the chain's own weight), and the
+//                round's pot is divided by shares. A count of lucky blocks is never shown without their shares.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Activity, CircleHelp, Cpu, Gem, ReceiptText, Target, Trophy, Volume2, VolumeX, X } from "lucide-react";
 
@@ -12,6 +18,7 @@ import { Cabinet } from "@/machine/cabinet";
 import cube from "@/machine/cube.svg";
 import { dueAt, expiry } from "@/miner/batch";
 import { formatShares, formatStrength, jackpotChance, payTable, rewardUnits, SLOT_COUNT, symbols } from "@/miner/payline";
+import { PAYING } from "@/miner/points";
 import { MAX_BATCH } from "@/miner/spin";
 
 type Miner = ReturnType<typeof useLucky>;
@@ -25,12 +32,25 @@ const coin = (m: Miner) => m.state?.label || "tokens";
 const paid = (m: Miner, units: bigint, token: number) =>
     m.state && token === m.state.token ? amount(units, m.state.precision, m.state.label) : `${units.toLocaleString("en-US")} units of token ${token}`;
 
+/** The spins in a hundred that land a match by their rank alone. */
+const RANK_HITS = PAYING / SLOT_COUNT;
+
 const minutes = (seconds: number) => `${Number((seconds / 60).toFixed(1))} minutes`;
+
+const blocks = (count: number) => `${count.toLocaleString()} lucky ${count === 1 ? "block" : "blocks"}`;
+
+/** Shares in words. A share is 10,000 units of weight: one lucky block exactly at the round's target. */
+const shares = (units: number | bigint) => formatShares(units) + (BigInt(units) === 10_000n ? " share" : " shares");
+
+const SHARES_ARE = "A lucky block earns as many shares as the times it beats the round’s target, up to 1,000. The round’s pot is divided by shares.";
+
+/** How often the whole network is steered to find a lucky block, in seconds. */
+const every = (m: Miner) => (m.state?.targetWins ? Math.round(m.state.windowSeconds / m.state.targetWins) : 15);
 
 function Instructions({ m }: { m: Miner }) {
     return <>
         <p>Pull the red handle, press <strong>Spin</strong> or hit the space bar. For up to three seconds your browser makes tries in WebAssembly while the reels spin.</p>
-        <p>The best try sets the reels. About <strong>12.05% of spins</strong> pay points, and a longer spin pays more.</p>
+        <p>The best try sets the reels. About <strong>12.05% of spins</strong> pay points by their rank alone, and a longer spin pays more.</p>
         <div className="paytable">
             <b>Triple</b><span>60 to 5,000 points per 1,000 tries</span>
             <b>Pair</b><span>Two alike anywhere · 2 to 40 per 1,000</span>
@@ -39,8 +59,9 @@ function Instructions({ m }: { m: Miner }) {
         {m.inPractice
             ? <p className="notice">Local play makes real tries. It sends nothing and earns no {coin(m)}.</p>
             : <>
-                <p>A <strong>lucky block</strong> is a try good enough for the network’s round. Every round’s pot of {coin(m)} is shared among its lucky blocks, a better one counting for more.</p>
-                <p>Lucky blocks are sent together: when {MAX_BATCH} wait, a minute after the first, or before their round closes. Keep this tab in view until they are taken.</p>
+                <p>A <strong>lucky block</strong> is a try that beats the network’s target for the round. It always lands a match on the reels, a better one the further past the target, and it is an occasional find: the target moves so that the whole network finds about one every {every(m)} seconds.</p>
+                <p>A lucky block earns <strong>shares</strong>: as many as the times it beats the target, up to 1,000. A 3.4172× find and a 1.3× find are 4.7172 shares together. Every round’s pot of {coin(m)} is divided by shares.</p>
+                <p>Lucky blocks are sent together: when {MAX_BATCH} wait, a minute after the first, or before their round closes. Keep this tab in view until they are taken. Your points stay on the meter either way.</p>
             </>}
         <p><strong>Auto pull</strong> repeats after each spin. Stop, or hiding the tab, ends a spin at once.</p>
         <p>Points stay on this device and have no value. <strong>Rewards</strong> lists every payout and what you have earned.</p>
@@ -77,11 +98,17 @@ function Earnings({ m }: { m: Miner }) {
             <dt title="Your share of rounds still open, as they stand. It falls as others win.">In open rounds</dt>
             <dd>{me ? "≈ " + paid(m, waiting, state.token) : "…"}{me?.more && " and more"}</dd>
             <dt>Each round</dt><dd>{paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</dd>
-            {round && <><dt>This round</dt><dd>{round.wins.toLocaleString()} lucky {round.wins === 1 ? "block" : "blocks"} so far</dd></>}
+            {round && <>
+                <dt title={SHARES_ARE}>Your shares</dt>
+                <dd>{formatShares(round.mine?.weight ?? 0n)} of {formatShares(round.weight)} this round</dd>
+                <dt title="A try beats the target if its hash begins with this many zero bits.">This round</dt>
+                <dd>{blocks(round.wins)} so far · target {round.difficulty} bits</dd>
+            </>}
         </dl>
         <button className="claim" disabled={!m.canCollect || m.collecting} onClick={() => void m.collect()}>
             {m.collecting ? "Collecting…" : "Collect"}
         </button>
+        <p>{SHARES_ARE}</p>
         <p>A round pays once it has closed, {minutes(state.windowSeconds * 2)} after it opened. If the amount does not show in your balance, accept it in the Wallet.</p>
         {!m.followed && <p>This network is not sending changes right now: the figures are as of your last action.</p>}
     </>;
@@ -105,7 +132,7 @@ function Spin({ m }: { m: Miner }) {
     const chance = jackpotChance(spin.attempts, spin.work.difficulty);
     return <>
         <p className="notice"><strong>{formatShares(spin.pointUnits)} points · {spin.reels.map((i) => symbols[i]).join(" · ")}</strong>
-            {spin.localOnly ? "Local spin · nothing sent" : "Round " + spin.work.window + " · " + spin.winners.length + " lucky " + (spin.winners.length === 1 ? "block" : "blocks")}</p>
+            {spin.localOnly ? "Local spin · nothing sent" : "Round " + spin.work.window + " · " + (spin.shareUnits ? blocks(spin.winners.length) + " · " + shares(spin.shareUnits) : "no lucky block")}</p>
         <dl className="proof">
             <dt>Award</dt><dd>{spin.award.toLocaleString()} pts per 1,000 tries</dd>
             <dt>Tries</dt><dd>{spin.attempts.toLocaleString()}</dd>
@@ -119,7 +146,7 @@ function Spin({ m }: { m: Miner }) {
             </>}
         </dl>
         {spin.winners.length > 0 && <details className="winners">
-            <summary>{spin.winners.length} lucky {spin.winners.length === 1 ? "block" : "blocks"} found</summary>
+            <summary>{blocks(spin.winners.length)} found · how many times each beats the target</summary>
             {spin.winners.map((w) => <div key={w.nonce}><code>{w.nonce}</code>
                 <strong>{formatShares(rewardUnits(w.digest, spin.work.difficulty))}×</strong></div>)}
         </details>}
@@ -136,13 +163,11 @@ function status(m: Miner) {
     const score = m.result.pointUnits ? "+" + formatShares(m.result.pointUnits) + " points" : "No match";
     if (m.result.shareUnits) {
         const found = m.result.winners.length;
-        return (m.result.pointUnits ? score + "  ·  " : "") + (found === 1 ? "Lucky block found" : found + " lucky blocks found");
+        return (m.result.pointUnits ? score + "  ·  " : "") + (found === 1 ? "Lucky block" : found + " lucky blocks") + "  ·  " + shares(m.result.shareUnits);
     }
     if (!m.result.pointUnits) return "No match  ·  " + formatStrength(m.strength) + " spin rank";
     return score + "  ·  " + formatShares(m.points) + " total";
 }
-
-const blocks = (count: number) => `${count.toLocaleString()} lucky ${count === 1 ? "block" : "blocks"}`;
 
 /** What waits to be sent, and when it goes. */
 function Waiting({ m }: { m: Miner }) {
@@ -156,10 +181,11 @@ function Waiting({ m }: { m: Miner }) {
     }, [batch]);
     const issue = m.networkIssue || m.chainIssue;
     if (!batch && issue) return <div className="batch-line" role="alert">{issue}</div>;
-    if (!batch) return m.accepted > 0 && <div className="batch-line"><strong>{blocks(m.accepted)} taken</strong> this session</div>;
+    if (!batch) return m.accepted > 0 && <div className="batch-line"><strong>{shares(m.credits)} taken</strong> · {blocks(m.accepted)} this session</div>;
     const seconds = Math.max(0, Math.ceil(((batch.retry ? expiry(batch.work) : dueAt(batch)) - now) / 1000));
     return <div className="batch-line">
-        <div><strong>{blocks(batch.winners.length)} waiting</strong>
+        <div><strong>{shares(batch.units)} waiting</strong>
+            <span>{blocks(batch.winners.length)}</span>
             {batch.retry && issue && <span role="alert">{issue}</span>}
             <span>{m.sending ? "Sending…" : batch.retry ? `Round closes in ${seconds}s` : `Sends in ${seconds}s`}</span></div>
         <button disabled={m.sending || m.spinning} onClick={m.sendNow}>{batch.retry ? "Send again" : "Send now"}</button>
@@ -179,6 +205,13 @@ export function App({ plugin, signIn, accountMenu }: Props) {
     const [panel, setPanel] = useState<Panel | null>(null);
     const dialog = useRef<HTMLDialogElement>(null);
     useEffect(() => () => audio.dispose(), [audio]);
+    // How often a spin like the last lands a match: by its rank alone, or by a lucky block where, with that
+    // many tries at the round's target, one is the likelier.
+    const [hits, setHits] = useState(RANK_HITS);
+    const last = m.result;
+    useEffect(() => {
+        if (last) setHits(last.localOnly ? RANK_HITS : Math.max(RANK_HITS, jackpotChance(last.attempts, last.work.difficulty)));
+    }, [last]);
     function open(next: Panel) {
         m.stop();
         setPanel(next);
@@ -218,7 +251,7 @@ export function App({ plugin, signIn, accountMenu }: Props) {
                     <div className={"message" + ((m.result?.award || m.result?.shareUnits) && !m.busy ? " success" : "")} role="status">
                         <Gem aria-hidden="true"/><span>{status(m)}</span><Gem aria-hidden="true"/>
                     </div>
-                    <Readout icon={<Target />} label="Hit rate" value="12.05%" />
+                    <Readout icon={<Target />} label="Hit rate" value={(hits * 100).toFixed(2) + "%"} />
                     <button className="details" onClick={() => open("Spin details")}><ReceiptText/>Spin details</button>
                 </div>
             </footer>

@@ -22,11 +22,14 @@ spins.
 
 Every seven minutes the network opens a round, with a pot of its token
 and a program made for that round alone. A try runs the round's program
-and hashes what it gives. A try good enough is a **lucky block**.
+and hashes what it gives. A try that beats the round's target is a
+**lucky block**: an occasional find, about one every 15 seconds for the
+whole network.
 
-The page sends your lucky blocks together. The network checks each one
-by running the round's program itself, and the round's pot is shared
-among its lucky blocks, a better one counting for more.
+A lucky block earns shares: as many as the times it beats the target.
+The page sends your lucky blocks together, the network checks each one
+by running the round's program itself, and the round's pot is divided
+by shares.
 
 **Rewards** shows what you earned and what you hold in rounds still
 open. **Collect** pays it to your balance once a round has closed,

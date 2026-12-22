@@ -6,15 +6,19 @@
 //      Home's frame;
 //   3. THE PAGE: its reels and lever are drawn; it says it is live, and Rewards says what a round shares and
 //      how often, in the network's token;
-//   4. MINING: Auto pull until lucky blocks wait to be sent; "Send now" (a full batch the page sends by itself);
-//      the page says they are taken, and Rewards says what they are worth in the round as it stands (more than
-//      nothing);
+//   4. MINING: Auto pull, every spin's line read as it ends, until twelve spins are made and three found a
+//      lucky block. A LUCKY BLOCK IS AN OCCASIONAL FIND (some spins have one, not all); IT LANDS A MATCH ON THE
+//      REELS AND PAYS POINTS (what the machine says it found and what the reels show are one thing), and says
+//      its size (how many times it beats the round's target: its shares); POINTS ADD UP (the meter is the sum
+//      of what the spins said). "Send now"; the page says they are taken, at
+//      the sizes the spins said; Rewards says the person's shares of the round as the chain has them, the
+//      round's target, and what they are worth as the round stands;
 //   5. a phone's width: nothing of the page is wider than the window.
 // WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
 //   6. the round closes: Collect can be pressed by itself (nothing loaded again); pressed, nothing is left
 //      earned or in open rounds, and what the Wallet's own page then says of the account is printed.
 // WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
-// without Home's own bar, 1280 x 800, each at most 262,144 bytes): the machine at rest, lucky blocks found,
+// without Home's own bar, 1280 x 800, each at most 262,144 bytes): the machine at rest, a lucky block found,
 // and Rewards. They go in `listing/appstore/img/screenshot-<n>.jpg`.
 // A question of Home's (its sheet) is answered only once Home lets a press through to it (`#ask` without `hold`).
 // The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no FAIL.
@@ -219,7 +223,8 @@ if (shots) await home.screenshot({ path: path.join(shots, "rewards-before.png") 
 await closePanel();
 say(`3. THE PAGE under Home: ${await mode()}; a round shares ${first["Each round"]}`);
 
-// 4. mining: Auto pull until lucky blocks wait, then "Send now"
+// 4. mining: Auto pull, every spin read as it ends, until twelve spins are made, three of them found a lucky
+// block, and the last one did (sixty at most)
 // (Home's question, where it asks one: answered only once it lets a press through.)
 const answerHome = async () => {
     const ask = home.locator("#ask:not(.hold)");
@@ -229,34 +234,91 @@ const answerHome = async () => {
     return false;
 };
 const line = async () => words(await view.locator(".batch-line").first().innerText().catch(() => ""));
+// (A figure with at most four decimal places, as a whole number of ten-thousandths: points and shares are both.)
+const units = (text) => { const [whole, part = ""] = (text ?? "").replaceAll(",", "").split("."); return /^\d+$/.test(whole) && /^\d{0,4}$/.test(part) ? Number(whole) * 10000 + Number(part.padEnd(4, "0")) : NaN; };
+const figure = (n) => `${Math.floor(n / 10000).toLocaleString("en-US")}${n % 10000 ? "." + String(n % 10000).padStart(4, "0").replace(/0+$/, "") : ""}`;
+// (The points meter's settled figure: its label, not the digits that roll.)
+const meter = async () => units((/([\d,.]+)\s*$/.exec((await view.locator(".meter .counter").getAttribute("aria-label")) ?? "") ?? [])[1]);
+// (What a spin's line says it won.)
+const read = (message) => {
+    const points = /^\+([\d,.]+) points/.exec(message), blocks = /(?:(\d+) lucky blocks|Lucky block)\s+·\s+([\d,.]+) shares?/.exec(message);
+    return { message, points: points ? units(points[1]) : 0, blocks: blocks ? Number(blocks[1] ?? 1) : 0, shares: blocks ? units(blocks[2]) : 0 };
+};
 const began = Date.now();
 await view.locator(".switch").click();
 await view.locator("#start").click();
-let asked = 0;
-const waiting = await until("lucky blocks waiting to be sent", async () => { if (await answerHome()) asked += 1; const said = await line(); return /lucky blocks? (waiting|taken)/.test(said) ? said : undefined; }, 240000, 250);
-const foundIn = ((Date.now() - began) / 1000).toFixed(0);
-const tries = words(await view.locator(".readout strong").nth(0).innerText());
-const rate = words(await view.locator(".readout strong").nth(1).innerText());
-check("a spin found a lucky block", /lucky blocks? (waiting|taken)/.test(waiting), `"${waiting}" after ${foundIn} s of Auto pull; last spin ${tries} tries at ${rate}`);
-if (shots) await home.screenshot({ path: path.join(shots, "waiting.png") });
-await storeShot(2);
-// (Auto pull off: the spin under way ends, and the wins are sent by the press.)
+let asked = 0, between = true, overlay = "", foundAfter = 0;
+const spins = [];
+const enough = () => spins.length >= 12 && spins.filter((spin) => spin.blocks).length >= 3 && spins.at(-1).blocks > 0;
+await until("twelve spins, three with a lucky block, the last with one (sixty spins at most)", async () => {
+    if (await answerHome()) asked += 1;
+    const message = words(await view.locator(".message span").innerText());
+    if (/…$|^Spin |^Pull /.test(message)) { between = true; return false; }
+    if (!between) return false;
+    between = false;
+    const spin = read(message);
+    spins.push(spin);
+    if (spin.blocks && !overlay) {
+        // (The first lucky block: what the machine says over the reels, and the store's picture of it.)
+        await home.waitForTimeout(450);
+        overlay = words(await view.locator(".award").innerText().catch(() => ""));
+        foundAfter = spins.length;
+        if (shots) await home.screenshot({ path: path.join(shots, "lucky.png") });
+        await storeShot(2);
+    }
+    if (spins.length >= 60 && !enough()) { say(`   the spins: ${spins.map((s) => s.message).join(" | ")}`); return false; }
+    return enough();
+}, 9 * 60000, 100);
+// (Auto pull off: the spin under way ends and is read too.)
 await view.locator(".switch").click();
 await until("the spin to end", async () => view.locator("#start").isVisible(), 20000);
-// (A full batch is sent by the page itself; then there is nothing to press.)
+const last = words(await view.locator(".message span").innerText());
+if (!/…$|^Spin |^Pull /.test(last) && last !== spins.at(-1).message) spins.push(read(last));
+const tries = words(await view.locator(".readout strong").nth(0).innerText());
+const rate = words(await view.locator(".readout strong").nth(1).innerText());
+const lucky = spins.filter((spin) => spin.blocks), paying = spins.filter((spin) => spin.points);
+const found = lucky.reduce((sum, spin) => sum + spin.blocks, 0), sharesFound = lucky.reduce((sum, spin) => sum + spin.shares, 0), pointsWon = paying.reduce((sum, spin) => sum + spin.points, 0);
+say(`   ${spins.length} spins in ${((Date.now() - began) / 1000).toFixed(0)} s (last ${tries} tries at ${rate}): ${lucky.length} with a lucky block, ${paying.length} paid points`);
+for (const spin of lucky) say(`      "${spin.message}"`);
+check("a lucky block is an occasional find, not every spin's", lucky.length >= 3 && lucky.length < spins.length, `${lucky.length} of ${spins.length} spins; the first at spin ${foundAfter}`);
+check("a lucky block says its size: how many times it beats the target", lucky.every((spin) => spin.shares >= 10000 * spin.blocks) && /LUCKY BLOCK [\d,.]+× \+[\d,.]+ pts/.test(overlay), `over the reels: "${overlay}"; sizes ${lucky.map((spin) => figure(spin.shares)).join(", ")}`);
+// (The last spin found one. What it landed on the reels is in Spin details.)
+const hitRate = words(await view.locator(".readout strong").nth(2).innerText());
+await panel("Spin details");
+const spun = await figures();
+const head = words(await view.locator("dialog[open] .notice").first().innerText());
+const landed = (/points · (\w+) · (\w+) · (\w+)/.exec(head) ?? []).slice(1);
+const sizes = (await view.locator("dialog[open] .winners div strong").allTextContents()).map(words);
+await closePanel();
+check("every lucky block landed a match on the reels and paid points", lucky.every((spin) => spin.points > 0) && landed.length === 3 && new Set(landed).size < 3 && amountOf(spun["Award"]) > 0, `the last: ${landed.join(" · ")}, ${spun["Award"]}; "${head}"; each find: ${sizes.join(", ")}`);
+const lastTries = amountOf(spun["Tries"]), lastBits = amountOf(spun["Round’s target"]);
+const likely = Math.max(44964 / 373248, 1 - (1 - 2 ** -lastBits) ** lastTries);
+check("the hit rate shown counts lucky blocks", hitRate === (likely * 100).toFixed(2) + "%" && likely > 0.1205, `${hitRate} for ${lastTries.toLocaleString("en-US")} tries at ${lastBits} bits`);
+await home.waitForTimeout(500);
+const metered = await meter();
+check("points add up on the meter", pointsWon > 0 && metered === pointsWon, `the meter says ${figure(metered)}; the ${paying.length} paying spins said ${paying.map((spin) => figure(spin.points)).join(" + ")} = ${figure(pointsWon)} (${paying.filter((spin) => spin.blocks).length} of them with a lucky block)`);
+// (What waits is sent by a press; what was a minute old went by itself.)
 let pressed = false;
 if (/waiting/.test(await line()) && !/Sending/.test(await line())) {
+    if (shots) await home.screenshot({ path: path.join(shots, "waiting.png") });
     const send = view.locator(".batch-line button", { hasText: /Send now|Send again/ });
     await until("Send now, able to be pressed", async () => send.isEnabled(), 20000);
     await send.click();
     pressed = true;
 }
 const sent = Date.now();
-const taken = await until("the page to say the lucky blocks are taken", async () => { if (await answerHome()) asked += 1; const said = await line(); if (/taken/.test(said)) return said; if (/Send again/.test(said)) return undefined; }, 60000, 200);
-check("the network took them", /lucky blocks? taken/.test(taken), `"${taken}" ${pressed ? `${((Date.now() - sent) / 1000).toFixed(1)} s after the press` : "sent by the page itself (a full batch), nothing pressed"}; Home asked ${asked} time(s)`);
+const taken = await until("the page to say the lucky blocks are taken", async () => { if (await answerHome()) asked += 1; const said = await line(); if (/taken/.test(said) && !/waiting/.test(said)) return said; }, 60000, 200);
+const took = /([\d,.]+) shares? taken · ([\d,]+) lucky blocks?/.exec(taken) ?? [];
+check("the network took them, at the sizes the spins said", units(took[1]) === sharesFound && Number(took[2]) === found, `"${taken}" ${pressed ? `${((Date.now() - sent) / 1000).toFixed(1)} s after the press` : "sent by the page itself, nothing pressed"}; the spins said ${found} lucky block(s), ${figure(sharesFound)} shares; Home asked ${asked} time(s)`);
 await panel("Rewards");
 const after = await until("Rewards, with a share of the open round", async () => { const f = await figures(); return amountOf(f["In open rounds"]) > 0 ? f : undefined; }, 30000);
-check("Rewards says what they are worth as the round stands", amountOf(after["In open rounds"]) > 0 && after["In open rounds"].includes(coin), `In open rounds ${after["In open rounds"]}; This round: ${after["This round"] ?? "-"}`);
+check("Rewards says what they are worth as the round stands", amountOf(after["In open rounds"]) > 0 && after["In open rounds"].includes(coin), `In open rounds ${after["In open rounds"]}`);
+// (The chain's own figure of the person's shares in the round shown. Where every lucky block of this walk is
+// in that round, it is the sum of the sizes the spins said: the chain weighs a find as the page does.)
+const [, mine, all] = /([\d,.]+) of ([\d,.]+) this round/.exec(after["Your shares"] ?? "") ?? [];
+const inRound = Number((/([\d,]+) lucky blocks?/.exec(after["This round"] ?? "") ?? [])[1]);
+const bits = Number((/target (\d+) bits/.exec(after["This round"] ?? "") ?? [])[1]);
+check("Rewards says the person's shares of the round, and the round's target", units(mine) > 0 && units(mine) <= units(all) && bits >= 14 && (inRound !== found || units(mine) === sharesFound), `Your shares ${after["Your shares"] ?? "-"}; This round: ${after["This round"] ?? "-"}${inRound === found ? "; all of this walk's are in it, and the chain's figure is the spins' sum" : "; this walk's are in two rounds"}`);
 check("Collect waits for the round to close", await view.locator("dialog[open] .claim").isDisabled());
 if (shots) await home.screenshot({ path: path.join(shots, "rewards-after.png") });
 await storeShot(3);

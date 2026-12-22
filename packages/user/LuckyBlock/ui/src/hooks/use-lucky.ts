@@ -399,8 +399,10 @@ export function useLucky(plugin: LuckyPlugin | null, practice = false) {
                     tried.current.set(job.ticket, BigInt(best.next));
                 }
 
-                // Settle the game exactly once, whatever the chain says later.
-                const { reels, award, pointUnits, slot } = localPayline(best.digest, best.attempts);
+                // Settle the game exactly once, whatever the chain says later. A spin that found a lucky
+                // block lands a match (its best try is its best lucky block): the reels and the points
+                // say what the machine says it found.
+                const { reels, award, pointUnits, slot } = localPayline(best.digest, best.attempts, best.winners.length ? job.difficulty : undefined);
                 setPoints((total) => total + pointUnits);
                 setResult({
                     work: job,

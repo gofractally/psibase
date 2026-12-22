@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { payTable, rewardUnits, SLOT_COUNT, WEIGHT_SCALE } from "./payline";
-import { localPayline, slotResult } from "./points";
+import { localPayline, PAYING, slotResult } from "./points";
 
 const space = 1n << 256n;
 const hex = (hash: bigint) => hash.toString(16).padStart(64, "0");
@@ -87,12 +87,44 @@ describe("best hash of a spin", () => {
         expect(line.pointUnits).toBe(2 * WEIGHT_SCALE * attempts / 1_000);
     });
 
-    it("scores local points independently of network eligibility", () => {
+    it("pays points to a spin that found no lucky block, by its rank alone", () => {
         const offlineWin = hex(space / 10_000n);
         expect(localPayline(offlineWin, 1_000).pointUnits).toBeGreaterThan(0);
         expect(rewardUnits(offlineWin, 24)).toBe(0);
-        const networkWin = hex(space / 16n - 1n);
-        expect(localPayline(networkWin, 100).pointUnits).toBe(0);
-        expect(rewardUnits(networkWin, 4)).toBe(WEIGHT_SCALE);
+        // A round's difficulty changes nothing for a try that does not beat it.
+        expect(localPayline(offlineWin, 1_000, 24)).toEqual(localPayline(offlineWin, 1_000));
+    });
+});
+
+describe("a lucky block lands a match", () => {
+    const target = (difficulty: number) => 1n << BigInt(256 - difficulty);
+    // 6,000 tries at one in 16,384: about three spins in ten find a lucky block.
+    const past = (times: bigint) => hex(target(14) / times - 1n);
+
+    it("pays the lowest pair exactly at the target, where the spin's rank alone is a miss", () => {
+        const digest = past(1n);
+        expect(rewardUnits(digest, 14)).toBe(WEIGHT_SCALE);
+        expect(localPayline(digest, 6_000)).toMatchObject({ award: 0, pointUnits: 0 });
+        const lucky = localPayline(digest, 6_000, 14);
+        expect(lucky).toMatchObject({ award: 2, slot: PAYING - 1, pointUnits: 6_000 * 2 * WEIGHT_SCALE / 1_000 });
+        expect(new Set(lucky.reels).size).toBe(2);
+        // The spin's rank is what it was: the reels are set by the find, the rank shown is the spin's.
+        expect(lucky.percentile).toBe(localPayline(digest, 6_000).percentile);
+    });
+
+    it("lands a better match the further past the target, up to the top award", () => {
+        const awards = [1n, 2n, 3n, 10n, 100n, 1_000n, 12_000n].map((times) => localPayline(past(times), 6_000, 14).award);
+        expect(awards).toEqual([2, 10, 10, 20, 300, 1_000, 5_000]);
+        for (let slot = 0; slot < PAYING; slot += 97) expect(slotResult(slot).award).toBeGreaterThan(0);
+        expect(slotResult(PAYING).award).toBe(0);
+    });
+
+    it("keeps the spin's own rank where that is the better one, and a try at the target is no find", () => {
+        // Ten tries: a find at the target is among the best 0.07% of such spins.
+        expect(localPayline(past(1n), 10, 14)).toEqual(localPayline(past(1n), 10));
+        expect(localPayline(past(1n), 10, 14).award).toBe(300);
+        const atTheTarget = hex(target(14));
+        expect(rewardUnits(atTheTarget, 14)).toBe(0);
+        expect(localPayline(atTheTarget, 6_000, 14)).toEqual(localPayline(atTheTarget, 6_000));
     });
 });
