@@ -99,6 +99,8 @@ members = [
     "LuckyBlock/generator",
     "LuckyBlock/service",
     "LuckyBlock/query-service",
+    "LuckyBlock/client-plugin",
+    "LuckyBlock/client-plugin/api",
     "Relay",
     "Relay/core",
     "Relay/service",

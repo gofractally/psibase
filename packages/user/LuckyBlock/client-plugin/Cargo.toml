@@ -1,0 +1,23 @@
+[package]
+name = "luckyblock-client-plugin"
+description = "LuckyBlock's client plugin (/client/client-plugin.wasm): the picture of the rounds and of the person's own winnings, answered live, and the intents that open a round, send wins and collect"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+luckyblock-client-api = { path = "api", version = "0.29.0" }
+# The windows, the arithmetic of a share, and the service's UI events.
+luckyblock-core = { path = "../core", version = "0.29.0" }
+# The body of an event as a subscriber is sent it.
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+serde.workspace = true
+serde_json.workspace = true
