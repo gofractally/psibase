@@ -1348,6 +1348,63 @@ fn collect_pays_the_rounds_the_balance_covers_and_the_rest_wait(
     Ok(())
 }
 
+/// THE TWO TOGETHER: what a `collect` pays stops where the balance no
+/// longer covers the next round ON TOP of what another has earned and not
+/// claimed. The balance holds two pots; one of them is Bob's already, so
+/// Alice is paid one of her two rounds, and Bob's is still there for him.
+#[psibase::test_case(packages("Tokens", "PowerPlay"))]
+fn collect_stops_where_the_rest_of_the_balance_is_what_another_has_earned(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let holds = t.balance(MINE);
+    let pot = holds / 3 + 1;
+    Wrapper::push_from(&chain, MINE)
+        .setPot(t.token, pot)
+        .get()?;
+    // Bob wins the first round alone, Alice the next two.
+    let first = t.open(bob);
+    t.win(&first, bob);
+    t.next_window();
+    let mut hers = Vec::new();
+    for _ in 0..2 {
+        let round = t.open(alice);
+        t.win(&round, alice);
+        hers.push(round.window);
+        t.next_window();
+    }
+    t.next_window();
+    assert!(holds >= 2 * pot && holds < 3 * pot);
+    // Bob is credited his pot and does not claim it.
+    assert_eq!(t.credit(first.window, bob), "");
+    assert_eq!((t.earned(bob), t.owed()), (pot, pot));
+    // The balance would cover both of Alice's rounds if Bob's pot were
+    // counted as free. It is not: she is paid one, and the other waits.
+    let before = t.balance(alice);
+    assert_eq!(t.collect(alice), Ok(pot));
+    assert_eq!(t.balance(alice) - before, pot);
+    assert!(t.held(hers[0], alice).is_none() && t.held(hers[1], alice).is_some());
+    assert_eq!((t.earned(alice), t.earned(bob), t.owed()), (0, pot, pot));
+    assert_eq!(t.balance(MINE), holds - pot);
+    // Nothing more of hers is paid out of his, however often she asks.
+    assert_eq!(t.collect(alice), Err(NOT_FILLED.to_string()));
+    assert_eq!((t.earned(bob), t.owed()), (pot, pot));
+    // Bob's is there when he claims it.
+    assert_eq!(t.claim(bob), Ok(pot));
+    assert_eq!((t.balance(MINE), t.owed()), (holds - 2 * pot, 0));
+    // What is left is less than a pot: hers waits until it is filled.
+    assert_eq!(t.collect(alice), Err(NOT_FILLED.to_string()));
+    fill(&chain, t.token, pot - t.balance(MINE))?;
+    assert_eq!(t.collect(alice), Ok(pot));
+    assert_eq!((t.balance(MINE), t.owed()), (0, 0));
+    assert_eq!(
+        (t.paid_of(alice, t.token), t.paid_of(bob, t.token)),
+        (2 * pot, pot)
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "PowerPlay"))]
 fn a_rounds_difficulty_and_seed_come_from_the_round_before(
     chain: psibase::Chain,

@@ -119,6 +119,22 @@ not told a block's time (issue #3158 asks the host for that). So:
   clock is ten minutes fast sends late as it thinks it is, and the chain
   judges. What such a device does lose is the chance to mine: it sees
   no round as open, spins locally, and finds nothing to send.
+- **A send that was not answered waits for the person.** No answer may
+  mean the transaction reached the chain all the same, so the page does
+  not send those proofs again by itself. They wait, with the reason on
+  the face, the time until their round closes, and two buttons: "Send
+  again" and "Discard". Until one is pressed nothing more is sent:
+  the machine still spins, locally, and what such a spin finds is not
+  a proof to send. The wait ends by itself only on the chain's word:
+  it shows it holds them already, or it has opened a round two windows
+  later.
+- **Known limit: a refusal on a fork that is later undone.** The page
+  takes "no such round" and "the round takes no more wins" as the
+  chain's last word and lets the proofs go. A node that answered so
+  from a block that was later replaced (one where the round had not
+  been opened) can so drop proofs that the lasting chain would have
+  taken. It needs a fork across the block that opened the round, and
+  costs the proofs of one send (16 at most).
 
 ## What is stored, and what is told
 
