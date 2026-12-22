@@ -6,9 +6,9 @@
 // (external/psio/js, the source the build fetches beside psio's C++), and
 // the account name coding is the supervisor's. This file only says what is
 // shown of each value.
-import * as psio from "../../../../../../external/psio/js/src/index";
-import { accountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { cidFromText, cidText } from "../../../../CommonApi/common/packages/common-lib/src/cid";
+import * as psio from "../../../external/psio/js/src/index";
+import { accountName } from "../../user/CommonApi/common/packages/common-lib/src/account-number";
+import { cidFromText, cidText } from "../../user/CommonApi/common/packages/common-lib/src/cid";
 
 /** One argument: its name in the schema and its value as text. */
 export type Argument = { name: string; value: string };

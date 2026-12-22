@@ -2,7 +2,7 @@ import { useQueries } from "@tanstack/react-query";
 
 import { RPCError, getText, proxyUrl } from "@psibase/common-lib";
 
-import type { PublishedSchema } from "@/lib/action-arguments";
+import type { PublishedSchema } from "@shared/lib/action-arguments";
 import QueryKey from "@/lib/query-keys";
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { LONG_VALUE, NO_SCHEMA, type PublishedSchema, bytesWords, cut, readArguments } from "./action-arguments";
+import { LONG_VALUE, NO_SCHEMA, type PublishedSchema, bytesWords, cut, readArguments } from "@shared/lib/action-arguments";
 import tokens from "./fixtures/tokens.schema.json";
 import { TRANSFER } from "./fixtures/transfer";
 

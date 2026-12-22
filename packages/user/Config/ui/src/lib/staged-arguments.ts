@@ -3,7 +3,7 @@
 
 /**
  * What the page says of an action's arguments it cannot show by name and
- * value (lib/action-arguments.ts reads them with the service's published
+ * value (shared-ui/lib/action-arguments.ts reads them with the service's published
  * schema; a service may publish none): how many packed bytes there are
  * (`rawData` is hex) and that they could not be shown. What is not hex is
  * said so, with no number.

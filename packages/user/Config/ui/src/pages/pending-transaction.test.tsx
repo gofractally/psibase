@@ -7,7 +7,7 @@ import { type Root, createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PublishedSchema } from "@/lib/action-arguments";
+import type { PublishedSchema } from "@shared/lib/action-arguments";
 import tokens from "@/lib/fixtures/tokens.schema.json";
 import { LONG_ADDRESS_TRANSFER, TRANSFER } from "@/lib/fixtures/transfer";
 
