@@ -934,6 +934,204 @@ fn collect_pays_what_the_blocks_time_says_is_closed_and_nothing_before(
     Ok(())
 }
 
+/// BILLING ON, as the resource service's own tests turn it on: a billing
+/// token of its own (not the pot's), the producer's buffer filled, and
+/// fuel bought for each of `who`.
+fn billing_on(chain: &Chain, who: &[AccountNumber]) {
+    use psibase::services::tokens::{TokenSettings, STATE_ACCEPT};
+    use psibase::services::virtual_server::{self, fuel_address};
+    use psibase::tester::PRODUCER_ACCOUNT;
+    type Billing = virtual_server::Wrapper;
+    let (issuer, fees) = (account!("issuer"), account!("fees"));
+    for name in [issuer, fees] {
+        chain.new_account(name).unwrap();
+    }
+    let supply: u64 = 21_000_000_000_0000;
+    let minted = tokens::Wrapper::push_from(chain, issuer);
+    let token = minted
+        .create(Precision::new(4).unwrap(), supply.into())
+        .get()
+        .unwrap();
+    minted.mint(token, supply.into(), memo()).get().unwrap();
+    // Billing takes only a token whose issuer gave up taking, freezing
+    // and cancelling.
+    for setting in [
+        TokenSettings::UNRECALLABLE,
+        TokenSettings::UNFREEZABLE,
+        TokenSettings::UNCANCELLABLE,
+    ] {
+        minted.setTokenConf(token, setting).get().unwrap();
+    }
+    for account in [fees, PRODUCER_ACCOUNT] {
+        let a = tokens::Wrapper::push_from(chain, account);
+        a.accept(token).get().unwrap();
+        a.setState(token, STATE_ACCEPT).get().unwrap();
+    }
+    let pay = |from: AccountNumber, to: Address, amount: u64| {
+        tokens::Wrapper::push_from(chain, from)
+            .transfer(
+                token,
+                Address::own(from),
+                to,
+                amount.into(),
+                memo(),
+                vec![],
+                tokens::TransferFlags::NONE,
+                tokens::Terms::NONE,
+            )
+            .get()
+            .unwrap();
+    };
+    chain.finish_block();
+
+    Billing::push(chain).init().get().unwrap();
+    let session = chain.login(PRODUCER_ACCOUNT, Billing::SERVICE).unwrap();
+    chain.finish_block();
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .init_billing(fees, token)
+        .get()
+        .unwrap();
+    let reply: Value = chain
+        .graphql_auth(
+            Billing::SERVICE,
+            &format!(
+                r#"query {{ userResources(account: "{PRODUCER_ACCOUNT}") {{ bufferCapacityUnits }} }}"#
+            ),
+            &session,
+        )
+        .unwrap();
+    let buffer: u64 = reply["data"]["userResources"]["bufferCapacityUnits"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .parse()
+        .unwrap();
+    pay(
+        issuer,
+        Address::own(PRODUCER_ACCOUNT),
+        buffer + 100_000_0000,
+    );
+    pay(
+        PRODUCER_ACCOUNT,
+        fuel_address(PRODUCER_ACCOUNT, None),
+        buffer,
+    );
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .enable_billing()
+        .get()
+        .unwrap();
+    for account in who {
+        pay(PRODUCER_ACCOUNT, fuel_address(*account, None), 10_000_0000);
+    }
+}
+
+/// What `account` has to pay for its transactions with (its fuel, and
+/// what it bought that has not become fuel yet), in the billing token's
+/// smallest unit, asked by the account itself. A query: not billed.
+fn fuel_of(chain: &Chain, account: AccountNumber) -> u64 {
+    let billing = psibase::services::virtual_server::Wrapper::SERVICE;
+    let session = chain.login(account, billing).unwrap();
+    let reply: Value = chain
+        .graphql_auth(
+            billing,
+            &format!(r#"query {{ userResources(account: "{account}") {{ balanceUnits }} }}"#),
+            &session,
+        )
+        .unwrap();
+    reply["data"]["userResources"]["balanceUnits"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .parse()
+        .unwrap()
+}
+
+// FAULT: a press the service refuses is billed to the sender all the
+// same, so asking before a round has closed costs fuel each time. Shown
+// where the network bills (the resource service on); the same press,
+// once it is taken, is billed like any transaction.
+#[psibase::test_case(packages("Tokens", "PowerPlay", "VirtualServer", "StagedTx"))]
+fn where_the_network_bills_a_refused_collect_costs_the_sender_no_fuel(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let alice = account!("alice");
+    billing_on(&chain, &[alice]);
+    let fuel = || fuel_of(&chain, alice);
+    // What a transaction was billed to store, in billed bytes (added,
+    // removed): the node's own count, the same from run to run.
+    let stored = |trace: &TransactionTrace| {
+        let settled = trace.storage_settled().expect("settled").user;
+        (settled.objectiveAdded, settled.objectiveRemoved)
+    };
+    let bought = fuel();
+
+    // Her own transactions are billed to her: a round opened, a win sent.
+    let opening = Wrapper::push_from(&chain, alice).open();
+    let round = t.round(opening.get()?).unwrap();
+    let opened = fuel();
+    let nonce = t.wins(&round, alice, 0, 1)[0].0;
+    let sent = Wrapper::push_from(&chain, alice).submit(round.window, vec![nonce]);
+    assert_eq!(sent.trace.error_text(), None);
+    let before = fuel();
+    assert!(
+        opened < bought && before < opened,
+        "{bought} {opened} {before}"
+    );
+
+    // The round still takes wins: refused, twice, and nothing was billed.
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    assert_eq!(fuel(), before);
+
+    // Closed: the same press is taken, paid, and billed.
+    t.next_window();
+    t.next_window();
+    let first = Wrapper::push_from(&chain, alice).collect();
+    assert_eq!(first.get()?, POT);
+    let after = fuel();
+    assert!(after < before, "{before} {after}");
+
+    // A later payment (another round of her own, closed): the row of all
+    // she was ever paid is there already and is written again.
+    let round = t.open(alice);
+    t.win(&round, alice);
+    t.next_window();
+    t.next_window();
+    let later = Wrapper::push_from(&chain, alice).collect();
+    assert_eq!(later.get()?, POT);
+    assert_eq!(t.paid(alice), 2 * POT);
+    println!(
+        "billed, in the billing token's smallest unit: a round opened {}; one win sent {}; a collect paid {}",
+        bought - opened,
+        opened - before,
+        before - after
+    );
+    // The row of all she was ever paid, as the node counts it: written new
+    // by her first payment, and again at the same size by every later one.
+    let row = Paid {
+        account: alice,
+        token: t.token,
+        amount: 2 * POT,
+    };
+    let key = psio::to_key(&(MINE, 5u16)).len()
+        + psio::to_key(&0u8).len()
+        + psio::to_key(&(alice, t.token)).len();
+    let value = psio::to_pssz(&row).len();
+    println!(
+        "the row of all an account was paid: a key of {key} bytes, a value of {value}: {} billed bytes, once",
+        psibase::storage_cost(key as u64, value as u64)
+    );
+    println!(
+        "billed bytes (added, removed): a round opened {:?}; one win sent {:?}; a first collect {:?}; a later collect {:?}",
+        stored(&opening.trace),
+        stored(&sent.trace),
+        stored(&first.trace),
+        stored(&later.trace)
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("Tokens", "PowerPlay"))]
 fn collect_takes_eight_rounds_at_a_time_and_one_token(
     chain: psibase::Chain,

@@ -182,11 +182,28 @@ It does nothing where the network bills in no token yet. `start` and
 
 | What | Time |
 |---|---|
-| A round opened (its program of 20 to 31 KB made and installed) | 744 to 916 µs |
-| One win checked | 4.3 to 8.0 ms |
+| A round opened (its program of 19 to 33 KB made and installed) | 744 to 971 µs |
+| One win checked | 4.3 to 11.3 ms |
 | Sixteen wins checked in one transaction | 7.8 to 31.4 ms |
-| `credit` | 266 µs |
-| `claim` | 253 µs |
+| `credit` | 244 to 266 µs |
+| `claim` | 213 to 258 µs |
+
+Where the network bills (VirtualServer's billing on, in the tester), what
+a sender is billed to store:
+
+| What | Billed bytes |
+|---|---|
+| A spin that opens a round (the round's program is stored) | 19,770 and 28,950 added, in two runs |
+| One win sent | 127 added |
+| An account's first `collect` | 635 added, 365 removed |
+| A later `collect` | 435 added, 228 removed |
+| A `collect` refused because no round of the sender's has closed | none: the sender's fuel is the same before and after |
+
+Whoever's spin opens a round pays for storing its program, about what
+150 to 230 wins cost to send. The row of all an account was ever paid
+(`Paid`) is a key of 23 bytes and a value of 21: 63 billed bytes, once,
+at the account's first payment in a token; later payments write it again
+at the same size.
 
 The service's wasm is 247,274 bytes (it holds the generator): it does
 not run in one 64 KiB page. The page's miner makes about 2,000 tries a
