@@ -30,10 +30,12 @@
 //! node is reached only through the host's `outside` call.
 
 pub use ethereum_client_api as api;
+pub mod evidence;
 pub mod evm;
 pub mod live;
 pub mod logic;
 pub mod queries;
+pub mod trie;
 pub mod wallet;
 
 use api::{ApiHandler, EthCall};
