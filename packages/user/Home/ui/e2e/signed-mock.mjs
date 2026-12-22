@@ -7,7 +7,7 @@
 // ONE ENGINE A RUN. The page is loaded from file:// (no server, no port); anything else it asks for, of anywhere, is a
 // fault. What is expected of the sample (the apps' names, who has a line) is written HERE, not read from the page.
 // The states are the page's own addresses (src/launcher-mock.tsx): #signed-ask, #signed-ask-long, #signed-ask-after,
-// #signed-ask-refused, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
+// #signed-ask-refused, #signed-ask-lost, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
 // #settings/apps/activity-failed, #settings/apps/activity-other, #settings/apps/activity-absent, #signed-ask-settings,
 // #signed-elsewhere, #signed-elsewhere-many, #signed-elsewhere-none, #signed-elsewhere-long, #signed-missed,
 // #signed-missed-many, #signed-missed-more, #signed-missed-asked. A page that
@@ -374,6 +374,51 @@ async function onePageReads(t) {
     const way = await page.evaluate(() => ({ frame: document.querySelector("#here b")?.textContent ?? null, section: document.getElementById("st-title")?.textContent ?? null }));
     check(toldWay === `You can change this at any time in Home / ${way.frame} / ${way.section}.`, `the way the sheet gave is where the switch is (${toldWay} | ${way.frame}, section ${way.section})`);
     await t.picture("settings-after-allow");
+    noErrors(t);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// THE PAGE IS LEFT A MOMENT AFTER "ALLOW", BEFORE THE SUPERVISOR HAS WRITTEN THE LINE (the tab was sent to another
+// address; the supervisor's frame went with the page), and loaded again: the app's page asks again, and THE PERSON IS
+// NOT ASKED WHAT THEY HAVE JUST ANSWERED. Home gives the supervisor the answer that was pressed. No other tab is
+// answered for; and once the supervisor has it, a later question is the person's again.
+// ---------------------------------------------------------------------------------------------------------
+async function leftBeforeWritten(t) {
+    const { page, check, scheme } = t;
+    const context = page.context();
+    await upIs(page, "activity");
+    const drawnWhole = await whole(page);
+    await pressOn(t, "#signed-ask-allow", `"Allow"`);
+    const handed = await until(page, () => JSON.parse(document.documentElement.dataset.reads ?? "[]").length === 1);
+    const first = await reads(page);
+    check(drawnWhole && handed && first[0]?.answer === "allow" && first[0].shown_ms >= HOLD_MS, `"Allow" is pressed once it is drawn whole, and handed to the supervisor; no word on it comes back (${JSON.stringify(first)})`);
+
+    // ---- another tab of the same browser, where the app's page asks too: that person's press was not for this tab ----
+    const other = await context.newPage();
+    await other.goto(`${address}#signed-ask`);
+    await ready(other);
+    check(await upIs(other, "activity"), "in another tab the question is put as ever: an answer pressed in one tab answers for no other");
+    await other.close();
+
+    // ---- the page is loaded again: the app's page asks again, the supervisor is whole ----
+    await page.reload();
+    await ready(page);
+    const given = await until(page, () => JSON.parse(document.documentElement.dataset.reads ?? "[]").length >= 1);
+    // (What the page would draw of a question it was handed, it has drawn two frames on.)
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const up = await sheetsUp(page);
+    check(given && up.length === 0, `the page loaded again, the app's page asks again, and THE PERSON IS NOT ASKED A SECOND TIME: the supervisor is answered, and no question is drawn (${JSON.stringify([given, up])})`);
+    const again = await reads(page);
+    check(again.length === 1 && again[0].answer === "allow" && again[0].shown_ms === first[0]?.shown_ms, `the supervisor is given the answer that was pressed, once, with how long the question had been in view when it was pressed (${JSON.stringify(again)}; pressed: ${JSON.stringify(first)})`);
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    const on = await rowIs(page, "activity", true, LOOK[scheme].accent);
+    check(on, "and the line is written: in Settings the app has its switch, on");
+    await t.picture("left-before-written");
+
+    // ---- once the supervisor has the answer nothing is kept of it: a later question is the person's to answer ----
+    await page.reload();
+    await ready(page);
+    check((await upIs(page, "activity")) && (await reads(page)).length === 0, `the answer was given once: where the app's page asks at a later load, the question is put, and nothing is answered for the person (${JSON.stringify(await reads(page))})`);
     noErrors(t);
 }
 
@@ -871,6 +916,8 @@ const part = (name, size, does) => async (browser) => {
 const parts = [
     part("1280", { width: 1280, height: 900, tag: "1280" }, onePageReads),
     part("1280 dark, no", { width: 1280, height: 900, scheme: "dark", fragment: "#signed-ask", tag: "1280-no" }, saysNo),
+    part("1280, the page is left before the answer is written", { width: 1280, height: 900, fragment: "#signed-ask-lost", tag: "1280-lost" }, leftBeforeWritten),
+    part("390 dark, the page is left before the answer is written", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-ask-lost", tag: "390-lost" }, leftBeforeWritten),
     part("1280, two sheets", { width: 1280, height: 900, fragment: "#signed-ask-after", tag: "1280-turns" }, takesTurns),
     part("390 dark, long", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-ask-long", tag: "390-long" }, longAt390),
     part("390, nothing can be kept", { width: 390, height: 844, touch: true, fragment: "#signed-ask-refused", tag: "390-refused" }, nothingKept),

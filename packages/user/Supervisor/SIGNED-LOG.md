@@ -246,6 +246,23 @@ Home answers by writing the line, with the first two actions below, on the same 
 line and Settings lists it. A question with no answer is over after five minutes, and no line
 is written.
 
+**An answer, and a load of Home's page before the line is written.** The frame writes the
+line only after steps of its own that each wait (who is signed in, its store, the write), and
+it goes with Home's page. Where the tab is sent to another address, or loaded again, between
+the press and the write, no line is written; the app's page reads again when it is next
+open, the frame asks again, and the person would be asked what they have just answered. So
+HOME KEEPS EACH ANSWER FROM THE PRESS UNTIL THE FRAME'S WORD ON IT
+(`Home/ui/src/signed-kept.ts`, put between the hooks and the sheet in `signed.tsx`): in the
+tab's session storage (a load leaves it; no other tab reads it), written in the press's own
+task before anything is sent, for the account and the app, and for 30 seconds at most, which
+is less than the minute this frame waits after a no. A `dock-signed-ask` about that app, for
+that account, within that time IS ANSWERED AT ONCE with the answer that was pressed and the
+`shown_ms` it was pressed at, on the new question's channel, and no sheet is drawn. The
+frame's word on an answer ends what is kept of it, whatever the word; where the frame does
+not take a kept answer, or says nothing, the question is put after all. NOTHING NEW IS ASKED
+OF THIS FRAME: it sees its question answered, with a time in view that was true when the
+person pressed (it holds that time to its least, 1200 ms, and to nothing of its own clock).
+
 | action | Home sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
 |---|---|---|
 | `signed-allow` | `{ id, app, asked: { app, shown_ms } }` | `{ id, ok: true }` |
@@ -453,7 +470,9 @@ plugin's push through the real request path). Activity: `packages/user/Activity/
 Home's side, in `packages/user/Home/ui/src/`: `carry-signed.test.ts` and
 `carry-signed-keep.test.ts` (what is carried, the two questions and Home's answers, with the
 frame's messages played by the test), `signed-keep-core.test.ts`, `signed-keep-view.test.ts`,
-`signed-keep-wire.test.ts`, `carry-level.test.ts` (the word on how the window runs); each
+`signed-keep-wire.test.ts`, `carry-level.test.ts` (the word on how the window runs),
+`signed-kept.test.ts` (an answer and a load of Home's page before the line is written, played
+with a tab's storage and a frame for each load); each
 with planted faults (`*.faults.mjs` beside them; `level.faults.mjs` plants this frame's half
 of that word too).
 

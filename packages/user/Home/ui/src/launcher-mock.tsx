@@ -64,6 +64,9 @@
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
 //                          at a time, the first that came first
 //   #signed-ask-refused    the answer cannot be kept (this browser keeps nothing): the sheet says so
+//   #signed-ask-lost       the page is left before the supervisor has written the answer: the first time a tab is in
+//                          this state no word comes to an answer; load the page again, and the app's page asks again
+//                          of a supervisor that is whole (Home gives it the answer that was pressed, and asks nobody)
 //   #signed-ask-settings   an app's page reads the record while the person is in Settings: the sheet over that page
 //   #signed-elsewhere      a transaction was applied as the account that this browser did not send; two apps may
 //                          read the record
@@ -292,6 +295,16 @@ let net = true;
 const STORE_TAKES_MS = 1000;
 /** A launcher is one account's; "Reset" makes it another. */
 let turn = 0;
+/** The state "#signed-ask-lost" was in this tab before this load of the page (the tab's own storage; none: never). */
+const LOST_KEY = "home-mock-signed-lost";
+const tabKeeps = (() => {
+    try {
+        return window.sessionStorage;
+    } catch {
+        return undefined;
+    }
+})();
+const lostBefore = !!tabKeeps && tabKeeps.getItem(LOST_KEY) !== null;
 
 const launcher = mountLauncher($("launcher-root"));
 const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
@@ -900,6 +913,11 @@ const toState = () => {
     dummy.data.elsewhere = [];
     if (word === "signed-missed") for (let n = 1; n <= (rest === "-more" ? MISSED_MANY : rest === "-many" ? 3 : 1); ++n) dummy.signedFound(SENT_MISSED(n), { at: CLOSED_AT() - n * 60_000 });
     dummy.refuse("signedAnswer", word === "signed-ask" && rest === "-refused" ? "unavailable" : undefined);
+    // (THE PAGE IS LEFT BEFORE THE SUPERVISOR HAS WRITTEN THE ANSWER: the first time a tab is in that state, no word comes
+    // to an answer. Once the page was loaded again the supervisor is whole, and the app's page asks again.)
+    const leaves = word === "signed-ask" && rest === "-lost";
+    if (leaves) tabKeeps?.setItem(LOST_KEY, "1");
+    dummy.lose("signedAnswer", leaves && !lostBefore);
     // (How much history this device keeps: the settings that hold in the state, and whether a yes can be kept.)
     const keepState = word === "signed-keep" ? (KEEPS[rest] ?? KEEP_LESS) : askedInTab ? KEEP_LESS : undefined;
     dummy.data.keep = { ...(keepState?.was ?? NO_LIMITS) };

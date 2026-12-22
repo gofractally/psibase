@@ -36,11 +36,20 @@ import { Mark } from "./launcher";
 import { type SheetTurns, whichOf } from "./sheet-turns";
 import "./signed.css";
 import { SIGNED_WORDS, type SignedNotices, type SignedQuestions, raiseOnDevice, signedNotices, signedQuestions, signedWay } from "./signed-core";
+import { type KeptStore, keptAnswers } from "./signed-kept";
 
 /** This sheet's name among the dock's own (sheet-turns.ts). */
 export const SIGNED_SHEET = "signed";
 /** No other sheet to take turns with. */
 const ALONE = { subscribe: () => () => undefined, snapshot: () => 0 };
+/** The tab's own storage, which a load of this page leaves as it is; none where the browser gives none. */
+const tabStore = (): KeptStore | undefined => {
+    try {
+        return window.sessionStorage;
+    } catch {
+        return undefined;
+    }
+};
 
 export type SignedPage = {
     /**
@@ -175,8 +184,12 @@ export const mountSigned = (into: HTMLElement, turns?: SheetTurns) => {
         draw(account: string, hooks: Pick<SignedHooks, "signedAsks" | "signedAnswer">, page: Omit<SignedPage, "turns">) {
             if (of?.account !== account) {
                 of?.stop();
+                // (AN ANSWER IS KEPT IN THE TAB FROM THE PRESS TO THE FRAME'S WORD ON IT, so that a load of this page in
+                // between does not have the person asked again: signed-kept.ts. Under the turns: a question answered
+                // from what was kept is never the sheet's.)
+                const kept = keptAnswers(hooks, { account, store: tabStore(), clock: () => Date.now() });
                 // (Each question is given its place among the dock's sheets as it comes, before it is kept: sheet-turns.ts.)
-                const questions = signedQuestions(turns ? { signedAnswer: hooks.signedAnswer, signedAsks: turns.hearing(SIGNED_SHEET, hooks.signedAsks) } : hooks, () => performance.now());
+                const questions = signedQuestions(turns ? { signedAnswer: kept.signedAnswer, signedAsks: turns.hearing(SIGNED_SHEET, kept.signedAsks) } : kept, () => performance.now());
                 const unfollow = turns?.follow(SIGNED_SHEET, questions);
                 const unheard = questions.start();
                 of = {

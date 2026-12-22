@@ -117,6 +117,8 @@ export const hooksDummy = () => {
     const SESSION = 1;
     const heard = new Set<(event: BackgroundAsked | BackgroundOver) => void>();
     const refusals = new Map<Turned, BackgroundWhy | SignedWhy>();
+    /** What the supervisor's frame goes without a word on (`lose`): the page is being left, and the frame with it. */
+    const lost = new Set<Turned>();
     const tell = (event: BackgroundAsked | BackgroundOver) => {
         for (const hear of [...heard]) hear({ ...event });
     };
@@ -175,6 +177,8 @@ export const hooksDummy = () => {
     /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
     const turned = <What extends Turned>(what: What, args: unknown, turn: () => WhyOf<What> | undefined): Promise<{ ok: true } | { ok: false; why: WhyOf<What> }> => {
         done.push({ did: what, with: args });
+        // (THE FRAME IS GONE BEFORE ITS WORD: what was asked of it was heard, nothing is done, and no word ever comes.)
+        if (lost.has(what)) return new Promise(() => undefined);
         const why = (refusals.get(what) as WhyOf<What> | undefined) ?? turn();
         return Promise.resolve(why ? { ok: false, why } : { ok: true });
     };
@@ -519,6 +523,14 @@ export const hooksDummy = () => {
             if (why === undefined) refusals.delete(what);
             else refusals.set(what, why);
         },
+        /**
+         * THE SUPERVISOR'S FRAME GOES BEFORE ITS WORD on what is asked of it from here on (the page is being left, and
+         * the frame with it): it is heard, nothing is done, and no word comes. `is` false: it answers again.
+         */
+        lose(what: Turned, is: boolean) {
+            if (is) lost.add(what);
+            else lost.delete(what);
+        },
         /** What the person did, in order; and each "Try again" pressed on a value that failed. */
         done,
         retried,
@@ -529,6 +541,7 @@ export const hooksDummy = () => {
             shown.clear();
             answers.clear();
             refusals.clear();
+            lost.clear();
             done.length = 0;
             retried.length = 0;
             // (The questions that were up are over.)
