@@ -79,9 +79,9 @@ fn page<T: Serialize>(mut rows: Vec<T>, limit: usize, next: impl FnOnce(&T) -> S
     let next = if more { rows.last().map(next) } else { None };
     json!({"rows":rows,"next":next})
 }
-/// The cursor of an owner's page of `/explorer/retired`: `<finished>-<number>`, when the last
-/// request of the page before finished (seconds since 1970) and its number. A time of 0 is an
-/// open request's, and no cursor of this list.
+/// The cursor of a page of `/explorer/retired`: `<finished>-<number>`, when the last request
+/// of the page before finished (seconds since 1970) and its number. A time of 0 is an open
+/// request's, and no cursor of this list.
 fn finished_cursor(value: &str) -> Result<(u64, u64), String> {
     let (finished, id) = value.split_once('-').ok_or("Invalid cursor")?;
     let finished: u64 = finished.parse().map_err(|_| "Invalid cursor")?;
@@ -340,59 +340,45 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 };
                 Ok(page(rows, limit, |r| cursor(r.height, &r.id)))
             }
-            // Requests that are finished, each as `retired_request` says. A finished request
-            // that was cleaned up is not listed. Each form is ONE RANGE OF ONE INDEX, read
-            // from its end, a page and one row more (which says whether there is a next
-            // page): no row is looked at that is not answered, and an open request is in
-            // neither range.
+            // THE REQUESTS THAT ARE FINISHED, paid and cancelled, THE ONE THAT FINISHED LAST
+            // FIRST (of one second, the newest number first), each as `retired_request` says:
+            // everybody's, or with `owner` one account's. A finished request that was cleaned
+            // up is not listed. Either way it is ONE RANGE OF ONE INDEX, read from its end, a
+            // page and one row more (which says whether there is a next page): no row is
+            // looked at that is not answered, and an open request, whose time is 0, is below
+            // both ranges. The cursor is the last row answered, `<finished>-<number>`: the
+            // next page is what is below it in the index, so a second's requests are neither
+            // skipped nor repeated where a page ends among them.
             "/explorer/retired" => {
-                let (mut rows, cursor): (Vec<Withdrawal>, fn(&Withdrawal) -> String) =
-                    if let Some(owner) = owner {
-                        // ONE ACCOUNT'S FINISHED REQUESTS, paid and cancelled, THE ONE THAT
-                        // FINISHED LAST FIRST (of one second, the newest number first): the
-                        // account's range of `by_owner_open` (owner, time finished, number)
-                        // after its open ones, whose time is 0. The cursor is the last row
-                        // answered, `<finished>-<number>`: the next page is what is below it
-                        // in the index, so a second's requests are neither skipped nor
-                        // repeated where a page ends among them.
-                        let end = after
-                            .map(|s| finished_cursor(s))
-                            .transpose()?
-                            .unwrap_or((u64::MAX, u64::MAX));
-                        (
-                            RequestTable::read()
-                                .get_index_by_owner_open()
-                                .range((owner, 1, 0)..(owner, end.0, end.1))
-                                .rev()
-                                .take(limit + 1)
-                                .collect(),
-                            |r| format!("{}-{}", r.finished, r.id),
-                        )
-                    } else {
-                        // EVERYBODY'S CANCELLED REQUESTS, the newest number first: the range
-                        // of `by_status` (status, number) at status 3. The cursor is the last
-                        // number answered: the next page is the cancelled requests below it.
-                        let end = after
-                            .map(|s| s.parse::<u64>())
-                            .transpose()
-                            .map_err(|_| "Invalid cursor")?
-                            .unwrap_or(u64::MAX);
-                        let cancelled = btcbridge::ui::status::CANCELLED;
-                        (
-                            RequestTable::read()
-                                .get_index_by_status()
-                                .range((cancelled, 0)..(cancelled, end))
-                                .rev()
-                                .take(limit + 1)
-                                .collect(),
-                            |r| r.id.to_string(),
-                        )
-                    };
+                let end = after
+                    .map(|s| finished_cursor(s))
+                    .transpose()?
+                    .unwrap_or((u64::MAX, u64::MAX));
+                let mut rows: Vec<Withdrawal> = match owner {
+                    // `by_owner_open` (owner, time finished, number), after the account's
+                    // open ones.
+                    Some(owner) => RequestTable::read()
+                        .get_index_by_owner_open()
+                        .range((owner, 1, 0)..(owner, end.0, end.1))
+                        .rev()
+                        .take(limit + 1)
+                        .collect(),
+                    // `by_finished` (time finished, number), after everybody's open ones.
+                    None => RequestTable::read()
+                        .get_index_by_finished()
+                        .range((1, 0)..end)
+                        .rev()
+                        .take(limit + 1)
+                        .collect(),
+                };
                 let more = rows.len() > limit;
                 rows.truncate(limit);
                 Ok(json!({
                     "rows": rows.iter().map(retired_request).collect::<Vec<_>>(),
-                    "next": rows.last().filter(|_| more).map(cursor),
+                    "next": rows
+                        .last()
+                        .filter(|_| more)
+                        .map(|r| format!("{}-{}", r.finished, r.id)),
                 }))
             }
             "/explorer/withdrawals" => {

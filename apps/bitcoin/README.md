@@ -392,10 +392,11 @@ answer:
   the next page, `<finished>-<number>` of the last row answered, to be
   given as `cursor`. No open request is in it.
 
-`/explorer/retired` WITH NO OWNER is another list: everybody's CANCELLED
-requests (not the paid ones), the newest number first, from the range of
-`by_status` at status 3; its cursor is a request number. Its rows are
-shaped the same.
+`/explorer/retired` WITH NO OWNER is the same list of everybody's: every
+finished request, paid as well as cancelled, in the same order, with the
+same rows and the same cursor. It is the finished range of the index the
+clean-up goes by (`by_finished`: the time finished, then the number), read
+from its end; everybody's open requests are at time 0, below it.
 
 A history row is kept 548 days (`HISTORY_SECONDS`, the figure of the
 token ledger's transfer log) and then goes, passively, as that log does:
@@ -481,11 +482,6 @@ boot.
   rows, as they were), and nothing of the page reads the history rows:
   the page shows no list of past deposits or cancelled withdrawals from
   the bridge.
-- **`/explorer/retired` is two lists under one name**: with an owner,
-  that account's finished requests (paid and cancelled) by when they
-  finished; with none, everybody's cancelled requests by number. Each is
-  one range of an index; they differ in what they list, in order and in
-  cursor.
 - **The plugin's lists are the newest 50 rows, not connections** (an
   account's 50 newest addresses, and its 50 newest open withdrawals), and
   it has no terminal view and no card. The query service's `mine` goes on
@@ -494,7 +490,14 @@ boot.
   shown the newest 50 by the page, and has no Cancel there for the older
   ones (the `cancel` action takes any of its requests by number). Its
   deposit addresses beyond the newest 50 are answered by
-  `/explorer/addresses?owner=`, not by `mine`.
+  `/explorer/addresses?owner=`, not by `mine`. A cursor in the plugin's
+  schema and a "show older" control on the page for both lists is
+  gofractally/psibase#3042.
+- **Four reads of the query service are bounded but heavy**
+  (`/snapshot`, `/explorer/withdrawals`, `/explorer/batch` and
+  `/explorer/batches` call the signing service once for each signing link
+  they pass; nothing of the app reads `/snapshot` any more):
+  gofractally/psibase#3043.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.

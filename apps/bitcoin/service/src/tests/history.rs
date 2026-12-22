@@ -376,8 +376,8 @@ fn retired(r: &Withdrawal) -> Value {
     row["retired"] = json!(r.finished);
     row
 }
-/// The cursor of an owner's page of `/explorer/retired` that ends with the
-/// request `id`: when it finished, and its number.
+/// The cursor of a page of `/explorer/retired` that ends with the request
+/// `id`: when it finished, and its number.
 fn finished_cursor(chain: &Chain, id: u64) -> String {
     let r = request(chain, id).expect("the request");
     assert_ne!(r.finished, 0, "request {id} is finished");
@@ -1308,15 +1308,16 @@ fn the_deposit_reads_answer_from_the_rows(chain: Chain) -> Result<(), Error> {
     Ok(())
 }
 
-/// The faults this catches: `/explorer/retired` listing a request that is
-/// not cancelled (an open one, a paid one); asked of ONE ACCOUNT, listing an
-/// open request, or another account's, or leaving out a paid one, or in
-/// another order than last finished first; a page that repeats or skips a
-/// row at its cursor; the state a request finished from not answered as
-/// `status`, as this read always answered it; a finished request that was
-/// cleaned up still answered.
+/// The faults this catches: `/explorer/retired` listing an open request, or
+/// leaving out a finished one (a paid one: it is ONE LIST, every finished
+/// request, with an owner or without), or in another order than last
+/// finished first; asked of ONE ACCOUNT, listing another account's; a page
+/// that repeats or skips a row at its cursor; the two forms differing in
+/// their cursor; the state a request finished from not answered as `status`,
+/// as this read always answered it; a finished request that was cleaned up
+/// still answered.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
-fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_their_rows(
+fn the_retired_read_answers_the_finished_requests_everybodys_or_one_accounts_from_their_rows(
     chain: Chain,
 ) -> Result<(), Error> {
     let mut world = world(&chain)?;
@@ -1353,20 +1354,32 @@ fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_
     assert_eq!(request(&chain, open).unwrap().status, status::QUEUED);
     let row = |id: u64| retired(&request(&chain, id).expect("the request"));
 
-    // A PAGE: the cancelled ones and no other, the newest request first.
+    // A PAGE: EVERY FINISHED REQUEST, THE PAID ONE TOO, THE ONE THAT
+    // FINISHED LAST FIRST (the paid one was asked before the one that waited
+    // and finished after it), and bob's open one not among them.
     let (rows, next) = page(&chain, "/explorer/retired");
-    assert_eq!(rows, [row(b2), row(b1), row(waiting), row(a2), row(a1)]);
+    assert_eq!(
+        rows,
+        [
+            row(b2),
+            row(b1),
+            row(paid_request),
+            row(waiting),
+            row(a2),
+            row(a1)
+        ]
+    );
     assert_eq!(next, None);
     // (What a row says: the request, the state it was cancelled from as
     // `status`, why and when.)
     assert_eq!(
         (
-            &rows[2]["id"],
-            &rows[2]["owner"],
-            &rows[2]["amount"],
-            &rows[2]["status"],
-            &rows[2]["cancelled_from"],
-            &rows[2]["reason"]
+            &rows[3]["id"],
+            &rows[3]["owner"],
+            &rows[3]["amount"],
+            &rows[3]["status"],
+            &rows[3]["cancelled_from"],
+            &rows[3]["reason"]
         ),
         (
             &json!(waiting),
@@ -1377,26 +1390,33 @@ fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_
             &json!("cancelled")
         )
     );
-    assert_eq!(rows[4]["status"], json!(status::QUEUED));
-    assert_eq!(rows[4]["retired"], rows[4]["finished"]);
-    assert!(rows[4]["retired"].as_u64() > Some(NOW as u64));
+    assert_eq!(rows[5]["status"], json!(status::QUEUED));
+    assert_eq!(rows[5]["retired"], rows[5]["finished"]);
+    assert!(rows[5]["retired"].as_u64() > Some(NOW as u64));
 
-    // ONE ROW, AND THE CURSOR TO THE NEXT PAGE.
+    // ONE ROW, AND THE CURSOR TO THE NEXT PAGE: when the page's last request
+    // finished, and its number.
     let (rows, next) = page(&chain, "/explorer/retired?limit=1");
-    assert_eq!((rows, next.clone()), (vec![row(b2)], Some(b2.to_string())));
+    assert_eq!(
+        (rows, next.clone()),
+        (vec![row(b2)], Some(finished_cursor(&chain, b2)))
+    );
     let (rows, next) = page(
         &chain,
         &format!("/explorer/retired?limit=3&cursor={}", next.unwrap()),
     );
-    assert_eq!(rows, [row(b1), row(waiting), row(a2)]);
-    assert_eq!(next, Some(a2.to_string()));
-    let (rows, next) = page(&chain, &format!("/explorer/retired?limit=3&cursor={a2}"));
-    assert_eq!((rows, next), (vec![row(a1)], None));
-    assert_eq!(get(&chain, "/explorer/retired?cursor=x").0, 400);
+    assert_eq!(rows, [row(b1), row(paid_request), row(waiting)]);
+    assert_eq!(next, Some(finished_cursor(&chain, waiting)));
+    let (rows, next) = page(
+        &chain,
+        &format!("/explorer/retired?limit=3&cursor={}", next.unwrap()),
+    );
+    assert_eq!((rows, next), (vec![row(a2), row(a1)], None));
+    // (Exactly a page, and none after it: no cursor.)
+    assert_eq!(page(&chain, "/explorer/retired?limit=6").1, None);
 
-    // ONE ACCOUNT'S: ITS FINISHED REQUESTS, THE PAID ONE TOO, THE ONE THAT
-    // FINISHED LAST FIRST (the paid one was asked before the one that waited
-    // and finished after it), and nobody else's.
+    // ONE ACCOUNT'S: ITS FINISHED REQUESTS, in the same order, and nobody
+    // else's.
     assert_eq!(
         page(&chain, "/explorer/retired?owner=alice"),
         (
@@ -1425,8 +1445,7 @@ fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_
         page(&chain, "/explorer/retired?owner=treasury"),
         (vec![], None)
     );
-    // Its pages: the cursor is when the page's last request finished, and
-    // its number.
+    // Its pages: the same cursor.
     let (rows, next) = page(&chain, "/explorer/retired?owner=alice&limit=2");
     assert_eq!(
         (rows, next.clone()),
@@ -1455,18 +1474,16 @@ fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_
         page(&chain, "/explorer/retired?owner=bob&limit=1"),
         (vec![row(b2)], Some(finished_cursor(&chain, b2)))
     );
-    // (An owner's cursor is a time and a number: a number alone, the other
-    // form's cursor, is none of this form's; nor is a time of 0, which is
-    // an open request's.)
+    // (The cursor is a time and a number, with an owner or without: a
+    // number alone is none; nor is a time of 0, which is an open request's.)
     for cursor in ["x", "7", "7-x", "0-7"] {
-        assert_eq!(
-            get(
-                &chain,
-                &format!("/explorer/retired?owner=alice&cursor={cursor}")
-            ),
-            (400, json!({"error": "Invalid cursor"})),
-            "{cursor}"
-        );
+        for form in ["/explorer/retired?owner=alice&", "/explorer/retired?"] {
+            assert_eq!(
+                get(&chain, &format!("{form}cursor={cursor}")),
+                (400, json!({"error": "Invalid cursor"})),
+                "{form}cursor={cursor}"
+            );
+        }
     }
 
     // A ROW THAT WAS CLEANED UP IS NOT THERE: 548 days on bob cancels one
@@ -1533,10 +1550,14 @@ fn an_owners_retired_page_is_its_finished_requests_however_many_are_open_after_t
         ),
         (vec![row(first)], None)
     );
-    // (Asked of everybody's: the cancelled ones, as before.)
+    // (Asked of everybody's: the same two, the 101 open ones not looked at.)
     assert_eq!(
         page(&chain, "/explorer/retired"),
         (vec![row(second), row(first)], None)
+    );
+    assert_eq!(
+        every_page(&chain, "/explorer/retired?", 1),
+        (vec![row(second), row(first)], 2)
     );
     Ok(())
 }
@@ -1639,7 +1660,10 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
         finished("/explorer/retired?owner=alice&"),
         [row(in_batch), row(taken_back)]
     );
-    assert_eq!(finished("/explorer/retired?"), [row(taken_back)]);
+    assert_eq!(
+        finished("/explorer/retired?"),
+        [row(in_batch), row(taken_back)]
+    );
     // the queued one and the one set aside are cancelled,
     Wrapper::push_from(&chain, alice).cancel(queued).get()?;
     Wrapper::push_from(&chain, alice)
@@ -1654,10 +1678,16 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
             row(taken_back)
         ]
     );
-    // (of everybody's: the cancelled ones, the newest number first)
+    // (of everybody's: the same, last finished first: the one set aside
+    // was asked before the queued one and cancelled after it)
     assert_eq!(
         finished("/explorer/retired?"),
-        [row(queued), row(fee_too_low), row(taken_back)]
+        [
+            row(fee_too_low),
+            row(queued),
+            row(in_batch),
+            row(taken_back)
+        ]
     );
     // and the one that waited, open all along, is in neither answer, though
     // it is older than two that are.
@@ -1692,7 +1722,8 @@ fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), Err
 /// THE SAME SECOND skipping the rest of that second (a cursor that is the
 /// time alone), or answering the cursor's own request again (a cursor that
 /// is taken inclusively), in either form; a page that ends early; another
-/// account's request, finished in the same second, among an owner's.
+/// account's request, finished in the same second, among an owner's, or
+/// left out of everybody's.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn the_retired_cursors_go_on_exactly_among_requests_finished_in_the_same_second(
     chain: Chain,
@@ -1779,16 +1810,25 @@ fn the_retired_cursors_go_on_exactly_among_requests_finished_in_the_same_second(
         (vec![row(b1)], None)
     );
 
-    // EVERYBODY'S (the cancelled ones, the newest number first): the three
-    // of one second, every row once whatever the page's size.
-    let cancelled = [row(c2), row(b1), row(c1)];
-    for (limit, pages) in [(1, 3), (2, 2), (3, 1)] {
+    // EVERYBODY'S: the three paid in one second, then the three cancelled
+    // in one second with bob's between alice's two, every row once whatever
+    // the page's size.
+    let everybodys = [row(p[2]), row(p[1]), row(p[0]), row(c2), row(b1), row(c1)];
+    for (limit, pages) in [(1, 6), (2, 3), (3, 2), (4, 2), (5, 2), (6, 1)] {
         assert_eq!(
             every_page(&chain, "/explorer/retired?", limit),
-            (cancelled.to_vec(), pages),
+            (everybodys.to_vec(), pages),
             "pages of {limit}"
         );
     }
+    // (The cursor between bob's and alice's of one second.)
+    assert_eq!(
+        page(
+            &chain,
+            &format!("/explorer/retired?limit=2&cursor={}-{}", when(b1), b1)
+        ),
+        (vec![row(c1)], None)
+    );
     audit_holds(&chain);
     Ok(())
 }
