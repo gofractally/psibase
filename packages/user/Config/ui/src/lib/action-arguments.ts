@@ -101,6 +101,15 @@ const handlers: psio.PsszCustomHandlers = {
             return `${padded.slice(0, -places)}.${padded.slice(-places)}`;
         },
         fromText: refuse,
+        // More than 8 places is no decimal: refused, in the words of
+        // `Precision`'s own invariant, as Rust, C++ and the supervisor's
+        // table refuse it. It is never shown as a number.
+        check: (value) => {
+            const places = numberOf((value as { precision: unknown }).precision);
+            return places > 8n
+                ? `Value ${places} outside allowed Precision range: 0 to 8`
+                : undefined;
+        },
     },
 };
 

@@ -83,8 +83,9 @@ const digits = (what: string): psio.PsszCustomHandler => ({
 // Read: digits with at most one point and at least one digit. The digits after the point ARE the precision
 // ("12.5" and "12.50" are two values), at most 8 of them. A missing whole part (".5"), a trailing point
 // ("5.") and leading zeros are read, as Rust reads them; a sign, a space, an exponent and a ninth place
-// are no value. (Nor is a quantity above 2^64 - 1: it is refused where the quantity is packed.)
+// are no value. Nor is a quantity above 2^64 - 1.
 const DECIMAL_PLACES_MOST = 8;
+const QUANTITY_MOST = 2n ** 64n - 1n;
 const DECIMAL_TEXT = /^[0-9]*(\.[0-9]*)?$/;
 /** The words of `Precision`'s own invariant, in Rust and in C++. */
 const placesOutOfRange = (places: bigint): string => `Value ${places} outside allowed Precision range: 0 to ${DECIMAL_PLACES_MOST}`;
@@ -109,6 +110,9 @@ const decimalOf = (text: string): { quantity: { value: bigint }; precision: numb
     // `fromText` throws.)
     if (fraction.length > DECIMAL_PLACES_MOST) throw new Error(placesOutOfRange(BigInt(fraction.length)));
     const quantity = BigInt(whole || "0") * 10n ** BigInt(fraction.length) + BigInt(fraction || "0");
+    // More than a quantity holds is refused HERE too, as text that is no value. Left to the packing it
+    // is refused all the same, but in other words than Rust and C++ give for it.
+    if (quantity > QUANTITY_MOST) throw new Error(`"${text}" is more than a quantity holds`);
     return { quantity: { value: quantity }, precision: fraction.length };
 };
 /** A token name's text: the name where the number is a name's code; else the number, `#<decimal digits>`. */

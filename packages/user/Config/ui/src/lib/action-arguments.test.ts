@@ -145,6 +145,17 @@ describe("an amount with its decimal places among an action's arguments", () => 
             ],
         });
     });
+    // THE FAULT this keeps out: 15 at 9 places shown as "0.000000015" to the person asked to accept a
+    // proposal, where every other reader of these bytes refuses them.
+    it("more places than 8 are no decimal: the arguments are not shown, in the words of the type's own invariant", () => {
+        const withPrice = (price: string) => `0404101c28020200080000000000000000020204080500000000000000${price}02020808ffffffffffffffff`;
+        expect(readArguments(priced, "show", withPrice("020208080f00000000000000"))).toMatchObject({ shown: true, arguments: [{}, {}, { name: "price", value: "0.00000015" }, {}] });
+        for (const [bytes, places] of [["020209080f00000000000000", 9], ["0202ff080f00000000000000", 255]] as const) {
+            const read = readArguments(priced, "show", withPrice(bytes));
+            expect(read.shown, bytes).toBe(false);
+            expect(!read.shown && read.why, bytes).toBe(`The arguments do not read as the schema's "show": Value ${places} outside allowed Precision range: 0 to 8`);
+        }
+    });
 });
 
 describe("what is shown of a value", () => {
