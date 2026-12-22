@@ -39,7 +39,8 @@ def build():
  if 'BTCBRIDGE_CLI' not in os.environ:
   invoke(['cargo','build','--locked','--manifest-path',ROOT/'rust/Cargo.toml','-p','psibase','--release','--target',RUST_HOST])
  invoke(['npm','run','build'],cwd=ROOT/'packages/user/BtcBridge/ui')
- env=os.environ.copy();sdk=Path(os.environ.get('BTCBRIDGE_WASI_SDK','/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk'))
+ if not os.environ.get('BTCBRIDGE_WASI_SDK'): raise SystemExit('BTCBRIDGE_WASI_SDK is not set: name the WASI SDK directory (the one that holds bin/clang)')
+ env=os.environ.copy();sdk=Path(os.environ['BTCBRIDGE_WASI_SDK'])
  env.update(CC_wasm32_wasip1=str(sdk/'bin/clang'),AR_wasm32_wasip1=str(sdk/'bin/llvm-ar'))
  invoke([CARGO_PSIBASE,'psibase','--manifest-path',ROOT/'packages/user/Cargo.toml','--psitest',PSITEST,'-p','signing-pkg','-p','btcbridge-pkg','-p','exchange-pkg','package'],env=env)
  invoke(['cargo','build','--locked','--manifest-path',ROOT/'packages/user/Signing/daemon/Cargo.toml','--target',RUST_HOST,'--target-dir',ROOT/'packages/user/target'])

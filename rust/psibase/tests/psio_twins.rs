@@ -305,6 +305,35 @@ where
     }
 }
 
+/// Also the same text BY THE SCHEMA, through `psibase::schema_handlers()`:
+/// what a reader that has only a schema and bytes writes (the terminal's
+/// host for a compiled answer; the node's text door does the same with C++
+/// `psibase_types()`, which `rust_twins.cpp` holds to these lines too).
+/// For a custom type whose text is not its record's: without its handler
+/// this writes the record under the id.
+fn same_text_by_schema<T>(fixture: &Fixture, name: &str)
+where
+    T: ToPsszSchema,
+{
+    use psio::pssz::dynamic;
+    let (schema, root) = schema_for::<T>().unwrap();
+    let handlers = psibase::schema_handlers();
+    for vector in fixture.vectors(name) {
+        let (text, _) =
+            dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &vector.pssz, &handlers)
+                .unwrap_or_else(|e| panic!("{name}: by schema: {}", e.what()));
+        assert_eq!(text, vector.ijson, "{name}: by schema");
+        let back = dynamic::json_to_pssz_with::<psio::IJson>(
+            &schema,
+            &root,
+            vector.ijson.as_bytes(),
+            &handlers,
+        )
+        .unwrap_or_else(|e| panic!("{name}: by schema, read: {}", e.what()));
+        assert_eq!(hex(&back), hex(&vector.pssz), "{name}: by schema, read");
+    }
+}
+
 /// Also the same text through serde: what HTTP handlers, the CLI and
 /// plugins write and read. (Only a PSIO type has PSIO's text there: a bare
 /// `Vec<u8>` or `[u8; N]` handed to serde directly is serde's array.)
@@ -362,6 +391,7 @@ fn rust_and_cpp_declare_the_same_types() {
     same_key::<Decimal>(&f, "Decimal");
     same_text::<Decimal>(&f, "Decimal");
     same_serde_text::<Decimal>(&f, "Decimal");
+    same_text_by_schema::<Decimal>(&f, "Decimal");
     // A token's name and a content id: their texts in JSON, their bytes in
     // PSSZ. (A content id is not a key in Rust.)
     same_schema_and_bytes::<TokenName>(&mut f, "TokenName");
@@ -867,7 +897,8 @@ fn rust_and_cpp_declare_the_same_services() {
     arguments!(producers: setProducers);
     arguments!(http_server: registerServer);
     arguments!(tokens: transfer, setOrder, setOffer, setTokenConf, allowHolder, denyHolder,
-               forgetHolder, setIcon, createNamed, setHistory, cleanLog);
+               forgetHolder, setIcon, createNamed, setHistory, cleanLog, describe, setMark,
+               nameKind, setHalves);
     arguments!(nft: mint);
     arguments!(x_proxy: onError);
     arguments!(x_peers: errP2P);

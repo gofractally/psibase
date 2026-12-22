@@ -18,14 +18,14 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable",
+        "<home>/psibase-foundation-psitri/build-storage-durable",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Debug",
         "-DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang",
         "-DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/psitri-6cff821fdf34",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/ucc-cd2e2e305363"
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=<home>/psibase-foundation-psitri/.caches/psitri-sources/psitri-6cff821fdf34",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=<home>/psibase-foundation-psitri/.caches/psitri-sources/ucc-cd2e2e305363"
       ],
       "exit_code": 0,
       "seconds": 0.07725387497339398
@@ -35,7 +35,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable",
+        "<home>/psibase-foundation-psitri/build-storage-durable",
         "--parallel",
         "4"
       ],
@@ -47,7 +47,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable",
+        "<home>/psibase-foundation-psitri/build-storage-durable",
         "--verbose",
         "--output-on-failure"
       ],
@@ -59,7 +59,7 @@
       "argv": [
         "nm",
         "-C",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable/storage_contract"
+        "<home>/psibase-foundation-psitri/build-storage-durable/storage_contract"
       ],
       "exit_code": 0,
       "seconds": 0.027855916996486485

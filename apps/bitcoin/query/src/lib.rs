@@ -4,10 +4,7 @@ mod graphql;
 #[allow(non_snake_case)]
 pub mod service {
     use crate::graphql::Query;
-    use btcbridge::{
-        AddressTable, BatchTable, ConfigTable, CustodyKeyTable, RequestTable, RevisionTable,
-        SignatureTable, SigningLinkTable, UtxoTable,
-    };
+    use btcbridge::{AddressTable, UtxoTable};
     use psibase::*;
     use serde_json::{json, Value};
     // Another service's rows are not this one's to open: the relay and the
@@ -66,11 +63,11 @@ pub mod service {
         if let Some(reply) = serve_pql(&request, &Query { user: asking }) {
             return Some(reply);
         }
-        let mut reply = answer(&request, user)?;
+        let mut reply = answer(&request)?;
         reply.headers.extend(cors);
         Some(reply)
     }
-    fn answer(request: &HttpRequest, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn answer(request: &HttpRequest) -> Option<HttpReply> {
         let target = request.target.to_string_lossy();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         if request.method == "GET" {
@@ -120,138 +117,6 @@ pub mod service {
                 return reply(
                     200,
                     json!({"addresses":rows.iter().take(limit).collect::<Vec<_>>(),"next":next}),
-                );
-            }
-            if path == "/snapshot" {
-                let config = ConfigTable::read().get_index_pk().get(&());
-                let relay = btcrelay::Wrapper::call().findState();
-                let owner = parameter(query, "owner").and_then(|s| s.parse::<AccountNumber>().ok());
-                if parameter(query, "owner").is_some() && owner.is_none() {
-                    return reply(400, json!({"error":"Invalid account"}));
-                }
-                let addresses: Vec<_> = if let Some(owner) = owner {
-                    AddressTable::read()
-                        .get_index_by_owner()
-                        .range(..=(owner, u32::MAX))
-                        .rev()
-                        .take_while(|a| a.owner == owner)
-                        .take(100)
-                        .collect()
-                } else {
-                    AddressTable::read()
-                        .get_index_pk()
-                        .iter()
-                        .take(200)
-                        .collect()
-                };
-                let active: Vec<_> = BatchTable::read()
-                    .get_index_by_status()
-                    .range((0, 0)..=(0, u32::MAX))
-                    .take(16)
-                    .collect();
-                let mut batches = active.clone();
-                batches.extend(
-                    BatchTable::read()
-                        .get_index_by_status()
-                        .range((1, 0)..=(1, u32::MAX))
-                        .rev()
-                        .take(32),
-                );
-                let mut revisions = vec![];
-                let mut signatures = vec![];
-                let mut signing_links = vec![];
-                let mut hash_requests = vec![];
-                let mut requests = std::collections::BTreeMap::new();
-                let mut utxos = std::collections::BTreeMap::new();
-                for b in &active {
-                    for id in &b.requests {
-                        if let Some(r) = RequestTable::read().get_index_pk().get(id) {
-                            requests.insert(r.id, r);
-                        }
-                    }
-                    for rev in 0..=b.current_revision {
-                        let r = RevisionTable::read()
-                            .get_index_pk()
-                            .get(&(b.id, rev))
-                            .unwrap();
-                        let plan: btcbridge_core::Plan = serde_json::from_str(&r.plan).unwrap();
-                        for i in &plan.inputs {
-                            if let Some(u) = UtxoTable::read().get_index_pk().get(&i.id()) {
-                                utxos.insert(u.id.clone(), u);
-                            }
-                        }
-                        for link in SigningLinkTable::read()
-                            .get_index_pk()
-                            .range((b.id, rev, 0, 0)..=(b.id, rev, 2, u32::MAX))
-                        {
-                            hash_requests
-                                .push(signing::Wrapper::call().findRequest(link.request).unwrap());
-                            signing_links.push(link);
-                        }
-                        signatures.extend(
-                            SignatureTable::read()
-                                .get_index_pk()
-                                .range((b.id, rev, 0)..=(b.id, rev, 2)),
-                        );
-                        revisions.push(r);
-                    }
-                }
-                for r in RequestTable::read()
-                    .get_index_by_status()
-                    .range((0, 0)..=(0, u64::MAX))
-                    .take(256)
-                {
-                    requests.insert(r.id, r);
-                }
-                // Requests waiting for the reserve: whoever relays must see them to offer them again.
-                for r in RequestTable::read()
-                    .get_index_by_status()
-                    .range((5, 0)..=(5, u64::MAX))
-                    .take(32)
-                {
-                    requests.insert(r.id, r);
-                }
-                if let Some(owner) = owner {
-                    for r in RequestTable::read()
-                        .get_index_by_owner()
-                        .range((owner, 0)..=(owner, u64::MAX))
-                        .rev()
-                        .take(100)
-                    {
-                        requests.insert(r.id, r);
-                    }
-                }
-                for u in UtxoTable::read()
-                    .get_index_by_status()
-                    .range((0, 0, String::new())..=(0, u32::MAX, "z".into()))
-                    .take(256)
-                {
-                    utxos.insert(u.id.clone(), u);
-                }
-                let block = psibase::services::transact::Wrapper::call().currentBlock();
-                let policy = config
-                    .as_ref()
-                    .map(|c| serde_json::from_str::<Value>(&c.policy).unwrap());
-                let token = config
-                    .as_ref()
-                    .and_then(|c| psibase::services::tokens::Wrapper::call().getToken(c.token));
-                // What the bridge holds for an account is answered to that
-                // account only (the signed-in user of this request). An
-                // account's own balance is the ledger's to say, to that
-                // account: nothing here reads one.
-                let wallet = owner
-                    .filter(|owner| Some(*owner) == user)
-                    .map(|owner| json!({"held": btcbridge::Wrapper::call().heldFor(owner)}));
-                let tip_header = relay
-                    .as_ref()
-                    .and_then(|c| btcrelay::Wrapper::call().findHeader(c.tip.clone()));
-                return reply(
-                    200,
-                    json!({"config":config,"policy":policy,"relay":relay,"tip_header":tip_header,"token":token,"wallet":wallet,
-                    "deposit_fee_terms":btcbridge::deposit_fees(block.time.floor::<psibase::psio::time::Seconds>().ticks() as u64),"deposit_fee_policy":btcbridge::DepositFeesTable::read().get_index_pk().get(&()),
-                    "window":btcbridge::WindowTable::read().get_index_pk().get(&()),"block_num":block.blockNum,"commit_num":block.commitNum,"now":block.time.floor::<psibase::psio::time::Seconds>().ticks(),
-                    "addresses":addresses,"requests":requests.values().collect::<Vec<_>>(),"batches":batches,"revisions":revisions,
-                    "signatures":signatures,"signing_links":signing_links,"hash_requests":hash_requests,"custody_keys":CustodyKeyTable::read().get_index_pk().iter().collect::<Vec<_>>(),"utxos":utxos.values().collect::<Vec<_>>(),"utxo_page_limit":256,"request_page_limit":256}),
                 );
             }
         }

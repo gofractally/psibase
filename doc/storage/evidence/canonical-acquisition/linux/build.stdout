@@ -6,8 +6,8 @@
 [5/20] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator.cpp.o
 [6/20] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator_session.cpp.o
 [7/20] Linking CXX static library storage-deps/sal/libsal.a
-[8/20] Building CXX object CMakeFiles/psibase_cpu_clock.dir/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp.o
-/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:129:32: warning: 'atomic_load<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
+[8/20] Building CXX object CMakeFiles/psibase_cpu_clock.dir<home>/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp.o
+<home>/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:129:32: warning: 'atomic_load<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
   129 |       const auto budget = std::atomic_load(&publishedBudget);
       |                                ^
 /usr/lib/gcc/x86_64-linux-gnu/15/../../../../include/c++/15/bits/shared_ptr_atomic.h:140:5: note: 'atomic_load<const psibase::Watchdog::Budget>' has been explicitly marked deprecated here
@@ -19,7 +19,7 @@
 /usr/lib/gcc/x86_64-linux-gnu/15/../../../../include/x86_64-linux-gnu/c++/15/bits/c++config.h:112:19: note: expanded from macro '_GLIBCXX_DEPRECATED_SUGGEST'
   112 |   __attribute__ ((__deprecated__ ("use '" ALT "' instead")))
       |                   ^
-/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:154:12: warning: 'atomic_store<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
+<home>/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:154:12: warning: 'atomic_store<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
   154 |       std::atomic_store(&publishedBudget,
       |            ^
 /usr/lib/gcc/x86_64-linux-gnu/15/../../../../include/c++/15/bits/shared_ptr_atomic.h:181:5: note: 'atomic_store<const psibase::Watchdog::Budget>' has been explicitly marked deprecated here
@@ -31,7 +31,7 @@
 /usr/lib/gcc/x86_64-linux-gnu/15/../../../../include/x86_64-linux-gnu/c++/15/bits/c++config.h:112:19: note: expanded from macro '_GLIBCXX_DEPRECATED_SUGGEST'
   112 |   __attribute__ ((__deprecated__ ("use '" ALT "' instead")))
       |                   ^
-/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:159:32: warning: 'atomic_load<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
+<home>/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/Watchdog.cpp:159:32: warning: 'atomic_load<const psibase::Watchdog::Budget>' is deprecated: use 'std::atomic<std::shared_ptr<T>>' instead [-Wdeprecated-declarations]
   159 |       const auto budget = std::atomic_load(&publishedBudget);
       |                                ^
 /usr/lib/gcc/x86_64-linux-gnu/15/../../../../include/c++/15/bits/shared_ptr_atomic.h:140:5: note: 'atomic_load<const psibase::Watchdog::Budget>' has been explicitly marked deprecated here
@@ -47,7 +47,7 @@
 [9/20] Building CXX object CMakeFiles/storage_contract.dir/storage_contract.cpp.o
 [10/20] Linking CXX static library libpsibase_cpu_clock.a
 [11/20] Building CXX object CMakeFiles/serialized_contract.dir/serialized_contract.cpp.o
-[12/20] Building CXX object CMakeFiles/psibase_storage.dir/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/psitriStorage.cpp.o
+[12/20] Building CXX object CMakeFiles/psibase_storage.dir<home>/psibase-migration-20261121/psitri-serialized-caller/libraries/psibase/native/src/psitriStorage.cpp.o
 [13/20] Building CXX object CMakeFiles/cpu_accounting_contract.dir/cpu_accounting_contract.cpp.o
 [14/20] Linking CXX static library libpsibase_storage.a
 [15/20] Linking CXX executable cpu_accounting_contract
