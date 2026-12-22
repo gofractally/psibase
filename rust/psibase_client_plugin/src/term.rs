@@ -372,6 +372,27 @@ pub mod screen {
             /// signed in, or empty. On success the session ends and
             /// another begins, as with `switch_to`.
             fn sign_in(then: String);
+            /// The client's own settings screen: a person's settings are
+            /// the client's to show, never a view's (a view cannot draw
+            /// that screen, and sees none of its keys). For the landing
+            /// page's key beside signing in and out; call it as a
+            /// notification ([`client`]): there is no argument and NO
+            /// ANSWER. The view learns nothing by it: not that the screen
+            /// came up, not what was chosen there, not that it was left.
+            /// The client brings the screen up only for the view the
+            /// person is in, and only as what follows a key the person
+            /// gave that view (a press on a region the view declared is
+            /// that key): asked for by a view of itself, on a clock or
+            /// in a loop, nothing comes up. It is one screen however
+            /// often it is asked for.
+            ///
+            /// A CLIENT FROM BEFORE THIS CALL refuses it as it refuses any
+            /// call of a view that it does not know, and the refusal of a
+            /// notification is told to nobody: the view's key then does
+            /// nothing. That is all it can do there: the view has no
+            /// screen of its own to put in that place, and it cannot know
+            /// what the client it runs in is able to show.
+            fn settings();
             /// A TRANSFER SENT TO ANOTHER NETWORK IS FINISHED THERE, by the
             /// client itself (gofractally/psibase#2449): the bridge's view
             /// asks after its plugin's `send_to` succeeded. `network`: the
