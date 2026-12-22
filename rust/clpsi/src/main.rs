@@ -537,20 +537,31 @@ fn new_passphrase() -> Result<String> {
     Ok(passphrase)
 }
 
-/// How long a sign-out waits, at most, for the node to take the token back.
+/// How long a sign-out, or a sign-in that replaces a session, waits at
+/// most for the node to take the old token back.
 const RETIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A SESSION THAT WAS SIGNED OUT OF HANDS ITS TOKEN BACK TO THE NODE
-/// ([`node::Node::retire`]): left alone, the token would stay good for
-/// its thirty days with nobody holding it. `was`: the session as it was.
-/// IT IS FORGOTTEN HERE BEFORE THIS IS CALLED: a person who signs out is
-/// signed out whatever the node says, and the home's other terminals hear
-/// of the sign-out (its writer tells them) before the node closes their
-/// socket for the token. The node is waited for `wait` at most. What is
+/// What the developer's log calls a session whose token stayed good:
+/// one that was signed out of, and one a new sign-in replaced.
+const SIGNED_OUT: &str = "a signed-out session's";
+const REPLACED: &str = "a replaced session's";
+
+/// A SESSION THAT IS THE HOME'S NO LONGER HANDS ITS TOKEN BACK TO THE
+/// NODE ([`node::Node::retire`]): one that was signed out of, or one a
+/// new sign-in replaced (`whose`: [`SIGNED_OUT`], [`REPLACED`]). Left
+/// alone, the token would stay good for its thirty days with nobody
+/// holding it. `was`: the session as it was; the node asked is ITS node,
+/// which for a replaced session may be another network's than the new
+/// one's. WHAT IS TRUE NOW IS WRITTEN HERE BEFORE THIS IS CALLED: a
+/// person who signs out is signed out, and a new sign-in stands,
+/// whatever the node says; and the home's other terminals hear of the
+/// change (its writer tells them) before the node closes their socket
+/// for the token. The node is waited for `wait` at most. What is
 /// returned is the line for the developer's log (`$CLPSI_LOG`) where the
 /// token stayed good.
-async fn retire_signed_out(
+async fn retire_token_of(
     was: &Session,
+    whose: &str,
     local: bool,
     wait: std::time::Duration,
 ) -> Option<String> {
@@ -571,15 +582,62 @@ async fn retire_signed_out(
             Err(_) => format!("the node did not answer in {wait:?}"),
         },
     };
-    Some(format!(
-        "a signed-out session's token could not be retired: {why}"
-    ))
+    Some(format!("{whose} token could not be retired: {why}"))
+}
+
+/// The token of the session that `now` replaced is handed back
+/// ([`retire_token_of`]). WHERE BOTH ARE ONE TOKEN, NOTHING IS RETIRED:
+/// retiring it would end the sign-in that stands.
+async fn retire_replaced(
+    was: &Session,
+    now: &Session,
+    local: bool,
+    wait: std::time::Duration,
+) -> Option<String> {
+    if was.token == now.token {
+        return None;
+    }
+    retire_token_of(was, REPLACED, local, wait).await
+}
+
+/// A NEW SIGN-IN TAKES THE PLACE OF THE HOME'S SESSION (`clpsi login`
+/// over a session, and a terminal's switch to another account). `session`
+/// is written first, and then the token of the session it replaced is
+/// handed back to that session's node ([`retire_replaced`], whose line
+/// for the log is returned).
+async fn replace_session(
+    home: &Home,
+    session: &Session,
+    local: bool,
+    wait: std::time::Duration,
+) -> Result<Option<String>> {
+    let was = Session::load(home);
+    session.save(home)?;
+    Ok(retire_replaced(&was, session, local, wait).await)
+}
+
+/// The same for the session beside the home's own for the network at
+/// `address` (`clpsi login --network` over a session there): `session` is
+/// kept there first, and then the token it replaced is handed back.
+async fn replace_beside(
+    home: &Home,
+    address: &str,
+    session: &Session,
+    local: bool,
+    wait: std::time::Duration,
+) -> Result<Option<String>> {
+    let was = networks::side(home, address);
+    networks::save_side(home, address, session)?;
+    match was {
+        Some(was) => Ok(retire_replaced(&was, session, local, wait).await),
+        None => Ok(None),
+    }
 }
 
 /// NOBODY IS SIGNED IN ON THIS HOME ANY MORE (`clpsi logout`, and a
 /// terminal's own sign-out): the key clpsi kept is forgotten, the home's
 /// session is written without a user, and then its token is handed back
-/// to the node ([`retire_signed_out`], whose line for the log is
+/// to the node ([`retire_token_of`], whose line for the log is
 /// returned).
 async fn sign_out(
     home: &Home,
@@ -593,7 +651,7 @@ async fn sign_out(
     session.token = None;
     session.key = None;
     session.save(home)?;
-    Ok(retire_signed_out(&was, local, wait).await)
+    Ok(retire_token_of(&was, SIGNED_OUT, local, wait).await)
 }
 
 /// THE SESSION BESIDE THE HOME'S OWN FOR THE NETWORK AT `address` IS
@@ -607,7 +665,7 @@ async fn sign_out_beside(
     wait: std::time::Duration,
 ) -> Option<(Session, Option<String>)> {
     let was = networks::remove_side(home, address)?;
-    let logged = retire_signed_out(&was, local, wait).await;
+    let logged = retire_token_of(&was, SIGNED_OUT, local, wait).await;
     Some((was, logged))
 }
 
@@ -1362,11 +1420,16 @@ fn background_command(
     }])
 }
 
-/// Signs in: the node gives a token for a signed `loginSys`; remembered.
-/// Returns the network's id.
+/// Signs in: the node gives a token for a signed `loginSys`; remembered,
+/// in the place of the home's session ([`replace_session`]: the token of
+/// the session it replaces is handed back to the node). Returns the
+/// network's id.
 async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<String> {
     let session = sign_in_to(context, account, key).await?;
-    session.save(&context.home)?;
+    let local = context.args.local;
+    if let Some(line) = replace_session(&context.home, &session, local, RETIRE_WAIT).await? {
+        dev_log(&line);
+    }
     Ok(session.chain.unwrap_or_default())
 }
 
@@ -1501,7 +1564,9 @@ async fn sign_in_beside(
         }
         Err(error) => return Err(error.context(format!("signing in on {network}"))),
     };
-    networks::save_side(home, network, &signed)?;
+    if let Some(line) = replace_beside(home, network, &signed, options.local, RETIRE_WAIT).await? {
+        dev_log(&line);
+    }
     Ok(format!("signed in as {account} on {network}. What you send to somebody there now arrives by itself."))
 }
 
@@ -2287,6 +2352,186 @@ mod tests {
             token: Some("alices-session".to_string()),
             ..Session::default()
         }
+    }
+
+    /// Bob's session on the node at `api`, as a new sign-in gives it.
+    fn bobs_session(api: &str) -> Session {
+        Session {
+            user: Some("bob".to_string()),
+            token: Some("bobs-session".to_string()),
+            ..alices_session(api)
+        }
+    }
+
+    /// A NEW SIGN-IN HANDS THE TOKEN IT REPLACED BACK TO THAT TOKEN'S NODE,
+    /// ONCE IT STANDS: alice was signed in on one network and bob signs
+    /// in on another. The old network's node gets `POST /logout` with
+    /// alice's token, the new network's node gets nothing, and while the
+    /// old one is asked the home's session file holds bob's token
+    /// already. (The old token was only dropped, and stayed good for its
+    /// thirty days.)
+    ///
+    /// FAULTS CAUGHT: the old token dropped as it was; handed to the new
+    /// session's node; the new token handed back in its place; handed
+    /// back before the new sign-in stood.
+    #[tokio::test]
+    async fn a_new_sign_in_hands_the_token_it_replaced_back_to_its_node_once_it_stands() {
+        let (context, _home) = a_new_home("replaced");
+        let home = context.home;
+        let stood = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (said, looked) = (stood.clone(), home.clone());
+        let (old, asked, whole) = crate::node::tests::node_playing(move |_, _| {
+            // (Whose token the home holds while the node is asked.)
+            said.lock().unwrap().push(Session::load(&looked).token);
+            ("200 OK", String::new(), b"{}".to_vec())
+        })
+        .await;
+        let (new, others, _) =
+            crate::node::tests::node_playing(|_, _| ("200 OK", String::new(), b"{}".to_vec()))
+                .await;
+        alices_session(&format!("http://{}/", old.root_authority()))
+            .save(&home)
+            .unwrap();
+        let bobs = bobs_session(&format!("http://{}/", new.root_authority()));
+        replace_session(&home, &bobs, false, RETIRE_WAIT)
+            .await
+            .unwrap();
+        let (asked, others) = (asked.lock().unwrap(), others.lock().unwrap());
+        assert_eq!(
+            (asked.as_slice(), others.as_slice()),
+            (
+                ["POST /logout HTTP/1.1".to_string()].as_slice(),
+                [].as_slice()
+            )
+        );
+        let request = String::from_utf8_lossy(&whole.lock().unwrap()[0]).to_lowercase();
+        assert!(
+            request.contains("authorization: bearer alices-session"),
+            "{request}"
+        );
+        assert_eq!(
+            stood.lock().unwrap().as_slice(),
+            [Some("bobs-session".to_string())]
+        );
+    }
+
+    /// NOTHING IS RETIRED WHERE THE NEW TOKEN IS THE OLD ONE (retiring it
+    /// would end the sign-in that stands), and nothing where nobody was
+    /// signed in: the node is not asked.
+    ///
+    /// FAULTS CAUGHT: the token retired though it is the new one too; a
+    /// node asked to retire a token nobody had.
+    #[tokio::test]
+    async fn nothing_is_retired_where_the_token_is_the_same_or_nobody_was_signed_in() {
+        for (what, name) in [
+            ("the same token", "replaced-same"),
+            ("nobody", "replaced-nobody"),
+        ] {
+            let (context, _home) = a_new_home(name);
+            let home = context.home;
+            let (node, asked, _) =
+                crate::node::tests::node_playing(|_, _| ("200 OK", String::new(), b"{}".to_vec()))
+                    .await;
+            let api = format!("http://{}/", node.root_authority());
+            let was = match what {
+                "nobody" => Session {
+                    user: None,
+                    token: None,
+                    ..alices_session(&api)
+                },
+                _ => alices_session(&api),
+            };
+            was.save(&home).unwrap();
+            // (Signed in again as alice, and the node gave the token it gave before.)
+            replace_session(&home, &alices_session(&api), false, RETIRE_WAIT)
+                .await
+                .unwrap();
+            assert_eq!(asked.lock().unwrap().as_slice(), [""; 0], "{what}");
+        }
+    }
+
+    /// A NODE THAT FAILS DOES NOT UNDO A NEW SIGN-IN, and the developer's
+    /// log gets a line that says the replaced token stayed, in words of
+    /// its own. A node that never answers is waited for as long as the
+    /// caller says and no longer.
+    ///
+    /// FAULTS CAUGHT: the line a sign-out's; the sign-in failed with the
+    /// node, or not written where the node fails; the caller's wait not
+    /// handed on.
+    #[tokio::test]
+    async fn a_node_that_fails_does_not_undo_a_new_sign_in_and_the_log_says_which_token_stayed() {
+        let (context, _home) = a_new_home("replaced-refused");
+        let home = context.home;
+        let (node, _, _) = crate::node::tests::node_playing(|_, _| {
+            ("500 Internal Server Error", String::new(), Vec::new())
+        })
+        .await;
+        let api = format!("http://{}/", node.root_authority());
+        alices_session(&api).save(&home).unwrap();
+        let logged = replace_session(&home, &bobs_session(&api), false, RETIRE_WAIT).await;
+        assert_eq!(
+            logged.unwrap().as_deref(),
+            Some(
+                "a replaced session's token could not be retired: \
+                 the node answered 500 Internal Server Error"
+            )
+        );
+        assert_eq!(Session::load(&home).token.as_deref(), Some("bobs-session"));
+
+        // (A node that takes the connection and never says a word.)
+        let (context, _home) = a_new_home("replaced-silent");
+        let home = context.home;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let api = format!("http://psibase.localhost:{port}/");
+        alices_session(&api).save(&home).unwrap();
+        let wait = std::time::Duration::from_millis(200);
+        let bound = std::time::Duration::from_secs(3);
+        let bobs = bobs_session(&api);
+        let ended = tokio::time::timeout(bound, replace_session(&home, &bobs, false, wait)).await;
+        assert!(ended.is_ok(), "the new sign-in waited on the node");
+    }
+
+    /// `clpsi login --network` OVER A SESSION BESIDE THE HOME'S OWN: the
+    /// token it replaced is handed back to that network's node, once the
+    /// new session is kept there.
+    ///
+    /// FAULTS CAUGHT: that token dropped as it was; handed back before
+    /// the new session was kept.
+    #[tokio::test]
+    async fn a_new_sign_in_beside_hands_the_token_it_replaced_back_once_it_is_kept() {
+        let (context, _home) = a_new_home("replaced-beside");
+        let home = context.home;
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let place = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (said, looked, at) = (kept.clone(), home.clone(), place.clone());
+        let (node, asked, _) = crate::node::tests::node_playing(move |_, _| {
+            // (Whose token is kept for that network while its node is asked.)
+            let beside = networks::side(&looked, &at.lock().unwrap());
+            said.lock()
+                .unwrap()
+                .push(beside.and_then(|session| session.token));
+            ("200 OK", String::new(), b"{}".to_vec())
+        })
+        .await;
+        let address = node.root_authority();
+        *place.lock().unwrap() = address.clone();
+        let api = format!("http://{address}/");
+        networks::save_side(&home, &address, &alices_session(&api)).unwrap();
+        replace_beside(&home, &address, &bobs_session(&api), false, RETIRE_WAIT)
+            .await
+            .unwrap();
+        assert_eq!(asked.lock().unwrap().as_slice(), ["POST /logout HTTP/1.1"]);
+        assert_eq!(
+            kept.lock().unwrap().as_slice(),
+            [Some("bobs-session".to_string())]
+        );
     }
 
     /// A SIGN-OUT HANDS THE SESSION'S TOKEN BACK TO THE NODE (`POST
