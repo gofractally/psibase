@@ -282,6 +282,13 @@ a.li:hover {
     background: var(--critbg);
 }
 
+.note {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 0;
+}
+
 .foot {
     display: flex;
     align-items: center;

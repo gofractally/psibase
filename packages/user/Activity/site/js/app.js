@@ -97,6 +97,7 @@
                 tile("Not in", ways.count(t.notIn), "the network's word", "notIn"),
                 tile("Open", ways.count(t.open), of, "open"),
             ]),
+            t.elsewhere ? el("p", { class: "note" }, [el("span", { class: "chip bad" }, [mark("alert"), el("span", { text: `${ways.count(t.elsewhere)} not from this browser` })]), tip("elsewhere")]) : null,
             el("div", { class: "hh sec" }, [el("h2", { text: "Latest" }), tip("list")]),
             el("div", { class: "list" }, rows.map((row) => rowLine(row, now))),
             el("div", { class: "foot" }, [
@@ -118,6 +119,17 @@
             const state = ways.stateOf(row, now);
             const title = ways.titleOf(row);
             const answer = row.answer || {};
+            const heard = row.applied ? `block ${ways.count(row.applied.block)} · heard ${new Date(row.applied.at).toLocaleString()}` : "";
+            // A TRANSACTION THIS BROWSER DID NOT SEND: what is known of it is its id and the network's word that it was applied.
+            if (row.path === "elsewhere")
+                return holder.replaceChildren(
+                    back,
+                    el("div", { class: "hh" }, [el("h1", { text: ways.ELSEWHERE.sentence }), tip("elsewhere")]),
+                    el("p", { class: "statline" }, [el("span", { class: "chip bad" }, [mark(state.mark), el("span", { text: state.label })]), el("span", { class: "s", text: state.note })]),
+                    el("p", { text: ways.ELSEWHERE.more }),
+                    el("dl", { class: "card" }, [pair("Applied as", row.account), pair("Heard", new Date(row.at).toLocaleString()), row.applied ? pair("Block", ways.count(row.applied.block)) : null, pair("Id", row.id, true)].filter(Boolean)),
+                    el("p", { class: "s" }, [el("span", { text: `${ways.ELSEWHERE.known} The block is the network's word. ` }), el("a", { href: "#/how/how-elsewhere", text: "How this works" })]),
+                );
             // (`replaceChildren` writes a missing part as the word "null": only the parts that are there are handed to it.)
             const parts = [
                 back,
@@ -146,8 +158,11 @@
                           pair("Its words", answer.error),
                           answer.action ? pair("Refused at", [answer.action.service, answer.action.method].filter(Boolean).join(" · ")) : null,
                           row.differs ? pair("Id it named", answer.id, true) : null,
+                          pair("Its event", heard),
                       ])
-                    : el("p", { class: "s", text: "No answer was recorded in this browser." }),
+                    : heard
+                      ? el("dl", { class: "card" }, [pair("Answer", "none was recorded"), pair("Its event", heard)])
+                      : el("p", { class: "s", text: "No answer was recorded in this browser." }),
                 el("p", { class: "s" }, [el("span", { text: "The answer is the network's word. " }), el("a", { href: "#/how/how-word", text: "How this works" })]),
                 bytes ? el("details", {}, [el("summary", { text: "The bytes that were sent" }), el("p", { class: "mono wrap", text: bytes })]) : null,
             ];
@@ -164,7 +179,8 @@
         ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked in this browser, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
         ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
-        ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
+        ["how-elsewhere", "Not from this browser", ["The network tells your account of every transaction applied as you. This browser holds each one against its own log.", "One it has no record of sending is listed as \"Not from here\", with its id and the block the network named. Another browser, a phone or the command line may have sent it: each keeps its own log, and they do not tell each other yet. If none of yours sent it, someone else has a key of your account.", "Only what the network says while this browser is listening is noticed. What was applied while the browser was closed is not listed yet."]],
+        ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account in this browser, and you take it back in the same place."]],
     ];
     const howView = (at) => {
         const view = el("section", { class: "how" }, [el("a", { class: "back", href: "#/", text: "‹ Activity" }), el("h1", { text: "How this works" })].concat(HOW.flatMap(([id, title, paras]) => [el("h2", { id, text: title })].concat(paras.map((p) => el("p", { text: p }))))));

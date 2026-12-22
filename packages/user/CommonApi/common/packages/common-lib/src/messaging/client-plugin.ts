@@ -34,13 +34,16 @@ export type ClientPluginErrorCode =
  * ONE TRANSACTION THIS BROWSER SENT, as the supervisor's log holds it and hands it to an app the person gave leave
  * (`signed`; Supervisor ui/src/host/signed-rows.ts). What was sent is read from the transaction's own bytes; `answer`
  * is THE NODE'S WORD, not a proof, and `state` is what that word comes to.
+ * OR ONE IT DID NOT SEND (`path` "elsewhere"): a transaction the chain's event says was applied as the account, that
+ * this browser has no record of sending (another browser, another device, the command line; or nobody of the
+ * person's). Only `id`, `at` (when it was heard) and `applied` say anything of it: no app, no action is known.
  */
 export type SignedLogRow = {
     /** With `at`, what the row is known by. */
     name: string;
-    /** When it was handed to be sent (ms). */
+    /** When it was handed to be sent (ms); of a row "elsewhere", when the chain's event was heard. */
     at: number;
-    /** Which of the supervisor's pushes it was: "plugin", "pre-approved", "prepared", "owner", "key-roots". */
+    /** Which of the supervisor's pushes it was: "plugin", "pre-approved", "prepared", "owner", "key-roots". Or "elsewhere": NOT SENT FROM THIS BROWSER. */
     path: string;
     /** The app whose page it was sent for ("": not known). A page shown inside Home is its own app's, not Home's. */
     app: string;
@@ -80,7 +83,13 @@ export type SignedLogRow = {
         cause?: string;
         action?: { index?: number; service?: string; method?: string };
     };
-    /** "sent" (no answer recorded), "unknown" (the node said it does not know), "accepted", "in-block", "final", "not-in". */
+    /**
+     * The chain's event named this transaction as applied as the account (`transact`'s `applied`): in which block, and
+     * when this browser heard it (ms). THE NODE'S WORD, by another road than its answer to the push; the block is not
+     * said to be irreversible.
+     */
+    applied?: { block: number; at: number };
+    /** "sent" (no answer recorded), "unknown" (the node said it does not know), "accepted", "in-block" (the answer or the event named a block), "final", "not-in". */
     state: "sent" | "unknown" | "accepted" | "in-block" | "final" | "not-in";
     /** The node named another transaction than the one that was sent. */
     differs: boolean;
@@ -103,9 +112,12 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * `close`, said in its ready message (`answers`). The protocol grows by
  * adding: a frame that does not name a request is not sent it (the page
  * answers for it: "unavailable"), so a newer page works with an older
- * frame and the other way round.
+ * frame and the other way round. ("signed-elsewhere" is no request of a
+ * page's: it says the frame tells the dock of a transaction applied as
+ * the person that this browser did not send, and answers the dock's
+ * `signed-missed` and `signed-told`. Supervisor/SIGNED-LOG.md.)
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows", "live", "signed", "signed-elsewhere"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 /**

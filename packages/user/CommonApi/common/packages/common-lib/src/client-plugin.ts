@@ -916,7 +916,7 @@ const connect = (): ClientPlugin => {
      * One request to the frame itself, if it said it answers such; the
      * answer's payload, or undefined: it does not, or cannot be reached.
      */
-    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live" | "signed">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
+    const ask = <P>(action: Exclude<ClientHostAnswer, "seal" | "intro-ticket" | "key-rows" | "live" | "signed" | "signed-elsewhere">, more: { account: string; n: string } | undefined = undefined): Promise<P | undefined> =>
         opened.then(
             () =>
                 new Promise<P | undefined>((resolve) => {

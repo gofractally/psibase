@@ -354,3 +354,60 @@ describe("TOLD: the host's word that an app sent a transaction in the background
         expect(heard(dock).slice(before).map((g) => g.message.payload.words)).toEqual(["alice's, while the dock is alice's"]);
     });
 });
+
+describe("TOLD: a transaction applied as the account that this browser did not send (`dock-signed-elsewhere`; signed-applied.ts) goes through the same gate, AND AN ID ONCE", () => {
+    const elsewhere = (id: string, account = "alice") => ({ kind: "dock-signed-elsewhere" as const, session: 1, account, id, block: 379, at: 1_800_000_000_000, name: id.slice(0, 24) });
+    const heard = (w: ReturnType<typeof aWindow>) => w.got.filter((g) => g.message?.payload?.kind === "dock-signed-elsewhere");
+    const [A, B, C, D] = ["a1", "b2", "c3", "d4"].map((h) => h.repeat(32));
+
+    it("to the dock's top window and no other: not an app's page at its own address, not a window that is not this frame's parent at the top", async () => {
+        const ex = aWindow();
+        const own = await opened(`https://ex.${NETWORK}`, ex.window, "own:30");
+        const stray = aWindow();
+        const strayPage = await opened(DOCK, stray.window, "ex:31:main", { view: "ex" });
+        const carried = await opened(DOCK, dock.window, "ex:30:main", { view: "ex" });
+        own.send(elsewhere(A));
+        strayPage.send(elsewhere(A));
+        carried.send(elsewhere(B));
+        await vi.waitFor(() => expect(heard(dock)).toHaveLength(1));
+        expect(heard(dock)[0]).toEqual({ message: { type: CLIENT_PLUGIN_MESSAGE, channel: "ex:30:main", payload: elsewhere(B) }, to: DOCK });
+        expect([heard(ex), heard(stray)]).toEqual([[], []]);
+        // (What nobody was told of is still to be told: an id is said once to who MAY hear it, not once whoever asks.)
+        carried.send(elsewhere(A));
+        await vi.waitFor(() => expect(heard(dock)).toHaveLength(2));
+    });
+
+    it("AN ID IS POSTED ONCE, whichever of this frame's channels it comes on (the person's host and a role's may both have found it)", async () => {
+        const one = await opened(DOCK, dock.window, "ex:32:main", { view: "ex" });
+        const other = await opened(DOCK, dock.window, "chat:32:main", { view: "chat" });
+        const before = heard(dock).length;
+        one.send(elsewhere(C));
+        other.send(elsewhere(C));
+        one.send(elsewhere(C));
+        other.send(elsewhere(D));
+        await vi.waitFor(() => expect(heard(dock).slice(before).map((g) => g.message.payload.id)).toContain(D));
+        expect(heard(dock).slice(before).map((g) => [g.message.channel, g.message.payload.id])).toEqual([
+            ["ex:32:main", C],
+            ["chat:32:main", D],
+        ]);
+    });
+
+    it("the dock entered as another account is not told, nor is this account's dock told of another account's", async () => {
+        const page = await opened(DOCK, dock.window, "ex:33:main", { view: "ex" });
+        const before = heard(dock).length;
+        const [mine, theirs] = ["e5".repeat(32), "f6".repeat(32)];
+        who.account = "bob";
+        try {
+            page.send(elsewhere(mine));
+            say(DOCK, dock.window, { channel: "ex:33:main", action: "background-list", id: 940 });
+            await answerTo("ex:33:main", 940);
+        } finally {
+            who.account = "alice";
+        }
+        // (A host's word that names another account than the one this channel's host runs as.)
+        page.send(elsewhere(theirs, "bob"));
+        page.send(elsewhere(mine));
+        await vi.waitFor(() => expect(heard(dock).length).toBeGreaterThan(before));
+        expect(heard(dock).slice(before).map((g) => g.message.payload.id)).toEqual([mine]);
+    });
+});

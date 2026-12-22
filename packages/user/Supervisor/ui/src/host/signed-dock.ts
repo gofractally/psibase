@@ -1,4 +1,5 @@
-// THE DOCK GIVES AN APP LEAVE TO READ THE PERSON'S LOG, TAKES IT BACK, AND LISTS THE APPS THAT ASKED.
+// THE DOCK GIVES AN APP LEAVE TO READ THE PERSON'S LOG, TAKES IT BACK, AND LISTS THE APPS THAT ASKED; AND IT ASKS
+// WHAT WAS APPLIED AS THE PERSON, NOT SENT FROM THIS BROWSER, THAT THEY WERE NOT TOLD OF.
 //
 // The log of what this browser sent (./signed-rows.ts) is read by no app until the person gives one leave
 // (./signed-reader.ts). The leave is a line [chain, account, app] in the log's own store. Nothing a page of an app
@@ -25,6 +26,19 @@
 //                  name. With `live: true` THE SAME MESSAGE, WITH THE SAME ID, COMES AGAIN after every change of a
 //                  line, until `signed-unwatch` or another live list.
 //   signed-unwatch { id }                                on `dock` → { id, ok: true }: that live list is over.
+//
+// And two on the rows "elsewhere" (./signed-applied.ts: applied as the person, not sent from this browser). The
+// frame posts each such transaction to the dock ONCE for a browser, when it is found (`dock-signed-elsewhere`), and
+// only where the dock's top page is open then. So that one found while the dock was closed, or posted to a page
+// that was loaded again before the person looked, is not lost:
+//   signed-missed  { id }                                on `dock`
+//                  → { id, ok: true, missed: [{ id, block, at, name }], more }: the rows "elsewhere" of who is
+//                  signed in that the dock has not said the person was told of, newest first, `MOST_MISSED` at the
+//                  most (`more`: there are others). `id`: the transaction's; `at` and `name`: the row's place.
+//   signed-told    { id, ids }                           on `dock` → { id, ok: true }
+//                  the person has been shown these transactions (their ids, 64 hex digits each, `MOST_TOLD` a call
+//                  at the most; more, or anything else: `not-a-line`). An id with no such row changes nothing.
+//                  The dock says it for what `signed-missed` listed and for what was posted to it alike.
 //   refused                                              → { id, ok: false, why }, and nothing changed.
 //
 // WHAT THE SUPERVISOR CHECKS ITSELF:
@@ -48,7 +62,23 @@ import type { Reader, SignedStore } from "./signed-rows";
 /** The least time the dock's question was on the screen when it was answered yes (ms): as for an outside host. */
 export const SHOWN_AT_LEAST_MS = 1200;
 
-const ACTIONS: ReadonlySet<unknown> = new Set(["signed-leave", "signed-allow", "signed-deny", "signed-list", "signed-unwatch"]);
+const ACTIONS: ReadonlySet<unknown> = new Set(["signed-leave", "signed-allow", "signed-deny", "signed-list", "signed-unwatch", "signed-missed", "signed-told"]);
+
+/**
+ * THE APP FOR THE RECORD: the one app made to show the person this log (packages/user/Activity). The frame says its
+ * name in its ready message (`signedReader`, host-entry.ts), beside what it answers, so that the dock can open it at
+ * a row without the dock's own code naming an app. It says nothing of leave (that app asks as any other does) nor of
+ * whether the app is installed on this network.
+ * AWAITING THE OWNER'S WORD (SIGNED-LOG.md, "For Home"): whether a trusted host names the reader at all, and whether as
+ * a constant, a setting of the network's or one of the person's. Home does not rely on it until then.
+ */
+export const SIGNED_READER_APP = "activity";
+
+/** The most rows one `signed-missed` lists. */
+export const MOST_MISSED = 50;
+/** The most ids one `signed-told` names. */
+export const MOST_TOLD = 64;
+const ID = /^[0-9a-f]{64}$/;
 
 /** The dock's own channel: where its settings list the apps and turn a switch. */
 export const DOCK_CHANNEL = "dock";
@@ -56,16 +86,19 @@ export const DOCK_CHANNEL = "dock";
 export type DockSignedRequest = {
     type: typeof CLIENT_PLUGIN_REQUEST;
     channel: string;
-    action: "signed-leave" | "signed-allow" | "signed-deny" | "signed-list" | "signed-unwatch";
+    action: "signed-leave" | "signed-allow" | "signed-deny" | "signed-list" | "signed-unwatch" | "signed-missed" | "signed-told";
     id: number;
     app?: unknown;
     asked?: unknown;
     live?: unknown;
+    ids?: unknown;
 };
+/** A transaction applied as the person that this browser did not send: its id, the block the chain's event named, and its row's place. */
+export type DockSignedMissed = { id: string; block: number; at: number; name: string };
 export type DockSignedWhy = "not-the-dock" | "not-signed-in" | "not-this-app" | "not-a-line" | "too-soon" | "not-asked" | "unavailable";
-export type DockSignedAnswer = { id: number; ok: true; allowed?: boolean; at?: number; apps?: Reader[] } | { id: number; ok: false; why: DockSignedWhy };
+export type DockSignedAnswer = { id: number; ok: true; allowed?: boolean; at?: number; apps?: Reader[]; missed?: DockSignedMissed[]; more?: boolean } | { id: number; ok: false; why: DockSignedWhy };
 
-/** One of the five, with an id to answer by. (None is a request of the page library's.) */
+/** One of the seven, with an id to answer by. (None is a request of the page library's.) */
 export const isDockSignedRequest = (data: unknown): data is DockSignedRequest => {
     const m = data as { type?: unknown; channel?: unknown; action?: unknown; id?: unknown } | null;
     return !!m && m.type === CLIENT_PLUGIN_REQUEST && typeof m.channel === "string" && typeof m.id === "number" && ACTIONS.has(m.action);
@@ -111,7 +144,7 @@ export const isDockTop = (deps: Pick<DockSignedDeps, "mine" | "frame">, origin: 
     !!source && source === deps.frame.parent && deps.frame.parent === deps.frame.top && serviceFromOrigin(origin, deps.mine) === DOCK_APP;
 
 /**
- * The dock's five actions for one frame. `answer` answers a message, checked in this order: who sent it, on which
+ * The dock's seven actions for one frame. `answer` answers a message, checked in this order: who sent it, on which
  * channel, who is signed in, which app, the line, the question. A LIVE LIST is one at a time: `tell` is given every
  * later list, each read after the one before it was told (the last one told is the lines as they are).
  */
@@ -160,6 +193,25 @@ export const dockSigneds = (deps: DockSignedDeps) => {
                 }
             }
             return first;
+        }
+        if (m.action === "signed-missed" || m.action === "signed-told") {
+            // What the person was not told of is the dock's own to ask and to say, on its own channel and no other.
+            if (m.channel !== DOCK_CHANNEL) return no("not-the-dock");
+            const ids = m.ids;
+            if (m.action === "signed-told" && !(Array.isArray(ids) && ids.length <= MOST_TOLD && ids.every((id) => typeof id === "string" && ID.test(id)))) return no("not-a-line");
+            try {
+                const user = await deps.user(event.origin);
+                if (!user) return no("not-signed-in");
+                const [chain, store] = await Promise.all([deps.chain(), deps.store()]);
+                if (m.action === "signed-told") {
+                    await store.told(chain, user, ids as string[], Date.now());
+                    return { id: m.id, ok: true };
+                }
+                const { rows, more } = await store.missed(chain, user, MOST_MISSED);
+                return { id: m.id, ok: true, missed: rows.map((row) => ({ id: row.id, block: row.applied?.block ?? 0, at: row.at, name: row.name })), more };
+            } catch {
+                return no("unavailable");
+            }
         }
         // WHICH CHANNEL, AND SO WHICH APP: the dock's own for the app, a page of the app that the dock carries, or
         // (a switch in the settings) the dock's own, where the app is the line's.

@@ -15,6 +15,16 @@
 //     names is where it SAYS the transaction is. A proof that the block
 //     holds the transaction is asked for later and checked against `id`
 //     (gofractally/psibase: the transaction tree; not built yet).
+// AND ONE THIS BROWSER DID NOT SEND: a transaction the chain's event says
+// was applied as the account (./signed-applied.ts) that no row here has is
+// a row too (`path` "elsewhere"): its id, the block the event named and
+// when it was heard, and nothing else, for nothing else is known of it.
+// The same event is written on a row this browser did send (`applied`).
+// A ROW IS FOUND BY ITS TRANSACTION'S ID through a mark kept in the same
+// store, under [chain id, ":" + account, id] (no text of an account has
+// a ":" in it, neither a name nor the "#" form of a number with no
+// spelling, so no reading of an account's rows meets one): the mark says
+// the row's time and name.
 // It is the person's own record. It is kept when they sign out and read only
 // for who is signed in; "Erase what this browser kept" and a change of the
 // network's chain remove it (storage-keys.ts). Nothing reads it on a timer.
@@ -33,7 +43,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { type Note, type NotedAnswer, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
+import { type Note, type NotedAnswer, type SeenApplied, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
 import { HOST_SIGNED_DB, HOST_SIGNED_READERS, HOST_SIGNED_STORE } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
@@ -74,9 +84,10 @@ export type SignedRow = {
     v: 1;
     /** The note's name: with `at`, what the row is known by. */
     name: string;
-    /** When it was handed to be sent (ms). */
+    /** When it was handed to be sent (ms); of a row this browser did not send, when the chain's event was heard. */
     at: number;
-    path: SignedPath;
+    /** Which of this origin's pushes it was; "elsewhere": NOT SENT FROM THIS BROWSER, and only `id` and `applied` say anything of it. */
+    path: SignedPath | "elsewhere";
     /** The app whose page it was sent for ("": the sender did not say). A page shown inside Home is its own app's. */
     app: string;
     /** The page that showed that app, where it is another's: Home ("home"), the network's terminal page. */
@@ -104,9 +115,13 @@ export type SignedRow = {
     background?: true;
     words?: string;
     answer?: NotedAnswer;
+    /** The chain's event named this id (./signed-applied.ts). */
+    applied?: SeenApplied;
+    /** On a row "elsewhere": when the dock said the person was told of it (ms; ./signed-dock.ts `signed-told`). None: nobody said so. */
+    told?: number;
 };
 
-export { type SignedState, idDiffers, stateOf } from "./signed-log";
+export { type SeenApplied, type SignedState, idDiffers, stateOf } from "./signed-log";
 
 type Read = Pick<SignedRow, "id" | "actions" | "actionCount" | "tapos" | "claims" | "proofs">;
 
@@ -186,10 +201,48 @@ export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): S
  */
 export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow => {
     if (!there) return row;
-    const base = row.id !== "" || there.id === "" ? row : { ...there, app: row.app || there.app };
+    let base = row.id !== "" || there.id === "" ? row : { ...there, app: row.app || there.app };
     const answer = row.answer ?? there.answer;
-    return answer ? { ...base, answer } : base;
+    if (answer) base = { ...base, answer };
+    // (Nor is the chain's event lost to a note folded again: a note never has it.)
+    const applied = row.applied ?? there.applied;
+    if (applied) base = { ...base, applied };
+    // (Nor what the dock said of it.)
+    const told = row.told ?? there.told;
+    return told === undefined ? base : { ...base, told };
 };
+
+/** The row of a transaction this browser did not send: what the chain's event said, and when. Its name is the start of its id (a name is hex digits: signed-reader.ts). */
+export const elsewhereName = (id: string) => id.slice(0, 24);
+export const elsewhereRow = (account: string, id: string, seen: SeenApplied): SignedRow => ({
+    v: 1,
+    name: elsewhereName(id),
+    at: seen.at,
+    path: "elsewhere",
+    app: "",
+    account,
+    to: "",
+    id,
+    actions: [],
+    actionCount: 0,
+    claims: 0,
+    proofs: 0,
+    size: 0,
+    applied: seen,
+});
+
+/**
+ * What the event's word did to the log (`sawApplied`):
+ *   known      a row this browser sent has that id: the event is written on it;
+ *   elsewhere  a row says already that it was not sent from here (this context or another wrote it: nobody is told again);
+ *   inserted   no row had it and one was written now, by THIS call and no other: whoever asked tells the person;
+ *   missing    no row has it, and none was to be written.
+ */
+export type SawApplied = "known" | "elsewhere" | "inserted" | "missing";
+
+/** Where a row is, as the mark of its transaction's id says it. */
+type Mark = { at: number; name: string };
+const markOf = (chain: string, account: string, id: string) => [chain, `:${filedAs(account)}`, id];
 
 /**
  * AN APP THAT ASKED TO READ THE PERSON'S ROWS, as the dock's settings show it. A line is [chain, account, app]:
@@ -209,6 +262,23 @@ export type SignedStore = {
     get(chain: string, account: string, at: number, name: string): Promise<SignedRow | undefined>;
     /** Removes the account's oldest rows beyond `most`; says how many went. */
     trim(chain: string, account: string, most: number): Promise<number>;
+    /**
+     * THE CHAIN'S EVENT NAMED `id` AS APPLIED AS `account`. In one transaction of the store, so that of several
+     * contexts that hear the same event exactly one is answered "inserted": the row with that id has the event
+     * written on it; where there is none and `insert` is set, a row "elsewhere" is written.
+     */
+    sawApplied(chain: string, account: string, id: string, seen: SeenApplied, insert: boolean): Promise<SawApplied>;
+    /**
+     * The account's rows "elsewhere" that nobody has said the person was told of (`told` is not on them), newest
+     * first, `most` at the most; `more`: there are others.
+     */
+    missed(chain: string, account: string, most: number): Promise<{ rows: SignedRow[]; more: boolean }>;
+    /**
+     * THE PERSON WAS TOLD of the transactions with these ids (the dock's word): `at` is written on each row
+     * "elsewhere" of the account that has one of them and is not marked yet. Says how many were marked. A row this
+     * browser sent is never marked, nor is an id with no row.
+     */
+    told(chain: string, account: string, ids: string[], at: number): Promise<number>;
     /** The apps that asked, of this account on this network, by name: those with leave and those without. */
     readers(chain: string, account: string): Promise<Reader[]>;
     /** The app's line; undefined: it never asked. */
@@ -321,7 +391,32 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             inStore<void>(HOST_SIGNED_STORE, "readwrite", (store) => {
                 const key = [chain, filedAs(row.account), row.at, row.name];
                 const there = store.get(key);
-                there.onsuccess = () => void store.put(merged(there.result as SignedRow | undefined, row), key);
+                there.onsuccess = () => {
+                    const now = merged(there.result as SignedRow | undefined, row);
+                    if (now.id === "") return void store.put(now, key);
+                    // The mark of its id: written with the first row that has it. Another row with it that says
+                    // "not sent from this browser" WAS WRONG (the event was heard before any page had written this
+                    // one down): it goes, and what it heard is this row's.
+                    const mark = markOf(chain, now.account, now.id);
+                    const marked = store.get(mark);
+                    marked.onsuccess = () => {
+                        const at = marked.result as Mark | undefined;
+                        if (!at || (at.at === now.at && at.name === now.name)) {
+                            store.put(now, key);
+                            if (!at) store.put({ at: now.at, name: now.name } satisfies Mark, mark);
+                            return;
+                        }
+                        const otherKey = [chain, filedAs(now.account), at.at, at.name];
+                        const other = store.get(otherKey);
+                        other.onsuccess = () => {
+                            const that = other.result as SignedRow | undefined;
+                            if (that && (that.path !== "elsewhere" || now.path === "elsewhere")) return void store.put(now, key);
+                            if (that) store.delete(otherKey);
+                            store.put(that?.applied && !now.applied ? { ...now, applied: that.applied } : now, key);
+                            store.put({ at: now.at, name: now.name } satisfies Mark, mark);
+                        };
+                    };
+                };
             }),
         list: (chain, account, options = {}) =>
             inStore<SignedRow[]>(HOST_SIGNED_STORE, "readonly", (store, done) => {
@@ -350,15 +445,89 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                     let over = count.result - most;
                     if (over <= 0) return;
                     done(over);
-                    const cursor = store.openKeyCursor(range);
+                    // (Read with its value: the mark of a row that goes, goes with it, where it is that row's.)
+                    const cursor = store.openCursor(range);
                     cursor.onsuccess = () => {
                         const at = cursor.result;
                         if (!at || over <= 0) return;
+                        const gone = at.value as SignedRow;
                         store.delete(at.primaryKey);
+                        if (gone.id) {
+                            const mark = markOf(chain, account, gone.id);
+                            const marked = store.get(mark);
+                            marked.onsuccess = () => {
+                                const said = marked.result as Mark | undefined;
+                                if (said && said.at === gone.at && said.name === gone.name) store.delete(mark);
+                            };
+                        }
                         --over;
                         at.continue();
                     };
                 };
+            }),
+        sawApplied: (chain, account, id, seen, insert) =>
+            inStore<SawApplied>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
+                done("missing");
+                const mark = markOf(chain, account, id);
+                const add = () => {
+                    if (!insert) return;
+                    const row = elsewhereRow(account, id, seen);
+                    store.put(row, [chain, filedAs(account), row.at, row.name]);
+                    store.put({ at: row.at, name: row.name } satisfies Mark, mark);
+                    done("inserted");
+                };
+                const marked = store.get(mark);
+                marked.onsuccess = () => {
+                    const at = marked.result as Mark | undefined;
+                    if (!at) return add();
+                    const key = [chain, filedAs(account), at.at, at.name];
+                    const got = store.get(key);
+                    got.onsuccess = () => {
+                        const row = got.result as SignedRow | undefined;
+                        // (A mark whose row is gone says nothing.)
+                        if (!row) return add();
+                        done(row.path === "elsewhere" ? "elsewhere" : "known");
+                        // (Heard again, of the same block: nothing is written. Of another: the chain put it there since.)
+                        if (row.applied?.block !== seen.block) store.put({ ...row, applied: seen }, key);
+                    };
+                };
+            }),
+        missed: (chain, account, most) =>
+            inStore<{ rows: SignedRow[]; more: boolean }>(HOST_SIGNED_STORE, "readonly", (store, done) => {
+                const found = { rows: [] as SignedRow[], more: false };
+                done(found);
+                const cursor = store.openCursor(ofAccount(chain, account), "prev");
+                cursor.onsuccess = () => {
+                    const at = cursor.result;
+                    if (!at) return;
+                    const row = at.value as SignedRow;
+                    if (row.path === "elsewhere" && row.told === undefined) {
+                        // (One past the most is enough to say there are others.)
+                        if (found.rows.length >= most) return void (found.more = true);
+                        found.rows.push(asked(row, account));
+                    }
+                    at.continue();
+                };
+            }),
+        told: (chain, account, ids, at) =>
+            inStore<number>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
+                let marked = 0;
+                done(0);
+                for (const id of new Set(ids)) {
+                    const mark = store.get(markOf(chain, account, id));
+                    mark.onsuccess = () => {
+                        const place = mark.result as Mark | undefined;
+                        if (!place) return;
+                        const key = [chain, filedAs(account), place.at, place.name];
+                        const got = store.get(key);
+                        got.onsuccess = () => {
+                            const row = got.result as SignedRow | undefined;
+                            if (!row || row.path !== "elsewhere" || row.told !== undefined) return;
+                            store.put({ ...row, told: at }, key);
+                            done(++marked);
+                        };
+                    };
+                }
             }),
         readers: (chain, account) =>
             inStore<Reader[]>(HOST_SIGNED_READERS, "readonly", (store, done) => {
@@ -408,6 +577,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
 /** The same in memory: for tests, and for a context with no IndexedDB (nothing is kept there, and nobody may read). */
 export const memorySigned = (): SignedStore => {
     const rows = new Map<string, { chain: string; row: SignedRow }>();
+    const marks = new Map<string, Mark>();
     const leave = new Map<string, { chain: string; account: string; app: string; allowed: boolean; at: number }>();
     const { wrote, watch } = watchers(() => undefined);
     const key = (...parts: (string | number)[]) => JSON.stringify(parts);
@@ -415,8 +585,21 @@ export const memorySigned = (): SignedStore => {
     const of = (chain: string, account: string) => [...rows.values()].filter((r) => r.chain === chain && filedAs(r.row.account) === filedAs(account)).map((r) => asked(r.row, account));
     return {
         put: async (chain, row) => {
-            const k = key(chain, filedAs(row.account), row.at, row.name);
-            rows.set(k, { chain, row: merged(rows.get(k)?.row, row) });
+            const filed = filedAs(row.account);
+            const k = key(chain, filed, row.at, row.name);
+            let now = merged(rows.get(k)?.row, row);
+            if (now.id !== "") {
+                const mark = key(chain, filed, now.id);
+                const at = marks.get(mark);
+                const otherKey = at && key(chain, filed, at.at, at.name);
+                const that = otherKey === undefined || otherKey === k ? undefined : rows.get(otherKey)?.row;
+                if (that && that.path === "elsewhere" && now.path !== "elsewhere") {
+                    rows.delete(otherKey!);
+                    if (that.applied && !now.applied) now = { ...now, applied: that.applied };
+                }
+                if (!that || (that.path === "elsewhere" && now.path !== "elsewhere")) marks.set(mark, { at: now.at, name: now.name });
+            }
+            rows.set(k, { chain, row: now });
         },
         list: async (chain, account, options = {}) =>
             of(chain, account)
@@ -429,8 +612,48 @@ export const memorySigned = (): SignedStore => {
         },
         trim: async (chain, account, most) => {
             const old = of(chain, account).sort(newest).slice(Math.max(0, most));
-            for (const r of old) rows.delete(key(chain, filedAs(account), r.at, r.name));
+            const filed = filedAs(account);
+            for (const r of old) {
+                rows.delete(key(chain, filed, r.at, r.name));
+                const said = r.id ? marks.get(key(chain, filed, r.id)) : undefined;
+                if (said && said.at === r.at && said.name === r.name) marks.delete(key(chain, filed, r.id));
+            }
             return old.length;
+        },
+        sawApplied: async (chain, account, id, seen, insert) => {
+            const filed = filedAs(account);
+            const mark = key(chain, filed, id);
+            const at = marks.get(mark);
+            const k = at && key(chain, filed, at.at, at.name);
+            const there = k === undefined ? undefined : rows.get(k)?.row;
+            if (there) {
+                if (there.applied?.block !== seen.block) rows.set(k!, { chain, row: { ...there, applied: seen } });
+                return there.path === "elsewhere" ? "elsewhere" : "known";
+            }
+            if (!insert) return "missing";
+            const row = elsewhereRow(account, id, seen);
+            rows.set(key(chain, filed, row.at, row.name), { chain, row });
+            marks.set(mark, { at: row.at, name: row.name });
+            return "inserted";
+        },
+        missed: async (chain, account, most) => {
+            const all = of(chain, account)
+                .filter((r) => r.path === "elsewhere" && r.told === undefined)
+                .sort(newest);
+            return { rows: all.slice(0, Math.max(0, most)), more: all.length > most };
+        },
+        told: async (chain, account, ids, at) => {
+            const filed = filedAs(account);
+            let marked = 0;
+            for (const id of new Set(ids)) {
+                const place = marks.get(key(chain, filed, id));
+                const k = place && key(chain, filed, place.at, place.name);
+                const row = k === undefined ? undefined : rows.get(k)?.row;
+                if (!row || row.path !== "elsewhere" || row.told !== undefined) continue;
+                rows.set(k!, { chain, row: { ...row, told: at } });
+                ++marked;
+            }
+            return marked;
         },
         readers: async (chain, account) =>
             [...leave.values()]

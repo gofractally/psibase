@@ -45,6 +45,11 @@
 //     signed-log.ts): one such transaction for the moment between its push
 //     and its move into that database (a plugin's push is synchronous, and
 //     nothing else can be written before it).
+//   - `HOST_SIGNED_SENDING` is NOT kept: it names the BroadcastChannel on
+//     which a page of this origin says what it is about to send, and on
+//     which a host asks the pages to move their notes into that database
+//     (signed-log.ts, signed-applied.ts). What is said there is what the
+//     note holds, to this origin's own contexts only.
 //   - Nothing else. No token is kept at rest in any form: the host reads
 //     it from the legacy store each time it starts and holds it in memory.
 //     `HOST_IDENTITY_KEY` names a localStorage item an earlier form of the
@@ -72,6 +77,8 @@ export const HOST_SIGNED_STORE = "sent";
 export const HOST_SIGNED_READERS = "readers";
 /** The start of the name of a transaction noted before its push and not yet a row: `<this><a random name>` (signed-log.ts). */
 export const HOST_SIGNED_PENDING_PREFIX = "psibase-client-host-signed-pending:";
+/** The BroadcastChannel of what this origin's pages are sending, and of the asking that notes be moved to the rows (signed-log.ts). Nothing is kept under it. */
+export const HOST_SIGNED_SENDING = "psibase-client-host-signed-sending";
 
 const ROWS = "rows";
 /** How long the removal of the database is waited for after its rows are gone. */

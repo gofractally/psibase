@@ -120,6 +120,38 @@ describe("an account whose name is too long to be spelled in its number", () => 
             expect(await store.readers(CHAIN, LONG)).toEqual([]);
             expect(await store.reader(CHAIN, text, "activity")).toBeUndefined();
         });
+    for (const [where, make] of stores)
+        it(`${where}: what the chain says was applied as a long-named account is held against that account's rows, by either text`, async () => {
+            const store = make();
+            const text = accountName(accountNumber(LONG));
+            // A row the plugin pushed is filed by the sender in its bytes; who is signed in is asked for by name.
+            const sent = signed(LONG, 1);
+            const mine = rowOf("aa01", noteOf(sent, 1000), sent);
+            await store.put(CHAIN, mine);
+            expect(await store.sawApplied(CHAIN, LONG, mine.id, { block: 7, at: 1100 }, true)).toBe("known");
+            expect((await store.list(CHAIN, LONG)).map((row) => [row.name, row.path, row.applied?.block])).toEqual([["aa01", "plugin", 7]]);
+            // Another long-named account's it is not.
+            expect(await store.sawApplied(CHAIN, OTHER, mine.id, { block: 7, at: 1100 }, false)).toBe("missing");
+            // One this browser did not send is said ONCE, whichever text asks.
+            const other = "ab".repeat(32);
+            expect(await store.sawApplied(CHAIN, LONG, other, { block: 8, at: 1200 }, true)).toBe("inserted");
+            expect(await store.sawApplied(CHAIN, text, other, { block: 8, at: 1200 }, true)).toBe("elsewhere");
+            expect((await store.list(CHAIN, LONG)).map((row) => [row.path, row.account])).toEqual([
+                ["elsewhere", LONG],
+                ["plugin", LONG],
+            ]);
+            // THE EVENT FIRST, its row after (by name here, by the bytes' sender there): the row that said "not sent from
+            // this browser" goes, and what it heard is the sent row's.
+            const late = signed(LONG, 2);
+            const lateRow = rowOf("aa03", noteOf(late, 3000), late);
+            expect(lateRow.account).toBe(text);
+            expect(await store.sawApplied(CHAIN, LONG, lateRow.id, { block: 9, at: 2900 }, true)).toBe("inserted");
+            await store.put(CHAIN, lateRow);
+            expect((await store.list(CHAIN, LONG)).filter((row) => row.id === lateRow.id).map((row) => [row.name, row.path, row.applied?.block])).toEqual([["aa03", "plugin", 9]]);
+            // Trimmed away, its mark goes with it: heard again, it is not known.
+            expect(await store.trim(CHAIN, LONG, 0)).toBe(3);
+            expect(await store.sawApplied(CHAIN, text, mine.id, { block: 7, at: 1100 }, false)).toBe("missing");
+        });
     it("an app's name may be as long as an account's (24 characters), and no longer", () => {
         expect(isApp("a".repeat(24))).toBe(true);
         expect(isApp("an-app-with-a-long-name1")).toBe(true);
