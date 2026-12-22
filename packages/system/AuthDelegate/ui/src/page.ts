@@ -23,12 +23,26 @@
 // hooks answer (`NameRule`) and by no number or letter of this file's own.
 // What is still missing is shown as marks beside the field (`marksOf`).
 //
+// A BUTTON THAT IS OFF SAYS WHY, AT THE BUTTON: while a name is typed that
+// cannot be sent, one short line stands right above "Create account" with
+// the first thing the name still needs (`reasonOf`), and the button is
+// described by it. Nothing typed: the button is just off, and no line.
+//
 // ONE PRESS, ONE TRANSACTION: `create` is asked once per press, and not
 // again while it is on its way.
+//
+// THE NAME'S FIELD IS NOBODY'S SIGN-IN (quiet.ts): no account of that name
+// exists yet. It says nothing a password manager takes for a sign-in's, and
+// it is left as the view changes: at the press, and as another screen is drawn.
 //
 // Words: a person reads "account", "name", "owned by". What a thing is made
 // of is said only inside Details.
 import { type NameRule, type NewAccountHooks, type Owned, type Session, why } from "./hooks";
+import { CALLED_WORDS, NEEDS_ID, leaveField, quietField } from "./quiet";
+
+/** The name's field, and the list of what a name still needs. */
+const FIELD = `#${CALLED_WORDS.id}`;
+const NEEDS = `#${NEEDS_ID}`;
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -67,6 +81,21 @@ export const marksOf = (rule: NameRule, name: string): Mark[] => {
 };
 /** Whether `name` can be sent: it is what `cleanName` leaves, and every mark is met. */
 export const fits = (rule: NameRule, name: string): boolean => !!name && cleanName(rule, name) === name && marksOf(rule, name).every((mark) => mark.met);
+/**
+ * WHY A NAME THAT IS TYPED CANNOT BE SENT, in one short line for the button it keeps off: the first thing it still
+ * needs, by the facts of the rule. "": nothing is typed (the button is just off), or the name can be sent.
+ */
+export const reasonOf = (rule: NameRule, name: string): string => {
+    if (!name || fits(rule, name)) return "";
+    const missing = marksOf(rule, name).find((mark) => !mark.met);
+    if (missing?.id === "length") return [...name].length < rule.min ? `Name too short: ${rule.min} characters at least` : `Name too long: ${rule.max} characters at most`;
+    if (missing?.id === "digit") return "Name needs a digit";
+    if (missing?.id === "end") return "Name cannot end with a hyphen";
+    // (Every mark is met, and it is still not what typing leaves: the rule changed under what was typed.)
+    return "Name cannot be written this way";
+};
+/** The id of that line, which the button is described by while it is there. */
+export const WHY_ID = "create-why";
 
 type Child = Node | string | null | undefined | false;
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string | boolean | undefined> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
@@ -115,6 +144,8 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         const name = screen.name;
         const owner = session.user;
         screen = { ...screen, busy: true, problem: "" };
+        // (The person goes on to what the press opened: the field is left.)
+        leaveField();
         draw();
         hooks.create(name).then(
             () => {
@@ -124,7 +155,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
             (e) => {
                 screen = { at: "form", name, busy: false, problem: why(e) };
                 draw();
-                root.querySelector<HTMLInputElement>("#name")?.focus();
+                root.querySelector<HTMLInputElement>(FIELD)?.focus();
             },
         );
     };
@@ -152,26 +183,22 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
     const marks = (now: NameRule, name: string) =>
         el(
             "ul",
-            { class: "marks", id: "name-marks" },
+            { class: "marks", id: NEEDS_ID },
             ...marksOf(now, name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label)),
         );
 
     const form = (now: NameRule, at: Extract<Screen, { at: "form" }>) => {
-        const input = el("input", {
-            id: "name",
-            type: "text",
-            name: "account-name",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            inputmode: "text",
-            enterkeyhint: "go",
-            placeholder: "name",
-            "aria-label": "Account name",
-            "aria-describedby": "name-marks",
-            "aria-invalid": at.problem ? "true" : undefined,
-            disabled: at.busy,
-        });
+        // (Nobody's sign-in: an example for a placeholder, no `name`, and what else the library has such a field say.)
+        const input = quietField(
+            el("input", {
+                inputmode: "text",
+                enterkeyhint: "go",
+                "aria-describedby": NEEDS_ID,
+                "aria-invalid": at.problem ? "true" : undefined,
+                disabled: at.busy,
+            }),
+            CALLED_WORDS,
+        );
         input.value = at.name;
         const send = el("button", { class: "primary wide", id: "create", type: "submit", disabled: at.busy || !fits(now, at.name) }, at.busy ? "Creating…" : "Create account");
         const made = el(
@@ -179,7 +206,7 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
             { class: "card", id: "new-account", novalidate: true },
             el("div", { class: "hero" }, icon(PERSON_PLUS, "big")),
             el("h1", {}, "New account"),
-            el("label", { class: `name-field${at.problem ? " invalid" : ""}`, for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            el("label", { class: `name-field${at.problem ? " invalid" : ""}`, for: CALLED_WORDS.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             marks(now, at.name),
             at.problem ? el("p", { class: "bad", id: "problem", role: "alert" }, at.problem) : null,
             el("div", { class: "owner", id: "owner" }, el("span", { class: "label" }, "Owned by"), el("span", { class: "chip" }, avatar(session.user), handle(session.user))),
@@ -200,17 +227,27 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
                 ),
             ),
         );
+        /** The line at the button: there, right above it, while `name` is typed and cannot be sent; and the button described by it. */
+        const explain = (name: string) => {
+            const reason = reasonOf(now, name);
+            made.querySelector(`#${WHY_ID}`)?.remove();
+            if (reason) send.before(el("p", { class: "why", id: WHY_ID }, reason));
+            if (reason) send.setAttribute("aria-describedby", WHY_ID);
+            else send.removeAttribute("aria-describedby");
+        };
+        explain(at.name);
         input.addEventListener("input", () => {
             if (screen.at !== "form") return;
             const name = cleanName(now, input.value);
             // (Only what changed is drawn: the field keeps the person's place in it.)
             if (input.value !== name) input.value = name;
             screen = { ...screen, name, problem: "" };
-            made.querySelector("#name-marks")?.replaceWith(marks(now, name));
+            made.querySelector(NEEDS)?.replaceWith(marks(now, name));
             made.querySelector("#problem")?.remove();
             made.querySelector(".name-field")?.classList.remove("invalid");
             input.removeAttribute("aria-invalid");
             send.disabled = !fits(now, name);
+            explain(name);
         });
         made.addEventListener("submit", (event) => {
             event.preventDefault();
@@ -246,6 +283,8 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         return made;
     };
 
+    /** Which screen is up, by the id of what was drawn. */
+    let viewed = "";
     const draw = () => {
         let shown: HTMLElement;
         if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
@@ -254,9 +293,14 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
         else if (ruleProblem && !rule) shown = el("section", { class: "card", id: "unread" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")), el("h1", {}, "New account"), el("p", { class: "bad", role: "alert" }, ruleProblem));
         else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON_PLUS, "big")));
         else shown = form(rule, screen);
-        const typing = document.activeElement === card.querySelector("#name");
+        // THE SAME SCREEN, DRAWN AGAIN (an answer arrived): the person stays in the field. ANOTHER SCREEN: the field is
+        // left before it goes (a list a browser drew over it goes with the focus).
+        const same = shown.id === viewed;
+        viewed = shown.id;
+        const typing = same && document.activeElement === card.querySelector(FIELD);
+        if (!same) leaveField();
         card.replaceChildren(shown);
-        if (typing) card.querySelector<HTMLInputElement>("#name")?.focus();
+        if (typing) card.querySelector<HTMLInputElement>(FIELD)?.focus();
     };
 
     /** The accounts the person owns, as last handed over. Drawn apart from the card: an answer never touches what is being typed. */
@@ -274,7 +318,16 @@ export const mount = (root: HTMLElement, hooks: NewAccountHooks): Mounted => {
                         avatar(one.account, "large"),
                         el("div", { class: "grow" }, handle(one.account), one.pending ? el("small", {}, "Creating…") : null),
                         !one.pending && hooks.switchTo && (hooks.switchable?.(one.account) ?? true)
-                            ? button("Switch", "", () => void hooks.switchTo?.(one.account).catch(() => undefined), "small")
+                            ? button(
+                                  "Switch",
+                                  "",
+                                  () => {
+                                      // (The dock goes on as another account: the field is left.)
+                                      leaveField();
+                                      void hooks.switchTo?.(one.account).catch(() => undefined);
+                                  },
+                                  "small",
+                              )
                             : null,
                     ),
                 ),

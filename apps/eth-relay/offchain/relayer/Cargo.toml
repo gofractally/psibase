@@ -15,3 +15,9 @@ tokio = {version="1",features=["macros","rt-multi-thread"]}
 chrono = "0.4"
 anyhow = "1"
 url = "2"
+[dev-dependencies]
+# The tests' own node: a TLS server under a certificate authority made for
+# the run, which no machine's store trusts. (The crypto is rustls's own
+# provider, as reqwest links it.)
+rcgen = {version="0.13",default-features=false,features=["aws_lc_rs","pem"]}
+rustls = {version="0.23",default-features=false,features=["aws_lc_rs","std","tls12"]}
