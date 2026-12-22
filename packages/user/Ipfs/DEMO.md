@@ -44,8 +44,8 @@ does not have enough fuel to pay for this." with **Continue**. Give the
 account fuel from the treasury, then press Continue:
 
 ```sh
-PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/live/fuel.sh \
-    /Users/dlarimer/agents/app/ipfs-build /tmp/files-chain <your account>
+PSIBASE_HOST=files.lvh.me packages/user/Ipfs/live/fuel.sh \
+    <build> /tmp/files-chain <your account>
 ```
 
 ## What works
@@ -96,14 +96,14 @@ PSIBASE_HOST=files.lvh.me /Users/dlarimer/agents/app/ipfs/packages/user/Ipfs/liv
 
 ## The node
 
-- Binary: `/Users/dlarimer/agents/app/ipfs-build/rust-node-target/release/psinode-rs`
+- Binary: `<build>/rust-node-target/release/psinode-rs`
 - Data: `/tmp/files-chain`. Log: `/tmp/files-chain/node.log`. Pid file:
   `/tmp/files-chain/psinode.pid`.
 - Stop: `kill $(cat /tmp/files-chain/psinode.pid)`
 - Start again (the same chain, with what is on it):
 
   ```sh
-  cd /Users/dlarimer/agents/app/ipfs-build
+  cd <build>
   PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/files-chain/admin-enroll-password.txt) \
   nohup ./rust-node-target/release/psinode-rs /tmp/files-chain --producer prod --host files.lvh.me \
       --listen https://127.0.0.1:8741 --listen /tmp/files-chain/socket \

@@ -119,7 +119,11 @@ export const outOfFuel = (fromHost: boolean, inviter: string): string =>
         ? "The account was not created: the fuel that comes with this sign-up did not cover the cost. Start the sign-up again."
         : `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
 
-/** Whether a favor came of an invite, for the list of one's own invites: a host's invite records none ("0", "0.00000000"). */
+/**
+ * Whether a favor came of an invite, for the list of one's own invites: a host's invite records none, and the plugin
+ * writes nothing of the favor's unit by Favor's rule ("0.00" of PSI; "0" of a unit of no places). The favor itself is
+ * shown AS THE PLUGIN WROTE IT ("200.00"): the page puts no rule of its own to it.
+ */
 export const hasFavor = (favor: string): boolean => Number(favor) > 0;
 
 /** One row of "Your invites". `day`: how a time (seconds since 1970) is said. */

@@ -53,7 +53,12 @@ pub struct Invite {
     pub fuel: String,
     pub gift: String,
     pub label: String,
-    /// The favor on record once it is used: a decimal of `favor_symbol`.
+    /// The favor on record once it is used, AS A PERSON READS IT: an
+    /// amount of the unit of Favor's whose letters are `favor_symbol`,
+    /// written by Favor's one rule (favor-core's `written`), as Favor
+    /// itself writes it: `200.00` of `PSI`. A view shows it as it is and
+    /// writes it by no rule of its own. An invite of which no favor came
+    /// (a host's sign-up) has nothing of the unit: `0.00` of `PSI`.
     pub favor: String,
     pub favor_symbol: String,
     /// `open`, `used`, `expired`, `cancelled`.

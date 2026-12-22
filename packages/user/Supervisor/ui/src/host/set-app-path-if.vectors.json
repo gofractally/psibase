@@ -1,0 +1,8 @@
+{
+ "_": "Packed by Rust: the arguments of ipfs.setAppPathIf(app, path, id, was) exactly as the Files client plugin sends them (packages/user/Ipfs/client-plugin/src/apps.rs, set_app_path_if_args). Written and compared by that crate's test tests/apps.rs (UPDATE_VECTORS=1 writes); read by consent.test.ts. Not edited by hand.",
+ "app": "shop",
+ "path": "settings.dat",
+ "id": "bafkreiar4ctnfid3rrwuo5y4dehr2pl5fanjxw52bcwyug5wym75y3nzhq",
+ "some": { "was": "bafkreicyoytjpvtry4gwn3cmapktz25znpwbct2a575ao5vndvwvaf5hw4", "hex": "14000000000000000098062a14000000200000005b00000073657474696e67732e6461746261666b72656961723463746e66696433727277756f3579346465687232706c3566616e6a787735326263777975673577796d373579336e7a6871016261666b72656963796f79746a70767472793467776e33636d61706b747a32357a6e70776263743261353735616f35766e64767776616635687734" },
+ "none": { "was": null, "hex": "10000000000000000098062a100000001c00000073657474696e67732e6461746261666b72656961723463746e66696433727277756f3579346465687232706c3566616e6a787735326263777975673577796d373579336e7a6871" }
+}

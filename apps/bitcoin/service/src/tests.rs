@@ -30,6 +30,9 @@ use psibase::services::tokens::Wrapper as Tokens;
 use psibase::*;
 use std::str::FromStr;
 
+/// History as rows, and its clean-up.
+mod history;
+
 const APP: AccountNumber = Wrapper::SERVICE;
 const NOW: i64 = 1_700_000_000;
 const FIRST: u32 = 1_699_990_000;

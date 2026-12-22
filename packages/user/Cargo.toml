@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Favor",
+    "Favor/core",
     "Favor/service",
     "Favor/query-service",
     "Favor/client-plugin",
@@ -242,6 +243,7 @@ exclude = [
     "Explorer/plugin",
     "Host/plugin/accounts",
     "Host/plugin/auth",
+    "Host/plugin/login",
     "Host/plugin/crypto",
     "Host/plugin/vault",
     "Host/plugin/client",

@@ -2,8 +2,8 @@
 //
 //     node roles-demo-walk.mjs <https port>
 //       PSIBASE_HOST, PSIBASE_CA      as Home's walks (lib.mjs)
-//       DEMO_DIR                      the demo chain's directory: keys/<name>.pem, psibase.sh, clpsi.sh
-//       PACK                          the packer (packages/system/MultiAuth/client-plugin/examples/pack_story), built
+//       DEMO_DIR                      the demo chain's directory: keys/<name>.pem, psibase.sh, clpsi.sh (required)
+//       PACK                          the packer (packages/system/MultiAuth/client-plugin/examples/pack_story), built (required)
 //       BOARD                         where the pictures and the story page go (default: SHOTS of lib.mjs)
 //
 // Run from a directory that holds Home's walk library (packages/user/Home/ui/e2e/lib.mjs), cast.mjs and
@@ -35,8 +35,16 @@ import fs from "node:fs";
 import { HOME, castMember } from "./cast.mjs";
 import { T, browser, frameOf, rand, root, shots } from "./lib.mjs";
 
-const DEMO = process.env.DEMO_DIR ?? "/Users/dlarimer/agents/app/roles-demo";
-const PACK = process.env.PACK ?? "/Users/dlarimer/agents/app/forum-build/head-target/aarch64-apple-darwin/release/examples/pack_story";
+// Both are places on the machine that runs the walk; neither has a default.
+const need = (name, what) => {
+    if (!process.env[name]) {
+        console.error(`roles-demo-walk: ${name} is not set (${what})`);
+        process.exit(2);
+    }
+    return process.env[name];
+};
+const DEMO = need("DEMO_DIR", "the demo chain's directory: keys/<name>.pem, psibase.sh, clpsi.sh");
+const PACK = need("PACK", "the built packer, packages/system/MultiAuth/client-plugin/examples/pack_story");
 const BOARD = process.env.BOARD ?? shots;
 fs.mkdirSync(BOARD, { recursive: true });
 

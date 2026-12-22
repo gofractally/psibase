@@ -851,3 +851,170 @@ describe("a transfer's number, by the schema: its digits in a string", () => {
         }
     });
 });
+
+// AN AMOUNT WITH ITS DECIMAL PLACES (`Decimal`): its decimal number, "12.5000", never the record under the id.
+//
+// THE FAULT this keeps out: no table knew the id `Decimal`, so a reader that has only a schema and bytes
+// (this host and the terminal's for a compiled answer, the node's text door for every page and script)
+// wrote `{"quantity":{"value":125000},"precision":4}` where the typed reader has `"12.5000"`.
+//
+// The record, its bytes and its text are the ones of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs, `a_decimal_is_its_decimal_number_through_a_schema`, which holds
+// PRICED as the schema Rust derives for `Priced { nothing, small, price, most }`) and the values of the C++
+// test "A Decimal through psibase_types() is the text the type writes" (libraries/psibase/common/tests/
+// rust_twins.cpp). The text is Rust's: `Display` writes it and `FromStr` reads it.
+describe("an amount with its decimal places, by the schema: its decimal number", () => {
+    const PRICED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Priced","type":{"value":{"Object":{"members":[{"name":"nothing","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"small","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"price","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"most","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Decimal","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"quantity","type":{"value":{"Type":{"type":"Quantity"}}},"attributes":[]},{"name":"precision","type":{"value":{"Type":{"type":"Precision"}}},"attributes":[]}],"attributes":[]}}},"id":"Decimal"}}},"attributes":[]},{"name":"Quantity","type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@3"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"@3","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"Precision","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":8,"isSigned":false}}},"id":"Precision"}}},"attributes":[]}],"ir_version":1}';
+    // One decimal on the wire: its header, where its quantity is, its places, the quantity's header and
+    // its number, low byte first.
+    const decimal = (quantity: bigint, places: number) => {
+        const number = new Uint8Array(8);
+        new DataView(number.buffer).setBigUint64(0, quantity, true);
+        return `0202${places.toString(16).padStart(2, "0")}08${toHex(number)}`;
+    };
+    const MOST = (1n << 64n) - 1n;
+    const HEAD = "0404101c28";
+    const PRICE = decimal(125000n, 4);
+    const PSSZ = HEAD + decimal(0n, 0) + decimal(5n, 4) + PRICE + decimal(MOST, 8);
+    const TEXT = '{"nothing":"0","small":"0.0005","price":"12.5000","most":"184467440737.09551615"}';
+    // (`requireHandlers` is not asked here as it is above: the places are a custom type of their own,
+    // `Precision`, under `Decimal`, and no table has it. That the table has `Decimal` is what the first
+    // test shows: without it the record is written.)
+    const priced = psio.PsszSchema.fromJson(PRICED, "ijson", { handlers: leafTypes }).type("Priced");
+    const withPrice = (hex: string) => PSSZ.replace(PRICE, hex);
+    const spelled = (text: string) => TEXT.replace('"12.5000"', text);
+
+    it("the bytes are the ones Rust packs", () => {
+        expect(PSSZ).toBe("0404101c280202000800000000000000000202040805000000000000000202040848e801000000000002020808ffffffffffffffff");
+    });
+    it("it is its decimal number in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(priced.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(priced.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+        }
+        // Without this table it is the record: what every reader had.
+        const record = psio.PsszSchema.fromJson(PRICED, "ijson").type("Priced").psszToJson(fromHex(PSSZ));
+        expect(record).toContain('"precision":4}');
+        expect(record).not.toContain("12.5000");
+    });
+    // Each line is one way to write the number wrong: the zeros after the point that the quantity does not
+    // have (padding one short writes ".0005"; one long, "00.0005"), the point counted from the left (which
+    // writes "1250.00"), a point with no places, the last digit of 2^64 - 1.
+    it("has exactly its places after the point, and no point at none", () => {
+        const written = (quantity: bigint, places: number) => JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(quantity, places))))).price;
+        const values: [bigint, number, string][] = [
+            [0n, 0, "0"],
+            [0n, 4, "0.0000"],
+            [5n, 4, "0.0005"],
+            [125000n, 4, "12.5000"],
+            [15n, 1, "1.5"],
+            [7n, 0, "7"],
+            [99999999n, 8, "0.99999999"],
+            [100000000n, 8, "1.00000000"],
+            [MOST, 0, "18446744073709551615"],
+            [MOST, 8, "184467440737.09551615"],
+        ];
+        for (const [quantity, places, text] of values) {
+            expect(written(quantity, places), text).toBe(text);
+            expect(toHex(priced.jsonToPssz(spelled(`"${text}"`))), text).toBe(withPrice(decimal(quantity, places)));
+        }
+    });
+    // The digits after the point ARE the places: "12.5" and "12.5000" are two values. A reader that took
+    // the places from anywhere else (the type, the value it replaces) would read the second line as 125000
+    // at 4.
+    it("is read in every spelling Rust reads, the digits after the point being its places", () => {
+        const spellings: [string, bigint, number][] = [
+            ["12.5000", 125000n, 4],
+            ["12.5", 125n, 1],
+            [".5", 5n, 1],
+            ["5.", 5n, 0],
+            ["007", 7n, 0],
+            ["01.50", 150n, 2],
+            ["0.00000001", 1n, 8],
+        ];
+        for (const [text, quantity, places] of spellings) {
+            for (const format of ["ijson", "json"] as const)
+                expect(toHex(priced.jsonToPssz(spelled(`"${text}"`), format)), `${format}: ${text}`).toBe(withPrice(decimal(quantity, places)));
+        }
+    });
+    it("what is no decimal number is no value", () => {
+        // An empty text, a point alone, two points, a sign, a space, an exponent, hex, a letter, digits of
+        // another script, a ninth place, and one more than a quantity holds (at no places and at eight):
+        // the list of the Rust test.
+        const notDecimal = ["", ".", "1.2.3", "+1", "-1", " 1", "1 ", "1e3", "0x10", "1a", "\\u0661", "0.123456789", "18446744073709551616", "184467440737.09551616"];
+        for (const bad of notDecimal) {
+            const text = spelled(`"${bad}"`);
+            expect(text).not.toBe(TEXT);
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(text, format), `${format}: ${text}`).toThrow();
+        }
+        // The record under the id, and a bare number, are not the value either.
+        for (const bad of ['{"quantity":{"value":125000},"precision":4}', "125000"])
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(bad), format), `${format}: ${bad}`).toThrow();
+    });
+    // A ninth place in TEXT is refused by the handler itself, before ten is raised to the number of places
+    // (a text with very many digits after the point costs nothing), and so in the words every text that
+    // is no value gets, which the node's text door says too. Without that refusal the table's `check`
+    // would refuse nine places in the invariant's words after the work, and three hundred in others still.
+    // The invariant's words are for BYTES (the next test).
+    it("a ninth place in text is refused as text, whatever the number of places", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["0.123456789", `0.${"0".repeat(300)}`, `1.${"5".repeat(100_000)}`, "-1"])
+            for (const format of ["ijson", "json"] as const)
+                expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad.slice(0, 24)}`).toThrow(NOT_A_VALUE);
+    });
+    // One more than a quantity holds, at no places and at eight, is refused by the handler itself and so
+    // in the same words: Rust and C++ say them for it too. Left to the packing of the quantity it was
+    // refused in others ("custom handler produced a value that is not the inner type").
+    it("more than a quantity holds is refused as text", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["18446744073709551616", "184467440737.09551616", "1844674407370955161.6", `9${"0".repeat(40)}`])
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad}`).toThrow(NOT_A_VALUE);
+        // The most a quantity holds is read, at no places and at eight.
+        for (const [text, places] of [["18446744073709551615", 0], ["184467440737.09551615", 8]] as const)
+            expect(toHex(priced.jsonToPssz(spelled(`"${text}"`))), text).toBe(withPrice(decimal(MOST, places)));
+    });
+    it("more places than 8 are no decimal: the bytes are refused in the words of the type's own invariant", () => {
+        expect(JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(15n, 8))))).price).toBe("0.00000015");
+        for (const format of ["ijson", "json"] as const)
+            expect(() => priced.psszToJson(fromHex(withPrice(decimal(15n, 9))), format), format).toThrow("Value 9 outside allowed Precision range: 0 to 8");
+        expect(() => priced.psszToJson(fromHex(withPrice(decimal(15n, 255))))).toThrow("Value 255 outside allowed Precision range: 0 to 8");
+    });
+});
+
+// The same through a compiled query: the terminal's host (rust/clpsi/src/pql.rs, `a_decimal_is_written_
+// and_read_as_its_decimal_number`) wrote the request for each text and the JSON it reads from the answer;
+// this host sends the same bytes (an amount as an argument, in every spelling) and writes the same JSON.
+describe("an amount with its decimal places, in a compiled query and its answer", () => {
+    // (The two texts of that test, letter for letter: the fixture's cases are found by them.)
+    const PRICES =
+        "{ a: price(quantity: 0, places: 0) b: price(quantity: 0, places: 4) c: price(quantity: 5, places: 4) d: price(quantity: 125000, places: 4) e: price(quantity: 18446744073709551615, places: 0) f: price(quantity: 18446744073709551615, places: 8) }";
+    const WORTHS = '{ a: worth(of: "12.5000") b: worth(of: "12.5") c: worth(of: "7") d: worth(of: ".5") e: worth(of: "5.") f: worth(of: "007") }';
+
+    it("is its decimal number in the answer, as the terminal's host writes it", async () => {
+        const { pql } = service("root");
+        const answer = (await ask(pql, PRICES)).json;
+        expect(answer).toBe(jsonOf(PRICES));
+        expect(JSON.parse(answer).data).toEqual({ a: "0", b: "0.0000", c: "0.0005", d: "12.5000", e: "18446744073709551615", f: "184467440737.09551615" });
+    });
+    it("is read from the same text as an argument: the request is the terminal host's", async () => {
+        const { pql, sent } = service("root");
+        const answer = (await ask(pql, WORTHS)).json;
+        expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${WORTHS}`]);
+        expect(answer).toBe(jsonOf(WORTHS));
+        expect(JSON.parse(answer).data).toEqual({ a: "12.5000", b: "12.5", c: "7", d: "0.5", e: "5", f: "7" });
+    });
+    // (Text this host cannot compile goes to the node's text door, which is not there for this service:
+    // the answer is the compiler's own words. No compiled request is sent for it.)
+    it("text that is no decimal number does not compile", async () => {
+        const { pql, sent, state } = service("root");
+        state.textDoor = false;
+        const texts = ["0.123456789", "-1", "18446744073709551616", ""].map((bad) => `{ worth(of: "${bad}") }`);
+        for (const query of texts) {
+            const refused = JSON.parse((await ask(pql, query)).json);
+            expect(refused.errors[0].message, query).toMatch(/^the query does not meet the service's schema: /);
+            expect(refused.data, query).toBeUndefined();
+        }
+        expect(sent).toEqual(["GET forum/pql-schema", ...texts.map((query) => `POST forum/graphql ${query}`)]);
+    });
+});

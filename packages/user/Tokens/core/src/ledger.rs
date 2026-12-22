@@ -86,6 +86,26 @@ pub struct Totals {
     pub retired: Amount,
 }
 
+/// WHAT A TOKEN IS, IN ITS ISSUER'S WORDS (`Describe`): three texts, in a
+/// row of their own that no transfer reads. An empty text is none. Shown
+/// beside the token's unique name, never in its place.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words {
+    /// What the issuer calls the token: at most `MAX_DISPLAY_NAME` bytes.
+    pub display_name: String,
+    /// What the token is: at most `MAX_DESCRIPTION_CHARS` characters.
+    pub description: String,
+    /// The words on its coin's rim: at most `MAX_RIM` bytes.
+    pub rim: String,
+}
+
+impl Words {
+    /// No text at all: such a row is not kept.
+    pub fn is_empty(&self) -> bool {
+        self.display_name.is_empty() && self.description.is_empty() && self.rim.is_empty()
+    }
+}
+
 /// WHAT A PROXIED ACTION ASKS THE TOKEN'S ISSUER (`Ledger::ask`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
@@ -312,8 +332,33 @@ pub trait Ledger {
     /// A QUESTION TO THE CONTENT STORE: the stored bytes of the file this
     /// handle names. `None`: the store does not have that file (nothing
     /// is stored under the handle, or what is there is a folder). Asked
-    /// once by `SetIcon`, where the icon changes; by nothing else.
+    /// once by `SetIcon` and once by `SetMark`, where the handle changes;
+    /// by nothing else.
     fn file_size(&self, handle: &Handle) -> Option<u64>;
+    /// THE DISPLAY DATA (gofractally/psibase#2987): four kinds of row,
+    /// each in a table of its own, each read and written by its own
+    /// action, by sweeping a token's record (the two that are a token's)
+    /// and by queries. BY NO TRANSFER, and by no other action.
+    ///
+    /// What the token's issuer says it is (`Describe`).
+    fn words(&self, token: Tid) -> Option<Words>;
+    /// `None` removes the row.
+    fn set_words(&mut self, token: Tid, words: Option<&Words>);
+    /// An account's mark: the handle of its image in the content store,
+    /// shown as the back of the coins of the tokens it issues
+    /// (`SetMark`, `RemoveMark`).
+    fn mark(&self, issuer: Account) -> Option<Handle>;
+    /// `None` removes the row.
+    fn set_mark(&mut self, issuer: Account, handle: Option<Handle>);
+    /// What `trustee` calls the accounts of `kind` it keeps (`NameKind`).
+    fn kind_name(&self, trustee: Account, kind: u8) -> Option<String>;
+    /// `None` removes the row.
+    fn set_kind_name(&mut self, trustee: Account, kind: u8, name: Option<&str>);
+    /// The two tokens a token stands for, where it is a pool's share
+    /// (`SetHalves`).
+    fn halves(&self, token: Tid) -> Option<(Tid, Tid)>;
+    /// `None` removes the row.
+    fn set_halves(&mut self, token: Tid, halves: Option<(Tid, Tid)>);
     /// The name the token's issuer gave it. Read by `SetName` and by
     /// queries; by no transfer. THE NAME OUTLIVES THE TOKEN: it is
     /// answered for a token whose record was swept too, so whoever asks

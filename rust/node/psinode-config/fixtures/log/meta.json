@@ -1,6 +1,6 @@
 {
  "psinode_version": "psinode 0.29.0",
- "build": "/Users/dlarimer/agents/c++/wt-s2/build",
+ "build": "<home>/agents/c++/wt-s2/build",
  "captured_at": "2026-12-18T16:41:49Z",
  "tz": "America/Denver",
  "attributes": [
