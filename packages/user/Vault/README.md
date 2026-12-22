@@ -76,6 +76,47 @@ switch only its own origin can set (`localStorage` `psibase-vault.test.partition
 origin. `e2e/partitioned.mjs` runs any browser suite that way;
 `Supervisor/ui/e2e/partition.mjs` is the suite about it.
 
+## What a device keeps, and what signing out removes (2026-12-22)
+
+There are two levels of key. What needs the passkey each time is not kept:
+the root a passkey unlocks (an owner key is made from it when it signs, and
+is stored nowhere) rests for at most ten minutes while one sign-in is
+carried from page to page (`ui/src/passkey/held.ts`). What a device keeps
+between sign-in and sign-out is the account's vault secret, encrypted under
+a key the browser will not export (`ui/src/store.ts`), and the account's
+signing key (`ui/src/keystore.ts`).
+
+**Signing out removes them** (`keystore.ts signOutAccount`), whichever way
+the vault is told that the account left this device: the dock's "Sign out"
+(`ks/left` with the account), "Sign out" on the sign-in page
+(`pk/forget-account`), or the account removed from the browser there
+(`ks/delete`, where the key it names is the account's own signing key kept
+here). In the storage that code sees, for that account on that network, what
+goes is: the kept vault secret, and a vault read from a backup file that
+still waits for the passkey; the signing key; the grants; and every root a
+passkey unlocked that is still held (a root makes the keys of every account
+of its passkey, so none is left). From then on what needs the secret is
+answered `locked`, exactly as where the account was never signed in, and
+nobody is asked anything. Another account's secret and key are not touched.
+
+**What stays** is what only the passkey opens: the vault's wrappers and its
+encrypted state. Nothing that was sealed is deleted. Signing in again with
+the same passkey gives the same vault secret, and what was sealed opens.
+
+**What that code cannot reach.** In a browser that keeps this origin's
+storage apart under each site, the frame that is told of the sign-out sees
+only its own storage. The account's epoch is raised (`enter/epoch.ts`), so
+the grants and signing keys kept under other pages stop standing and are
+deleted when a frame there starts or is next asked anything. The vault
+secret kept in the vault's own storage there is answered from by no frame;
+it is removed when the vault's own page on the way into an app next runs for
+the account (`enter/page.ts`), and a root held there lapses at its ten
+minutes. A vault read from a backup file that waits there for the passkey is
+left: that page cannot tell one read before the sign-out from one read
+since, for the passkey it is about to ask for.
+
+**Tests.** `ui/src/sign-out.test.ts`.
+
 ## V comes from the passkey (decided 2026-12-10)
 
 **What the design said, and what replaced it.** gofractally/psibase#2334

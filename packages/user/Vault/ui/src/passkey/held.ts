@@ -14,9 +14,10 @@
 //   (`extractable: false`), so script on this origin can use it and never
 //   read it; the key and the ciphertext sit in this origin's IndexedDB;
 // - under a random handle, which is all that Supervisor's page is given;
-// - until it is released (the action it was for is finished, the visitor
-//   signs out), and in any case no longer than ten minutes: what is past
-//   its time is removed whenever anything here is used.
+// - until it is released (the action it was for is finished), until an
+//   account is signed out of this browser (`releaseAll`: every hold kept
+//   here ends then), and in any case no longer than ten minutes: what is
+//   past its time is removed whenever anything here is used.
 import { guestSecret, publicKeyHex } from "./account-keys";
 import type { PasskeyNotes } from "./labels";
 import { dbName } from "../place";
@@ -171,6 +172,16 @@ export const release = async (handle: string): Promise<void> => {
     } catch {
         // Nothing was kept, or this browser has no such storage.
     }
+};
+
+/**
+ * Ends every hold kept here, whoever's: an account was signed out of this browser (keystore.ts `signOutAccount`).
+ * A root is a passkey's and not one account's (the same root makes the keys of every account of that passkey), so no
+ * hold can be told to be only another account's: all go, and the passkey, used again, is what brings a root back.
+ * Rejects where they could not be removed.
+ */
+export const releaseAll = async (): Promise<void> => {
+    await run("readwrite", (s) => s.clear());
 };
 
 /** What is kept under `handle`: use it and wipe it. Nothing if it is gone or past its time. */

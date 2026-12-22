@@ -7,11 +7,10 @@
 // private key. The account's active key, which signs its transactions, is
 // put in the vault's key store from here (`adopt`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
-import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
+import { keepAccountKey, keepsAccountKey, signAsAccount, signOutAccount } from "../keystore";
 import { openWith } from "../session";
 import { noteChosen } from "../enter/chosen";
 import { presentEpoch, raiseEpoch } from "../enter/epoch";
-import { dropGrant } from "../enter/kept";
 import { digestOf, encodeStatement, statedBytes, transitOf } from "../enter/statement";
 import { decodeRequest, encodeRequest, newRequestKey, openWith as openWith_, saysHeld } from "../enter/transport";
 import { type TerminalRecord, deleteRecord, getRecord, putRecord, seesOwnPage, terminalNoteId } from "../store";
@@ -287,8 +286,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/keeps-account-key":
             return { kept: await keepsAccountKey(String(request.account)) };
         case "pk/forget-account":
-            await forgetAccountKey(String(request.account));
-            await dropGrant(String(request.account));
+            // What this storage keeps that signs or opens as the account
+            // goes: its vault's kept secret, its signing key, its grants,
+            // and what a passkey unlocked that is still held (keystore.ts
+            // `signOutAccount`).
+            await signOutAccount(String(request.account));
             // Signed out of this browser: every copy of the account's keys
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
