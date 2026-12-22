@@ -1626,6 +1626,93 @@ fn how_long_an_order_waits_for_the_covered() {
     }
 }
 
+// ----- a known divergence from the tested design -------------------------------------------
+
+/// A KNOWN DIVERGENCE FROM THE TESTED DESIGN, older than the covers by the group's record
+/// (found 22 Dec; the owner's to rule, as a job of its own). PINNED AS IT IS TODAY, NOT
+/// MENDED: AFTER COVERS IN PART, ADDING A LITTLE COLLATERAL IS REFUSED AND ADDING ENOUGH
+/// IS ACCEPTED. Three borrow on one step; the line is raised once, or twice (covers in
+/// part: the figure the last one wrote for the group is the line's own). Then `m1` moves
+/// quote into his margin row. Answered: the least amount that is accepted after `covers`
+/// covers, and what one atom less is refused with. (`f`: planted for the deposit alone.)
+///
+/// WHY: his own action files him again by the ladder, and where the ladder's step under
+/// the figure the cover wrote counts LESS collateral a unit than the cover left him at,
+/// that step is under the raised line. He must add enough to reach the next step of the
+/// ladder. The tested design accepts every deposit: it has no margin row, and a deposit
+/// files nothing there.
+fn a_little_collateral_after_covers(
+    f: Faults,
+    covers: u32,
+) -> Result<(u64, Option<String>), String> {
+    let people = names(&["m1", "m2", "m3"]);
+    let mut w = World::new(Faults::NONE, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip([1_000_003u64, 2_500_001, 777_777]) {
+        w.lend(who, size, 18 * size)?;
+    }
+    let mut made = 0;
+    for i in 0..covers {
+        w.now += 600;
+        let out = w.line("the line is raised", 120_000 + 15_000 * i)?;
+        made += out.more.cover_steps.iter().filter(|c| c.num > 0).count();
+    }
+    check("the play", made as u32 == covers, || {
+        format!("{covers} raises of the line made {made} covers in part")
+    })?;
+    let mut m = w.m.clone();
+    m.faults = f;
+    let puts = |amount: u64| m.step(w.now, "m1", &to_margin(QUOTE, amount)).map(|_| ());
+    check("the play", puts(1 << 30).is_ok(), || {
+        format!("a large deposit is refused: {:?}", puts(1 << 30))
+    })?;
+    // (More collateral reaches a higher step: from the least that is accepted up, all are.)
+    let (mut lo, mut hi) = (1u64, 1 << 30);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if puts(mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok((lo, (lo > 1).then(|| puts(lo - 1).err()).flatten()))
+}
+
+#[test]
+fn known_divergence_a_little_collateral_after_two_covers_in_part_is_refused() {
+    let after = |f: Faults, covers: u32| {
+        a_little_collateral_after_covers(f, covers).unwrap_or_else(|t| panic!("{t}"))
+    };
+    assert_eq!(
+        after(Faults::NONE, 1),
+        (1, None),
+        "after ONE cover in part one atom of collateral is accepted"
+    );
+    assert_eq!(
+        after(Faults::NONE, 2),
+        (
+            LEAST_AFTER_TWO,
+            Some("under the maintenance margin".to_string())
+        ),
+        "after TWO covers in part: the least deposit that is accepted, and what one atom \
+         less is refused with (AS IT IS TODAY; the tested design accepts one atom)"
+    );
+    // No vanity: filed one step higher than his collateral reaches, one atom is enough.
+    assert_eq!(
+        after(Faults::one(Fault::MgFiledAbove), 2).0,
+        1,
+        "MgFiledAbove is planted and the least deposit is the same"
+    );
+}
+
+/// The least deposit accepted after two covers in the play above, atoms of quote: about
+/// half a hundredth of the 135,838,080 his position counts.
+const LEAST_AFTER_TWO: u64 = 665_607;
+
 // ----- the pool's price is its book's ------------------------------------------------------
 
 /// THE PRICE IS UNTOUCHED BY WHAT THE POOL'S ROW HOLDS (the owner, 22 Dec: the advance

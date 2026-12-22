@@ -11604,3 +11604,27 @@ handed, and the kept product of those. Each of the three comparisons is red by i
 **NOT HERE.** A trade the row cannot pay until it has collected (the owner's fourth
 condition): the same test is run over such a trade with that rule.
 
+## 22 Dec, 06:55: A KNOWN DIVERGENCE FROM THE TESTED DESIGN, PINNED AS IT IS (not mended; the owner's to rule as a job of its own)
+
+**WHAT A PERSON SEES.** After forced covers in part, a borrower who adds a little collateral
+is refused `under the maintenance margin`; one who adds enough is accepted. The tested
+design (T) accepts every deposit: it has no margin row, and a deposit files nothing there.
+It is older than the covers by the group's record: the model as it stood before them
+answers the same, action for action (the section of 05:50).
+
+**THE PLAY** (`known_divergence_a_little_collateral_after_two_covers_in_part_is_refused`).
+Three borrow on one step, and the line is raised.
+- After ONE cover in part: one atom of collateral is accepted.
+- After TWO: the least deposit that is accepted is 665,607 atoms of quote, about half a
+  hundredth of the 135,838,080 his position counts; 665,606 is refused.
+
+**WHY.** A person's own action files his position again by the ladder. The figure a cover
+writes for a group is the raised line's own, between two steps of the ladder; the ladder's
+step under it counts LESS collateral a unit than the cover left him at, so on the raised
+line that step is under it. He has to add enough to reach the next step of the ladder.
+(After the first cover here his row already holds what the next step counts, to within an
+atom, and the one atom files him there; after the second it does not.)
+
+**PLANTED** for the pin: `MgFiledAbove` (filed one step higher than his collateral reaches):
+one atom is then enough.
+
