@@ -1120,7 +1120,12 @@ the fork on is in Gloas's form: no payload header, and in its place the
 hash of the execution block (`execution_block_hash`) with its branch;
 that block's header is then asked of the node itself
 (`eth_getBlockByHash`), as a relayer or a person's own proof asks a real
-Ethereum node. Its line of
+Ethereum node. `--clock <file>` is FOR A TEST THAT MOVES THE TIME ITSELF:
+the node's time is then the seconds that file says, read at every
+request, and not the machine's; a block is dated by it and the beacon
+chain's slot is counted from it, so the plugin's tests of a deposit on
+its way wait for nothing and do not depend on how long the machine takes
+(the walk runs on the machine's own clock). Its line of
 JSON adds `"beacon": true`. This links `blst` (a C library, through
 `ethrelay-core`'s `bls`) into the TEST TOOL, and into nothing that is
 deployed. In the walk the proofs of the deposits a person brings over

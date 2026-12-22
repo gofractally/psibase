@@ -9,7 +9,11 @@ use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -31,6 +35,55 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// THE NODE'S CLOCK: the machine's; or, FOR A TEST THAT MOVES THE TIME
+/// ITSELF (`serve --clock <file>`), the seconds that file says, read anew
+/// at every request. A block is dated by it and the test beacon chain's
+/// slot is counted from it, so such a test waits for nothing and is the
+/// same however long the machine takes over it.
+#[derive(Clone, Default)]
+pub struct Clock {
+    file: Option<PathBuf>,
+    /// What the file last said (while it is written anew it may say
+    /// nothing for a moment: the time is then what it was).
+    last: Arc<AtomicU64>,
+}
+
+impl Clock {
+    /// The clock a file says. `Err`: it says none, in words.
+    pub fn of_file(file: &str) -> Result<Self, String> {
+        let clock = Clock {
+            file: Some(file.into()),
+            last: Arc::default(),
+        };
+        match clock.said() {
+            Some(_) => Ok(clock),
+            None => Err(format!(
+                "{file} does not say a time: seconds since 1970, in digits"
+            )),
+        }
+    }
+
+    fn said(&self) -> Option<u64> {
+        let said: u64 = std::fs::read_to_string(self.file.as_ref()?)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        self.last.store(said, Ordering::SeqCst);
+        Some(said)
+    }
+
+    /// The time, in seconds.
+    pub fn now(&self) -> u64 {
+        match &self.file {
+            None => now(),
+            Some(_) => self
+                .said()
+                .unwrap_or_else(|| self.last.load(Ordering::SeqCst)),
+        }
+    }
+}
+
 /// Listens on `127.0.0.1:port` (0: a port the system picks).
 pub fn listen(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port))
@@ -38,18 +91,18 @@ pub fn listen(port: u16) -> std::io::Result<TcpListener> {
 
 /// Answers every connection, each on a thread of its own, until the
 /// program ends.
-pub fn serve(listener: TcpListener, node: Arc<Mutex<Node>>) {
+pub fn serve(listener: TcpListener, node: Arc<Mutex<Node>>, clock: Clock) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        let node = node.clone();
+        let (node, clock) = (node.clone(), clock.clone());
         std::thread::spawn(move || {
             // A connection that breaks is its caller's to notice.
-            let _ = answer(stream, &node);
+            let _ = answer(stream, &node, &clock);
         });
     }
 }
 
-fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
+fn answer(mut stream: TcpStream, node: &Mutex<Node>, clock: &Clock) -> std::io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     let (status, kind, body) = match request(&mut stream) {
@@ -59,7 +112,7 @@ fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
             (
                 "200 OK",
                 "application/json",
-                rpc::handle(&mut node, &body, now()),
+                rpc::handle(&mut node, &body, clock.now()),
             )
         }
         Ok((method, target, _)) if method == "GET" => {
@@ -69,7 +122,7 @@ fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
             // chain; anything else is told what the node is.
             let of_beacon = beacon
                 .as_mut()
-                .and_then(|beacon| beacon.answer(&chain.blocks, &target, now()));
+                .and_then(|beacon| beacon.answer(&chain.blocks, &target, clock.now()));
             match of_beacon {
                 Some((status, answer)) => (
                     status,

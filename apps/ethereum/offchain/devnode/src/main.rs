@@ -34,6 +34,12 @@ it with anything of value.
       network. A block is final there 24 to 36 seconds after its date.
       The line said then has \"beacon\": true.
 
+  eth-devnode serve ... --clock <file>
+      With either form of serve, FOR A TEST THAT MOVES THE TIME ITSELF:
+      the node's time is the seconds since 1970 that <file> says (digits),
+      read anew at every request, and not the machine's. A block is dated
+      by it, and the test beacon chain's slot is counted from it.
+
   eth-devnode serve --evidence [--port <port>]
       EVIDENCE MODE, still a TEST TOOL: the chain served is the Ethereum
       bridge's test evidence's own (chain 1337), as its generator runs it:
@@ -158,11 +164,15 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     Some(beacon::Beacon::new(network).map_err(|why| format!("{file}: {why}"))?)
                 }
             };
+            let clock = match option(&mut args, "--clock")? {
+                None => http::Clock::default(),
+                Some(file) => http::Clock::of_file(&file)?,
+            };
             if !args.is_empty() {
                 return Err(format!("what is {}?\n\n{USAGE}", args[0]));
             }
             let mut node = match &key {
-                Some(key) => node::Node::new(chain_id, key, http::now()),
+                Some(key) => node::Node::new(chain_id, key, clock.now()),
                 None => node::Node::of_evidence(),
             };
             node.beacon = beacon;
@@ -187,7 +197,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
             println!("{said}");
             std::io::stdout().flush().map_err(|e| e.to_string())?;
-            http::serve(listener, Arc::new(Mutex::new(node)));
+            http::serve(listener, Arc::new(Mutex::new(node)), clock);
             Ok(())
         }
         command @ ("give-eth" | "give-coins") => {

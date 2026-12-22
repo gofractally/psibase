@@ -74,11 +74,30 @@ const MOVES_QUERY: &str = "{ moves { chainId kept deposits { hash started token 
 const BEACONS_QUERY: &str =
     "{ beacons { chainId servers { address own picked allowed answering said answered } own next } }";
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
+/// THE DEVELOPMENT NODE'S CLOCK, which the tests move themselves (its
+/// `--clock <file>`): the seconds the file says. No test here waits for
+/// the machine's clock, and none depends on how long the machine takes.
+#[derive(Clone)]
+struct Clock(std::path::PathBuf);
+
+impl Clock {
+    fn now(&self) -> u64 {
+        std::fs::read_to_string(&self.0)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+    /// (Written beside the file and moved into its place: the node never
+    /// reads half of it.)
+    fn set(&self, seconds: u64) {
+        let beside = self.0.with_extension("next");
+        std::fs::write(&beside, seconds.to_string()).unwrap();
+        std::fs::rename(&beside, &self.0).unwrap();
+    }
+    fn pass(&self, seconds: u64) {
+        self.set(self.now() + seconds);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +114,7 @@ struct Devnode {
     test_coin: String,
     tether_like: String,
     network: Ethereum,
+    clock: Clock,
 }
 
 impl Drop for Devnode {
@@ -159,7 +179,7 @@ impl Devnode {
         std::fs::create_dir_all(&folder).unwrap();
         let mut network = Ethereum {
             genesis_root: "01".repeat(32),
-            genesis_time: unix_now() / 12 * 12 - slot * 12,
+            genesis_time: T0 / 1000 - slot * 12,
             forks: vec![Fork {
                 epoch: 0,
                 version: "05000000".into(),
@@ -175,9 +195,15 @@ impl Devnode {
         }
         let file = folder.join("network.json");
         std::fs::write(&file, serde_json::to_string(&network).unwrap()).unwrap();
+        // (Its clock stands at the played client's own time, in the first
+        // second of the slot `slot`, until a test moves it.)
+        let clock = Clock(folder.join("clock"));
+        clock.set(T0 / 1000);
         let mut child = std::process::Command::new(Self::program())
             .args(["serve", "--evidence", "--beacon"])
             .arg(&file)
+            .arg("--clock")
+            .arg(&clock.0)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -203,6 +229,7 @@ impl Devnode {
             test_coin: address(&said["coins"]["TestCoin"]),
             tether_like: address(&said["coins"]["TetherLike"]),
             network,
+            clock,
         }
     }
 
@@ -299,16 +326,17 @@ impl Devnode {
             .unwrap()
     }
 
-    /// WAITS until the test beacon chain says block `number` is final: 24
-    /// to 36 seconds after its date (`offchain/devnode/src/beacon.rs`).
+    /// MOVES THE NODE'S CLOCK ON, a slot at a time, until the test beacon
+    /// chain says block `number` is final: 24 to 36 seconds after its
+    /// date (`offchain/devnode/src/beacon.rs`). Nothing waits.
     fn wait_final(&self, number: u64) {
-        for _ in 0..90 {
+        for _ in 0..100 {
             if self.final_block() >= number {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            self.clock.pass(12);
         }
-        panic!("block {number} was not final after 90 seconds");
+        panic!("block {number} was not final after 100 slots");
     }
 
     /// Every deposit into the vault there is on the chain, in its order.
@@ -363,6 +391,8 @@ struct Model {
     vault: String,
     coins: Vec<(u32, String, u8, u8)>,
     network: Ethereum,
+    /// The time, as the development node has it.
+    clock: Clock,
     period: u64,
     current: String,
     next: Option<String>,
@@ -417,6 +447,7 @@ impl Model {
                 (TETHER_TOKEN, node.tether_like.clone(), 6, 6),
             ],
             network: node.network.clone(),
+            clock: node.clock.clone(),
             period: slot / PERIOD,
             current: node.committee_root(slot / PERIOD),
             next: None,
@@ -476,7 +507,7 @@ impl Model {
         if broker_now_s() >= self.expires_at {
             return Err(refusal("Ethereum trust checkpoint expired"));
         }
-        let now = (unix_now() - self.network.genesis_time) / 12;
+        let now = (self.clock.now() - self.network.genesis_time) / 12;
         if f.network != self.network.root() {
             return Err(refusal("Ethereum update network mismatch"));
         }
@@ -1366,19 +1397,11 @@ fn the_periods_own_update_is_left_out_where_it_cannot_be_used() {
     };
     let before = slot_of(&earlier["data"]["finalized_header"]);
     // (The relay is one slot past it; the newest finality must be past
-    // the relay's: two slots of the test chain's clock, 24 seconds.)
+    // the relay's: two slots of the test chain's clock on.)
     rig.model.borrow_mut().slot = before + 1;
-    for waited in 0.. {
-        let newest = slot_of(&rig.node.get(FINALITY)["data"]["finalized_header"]);
-        if newest >= before + 2 {
-            break;
-        }
-        assert!(
-            waited < 60,
-            "the test beacon chain's clock stands at {newest}"
-        );
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
+    rig.node.clock.pass(24);
+    let newest = slot_of(&rig.node.get(FINALITY)["data"]["finalized_header"]);
+    assert_eq!(newest, before + 2);
     rig.host.tamper = Some(beacon_changed(UPDATES, move |answer| {
         for update in answer.as_array_mut().unwrap() {
             if period_of(update) == 1 {

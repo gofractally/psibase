@@ -482,6 +482,102 @@ fn what_it_does_not_have_it_says() {
     assert_eq!(Beacon::new(unordered).err().unwrap(), "Fork schedule order");
 }
 
+/// `serve --clock <file>`: THE TIME IS WHAT THE FILE SAYS, at every
+/// request, and not the machine's. The newest finality is of the file's
+/// slot exactly; a block made is dated by it; and the file written anew
+/// moves the time: the block is final once the file says its slot is
+/// three back, with nobody waiting for it. A file that says no time is
+/// refused at the start.
+///
+/// The fault this catches: the machine's clock read where the file's is
+/// given (a test that moves the time would then depend on how long the
+/// machine takes over it).
+#[test]
+fn with_a_clock_file_the_time_is_what_the_file_says() {
+    let dir = std::env::temp_dir().join(format!("eth-devnode-clock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, clock) = (dir.join("network.json"), dir.join("clock"));
+    std::fs::write(&file, serde_json::to_string(&network()).unwrap()).unwrap();
+    std::fs::write(&clock, NOW.to_string()).unwrap();
+    let args = |clock: &std::path::Path| {
+        [
+            "serve".to_string(),
+            "--evidence".to_string(),
+            "--beacon".to_string(),
+            file.to_str().unwrap().to_string(),
+            "--clock".to_string(),
+            clock.to_str().unwrap().to_string(),
+        ]
+    };
+    let mut child = Command::new(PROGRAM)
+        .args(args(&clock))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let said: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("it said: {line}"));
+    let port = said["port"].as_u64().unwrap() as u16;
+    let outcome = std::panic::catch_unwind(|| {
+        // The newest finality: its signature's slot, and its block.
+        let finality = || -> (u64, u64) {
+            let (_, _, body) = http::ask_at(port, "GET", beacon::FINALITY, b"").unwrap();
+            let answer: Value = serde_json::from_slice(&body).unwrap();
+            let data = witness::data(&answer).unwrap();
+            let block = data["finalized_header"]["execution"]["block_number"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            (witness::signature_slot(data).unwrap(), block)
+        };
+        assert_eq!(finality(), (8999, 3));
+        // A block made now is dated by the file.
+        let key = node::evidence_key();
+        let count = http::call(
+            port,
+            "eth_getTransactionCount",
+            json!([format!("0x{}", hex(key.address)), "latest"]),
+        )
+        .unwrap();
+        let nonce =
+            u64::from_str_radix(count.as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+        let to = Address::repeat_byte(0x77);
+        let raw = sign(vault::CHAIN_ID, nonce, &Tx::call(&key, to, vec![]));
+        http::call(
+            port,
+            "eth_sendRawTransaction",
+            json!([format!("0x{}", hex(&raw))]),
+        )
+        .unwrap();
+        let head = http::call(port, "eth_getBlockByNumber", json!(["latest", false])).unwrap();
+        assert_eq!(head["number"], "0x4");
+        assert_eq!(head["timestamp"], format!("0x{NOW:x}"));
+        assert_eq!(finality(), (8999, 3), "no time passed");
+        // Two slots on, it is not final; three slots on, it is.
+        std::fs::write(&clock, (NOW + 35).to_string()).unwrap();
+        assert_eq!(finality(), (9001, 3));
+        std::fs::write(&clock, (NOW + 36).to_string()).unwrap();
+        assert_eq!(finality(), (9002, 4));
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    // A file that says no time: refused, in words.
+    std::fs::write(&clock, "soon").unwrap();
+    let refused = Command::new(PROGRAM).args(args(&clock)).output().unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("does not say a time"),
+        "{refused:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// THE PROGRAM: `serve --evidence --beacon <network.json>` says it has a
 /// beacon chain and answers the two routes over HTTP, to any origin, with
 /// GET; what it answers at the machine's own time is what the validator
