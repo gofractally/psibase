@@ -72,7 +72,7 @@ pub struct GiftRecord {
     /// What the new account is given to spend, in the token's smallest unit
     pub gift: crate::services::token_types::Quantity,
     /// The favor shown, as the `favor` service records it:
-    /// `fuel + gift` in favor's own unit (8 decimal places), denomination `PSI`
+    /// `fuel + gift` in the smallest steps of favor's unit `PSI` (4 decimal places)
     pub favor: u64,
     /// From when on the invite cannot be used
     pub expires: crate::TimePointSec,

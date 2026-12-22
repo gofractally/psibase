@@ -119,6 +119,8 @@ nix build .#psibase
 
 This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
 
+The release builds `.#cargo-psibase` and `.#psitest-rs` separately so Nix can reuse them across application changes. CMake builds both from source unless given prebuilt executables via `PSIBASE_CARGO_PSIBASE` and `PSIBASE_TESTER_EXECUTABLE`.
+
 To build only the Rust node with passkey vault support, without rebuilding the SDK or applications:
 
 ```bash

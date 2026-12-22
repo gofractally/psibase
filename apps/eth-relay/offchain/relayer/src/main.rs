@@ -1,9 +1,223 @@
 //! Build/sign a transaction containing independent Ethereum evidence claims.
 //! Custody secrets are never used: --key is the relayer's Psibase auth key.
+//!
+//! And make the evidence of finality from what Ethereum's nodes answer
+//! (`bootstrap`, `update`): from a beacon node, and from Gloas from an
+//! execution node as well, which is believed in nothing (`witness.rs`).
+
+mod witness;
 
 use psibase::*;
 use serde::Deserialize;
 use std::path::Path;
+
+const USAGE: &str = "Usage: eth-relayer inspect witness.json
+     | bootstrap NETWORK.json BEACON EXECUTION BLOCK_ROOT
+     | update NETWORK.json BEACON EXECUTION EARLIER.json [PERIOD]
+     | submit https://NODE bundle.json AUTH_KEY.pem [AUTH_KEY.pem ...]
+BEACON and EXECUTION: the address (http:// or https://) of an Ethereum beacon node and of an
+execution node, or a file holding what one answered.
+NODE: the psibase node, https only; PSIBASE_CA names a network's own certificate authority.";
+
+/// The most bytes of one answer of an Ethereum node that are read. (A
+/// light-client update is about 60,000; a block with its transactions'
+/// hashes some tens of thousands.)
+const MAX_ANSWER: usize = 4_000_000;
+
+fn is_address(source: &str) -> bool {
+    source.starts_with("http://") || source.starts_with("https://")
+}
+async fn answer_of(mut response: reqwest::Response) -> anyhow::Result<serde_json::Value> {
+    let status = response.status();
+    let mut body = vec![];
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            body.len() + chunk.len() <= MAX_ANSWER,
+            "An Ethereum node's answer is too long"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    anyhow::ensure!(
+        status.is_success(),
+        "An Ethereum node answered {status}: {}",
+        String::from_utf8_lossy(&body[..body.len().min(200)])
+    );
+    Ok(serde_json::from_slice(&body)?)
+}
+fn saved(path: &str) -> anyhow::Result<serde_json::Value> {
+    let data = std::fs::read(path)?;
+    anyhow::ensure!(data.len() <= MAX_ANSWER, "{path} is too long");
+    Ok(serde_json::from_slice(&data)?)
+}
+/// What a beacon node answers `GET <address>/eth/v1/beacon/light_client/<what>`,
+/// or what the file holds.
+async fn beacon(
+    client: &reqwest::Client,
+    source: &str,
+    what: &str,
+) -> anyhow::Result<serde_json::Value> {
+    if !is_address(source) {
+        return saved(source);
+    }
+    let url = format!(
+        "{}/eth/v1/beacon/light_client/{what}",
+        source.trim_end_matches('/')
+    );
+    answer_of(
+        client
+            .get(url)
+            .header("Accept", "application/json")
+            .send()
+            .await?,
+    )
+    .await
+}
+/// The execution block `hash` as an execution node answers
+/// `eth_getBlockByHash` (its `result`), or as the file holds it: one such
+/// answer, or a list of them. Nothing of it is believed: `witness::header_of`.
+async fn block(
+    client: &reqwest::Client,
+    source: &str,
+    hash: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let answers = if is_address(source) {
+        answer_of(
+            client
+                .post(source)
+                .json(&serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "eth_getBlockByHash",
+                    "params": [hash, false],
+                }))
+                .send()
+                .await?,
+        )
+        .await?
+    } else {
+        saved(source)?
+    };
+    let answers = match answers {
+        serde_json::Value::Array(answers) => answers,
+        one => vec![one],
+    };
+    answers
+        .into_iter()
+        .filter_map(|mut answer| answer.get_mut("result").map(serde_json::Value::take))
+        .find(|block| {
+            block
+                .get("hash")
+                .and_then(|h| h.as_str())
+                .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+        })
+        .ok_or_else(|| anyhow::anyhow!("The execution node did not answer the block {hash}"))
+}
+/// The execution block the witness of this light-client header needs, if
+/// it needs one (a Gloas header does).
+async fn block_for(
+    client: &reqwest::Client,
+    network: &ethrelay_core::Network,
+    header: &serde_json::Value,
+    execution: &str,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    Ok(match witness::built_on(network, header)? {
+        Some(hash) => Some(block(client, execution, &hash).await?),
+        None => None,
+    })
+}
+/// `bootstrap` and `update`: makes a witness of what the nodes answer,
+/// checks it on this computer as the validator will, and prints it with
+/// its fact and its claim.
+async fn make(args: &[String]) -> anyhow::Result<()> {
+    let network: ethrelay_core::Network = serde_json::from_slice(&std::fs::read(&args[2])?)?;
+    network.validate().map_err(anyhow::Error::msg)?;
+    let (beacon_node, execution) = (&args[3], &args[4]);
+    let client = reqwest::Client::builder()
+        .user_agent("eth-relayer")
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    let made = if args[1] == "bootstrap" {
+        let root: ethrelay_core::Hash =
+            ethrelay_core::bytes(&args[5]).map_err(anyhow::Error::msg)?;
+        let answer = beacon(
+            &client,
+            beacon_node,
+            &format!("bootstrap/0x{}", ethrelay_core::hex(root)),
+        )
+        .await?;
+        let data = witness::data(&answer)?;
+        let header = witness::bootstrap_header(data)?;
+        let block = block_for(&client, &network, header, execution).await?;
+        let made = witness::bootstrap(&network, data, block.as_ref())?;
+        // (A file may hold any checkpoint: it is this one only if its
+        // header's root is the root asked for.)
+        let ethrelay_core::Witness::Bootstrap(b) = &made else {
+            unreachable!()
+        };
+        anyhow::ensure!(
+            b.header.root().map_err(anyhow::Error::msg)? == root,
+            "The beacon node answered another block than the one asked for"
+        );
+        made
+    } else {
+        let earlier: serde_json::Value = serde_json::from_slice(&std::fs::read(&args[5])?)?;
+        // (A witness alone, which has a `kind`, or what `bootstrap` or
+        // `update` printed: a witness with its fact and its claim.)
+        let earlier = match earlier.get("kind") {
+            Some(_) => &earlier,
+            None => earlier.get("witness").unwrap_or(&earlier),
+        };
+        let earlier: ethrelay_core::Witness = serde_json::from_value(earlier.clone())?;
+        let answer = match args.get(6) {
+            Some(period) => {
+                let period: u64 = period.parse()?;
+                let answers = beacon(
+                    &client,
+                    beacon_node,
+                    &format!("updates?start_period={period}&count=1"),
+                )
+                .await?;
+                // (A node answers a list. A file may hold several periods'.)
+                let mut answers = match answers {
+                    serde_json::Value::Array(answers) => answers,
+                    one => vec![one],
+                };
+                let at = answers
+                    .iter()
+                    .position(|answer| {
+                        witness::data(answer)
+                            .and_then(witness::signature_slot)
+                            .is_ok_and(|slot| slot / ethrelay_core::PERIOD == period)
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("The beacon node answered no update of period {period}")
+                    })?;
+                answers.swap_remove(at)
+            }
+            None => beacon(&client, beacon_node, "finality_update").await?,
+        };
+        let data = witness::data(&answer)?;
+        let signing = witness::committee_of(
+            witness::signature_slot(data)? / ethrelay_core::PERIOD,
+            &earlier,
+        )?;
+        let header = witness::update_header(data)?;
+        let block = block_for(&client, &network, header, execution).await?;
+        witness::update(&network, &signing, data, block.as_ref())?
+    };
+    let size = serde_json::to_vec(&made)?.len();
+    anyhow::ensure!(
+        size <= ethrelay_core::MAX_WITNESS,
+        "The witness is {size} bytes: more than the validator takes"
+    );
+    let fact = made.check().map_err(anyhow::Error::msg)?;
+    println!(
+        "{}",
+        serde_json::json!({"witness":made,"fact":fact,"claim":ethrelay_core::hex(fact.commitment())})
+    );
+    Ok(())
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bundle {
@@ -62,8 +276,13 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    anyhow::ensure!(args.len()>=5,"Usage: eth-relayer inspect witness.json | submit https://NODE bundle.json AUTH_KEY.pem [AUTH_KEY.pem ...]");
-    anyhow::ensure!(args[1] == "submit", "Unknown command");
+    if (args.len() == 6 && args[1] == "bootstrap")
+        || ((6..=7).contains(&args.len()) && args[1] == "update")
+    {
+        return make(&args).await;
+    }
+    anyhow::ensure!(args.len() >= 5, "{USAGE}");
+    anyhow::ensure!(args[1] == "submit", "Unknown command\n{USAGE}");
     // (Before the bundle or a key is read: nothing of them is for a port in clear.)
     let base = node_address(&args[2])?;
     let data = std::fs::read(&args[3])?;

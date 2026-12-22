@@ -10,7 +10,7 @@
   <rect width="1600" height="1300" fill="#ffffff"/>
 
   <text x="30" y="40" font-size="23" font-weight="700" fill="#0f172a">psibase client architecture: one client plugin, any view</text>
-  <text x="30" y="64" font-size="14" fill="#475569">An app's client logic is one wasm, client/client-plugin.wasm. Views only show and ask. Every message, without exception, passes through supervisor.wasm.</text>
+  <text x="30" y="64" font-size="14" fill="#475569">An app's client logic is one wasm, client/client-plugin.wasm. Views only show and ask. Every message passes through the broker.</text>
 
   <!-- ============ VIEWS ============ -->
   <text x="30" y="104" font-size="14" font-weight="700" fill="#334155">VIEWS</text>
@@ -27,12 +27,12 @@
   <text x="44" y="392" fill="#64748b">a grid of cells in, keys out</text>
 
   <rect x="30" y="428" width="230" height="62" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
-  <text x="44" y="451" font-weight="700" fill="#475569">Native window view (future)</text>
+  <text x="44" y="451" font-weight="700" fill="#475569">Desktop app view (planned)</text>
   <text x="44" y="471" fill="#64748b">/gui.view.wasm  under gupsi</text>
 
   <!-- ============ HOST ============ -->
   <text x="300" y="104" font-size="14" font-weight="700" fill="#334155">HOST</text>
-  <text x="346" y="104" fill="#64748b">browser: a shared worker per user (fallback: one elected tab)  ·  terminal: clpsi.   It runs supervisor.wasm and gives it the outside world.</text>
+  <text x="346" y="104" fill="#64748b">Browser: supervisor.wasm in a shared worker per user (planned fallback: one elected tab) · Terminal: clpsi links psibase_broker directly.</text>
   <rect x="290" y="116" width="1280" height="524" rx="10" fill="#fafafa" stroke="#64748b" stroke-width="1.5"/>
 
   <!-- client plugins -->
@@ -59,9 +59,9 @@
   <text x="1154" y="236" fill="#64748b">imports  psi.send · psi.log · psi.now_ms</text>
   <text x="1154" y="253" fill="#64748b">exports  alloc · deliver · schema</text>
 
-  <!-- supervisor.wasm band -->
+  <!-- broker band -->
   <rect x="310" y="312" width="1240" height="82" rx="10" fill="#e0e7ff" stroke="#4338ca" stroke-width="2"/>
-  <text x="330" y="338" font-size="16" font-weight="700" fill="#1e1b4b">supervisor.wasm: the broker. Every message crosses it.</text>
+  <text x="330" y="338" font-size="16" font-weight="700" fill="#1e1b4b">BROKER: same policy decisions on every host</text>
   <text x="330" y="359" fill="#3730a3">one user per broker · stamps the sender and the origin (which view started it) · a view reaches only its own app's plugin · plugin ⇄ plugin only as messages</text>
   <text x="330" y="378" fill="#3730a3">instance and request ids · stale replies dropped · timeouts · one transaction across plugins · JSON ⇄ packed, by schema · the same code in every host</text>
 
@@ -115,8 +115,8 @@
   <text x="1403" y="501" fill="#1e40af">user: a query, then</text>
   <text x="1403" y="519" fill="#1e40af">its events</text>
 
-  <text x="460" y="584" fill="#475569">All policy is in supervisor.wasm, so a browser, a terminal</text>
-  <text x="460" y="602" fill="#475569">and a native window enforce exactly the same rules.</text>
+  <text x="460" y="584" fill="#475569">The broker decides when to ask. The host handles the prompt.</text>
+  <text x="460" y="602" fill="#475569">The planned desktop host would use the same broker.</text>
   <!-- band <-> services -->
   <line x1="445" y1="394" x2="445" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
   <line x1="690" y1="394" x2="690" y2="438" stroke="#4338ca" stroke-width="2" marker-end="url(#ai)" marker-start="url(#ai)"/>
@@ -136,11 +136,11 @@
   <path d="M445,532 L445,674" fill="none" stroke="#f97316" stroke-width="1.8" marker-end="url(#a)"/>
 
   <rect x="620" y="676" width="390" height="124" rx="10" fill="#fef2f2" stroke="#ef4444" stroke-width="1.5"/>
-  <text x="636" y="700" font-weight="700" fill="#7f1d1d">VAULT: its own security domain, running vault.wasm</text>
-  <text x="636" y="721" fill="#991b1b">browser:   the origin vault.&lt;network&gt;</text>
-  <text x="636" y="739" fill="#991b1b">terminal:  a separate vault process of clpsi</text>
-  <text x="636" y="760" fill="#991b1b">holds the user's active key; signs what it is handed</text>
-  <text x="636" y="778" fill="#991b1b">only supervisor.wasm can talk to it: no plugin, no view</text>
+  <text x="636" y="700" font-weight="700" fill="#7f1d1d">VAULT: holds keys and signs transaction digests</text>
+  <text x="636" y="721" fill="#991b1b">browser: TypeScript on vault.&lt;network&gt;</text>
+  <text x="636" y="739" fill="#991b1b">terminal: vault.wasm in a separate process</text>
+  <text x="636" y="760" fill="#991b1b">Today the browser still uses the legacy Supervisor</text>
+  <text x="636" y="778" fill="#991b1b">and transact plugin to prepare and submit transactions.</text>
   <line x1="910" y1="532" x2="910" y2="674" stroke="#b91c1c" stroke-width="2" marker-end="url(#ar)" marker-start="url(#ar)"/>
 
   <rect x="1030" y="676" width="540" height="124" rx="10" fill="#fafafa" stroke="#64748b" stroke-width="1.5"/>
@@ -171,7 +171,8 @@
   <!-- lifelines -->
   <g font-weight="700" font-size="13">
     <rect x="40" y="884" width="170" height="32" rx="6" fill="#f1f5f9" stroke="#94a3b8"/><text x="125" y="905" text-anchor="middle" fill="#0f172a">tokens view</text>
-    <rect x="300" y="884" width="170" height="32" rx="6" fill="#e0e7ff" stroke="#4338ca"/><text x="385" y="905" text-anchor="middle" fill="#1e1b4b">supervisor.wasm</text>
+    <rect x="300" y="884" width="170" height="32" rx="6" fill="#e0e7ff" stroke="#4338ca" />
+    <text x="385" y="905" text-anchor="middle" fill="#1e1b4b">Broker</text>
     <rect x="560" y="884" width="170" height="32" rx="6" fill="#ecfdf5" stroke="#10b981"/><text x="645" y="905" text-anchor="middle" fill="#064e3b">tokens plugin</text>
     <rect x="820" y="884" width="170" height="32" rx="6" fill="#ecfdf5" stroke="#10b981"/><text x="905" y="905" text-anchor="middle" fill="#064e3b">profiles plugin</text>
     <rect x="1080" y="884" width="170" height="32" rx="6" fill="#fff7ed" stroke="#f97316"/><text x="1165" y="905" text-anchor="middle" fill="#7c2d12">Profiles view · storage</text>

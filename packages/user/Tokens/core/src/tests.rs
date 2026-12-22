@@ -297,6 +297,550 @@ fn an_icon_is_a_content_id_the_issuer_sets_replaces_and_removes() {
     l.check(t);
 }
 
+/// What a test of the display data was told, as events alone.
+fn said(l: &mut MemLedger) -> Vec<Event> {
+    std::mem::take(&mut l.events)
+        .into_iter()
+        .map(|(audience, event)| {
+            // (Every event of the display data is for everybody.)
+            assert_eq!(audience, Audience::Public, "{event:?}");
+            event
+        })
+        .collect()
+}
+
+/// WHAT A TOKEN IS, IN ITS ISSUER'S WORDS (gofractally/psibase#2987):
+/// three texts in a row of their own, the issuer's alone to give, each
+/// one line and held to its bound; an event that names the token and
+/// none of the words, only where a text changed; all three empty removes
+/// the row. The faults this catches: somebody else describing a token; a
+/// text one past its bound taken, or one at it refused; a control
+/// character kept; an event where nothing changed, or none where
+/// something did; an empty row kept; a cancelled token described.
+#[test]
+fn a_tokens_words_are_its_issuers_three_lines_each_held_to_its_bound() {
+    use crate::ledger::Words;
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 0);
+    let say = |token: Tid, display_name: &str, description: &str, rim: &str| Action::Describe {
+        token,
+        display_name: display_name.into(),
+        description: description.into(),
+        rim: rim.into(),
+    };
+    l.events.clear();
+
+    // Only the issuer, and of a token there is.
+    assert_eq!(l.push(BOB, &say(t, "Gold", "", "")), Err(Error::NotOwner));
+    assert_eq!(
+        l.push(ALICE, &say(99, "Gold", "", "")),
+        Err(Error::TokenNotFound)
+    );
+
+    // EACH BOUND: one past it is refused. A description is counted in
+    // CHARACTERS: 61 of one byte each are too many.
+    let (name, name_over) = ("n".repeat(32), "n".repeat(33));
+    let (rim, rim_over) = ("r".repeat(16), "r".repeat(17));
+    // (60 characters of four bytes each: the most bytes there can be.)
+    let description = "\u{1F315}".repeat(60);
+    assert_eq!((description.len(), description.chars().count()), (240, 60));
+    assert_eq!(
+        (crate::MAX_DISPLAY_NAME, crate::MAX_DESCRIPTION_CHARS),
+        (32, 60)
+    );
+    assert_eq!((crate::MAX_DESCRIPTION, crate::MAX_RIM), (240, 16));
+    assert_eq!(
+        l.push(ALICE, &say(t, &name_over, "", "")),
+        Err(Error::DisplayNameTooLong)
+    );
+    assert_eq!(
+        l.push(ALICE, &say(t, "", &"d".repeat(61), "")),
+        Err(Error::DescriptionTooLong)
+    );
+    assert_eq!(
+        l.push(ALICE, &say(t, "", &"\u{1F315}".repeat(61), "")),
+        Err(Error::DescriptionTooLong)
+    );
+    assert_eq!(
+        l.push(ALICE, &say(t, "", "", &rim_over)),
+        Err(Error::RimTooLong)
+    );
+    // (The bounds are held before the token is looked at: whoever sends
+    // a text too long is told that, whoever they are.)
+    assert_eq!(
+        l.push(BOB, &say(t, &name_over, "", "")),
+        Err(Error::DisplayNameTooLong)
+    );
+
+    // ONE LINE EACH: a line break, a tab, an escape, a delete and a zero
+    // byte are refused, in whichever of the three they are; and so are
+    // the control characters past U+007F (the next-line mark U+0085, the
+    // last of them U+009F) and the two separators that end a line or a
+    // paragraph (U+2028, U+2029).
+    for bad in [
+        "a\nb",
+        "a\tb",
+        "a\u{1b}[31m",
+        "a\u{7f}",
+        "\0",
+        "a\u{1f}",
+        "a\u{80}b",
+        "a\u{85}b",
+        "a\u{9f}",
+        "a\u{2028}b",
+        "a\u{2029}b",
+    ] {
+        for place in 0..3 {
+            let mut texts = ["Gold", "A token", "2026"];
+            texts[place] = bad;
+            assert_eq!(
+                l.push(ALICE, &say(t, texts[0], texts[1], texts[2])),
+                Err(Error::NotOneLine),
+                "{bad:?} in text {place}"
+            );
+        }
+    }
+    assert_eq!(l.words(t), None);
+    assert!(said(&mut l).is_empty());
+    // (The characters on either side of each range are text: a space,
+    // U+007E, U+00A0, U+2027 and U+202A are taken.)
+    for fine in [" ", "~", "\u{a0}", "\u{2027}", "\u{202a}"] {
+        assert!(crate::one_line(fine), "{fine:?}");
+    }
+    for bad in ["\u{1f}", "\u{7f}", "\u{9f}", "\u{2028}", "\u{2029}"] {
+        assert!(!crate::one_line(bad), "{bad:?}");
+    }
+
+    // AT THE BOUNDS they are taken; the event names the token only.
+    l.push(ALICE, &say(t, &name, &description, &rim)).unwrap();
+    assert_eq!(
+        l.words(t),
+        Some(Words {
+            display_name: name.clone(),
+            description: description.clone(),
+            rim: rim.clone(),
+        })
+    );
+    assert_eq!(said(&mut l), [Event::Described { token: t }]);
+    // The same texts again: nothing.
+    l.push(ALICE, &say(t, &name, &description, &rim)).unwrap();
+    assert!(said(&mut l).is_empty());
+    // One text changed: said again.
+    l.push(ALICE, &say(t, "Gold", &description, &rim)).unwrap();
+    assert_eq!(said(&mut l), [Event::Described { token: t }]);
+    // An empty text is none: the rim alone.
+    l.push(ALICE, &say(t, "", "", "2026-12-21")).unwrap();
+    assert_eq!(
+        l.words(t),
+        Some(Words {
+            rim: "2026-12-21".into(),
+            ..Words::default()
+        })
+    );
+    assert_eq!(said(&mut l), [Event::Described { token: t }]);
+
+    // The words are no part of the record a transfer reads.
+    let record = l.token(t);
+    // ALL THREE EMPTY REMOVE THE ROW; and again that is nothing.
+    l.push(ALICE, &say(t, "", "", "")).unwrap();
+    assert_eq!(l.words(t), None);
+    assert_eq!(l.state.words.len(), 0);
+    assert_eq!(said(&mut l), [Event::Described { token: t }]);
+    l.push(ALICE, &say(t, "", "", "")).unwrap();
+    assert!(said(&mut l).is_empty());
+    assert_eq!(l.token(t), record);
+
+    assert_eq!(
+        Error::DisplayNameTooLong.message(),
+        "display name longer than 32 bytes"
+    );
+    assert_eq!(
+        Error::DescriptionTooLong.message(),
+        "description longer than 60 characters"
+    );
+    assert_eq!(Error::RimTooLong.message(), "rim longer than 16 bytes");
+    assert_eq!(Error::NotOneLine.message(), "not one line of text");
+    l.check(t);
+
+    // A cancelled token is described no more.
+    l.push(ALICE, &Action::Cancel { token: t, days: 0 })
+        .unwrap();
+    assert_eq!(
+        l.push(ALICE, &say(t, "Gold", "", "")),
+        Err(Error::Cancelled)
+    );
+}
+
+/// AN ACCOUNT'S MARK (gofractally/psibase#2987): a content id in a row
+/// keyed by the sender, under the icon's rule for the file. The faults
+/// this catches: 36 bytes that are no content id taken; a file the store
+/// has not, or one too large, taken; one account's mark set or removed
+/// by another; an event where nothing changed; a mark removed that was
+/// not there.
+#[test]
+fn an_accounts_mark_is_its_own_a_content_id_the_store_has_and_small() {
+    use crate::model::{icon_handle, several_handle};
+    let mut l = ledger();
+    // (BOB issues nothing: a mark needs no token.)
+    let t = token(&mut l, ALICE, 0);
+    l.events.clear();
+    let set = |handle| Action::SetMark { handle };
+
+    // Not a content id.
+    for (place, bad) in [(0, 0), (1, 0x71), (2, 0x13), (3, 0x1f)] {
+        let mut handle = icon_handle(1);
+        handle[place] = bad;
+        assert_eq!(l.push(ALICE, &set(handle)), Err(Error::NotContentId));
+    }
+    // None to remove.
+    assert_eq!(l.push(ALICE, &Action::RemoveMark), Err(Error::NoMark));
+    assert!(said(&mut l).is_empty());
+
+    // The first mark; the same again is nothing; another in its place.
+    l.push(ALICE, &set(icon_handle(1))).unwrap();
+    assert_eq!(l.mark(ALICE), Some(icon_handle(1)));
+    assert_eq!(
+        said(&mut l),
+        [Event::MarkSet {
+            issuer: ALICE,
+            handle: icon_handle(1)
+        }]
+    );
+    l.push(ALICE, &set(icon_handle(1))).unwrap();
+    assert!(said(&mut l).is_empty());
+    let several = several_handle(2);
+    l.push(ALICE, &set(several)).unwrap();
+    assert_eq!(
+        said(&mut l),
+        [Event::MarkSet {
+            issuer: ALICE,
+            handle: several
+        }]
+    );
+
+    // EACH ACCOUNT'S OWN: BOB's is BOB's, and ALICE's is as it was; BOB
+    // takes his away and ALICE's is still there.
+    assert_eq!(l.mark(BOB), None);
+    assert_eq!(l.push(BOB, &Action::RemoveMark), Err(Error::NoMark));
+    l.push(BOB, &set(icon_handle(2))).unwrap();
+    assert_eq!(l.mark(BOB), Some(icon_handle(2)));
+    assert_eq!(l.mark(ALICE), Some(several));
+    said(&mut l);
+    l.push(BOB, &Action::RemoveMark).unwrap();
+    assert_eq!(said(&mut l), [Event::MarkRemoved { issuer: BOB }]);
+    assert_eq!((l.mark(BOB), l.mark(ALICE)), (None, Some(several)));
+
+    // THE FILE IS IN THE CONTENT STORE, AND SMALL: as an icon's.
+    let absent = icon_handle(9);
+    assert_eq!(l.push(ALICE, &set(absent)), Err(Error::MarkNotStored));
+    let large = icon_handle(8);
+    l.files.insert(large, crate::MAX_ICON_BYTES + 1);
+    assert_eq!(l.push(ALICE, &set(large)), Err(Error::MarkTooLarge));
+    assert_eq!(l.mark(ALICE), Some(several));
+    assert!(said(&mut l).is_empty());
+    l.files.insert(large, crate::MAX_ICON_BYTES);
+    l.push(ALICE, &set(large)).unwrap();
+    assert_eq!(l.mark(ALICE), Some(large));
+    assert_eq!(
+        Error::MarkNotStored.message(),
+        "the mark's file is not in the file store: store it first"
+    );
+    assert_eq!(
+        Error::MarkTooLarge.message(),
+        "a mark's file is at most 32,768 bytes"
+    );
+    assert_eq!(Error::NoMark.message(), "the account has no mark");
+    // A mark is no token's: no token's icon or record changed.
+    assert_eq!(l.icon(t), None);
+    l.check(t);
+}
+
+/// A TRUSTEE'S NAMES FOR ITS KINDS OF ACCOUNT (gofractally/psibase#2987):
+/// rows keyed by (sender, kind). The faults this catches: a kind of the
+/// token rule's own named; a name past 24 bytes taken, or one of 24
+/// refused; a control character kept; one trustee's name answered for
+/// another; an empty name kept as a row; an event where nothing changed.
+#[test]
+fn a_trustee_names_its_own_kinds_of_account_from_sixteen_up() {
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 0);
+    l.events.clear();
+    let name = |kind: u8, name: &str| Action::NameKind {
+        kind,
+        name: name.into(),
+    };
+
+    // The kinds below 16 are the token rule's: nobody names them.
+    for kind in [kind::NONE, kind::WAITING, kind::RETIRED, 15] {
+        assert_eq!(
+            l.push(EXCHANGE, &name(kind, "Mine")),
+            Err(Error::KindNotFree),
+            "kind {kind}"
+        );
+    }
+    assert_eq!(kind::FIRST_FREE, 16);
+    // At most 24 bytes, one line.
+    assert_eq!(
+        l.push(EXCHANGE, &name(16, &"k".repeat(25))),
+        Err(Error::KindNameTooLong)
+    );
+    for bad in [
+        "Trading\nbalance",
+        "Trading\u{85}balance",
+        "Trading\u{2028}",
+    ] {
+        assert_eq!(
+            l.push(EXCHANGE, &name(16, bad)),
+            Err(Error::NotOneLine),
+            "{bad:?}"
+        );
+    }
+    assert!(said(&mut l).is_empty());
+    assert_eq!(l.state.kind_names.len(), 0);
+
+    // The first and the last kind there is; 24 bytes are taken.
+    l.push(EXCHANGE, &name(16, "Trading balance")).unwrap();
+    l.push(EXCHANGE, &name(255, &"k".repeat(24))).unwrap();
+    assert_eq!(
+        l.kind_name(EXCHANGE, 16).as_deref(),
+        Some("Trading balance")
+    );
+    assert_eq!(
+        said(&mut l),
+        [
+            Event::KindNamed {
+                trustee: EXCHANGE,
+                kind: 16,
+                name: "Trading balance".into()
+            },
+            Event::KindNamed {
+                trustee: EXCHANGE,
+                kind: 255,
+                name: "k".repeat(24)
+            },
+        ]
+    );
+    // The same name again: nothing.
+    l.push(EXCHANGE, &name(16, "Trading balance")).unwrap();
+    assert!(said(&mut l).is_empty());
+
+    // EACH TRUSTEE'S OWN: the same kind is another account's to name,
+    // and neither changes the other's.
+    assert_eq!(l.kind_name(VSERVER, 16), None);
+    l.push(VSERVER, &name(16, "Fuel")).unwrap();
+    assert_eq!(l.kind_name(VSERVER, 16).as_deref(), Some("Fuel"));
+    assert_eq!(
+        l.kind_name(EXCHANGE, 16).as_deref(),
+        Some("Trading balance")
+    );
+    said(&mut l);
+
+    // An empty name takes the name away, and says so; again is nothing.
+    l.push(EXCHANGE, &name(16, "")).unwrap();
+    assert_eq!(l.kind_name(EXCHANGE, 16), None);
+    assert_eq!(l.state.kind_names.len(), 2);
+    assert_eq!(
+        said(&mut l),
+        [Event::KindNamed {
+            trustee: EXCHANGE,
+            kind: 16,
+            name: String::new()
+        }]
+    );
+    l.push(EXCHANGE, &name(16, "")).unwrap();
+    assert!(said(&mut l).is_empty());
+    assert_eq!(l.kind_name(VSERVER, 16).as_deref(), Some("Fuel"));
+    assert_eq!(
+        Error::KindNotFree.message(),
+        "a trustee names its kinds of account from 16 up"
+    );
+    assert_eq!(
+        Error::KindNameTooLong.message(),
+        "kind name longer than 24 bytes"
+    );
+    l.check(t);
+}
+
+/// THE TWO TOKENS A TOKEN STANDS FOR (gofractally/psibase#2987): a row of
+/// the token's own, the issuer's alone to give. The faults this catches:
+/// somebody else's say; a half that is no token, the token itself, or
+/// the other half; an event where nothing changed; a row kept for none.
+#[test]
+fn a_tokens_halves_are_two_other_tokens_that_exist_named_by_its_issuer() {
+    let mut l = ledger();
+    let share = token(&mut l, ALICE, 0);
+    let a = token(&mut l, BOB, 0);
+    let b = token(&mut l, CAROL, 0);
+    l.events.clear();
+    let halves = |token: Tid, a: Tid, b: Tid| Action::SetHalves { token, a, b };
+
+    // Only the issuer (not even a half's issuer), of a token there is.
+    assert_eq!(l.push(BOB, &halves(share, a, b)), Err(Error::NotOwner));
+    assert_eq!(l.push(ALICE, &halves(99, a, b)), Err(Error::TokenNotFound));
+    // A half is a token that exists, not the token itself, and not the
+    // other half; one of the two left 0 is no half.
+    for (x, y) in [
+        (a, 99),
+        (99, b),
+        (share, b),
+        (a, share),
+        (a, a),
+        (a, 0),
+        (0, b),
+    ] {
+        assert_eq!(
+            l.push(ALICE, &halves(share, x, y)),
+            Err(Error::BadHalves),
+            "({x}, {y})"
+        );
+    }
+    assert_eq!(l.halves(share), None);
+    assert!(said(&mut l).is_empty());
+
+    // Said; the same again is nothing; the other way round is a change.
+    l.push(ALICE, &halves(share, a, b)).unwrap();
+    assert_eq!(l.halves(share), Some((a, b)));
+    assert_eq!(said(&mut l), [Event::HalvesSet { token: share, a, b }]);
+    l.push(ALICE, &halves(share, a, b)).unwrap();
+    assert!(said(&mut l).is_empty());
+    l.push(ALICE, &halves(share, b, a)).unwrap();
+    assert_eq!(
+        said(&mut l),
+        [Event::HalvesSet {
+            token: share,
+            a: b,
+            b: a
+        }]
+    );
+    // A half that is cancelled is still a token: it may be named.
+    l.push(CAROL, &Action::Cancel { token: b, days: 0 })
+        .unwrap();
+    said(&mut l);
+    l.push(ALICE, &halves(share, a, b)).unwrap();
+    assert_eq!(said(&mut l), [Event::HalvesSet { token: share, a, b }]);
+
+    // The halves are no part of the record a transfer reads.
+    let record = l.token(share);
+    // BOTH 0: the token stands for none, the row is gone; again nothing.
+    l.push(ALICE, &halves(share, 0, 0)).unwrap();
+    assert_eq!(l.halves(share), None);
+    assert_eq!(l.state.halves.len(), 0);
+    assert_eq!(
+        said(&mut l),
+        [Event::HalvesSet {
+            token: share,
+            a: 0,
+            b: 0
+        }]
+    );
+    l.push(ALICE, &halves(share, 0, 0)).unwrap();
+    assert!(said(&mut l).is_empty());
+    assert_eq!(l.token(share), record);
+    assert_eq!(
+        Error::BadHalves.message(),
+        "the halves are two other tokens that exist"
+    );
+    l.check(share);
+
+    // A cancelled token's halves are said no more.
+    l.push(
+        ALICE,
+        &Action::Cancel {
+            token: share,
+            days: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(l.push(ALICE, &halves(share, a, b)), Err(Error::Cancelled));
+}
+
+/// WHAT IS A TOKEN'S GOES WITH ITS RECORD, WHAT IS AN ACCOUNT'S STAYS
+/// (gofractally/psibase#2987): sweeping a cancelled token's record
+/// removes its words and its halves, as its icon; the issuer's mark and
+/// a trustee's names for its kinds are of no one token and are left.
+/// The faults this catches: words or halves left behind for a number
+/// that is no token; a mark or a kind's name taken with a token; a row
+/// that names the swept token as a half rewritten.
+#[test]
+fn a_swept_record_takes_the_tokens_words_and_halves_and_leaves_marks_and_kind_names() {
+    use crate::actions::SweepItem;
+    use crate::model::icon_handle;
+    let mut l = ledger();
+    let t = token(&mut l, ALICE, 0);
+    let half = token(&mut l, ALICE, 0);
+    let other = token(&mut l, BOB, 0);
+    for (sender, action) in [
+        (
+            ALICE,
+            Action::Describe {
+                token: t,
+                display_name: "Gold".into(),
+                description: "An ounce".into(),
+                rim: "2026".into(),
+            },
+        ),
+        (
+            ALICE,
+            Action::SetHalves {
+                token: t,
+                a: half,
+                b: other,
+            },
+        ),
+        // (Another token stands for the one that will be swept.)
+        (
+            BOB,
+            Action::SetHalves {
+                token: other,
+                a: t,
+                b: half,
+            },
+        ),
+        (
+            ALICE,
+            Action::SetMark {
+                handle: icon_handle(1),
+            },
+        ),
+        (
+            ALICE,
+            Action::NameKind {
+                kind: 16,
+                name: "Vault".into(),
+            },
+        ),
+        (ALICE, Action::Cancel { token: t, days: 0 }),
+    ] {
+        l.push(sender, &action).unwrap();
+    }
+    l.events.clear();
+    l.push(
+        ALICE,
+        &Action::Sweep {
+            token: t,
+            items: vec![SweepItem::Row(Addr::own(ALICE)), SweepItem::Record],
+        },
+    )
+    .unwrap();
+    assert_eq!(l.token(t), None);
+    assert_eq!((l.words(t), l.halves(t)), (None, None));
+    // What is not the token's is as it was.
+    assert_eq!(l.mark(ALICE), Some(icon_handle(1)));
+    assert_eq!(l.kind_name(ALICE, 16).as_deref(), Some("Vault"));
+    // (A row that names the swept token as a half is left as it is: its
+    // reader finds no such token and shows that half plain.)
+    assert_eq!(l.halves(other), Some((t, half)));
+    // The sweep says that the token is gone, and nothing of its words.
+    let told: Vec<Event> = std::mem::take(&mut l.events)
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    assert!(told.contains(&Event::TokenRemoved { token: t }));
+    assert!(!told
+        .iter()
+        .any(|event| matches!(event, Event::Described { .. } | Event::HalvesSet { .. })));
+}
+
 /// A SETTING IS NAMED ONE WAY EVERYWHERE, BY ITS BIT'S VALUE: what
 /// `Create` takes to start a token with is what `SetTokenConf` takes to
 /// turn on later. One call takes one setting or several; a setting that
@@ -434,7 +978,7 @@ fn a_setting_is_turned_on_by_its_bit_value_one_or_several_and_never_off() {
 #[test]
 fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
     let addr = own(ALICE);
-    let numbered: [(u8, Event); 17] = [
+    let numbered: [(u8, Event); 22] = [
         (
             0,
             Event::TokenCreated {
@@ -557,6 +1101,31 @@ fn the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out() {
                 holders: 5,
                 issued: 6,
                 retired: 7,
+            },
+        ),
+        (17, Event::Described { token: 1 }),
+        (
+            18,
+            Event::MarkSet {
+                issuer: ALICE,
+                handle: crate::model::icon_handle(3),
+            },
+        ),
+        (19, Event::MarkRemoved { issuer: ALICE }),
+        (
+            20,
+            Event::KindNamed {
+                trustee: EXCHANGE,
+                kind: 16,
+                name: "Trading balance".into(),
+            },
+        ),
+        (
+            21,
+            Event::HalvesSet {
+                token: 3,
+                a: 1,
+                b: 2,
             },
         ),
     ];
@@ -1397,6 +1966,11 @@ fn query_plus_events_is_the_next_query() {
         "SetTokenConf",
         "SetIcon",
         "RemoveIcon",
+        "Describe",
+        "SetMark",
+        "RemoveMark",
+        "NameKind",
+        "SetHalves",
         "Freeze",
         "SetOrder",
         "Accept",

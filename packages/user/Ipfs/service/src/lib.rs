@@ -549,6 +549,23 @@ pub mod service {
         store::set_path(get_sender(), &path, &id);
     }
 
+    /// `setPath`, REFUSED WHEN WHAT IS AT `path` IS NOT WHAT THE WRITER
+    /// READ (gofractally/psibase#3098). `was`: the content id (in text)
+    /// the writer read at `path`, or none where it read that nothing was
+    /// there. The path is set only if what is there now is exactly that:
+    /// with an id, the file or folder of that id; with none, nothing (the
+    /// write creates, and is refused where something is there). For the
+    /// path `/`, what is compared is the sender's whole files.
+    ///
+    /// A refusal is an abort whose message is `core::CHANGED_SINCE_READ`,
+    /// the same words wherever it is refused and the words of no other
+    /// failure, and nothing is changed. What is compared is the entry of
+    /// the folder this write reads to change it: nothing more is read.
+    #[action]
+    fn setPathIf(path: String, id: String, was: Option<String>) {
+        store::set_path_expecting(get_sender(), &path, &id, store::Expect::was(was.as_deref()));
+    }
+
     /// Stores `bytes` as one file at `path` in the sender's files and
     /// answers its content id (in text): `putChunks` of one chunk and
     /// `setPath`, in one action, for a service that holds the bytes in its
@@ -713,7 +730,31 @@ pub mod service {
     /// there is no way to name anything outside it.
     #[action]
     fn setAppPath(app: AccountNumber, path: String, id: String) {
-        crate::apps::set_app_path(get_sender(), app, &path, &id);
+        crate::apps::set_app_path(get_sender(), app, &path, &id, store::Expect::Any);
+    }
+
+    /// `setAppPath`, REFUSED WHEN THE FILE CHANGED SINCE THE WRITER READ
+    /// IT (gofractally/psibase#3098): for a file more than one writer
+    /// changes (a setting written on each of a person's devices). `was`:
+    /// the content id (in text) the writer read at that path, or none
+    /// where it read that nothing was there. The path is set only if what
+    /// is there now is exactly that; with none the write creates, and is
+    /// refused where something is there.
+    ///
+    /// A refusal is an abort whose message is `core::CHANGED_SINCE_READ`
+    /// (the words of no other failure), and nothing is changed: no folder
+    /// made on the way stays. Everything else is `setAppPath`'s: the
+    /// grant, the quota, the folders made above the file. An empty `id`
+    /// is refused here: this form puts a file and takes nothing out.
+    #[action]
+    fn setAppPathIf(app: AccountNumber, path: String, id: String, was: Option<String>) {
+        crate::apps::set_app_path(
+            get_sender(),
+            app,
+            &path,
+            &id,
+            store::Expect::was(was.as_deref()),
+        );
     }
 
     /// The network's default grant for `app`: `quota` bytes for every
