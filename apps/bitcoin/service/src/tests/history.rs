@@ -3207,6 +3207,21 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     // (a) WHAT DOES NOT MOVE, of every run. The rows that go, and what is
     // left of the old batch; the billed bytes removed, and of them those
     // that go to the pool.
+    //
+    // THE BYTES REMOVED ARE NOT THE BRIDGE'S ROWS ALONE. Each burn and each
+    // credit of a `complete` is an entry in the token service's history
+    // log, and each new entry there removes up to 2 expired ones, oldest
+    // first (its `PRUNE_PER_ENTRY`): a count of entries, whatever they
+    // weigh. So where everything is expired the first two figures also
+    // hold the weight of the old log entries that clean-up meets, and
+    // those are whatever this test's set-up logged, of any token: one
+    // entry more or less in that log moves the two figures and nothing
+    // else here. (Registering the token's words in `init` is one entry,
+    // and moved them by 250. Tried on 22 December 2026: with the words
+    // left out and, in their place, a token that an account of the test
+    // creates after the set-up, the figures are these same ones; with
+    // both, they move by a further 123. No transfer reads the words.)
+    // Where nothing is expired no log entry goes: the third figure.
     for (samples, gone, left, removed, pooled) in [
         // 64 requests, 23 signature rows and 9 revisions: its own row is left.
         (&heaviest, (64, 32), (0, 0, 0, 1), 885_320, 884_544),
