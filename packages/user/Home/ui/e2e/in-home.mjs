@@ -113,6 +113,19 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
     const FRAME = `#stage > iframe[data-app="${app}"]`;
     // The documents at an app's host that are not the app's page: the question's sheet and the ask's.
     const SHEETS = new Set(["/approve.html", "/ask.html"]);
+    // THE PAGES A TAB PASSES ON ITS WAY INTO AN APP, and what each shows WHERE IT WAITS FOR THE PERSON. Shown anything
+    // else, the page takes the tab on by itself, and some of it has no spinner: the sign-in page's "You're in" and
+    // the vault's "<app> can now use <account>" stand for about a second each with nothing to press.
+    //   the sign-in page (Supervisor/ui/sign-in.html): any view but "working" and "done", or "done" with its button;
+    //   the vault's pages (Vault/ui passkey.html, grant.html): the page's button, or one of its forms.
+    // A PAGE ADDED TO THE WAY IN IS ADDED HERE, with its own signs: a page that is not listed counts as at rest as
+    // soon as it has loaded, and a `goto` then returns while the tab is still on its way.
+    const VAULT_ASKS = "#act:not([hidden]), #fb-keep:not([hidden]), #fb-ask:not([hidden]), #export:not([hidden]), #sk:not([hidden])";
+    const ASKS_ON_THE_WAY = new Map([
+        [`supervisor.${root}/sign-in.html`, ".si-view:not([hidden]):not(#view-working):not(#view-done), #view-done:not([hidden]) #done-go:not([hidden])"],
+        [`vault.${root}/passkey.html`, VAULT_ASKS],
+        [`vault.${root}/grant.html`, VAULT_ASKS],
+    ]);
 
     /** Home's frame of the app (a Playwright Frame), while the tab is Home and has it. */
     const frame = () => {
@@ -181,7 +194,16 @@ export const appIn = (page, app, root, { home = "home" } = {}) => {
         while (Date.now() < end) {
             if (await drawn()) return;
             const host = hostOf(page.url());
-            const resting = host !== appHost && host !== homeHost && (await page.evaluate(() => document.readyState === "complete").catch(() => false));
+            // (A PAGE ON THE WAY IN IS AT REST ONLY WHERE IT ASKS THE PERSON FOR SOMETHING: `ASKS_ON_THE_WAY`. Where a
+            // browser keeps each site's storage apart the way is long (the sign-in page tries for the account's key
+            // for some seconds, then the passkey, the vault's page, the sign-in page again), and a walk that took a
+            // page of it for the end made its locators in a tab that then went on to Home. A page there that shows
+            // words alone and stays is waited out to `ms`.)
+            const asks = ASKS_ON_THE_WAY.get(`${host}${pathOf(page.url())}`);
+            const resting =
+                host !== appHost &&
+                host !== homeHost &&
+                (await page.evaluate((asks) => document.readyState === "complete" && (!asks || !!document.querySelector(asks)), asks).catch(() => false));
             elsewhere = resting ? elsewhere + 1 : 0;
             // (Seen at rest on another site several times running: nothing is taking the tab on.)
             if (elsewhere >= 8) return;
