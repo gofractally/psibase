@@ -193,6 +193,7 @@ pub struct Asked {
     pub what: String,
     /// `api::decision::*`
     pub status: String,
+    /// The token; for a payment, its FIRST line's (`payment.lines`).
     pub token_id: u32,
     pub each: String,
     pub total: String,
@@ -249,17 +250,47 @@ impl Place {
     }
 }
 
-/// A payment another app asked for: what the user is shown, what an
-/// approval covers, and what the wallet's action will carry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub struct PaymentAsked {
+/// One payment of a request another app made: what the user is shown,
+/// what an approval covers, and what the wallet's action will carry.
+#[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct LineAsked {
+    pub token_id: u32,
     /// With the token's places, and in the smallest unit.
     pub amount: String,
     pub units: u64,
     pub from: Place,
     pub to: Place,
     pub memo: String,
-    /// The standing permission asked for with it.
+    /// The user had not accepted the token when this was asked, and the
+    /// line pays into their own balance: an approval adds their `accept`.
+    /// What the user was shown and said yes to; no part of what was ASKED.
+    pub accepts: bool,
+}
+
+/// THE SAME LINE, asked again: the token, the amount in units, the two
+/// places (by the numbers of their accounts) and the memo. Not `accepts`,
+/// which is the wallet's finding and not the asker's words.
+impl PartialEq for LineAsked {
+    fn eq(&self, other: &LineAsked) -> bool {
+        (self.token_id, self.units, &self.from, &self.to, &self.memo)
+            == (
+                other.token_id,
+                other.units,
+                &other.from,
+                &other.to,
+                &other.memo,
+            )
+    }
+}
+impl Eq for LineAsked {}
+
+/// The payments another app asked for under one request: one line for
+/// `request_payment`, a list's lines in their order for
+/// `request_payments`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaymentAsked {
+    pub lines: Vec<LineAsked>,
+    /// The standing permission asked for with it (one line only).
     pub standing: Option<api::Limits>,
     /// Where the user returns: a path on the asker's origin, or empty.
     pub back: String,

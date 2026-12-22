@@ -830,6 +830,76 @@ pub struct Limits {
     pub days: u32,
 }
 
+/// One payment an app asks the wallet for, as a line of a list
+/// (`request_payments`). Its members are `request_payment`'s arguments of
+/// the same names, and are held to the same rules.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Payment {
+    /// The token's number.
+    pub token: u32,
+    /// How much, as decimal text with at most the token's places; more
+    /// than zero.
+    #[psio(max = 40)]
+    pub amount: String,
+    /// Where the funds are taken from: an address whose beneficiary is the
+    /// user; all empty: the user's own balance.
+    pub from: Address,
+    /// Where the funds go.
+    pub to: Address,
+    /// The memo the wallet's `transfer` will carry: at most 80 bytes.
+    #[psio(max = 80)]
+    pub memo: String,
+}
+
+/// The most payments one `request_payments` names.
+pub const MAX_PAYMENTS: usize = 8;
+
+/// One payment of a request, as the wallet's OWN view is given it: a line
+/// of [`Requested::payments`]. A request made with `request_payment` has
+/// one; a list (`request_payments`) has one for each of its payments, in
+/// the order the wallet's actions will have.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct RequestedPayment {
+    /// The token's number.
+    pub token: u32,
+    /// The amount with the token's places, exactly as the action will
+    /// carry it.
+    pub amount: String,
+    /// The same amount in the token's smallest unit, as digits.
+    pub units: String,
+    /// Where the funds are taken from (an address whose beneficiary is the
+    /// user).
+    pub from: Address,
+    /// Where the funds go.
+    pub to: Address,
+    /// The memo the action will carry, as the asker gave it.
+    pub memo: String,
+    /// APPROVING ALSO ACCEPTS THIS TOKEN: the line pays into the user's
+    /// own balance of a token the user had not accepted when it was
+    /// asked, and an approval adds the user's `accept` of that token to
+    /// the same transaction, before the line's transfer. Accepting a token
+    /// is agreeing to its issuer's terms: a view says so on this line, in
+    /// its own words, or does not offer Approve.
+    pub accepts: bool,
+    /// THE USER CANNOT COVER THIS LINE as things stand now (when this was
+    /// read): what is at `from`, less what the lines before it take from
+    /// there and plus what they bring there, is less than the amount. A
+    /// request with such a line cannot be approved (`decide` refuses it in
+    /// words); it can be declined.
+    pub short: bool,
+}
+
 /// Another app's request, as the wallet's OWN view is given it by its id
 /// (`request(id)`): everything an approval screen shows comes from here
 /// and nothing from an address or from the asking app's words.
@@ -860,27 +930,19 @@ pub struct Requested {
     /// `what::*`. A view shows the kinds it knows and treats any other as
     /// a request it cannot show, never as a payment.
     pub what: String,
-    /// The token's number (0 for a request about no token: the read
-    /// grant).
+    /// The token's number, for a request about ONE token and no payment
+    /// (a standing permission, an acceptance). 0 for the read grant, and
+    /// for a payment: each of its lines names its own token.
     pub token: u32,
-    /// For a payment: the amount with the token's places, exactly as the
-    /// action will carry it. Empty for another kind.
-    pub amount: String,
-    /// For a payment: the same amount in the token's smallest unit, as
-    /// digits. Empty for another kind.
-    pub units: String,
-    /// For a payment: where the funds are taken from (an address whose
-    /// beneficiary is the user). All empty for another kind.
-    pub from: Address,
-    /// For a payment: where the funds go. All empty for another kind.
-    pub to: Address,
-    /// For a payment: the memo the action will carry, as the asker gave
-    /// it.
-    pub memo: String,
+    /// For a payment: EVERY payment the one decision is about, in the
+    /// order the wallet's actions will have; one line for a request made
+    /// with `request_payment`, at most [`MAX_PAYMENTS`] for a list. The
+    /// decision is for all of them or none. Empty for another kind.
+    pub payments: Vec<RequestedPayment>,
     /// While `pending`: the standing permission the asker asked for, if it
-    /// asked for one. Once decided: the one the USER gave with the
-    /// decision, with the user's own limits whatever was asked; nothing
-    /// if none was given (one payment approved, or declined).
+    /// asked for one (never with a list). Once decided: the one the USER
+    /// gave with the decision, with the user's own limits whatever was
+    /// asked; nothing if none was given (approved once, or declined).
     pub standing: Option<Limits>,
     /// When it was asked: seconds since 1970.
     pub made: u64,
@@ -893,10 +955,12 @@ pub struct Requested {
     pub state: String,
     /// This user has never approved anything on this device for this
     /// (asker, sender, destination). Read from a note that is written
-    /// only by an approval in the wallet's own view.
+    /// only by an approval in the wallet's own view. For a list: true
+    /// while ANY of its destinations has no such note.
     pub first_time: bool,
     /// When they first did, seconds since 1970; nothing while
-    /// `first_time`.
+    /// `first_time`. For a list: the latest of its destinations' (from
+    /// when on every one of them had been approved once).
     pub first_approved: Option<u64>,
     /// Where to go back, ONCE DECIDED (never while pending): a path on the
     /// ASKER's own origin (it begins with `/`), or empty where the host
@@ -1342,7 +1406,12 @@ pub struct Asking {
     /// state is `expired`.
     pub decide_by: Option<u64>,
     /// For the kinds with one amount (`deposit`, `payment`): decimal text.
+    /// For a payment of several lines (`request_payments`): the FIRST
+    /// line's, as `token_id` and `token` are the first line's.
     pub amount: Option<String>,
+    /// For a payment: how many lines it has BEYOND the first (0 for a
+    /// request made with `request_payment`). Nothing for another kind.
+    pub more: Option<u32>,
 }
 
 /// The kinds of request another app can make of the wallet that the user
@@ -1356,8 +1425,9 @@ pub mod what {
     /// A reserved name: a deposit into an app's custody (none is recorded
     /// under it: a deposit is asked for as a payment).
     pub const DEPOSIT: &str = "deposit";
-    /// One movement of the user's tokens to an address, into a transaction
-    /// the asking app is building (`request_payment`).
+    /// One movement of the user's tokens to an address, or a list of
+    /// them decided as one, into a transaction the asking app is building
+    /// (`request_payment`, `request_payments`).
     pub const PAYMENT: &str = "payment";
     /// The user's acceptance of a token they do not hold yet, into a
     /// transaction the asking app is building (`accept_into`).
@@ -3813,6 +3883,20 @@ interface! {
         /// held by another account) only that app may ask, only into the
         /// user's own balance, and never with `standing`.
         ///
+        /// INTO THE USER'S OWN BALANCE OF A TOKEN THE USER HAS NOT
+        /// ACCEPTED (out of what the app holds for them): the request is
+        /// recorded saying so ([`RequestedPayment::accepts`]), the
+        /// wallet's view says that approving also accepts the token, and
+        /// on the approval the wallet adds the user's `accept(token)` to
+        /// `tx` BEFORE its `transfer`, in the same call to the host.
+        /// Nothing is accepted that the user was not shown: a request a
+        /// standing permission would cover is asked about instead where
+        /// it needs an acceptance.
+        ///
+        /// WHAT THE USER CANNOT COVER is not approved: the wallet's view
+        /// is told which ([`RequestedPayment::short`]) and `decide`
+        /// refuses the approval in words; it can be declined.
+        ///
         /// `back`: where the user returns after deciding, for a host that
         /// does not return by itself: a PATH on the asking app's own origin
         /// (it begins with `/`, at most [`MAX_BACK`] characters); empty
@@ -3820,6 +3904,64 @@ interface! {
         /// knows which; a plugin passes it on. Another app's plugin,
         /// signed in.
         fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
+        /// SEVERAL PAYMENTS, ONE QUESTION (gofractally/psibase#2744): the
+        /// calling app asks the wallet to make every payment of
+        /// `payments`, in that order, AS PART OF THE TRANSACTION `tx` the
+        /// caller opened. Each line is a `request_payment` without
+        /// `standing` and is held to every rule of it: who asks is the
+        /// broker's word, never an argument; out of what an app holds for
+        /// the user only that app asks, and only into the user's own
+        /// balance.
+        ///
+        /// ONE DECISION FOR THE WHOLE LIST, never for some of its lines.
+        /// True: standing permissions of the user's cover EVERY line
+        /// (each counted against its own permission exactly as a single
+        /// request would be, all of them or none), or the user approved
+        /// exactly this list; the wallet has then added its own action
+        /// for each line to `tx` in the order given (`transfer(token,
+        /// from, to, amount, memo, no data, 0, 0)`), in ONE call to the
+        /// host. False: the user declined the list; nothing was added.
+        /// Otherwise the list is recorded as ONE request (one id; it
+        /// counts as one toward [`MAX_WAITING`]; it waits
+        /// [`PAYMENT_WITHIN`] seconds), the wallet's own view is asked
+        /// for, and the answer is the failure `needs-user` with that id:
+        /// ask again, the same list, when the user is back. A standing
+        /// permission that covers only some lines, or whose limit one
+        /// line would pass, answers for none: the whole list is asked
+        /// about and nothing is added or counted.
+        ///
+        /// THE SAME LIST, asked again: equal lines in equal order (the
+        /// amounts as units of their tokens, the accounts as their
+        /// numbers, the memos as written). Any other list is another
+        /// request.
+        ///
+        /// A list cannot ask for a standing permission.
+        ///
+        /// ACCEPTED IN THE SAME YES: a line into the user's own balance of
+        /// a token they have not accepted is recorded saying so
+        /// ([`RequestedPayment::accepts`]); on the approval the wallet
+        /// adds the user's `accept(token)` before that token's first such
+        /// transfer, once for a token. A list that needs an acceptance is
+        /// never answered by standing permissions: it is asked about.
+        /// What the user cannot cover: as for `request_payment`, reckoned
+        /// line after line ([`RequestedPayment::short`]).
+        ///
+        /// REFUSED WHOLE, before anything is recorded or anybody is
+        /// asked: an empty list (`a list of payments names at least
+        /// one`); more than [`MAX_PAYMENTS`] (`a list of payments names
+        /// at most 8: this one has <n>`); the same token, source and
+        /// destination twice (`payment <k> moves the same token between
+        /// the same two addresses as payment <j>: one line for one
+        /// movement`); and any line `request_payment` would refuse, in
+        /// its words after `payment <k>: ` (lines are counted from 1).
+        /// A memo over 80 bytes or an amount over 40 bytes is refused at
+        /// decoding, without naming the line: the two bounds are
+        /// [`Payment`]'s own, and the arguments are decoded before the
+        /// plugin's code runs (`request_payments: bad arguments: ...`).
+        ///
+        /// `back`: as for `request_payment`. Another app's plugin, signed
+        /// in.
+        fn request_payments(tx: u64, payments: Vec<Payment>, back: String) -> bool;
         /// `amount` (decimal text; zero is an amount here) of `token` in
         /// the token's smallest unit. Anyone may call.
         fn to_units(token: u32, amount: String) -> u64;

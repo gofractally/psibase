@@ -548,12 +548,17 @@ fn payment(first: Option<u64>, memo: &str) -> api::Requested {
         sender: "shop".into(),
         user: "alice".into(),
         what: api::what::PAYMENT.into(),
-        token: 1,
-        amount: "1.5000".into(),
-        units: "15000".into(),
-        from: api::Address::own("alice"),
-        to: api::Address::held("shop", "alice", 16),
-        memo: memo.into(),
+        token: 0,
+        payments: vec![api::RequestedPayment {
+            token: 1,
+            amount: "1.5000".into(),
+            units: "15000".into(),
+            from: api::Address::own("alice"),
+            to: api::Address::held("shop", "alice", 16),
+            memo: memo.into(),
+            accepts: false,
+            short: false,
+        }],
         standing: None,
         made: 1_800_000_000,
         expires: 1_800_000_900,
@@ -586,10 +591,15 @@ fn presented(request: &api::Requested) -> String {
         psio::from_pssz::<args::request>(&asked[0].body).unwrap().id,
         request.id
     );
-    let (frame, asked) = reply(&asked[0], request);
-    if request.token != 0 {
-        assert_eq!(asked[0].method, "token");
-        reply(&asked[0], &Some(token(1, "psi")));
+    let (frame, mut asked) = reply(&asked[0], request);
+    // (The label of each token the request names, asked once a token.)
+    while let Some(call) = asked.first().filter(|call| call.method == "token") {
+        let id = psio::from_pssz::<(u32,)>(&call.body).unwrap().0;
+        asked = reply(
+            call,
+            &Some(token(id, ["", "psi", "gold", "share"][id as usize])),
+        )
+        .1;
     }
     let _ = frame;
     // (A terminal of an ordinary size: the whole screen is in it.)
@@ -751,6 +761,95 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
         !frame.contains("2 psi a payment") && !frame.contains("also asks"),
         "the proposal is not shown as what was given\n{frame}"
     );
+}
+
+/// A LIST OF PAYMENTS IS ONE SCREEN AND ONE KEY: every line is shown, in
+/// its order, each with its own token; a line that brings a token the
+/// person has not accepted says that approving accepts it; `a` approves
+/// all of them with the id and nothing else, and there is no "in future"
+/// for a list. The faults: only the first line shown; the acceptance not
+/// said; `f` opening limits for a list.
+#[test]
+fn a_list_of_payments_is_shown_line_by_line_and_approved_with_one_key() {
+    let mut request = payment(None, "tea");
+    request.payments.push(api::RequestedPayment {
+        token: 3,
+        amount: "0.0005".into(),
+        units: "5".into(),
+        from: api::Address::held("shop", "alice", 16),
+        to: api::Address::own("alice"),
+        memo: "out".into(),
+        accepts: true,
+        short: false,
+    });
+    let screen = presented(&request);
+    for said in [
+        "Payment 1 of 2",
+        "Pay     1.5000 psi",
+        "To      what @shop holds for @alice (type 16)",
+        "Payment 2 of 2",
+        "Pay     0.0005 share",
+        "From    what @shop holds for @alice (type 16)",
+        "Memo    out",
+        "You have not accepted share: approving also accepts it (you agree to its issuer's terms).",
+        "They are steps of one transaction @shop is building: all of it happens, or none.",
+        "a   Approve all 2 payments for @shop",
+        "d   Decline",
+    ] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    assert!(
+        screen.find("Payment 1 of 2") < screen.find("Payment 2 of 2"),
+        "in the order given:\n{screen}"
+    );
+    assert!(!screen.contains("in future"), "{screen}");
+    let (_, asked) = key("f");
+    assert!(asked.is_empty(), "a list is approved once or declined");
+    let (_, asked) = key("a");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "decide");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert_eq!(
+        (a.id.as_str(), a.allow),
+        ("0123456789abcdef0123456789abcdef", true)
+    );
+    let (frame, _) = reply(&asked[0], &api::Back::default());
+    assert!(
+        frame
+            .unwrap()
+            .contains("Approved for @shop: all 2 payments"),
+        "what was approved is said"
+    );
+}
+
+/// WHAT THE PERSON CANNOT COVER IS NOT OFFERED FOR APPROVAL: the line
+/// says it, neither approve key does anything, declining stays. The
+/// fault: an approve key that sends a decision the plugin then refuses.
+#[test]
+fn a_payment_the_person_cannot_cover_offers_no_approval_and_can_be_declined() {
+    let mut request = payment(None, "tea");
+    request.payments[0].short = true;
+    let screen = presented(&request);
+    assert!(
+        screen.contains("You do not have enough for this payment.")
+            && screen.contains(
+                "It cannot be approved: you do not have enough for it. You can decline it."
+            )
+            && screen.contains("d   Decline"),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("a   Approve") && !screen.contains("f   Approve"),
+        "{screen}"
+    );
+    for approve in ["a", "f"] {
+        let (_, asked) = key(approve);
+        assert!(asked.is_empty(), "{approve} decides nothing");
+    }
+    let (_, asked) = key("d");
+    assert_eq!(asked[0].method, "decide");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert!(!a.allow);
 }
 
 #[test]
@@ -1579,7 +1678,7 @@ fn a_permission_asked_about_another_account_opens_no_form() {
 fn a_tag_is_shown_as_its_decimal_number_and_as_a_name_only_where_the_plugin_wrote_one() {
     let to = |address: api::Address| {
         let mut request = payment(None, "");
-        request.to = address;
+        request.payments[0].to = address;
         fresh(|| words(&presented(&request)))
     };
     let held = |tag: u64| api::Address {

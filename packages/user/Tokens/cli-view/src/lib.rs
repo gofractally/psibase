@@ -174,8 +174,11 @@ pub enum Mode {
 /// they chose "and in future".
 pub struct Approval {
     pub request: api::Requested,
-    /// The token's label ("psi", "alice.gold", "alice.#7").
+    /// The token's label ("psi", "alice.gold", "alice.#7"): of the token
+    /// the request is about, or of a payment's first line.
     pub token: String,
+    /// For a payment: the label of each line's token, in the lines' order.
+    pub tokens: Vec<String>,
     /// The limits of a standing permission, being set: each, total, days.
     pub limits: Option<Limits>,
 }
@@ -1278,21 +1281,43 @@ async fn run_act(act: Act) {
 async fn open_request(id: String) {
     match plugin().request(id).await {
         Ok(request) if request.state == api::request_state::PENDING => {
-            // The token's name, for the amounts; a request without a token has none.
-            let token = match request.token {
-                0 => String::new(),
-                id => plugin()
-                    .token(id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|t| t.label.clone())
-                    .unwrap_or_else(|| format!("#{id}")),
-            };
+            // The tokens' names, for the amounts: of each line of a
+            // payment, or of the one token the request is about; a
+            // request without a token has none. (Each token asked once.)
+            let mut labels = std::collections::BTreeMap::new();
+            for id in request
+                .payments
+                .iter()
+                .map(|line| line.token)
+                .chain([request.token])
+                .filter(|id| *id != 0)
+            {
+                if !labels.contains_key(&id) {
+                    let label = plugin()
+                        .token(id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|t| t.label.clone())
+                        .unwrap_or_else(|| format!("#{id}"));
+                    labels.insert(id, label);
+                }
+            }
+            let tokens: Vec<String> = request
+                .payments
+                .iter()
+                .map(|line| labels[&line.token].clone())
+                .collect();
+            let token = labels
+                .get(&request.token)
+                .or(tokens.first())
+                .cloned()
+                .unwrap_or_default();
             with(|w| {
                 w.mode = Mode::Asking(Box::new(Approval {
                     request,
                     token,
+                    tokens,
                     limits: None,
                 }));
                 w.message.clear();
@@ -1346,9 +1371,13 @@ async fn decide(id: String, allow: bool, limits: Option<(String, String, String)
         format!("@{}", request.asker),
         format!("@{}", request.sender),
     );
-    let to = match request.to.is_own() {
-        true => format!("@{}", request.to.trustee),
-        false => request.to.words(),
+    // (A payment of one line is said by its amount and destination; a
+    // list by how many payments it is.)
+    let lines = request.payments.len();
+    let first = request.payments.first().cloned().unwrap_or_default();
+    let to = match first.to.is_own() {
+        true => format!("@{}", first.to.trustee),
+        false => first.to.words(),
     };
     let in_future = |(each, total, days): &(String, String, String)| {
         format!(
@@ -1363,13 +1392,16 @@ async fn decide(id: String, allow: bool, limits: Option<(String, String, String)
         // list has, gives way to the limits.)
         (api::what::PAYMENT, true, Some(set)) => format!(
             "Approved for {asker}: {} {token}; in future {}",
-            request.amount,
+            first.amount,
             in_future(set)
         ),
         (_, true, Some(set)) => format!("{sender} may take payments: {}", in_future(set)),
         _ => match (request.what.as_str(), allow) {
+            (api::what::PAYMENT, true) if lines > 1 => {
+                format!("Approved for {asker}: all {lines} payments")
+            }
             (api::what::PAYMENT, true) => {
-                format!("Approved for {asker}: {} {token} to {to}", request.amount)
+                format!("Approved for {asker}: {} {token} to {to}", first.amount)
             }
             (api::what::PAYMENT, false) => format!("Declined: {asker} moves nothing"),
             (api::what::BALANCES, true) => format!("{sender} may see your balances"),
@@ -1586,6 +1618,11 @@ impl Wallet {
             Mode::Asking(approval) => {
                 let id = approval.request.id.clone();
                 let payment = approval.request.what == api::what::PAYMENT;
+                // What the user cannot cover is not approved (the plugin
+                // refuses it): the key is not offered. A standing
+                // permission is given on one payment, never on a list.
+                let short = approval.request.payments.iter().any(|line| line.short);
+                let single = approval.request.payments.len() == 1;
                 let known = matches!(
                     approval.request.what.as_str(),
                     api::what::PAYMENT | api::what::PERMISSION | api::what::BALANCES
@@ -1615,19 +1652,20 @@ impl Wallet {
                     return Act::Nothing;
                 }
                 match code {
-                    "a" if known => Act::Decide(id, true),
+                    "a" if known && !short => Act::Decide(id, true),
                     "d" => Act::Decide(id, false),
                     // A payment, and whatever like it comes later: the
                     // limits are the user's to set, from what was proposed.
-                    "f" if payment => {
+                    "f" if payment && single && !short => {
+                        let amount = approval.request.payments[0].amount.clone();
                         let asked =
                             approval
                                 .request
                                 .standing
                                 .clone()
                                 .unwrap_or_else(|| api::Limits {
-                                    each: approval.request.amount.clone(),
-                                    total: approval.request.amount.clone(),
+                                    each: amount.clone(),
+                                    total: amount,
                                     days: 30,
                                 });
                         approval.limits = Some(Limits {
@@ -1925,6 +1963,8 @@ impl Wallet {
             (Mode::Form(_), _) => "Tab next field   Enter next, and on the last field: do it   Esc cancel",
             (Mode::Command(_), _) => "Enter run   Esc cancel",
             (Mode::Asking(approval), _) if approval.limits.is_some() => "Tab next field   Enter on the last field: approve with these limits   Esc back",
+            (Mode::Asking(approval), _) if approval.request.payments.iter().any(|line| line.short) => "d decline",
+            (Mode::Asking(approval), _) if approval.request.payments.len() > 1 => "a approve all   d decline",
             (Mode::Asking(approval), _) if approval.request.what == api::what::PAYMENT => "a approve once   f approve and allow in future   d decline",
             (Mode::Asking(_), _) => "a allow   d decline",
             (Mode::Token(_), _) if self.facts => "Esc back to its balances",

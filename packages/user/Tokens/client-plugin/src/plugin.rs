@@ -9,8 +9,8 @@ use crate::pages::At;
 use crate::show::{self, Said};
 use crate::standing::{Permission, Refusal};
 use crate::state::{
-    self, Approved, Asked, Balance, HeldRow, Issued, PaymentAsked, Place, Reader, RequestRow,
-    StandingRow, StandingTo, SubName, Token, Waiting,
+    self, Approved, Asked, Balance, HeldRow, Issued, LineAsked, PaymentAsked, Place, Reader,
+    RequestRow, StandingRow, StandingTo, SubName, Token, Waiting,
 };
 use crate::ticket;
 use psibase::services::token_types::Quantity;
@@ -716,16 +716,21 @@ fn amt(units: u64, token: &api::TokenInfo) -> String {
     )
 }
 
-/// As [`add`], with the wallet's word that the user allowed the action: see
-/// `SharedTransaction::add_allowed`. Called only where an approval was just
-/// used up or a standing permission was just counted.
-async fn add_allowed(
-    tx: &host::SharedTransaction,
-    action: psibase::Action,
-    how: host::Allowed,
-) -> Result<()> {
-    tx.add_allowed(action.method.to_string(), action.rawData.to_vec(), how)
-        .await
+/// Adds `actions` of the wallet's own service, in their order, to the
+/// transaction `tx` ANOTHER app's plugin opened, with the wallet's word
+/// that the user allowed them (`SharedTransaction::add_allowed`, for a
+/// list: ONE call to the host, which takes all of them or none). Called
+/// only where an approval was just used up or standing permissions were
+/// just counted.
+async fn add_allowed(tx: u64, actions: Vec<psibase::Action>, how: host::Allowed) -> Result<()> {
+    let actions = actions
+        .into_iter()
+        .map(|action| host::Action {
+            method: action.method.to_string(),
+            data: action.rawData.to_vec(),
+        })
+        .collect();
+    host::proxy().tx_add_allowed(tx, actions, how as u8).await
 }
 
 async fn add(tx: &host::SharedTransaction, action: psibase::Action) -> Result<()> {
@@ -1009,7 +1014,16 @@ fn asking(row: Asked, tokens: &BTreeMap<u32, api::TokenInfo>) -> api::Asking {
         } else {
             String::new()
         },
-        amount: row.payment.as_ref().map(|payment| payment.amount.clone()),
+        // (A payment is listed by its first line; `more` says how many follow.)
+        amount: row
+            .payment
+            .as_ref()
+            .and_then(|payment| payment.lines.first())
+            .map(|line| line.amount.clone()),
+        more: row
+            .payment
+            .as_ref()
+            .map(|payment| payment.lines.len().saturating_sub(1) as u32),
         id: row.id,
         app: row.app,
         origin: row.origin,
@@ -1105,38 +1119,48 @@ async fn to_decide(id: &str) -> Result<Asked> {
     Ok(row)
 }
 
-/// What a request's first approval is noted as: the user, the asker,
-/// the sender and the destination (`Place::key`; empty for a request
-/// without one).
-fn approved_of(row: &Asked) -> Approved {
-    Approved {
+/// What a request's first approval is noted as: the user, the asker, the
+/// sender and the destination (`Place::key`; empty for a request without
+/// one). A payment of several lines has a note for each destination it
+/// names, once.
+fn approved_of(row: &Asked) -> Vec<Approved> {
+    let to = |key: String| Approved {
         user: row.user.clone().unwrap_or_default(),
         asker: row.origin.clone(),
         sender: row.app.clone(),
-        to: row
-            .payment
-            .as_ref()
-            .map(|payment| payment.to.key())
-            .unwrap_or_default(),
+        to: key,
         first: 0,
+    };
+    let Some(payment) = &row.payment else {
+        return vec![to(String::new())];
+    };
+    let mut keys: Vec<String> = Vec::new();
+    for line in &payment.lines {
+        let key = line.to.key();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
     }
+    keys.into_iter().map(to).collect()
 }
 
 /// Adds to `batch` the note that the user approved something for this
-/// request's (asker, sender, destination), if there is none yet.
-async fn with_first_approval(batch: Batch, row: &Asked) -> Result<Batch> {
-    let approved = approved_of(row);
-    if Table::<Approved>::new()
-        .get(&approved.key())
-        .await?
-        .is_some()
-    {
-        return Ok(batch);
+/// request's (asker, sender, destination), for each destination that has
+/// none yet.
+async fn with_first_approval(mut batch: Batch, row: &Asked) -> Result<Batch> {
+    for approved in approved_of(row) {
+        if Table::<Approved>::new()
+            .get(&approved.key())
+            .await?
+            .is_none()
+        {
+            batch = batch.put(&Approved {
+                first: now_seconds(),
+                ..approved
+            });
+        }
     }
-    Ok(batch.put(&Approved {
-        first: now_seconds(),
-        ..approved
-    }))
+    Ok(batch)
 }
 
 /// Writes a request's decision down (kept until the app that asked has
@@ -1271,9 +1295,16 @@ async fn given_limits(token: u32, each: &str, total: &str, days: u32) -> Result<
 
 /// A request as the wallet's own view is given it.
 async fn requested(row: Asked) -> Result<api::Requested> {
-    let first = Table::<Approved>::new()
-        .get(&approved_of(&row).key())
-        .await?;
+    // The first approval: of EVERY destination the request names, or it
+    // is a first time (a list is as new as its newest destination).
+    let mut first = Some(0u64);
+    for approved in approved_of(&row) {
+        let noted = Table::<Approved>::new().get(&approved.key()).await?;
+        first = match (first, noted) {
+            (Some(latest), Some(noted)) => Some(latest.max(noted.first)),
+            _ => None,
+        };
+    }
     let state = match row.status.as_str() {
         api::decision::ALLOWED => api::request_state::APPROVED,
         api::decision::DECLINED => api::request_state::DECLINED,
@@ -1292,29 +1323,48 @@ async fn requested(row: Asked) -> Result<api::Requested> {
         api::request_state::PENDING => payment.standing.clone().or(limits),
         _ => row.given.clone(),
     };
-    let user = row.user.unwrap_or_else(host::user);
+    let user = row.user.clone().unwrap_or_else(host::user);
+    // What the user cannot cover is said while there is a decision to
+    // make, as things stand at this read.
+    let short = if state == api::request_state::PENDING {
+        short_lines(&user, &payment.lines).await?
+    } else {
+        vec![false; payment.lines.len()]
+    };
+    let payments = payment
+        .lines
+        .iter()
+        .zip(short)
+        .map(|(line, short)| api::RequestedPayment {
+            token: line.token_id,
+            amount: line.amount.clone(),
+            units: line.units.to_string(),
+            from: place_address(&line.from, &user),
+            to: place_address(&line.to, &user),
+            memo: line.memo.clone(),
+            accepts: line.accepts,
+            short,
+        })
+        .collect();
     Ok(api::Requested {
         id: row.id,
         asker: row.origin,
         sender: row.app,
-        from: place_address(&payment.from, &user),
-        to: place_address(&payment.to, &user),
         user,
-        what: row.what,
-        token: row.token_id,
-        units: if row.payment.is_some() {
-            payment.units.to_string()
+        // (A payment's tokens are its lines'.)
+        token: if row.payment.is_some() {
+            0
         } else {
-            String::new()
+            row.token_id
         },
-        amount: payment.amount,
-        memo: payment.memo,
+        what: row.what,
+        payments,
         standing,
         made: row.asked_at,
         expires: row.decide_by.unwrap_or(0),
         state: state.to_string(),
         first_time: first.is_none(),
-        first_approved: first.map(|approved| approved.first),
+        first_approved: first,
         // Only once decided: before, the view has no address at all.
         back: (state != api::request_state::PENDING).then_some(if row.payment.is_some() {
             payment.back
@@ -1322,6 +1372,438 @@ async fn requested(row: Asked) -> Result<api::Requested> {
             row.back.unwrap_or_default()
         }),
     })
+}
+
+/// ONE PAYMENT AN APP ASKS FOR, held to the rules every payment request
+/// is held to before anything is recorded or anybody is asked
+/// (`request_payment`, and each line of `request_payments`): the token
+/// exists, the amount is one of it, the source is the user's, the two
+/// addresses are addresses and not the same, the memo fits; and out of
+/// what an app holds for the user only that app asks, only into the
+/// user's own balance, and never with a standing permission. Answers the
+/// line as it is recorded (`accepts` not yet found: [`with_acceptances`])
+/// and the token.
+async fn line_asked(
+    sender: &str,
+    user: &str,
+    asked: &api::Payment,
+    standing: bool,
+) -> Result<(LineAsked, api::TokenInfo)> {
+    let info = known_token(asked.token).await?;
+    let units = units_of(&asked.amount, info.precision)?;
+    // The user's own balance where the app names no source; otherwise
+    // an address whose beneficiary is the user: only the user's tokens.
+    let from = if asked.from == api::Address::default() {
+        Place {
+            trustee: user.to_string(),
+            beneficiary: user.to_string(),
+            kind: 0,
+            tag: 0,
+        }
+    } else {
+        place_of(&asked.from)?
+    };
+    if !api::same_account(&from.beneficiary, user) {
+        return Err(Error::new("a payment is of the user's own tokens: its source is the user's balance, or what somebody holds for the user"));
+    }
+    let to = place_of(&asked.to)?;
+    if from == to {
+        return Err(Error::new("from an address to itself is no payment"));
+    }
+    // OUT OF WHAT AN APP HOLDS FOR THE USER (an app's escrow: a type
+    // of 16 or more, held by another account than the user): an app
+    // may ask to bring the user's tokens HOME, out of what IT holds,
+    // and nothing else. Not out of what another app holds, and not
+    // to anywhere but the user's own balance. (`../../APP-REQUESTS.md`, 2.)
+    if !api::same_account(&from.trustee, user) && from.kind >= tokens_core::kind::FIRST_FREE {
+        if !api::same_account(&from.trustee, sender) {
+            return Err(Error::new(format!("{sender} may ask to take your tokens out of what it holds for you, not out of what {} holds for you", from.trustee)));
+        }
+        if !is_own(&to, user) {
+            return Err(Error::new(format!("out of what {sender} holds for you, it may ask only to bring your tokens into your own balance")));
+        }
+        if standing {
+            return Err(Error::new("a standing permission to bring your tokens home is not given yet: each time is asked"));
+        }
+    }
+    memo(&asked.memo)?;
+    Ok((
+        LineAsked {
+            token_id: asked.token,
+            amount: tokens_core::decimal::format(units, info.precision),
+            units,
+            from,
+            to,
+            memo: asked.memo.clone(),
+            accepts: false,
+        },
+        info,
+    ))
+}
+
+/// THE WALLET'S ACTIONS FOR A REQUEST, in the order of its lines: each
+/// line's `transfer`, and before the first transfer of a token the user
+/// is accepting with this approval (`LineAsked::accepts`) the user's
+/// `accept` of it, once for a token.
+fn actions_of(lines: &[LineAsked]) -> Result<Vec<psibase::Action>> {
+    let mut actions = Vec::new();
+    let mut accepted = std::collections::BTreeSet::new();
+    for line in lines {
+        if line.accepts && accepted.insert(line.token_id) {
+            actions.push(Service::pack().accept(line.token_id));
+        }
+        actions.push(Service::pack().transfer(
+            line.token_id,
+            chain_address(&line.from)?,
+            chain_address(&line.to)?,
+            Quantity::new(line.units),
+            memo(&line.memo)?,
+            vec![],
+            TransferFlags::NONE,
+            Terms::NONE,
+        ));
+    }
+    Ok(actions)
+}
+
+/// Whether the signed-in user has accepted `token`: their own balance
+/// row of it exists. The wallet's tables say so for a token they hold a
+/// balance of; for any other the node is asked for the user's own row, by
+/// the wallet itself (as `accept_into` asks).
+async fn has_accepted(token: u32) -> Result<bool> {
+    state::ready().await?;
+    if Table::<Balance>::new()
+        .get(&token)
+        .await?
+        .is_some_and(|balance| balance.accepted)
+    {
+        return Ok(true);
+    }
+    Ok(acceptance_of(token).await?.accepted)
+}
+
+/// The lines with what the wallet finds of each (`LineAsked::accepts`):
+/// a line INTO THE USER'S OWN BALANCE of a token the user has NOT
+/// accepted, where the chain would refuse the transfer ("the account has
+/// not accepted this token"). Said on the request the user is shown, and
+/// then added with the approval ([`actions_of`]). Each token is looked up
+/// once.
+async fn with_acceptances(user: &str, mut lines: Vec<LineAsked>) -> Result<Vec<LineAsked>> {
+    let mut accepted = BTreeMap::new();
+    for line in lines.iter_mut().filter(|line| is_own(&line.to, user)) {
+        if !accepted.contains_key(&line.token_id) {
+            accepted.insert(line.token_id, has_accepted(line.token_id).await?);
+        }
+        line.accepts = !accepted[&line.token_id];
+    }
+    Ok(lines)
+}
+
+/// What is at `place` (the user's: its beneficiary is `user`) of `token`
+/// now, in units: from the wallet's tables where they hold the row,
+/// otherwise the node's one row for it, by its key (nothing there: 0).
+async fn units_at(user: &str, token: u32, place: &Place) -> Result<u64> {
+    if is_own(place, user) {
+        return Ok(own_balance(token).await?.map_or(0, |balance| balance.units));
+    }
+    let info = known_token(token).await?;
+    state::ready().await?;
+    let key = (
+        token,
+        state::key_account(&place.trustee),
+        place.kind,
+        place.tag,
+    );
+    let held = match Table::<HeldRow>::new().get(&key).await? {
+        Some(row) if api::same_account(&place.beneficiary, user) => row.amount,
+        _ => {
+            let address =
+                logic::address(&place.trustee, &place.beneficiary, place.kind, place.tag)?;
+            logic::address_from_json(&host::query(logic::address_query(token, &address)).await?)?
+                .amount
+        }
+    };
+    Ok(logic::parse_amount(&held, info.precision)?)
+}
+
+/// WHICH LINES THE USER CANNOT COVER, as things stand now: reckoned line
+/// after line, as the transaction will run. A line takes from its source
+/// what is there (what the user has there now, less what the lines before
+/// took, plus what they brought); a line that finds less than its amount
+/// is short, and moves nothing in the reckoning.
+async fn short_lines(user: &str, lines: &[LineAsked]) -> Result<Vec<bool>> {
+    let at = |token: u32, place: &Place| {
+        (
+            token,
+            state::key_account(&place.trustee),
+            state::key_account(&place.beneficiary),
+            place.kind,
+            place.tag,
+        )
+    };
+    // What is at each source, once read; and what arrived at an address
+    // that was not read yet.
+    let mut there = BTreeMap::new();
+    let mut arrived: BTreeMap<_, u64> = BTreeMap::new();
+    let mut short = Vec::new();
+    for line in lines {
+        let from = at(line.token_id, &line.from);
+        if !there.contains_key(&from) {
+            let has = units_at(user, line.token_id, &line.from).await?;
+            there.insert(from, has.saturating_add(arrived.remove(&from).unwrap_or(0)));
+        }
+        let has = there[&from];
+        if has < line.units {
+            short.push(true);
+            continue;
+        }
+        there.insert(from, has - line.units);
+        let to = at(line.token_id, &line.to);
+        match there.get_mut(&to) {
+            Some(has) => *has = has.saturating_add(line.units),
+            None => {
+                let came = arrived.entry(to).or_default();
+                *came = came.saturating_add(line.units);
+            }
+        }
+        short.push(false);
+    }
+    Ok(short)
+}
+
+/// AN APPROVAL OF WHAT THE USER CANNOT COVER IS REFUSED, in words, before
+/// anything is decided: a payment request with a line that is short
+/// ([`short_lines`]) is not approved (its transaction would fail), by a
+/// view that left the button on or by anybody. It can be declined.
+async fn coverable(row: &Asked) -> Result<()> {
+    let Some(payment) = row
+        .payment
+        .as_ref()
+        .filter(|_| row.what == api::what::PAYMENT)
+    else {
+        return Ok(());
+    };
+    let user = row.user.clone().unwrap_or_else(host::user);
+    let short = short_lines(&user, &payment.lines).await?;
+    let Some(at) = short.iter().position(|short| *short) else {
+        return Ok(());
+    };
+    let line = &payment.lines[at];
+    let label = known_token(line.token_id).await?.label;
+    Err(Error::new(if payment.lines.len() == 1 {
+        format!(
+            "You do not have {} {label} there: this cannot be approved. You can decline it.",
+            line.amount
+        )
+    } else {
+        format!(
+            "You do not have enough for payment {} of {} ({} {label}): this cannot be approved. You can decline it.",
+            at + 1,
+            payment.lines.len(),
+            line.amount
+        )
+    }))
+}
+
+/// A list of payments in a sentence: "1.5000 psi", "1.5000 psi and
+/// 2.00 gold", "1.5000 psi, 2.00 gold and 3 x".
+fn amounts_said(lines: &[(LineAsked, api::TokenInfo)]) -> String {
+    let said: Vec<String> = lines
+        .iter()
+        .map(|(line, info)| format!("{} {}", line.amount, info.label))
+        .collect();
+    match said.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => said.concat(),
+    }
+}
+
+/// THE ONE DECISION ABOUT THE PAYMENTS AN APP ASKS FOR (`request_payment`:
+/// one line; `request_payments`: a list), which are checked lines
+/// ([`line_asked`]): all of them, or none.
+///
+/// 1. This very request, decided since it was asked: an approval covers
+///    exactly what was recorded, once, and the wallet's actions for all
+///    its lines are added in one call; a decline is heard once.
+/// 2. Standing permissions of the user's that cover EVERY line: each is
+///    counted, all in one write or none, and the actions are added.
+/// 3. Otherwise the user decides, in the wallet's own view: one record.
+async fn payments_asked(
+    tx: u64,
+    sender: String,
+    lines: Vec<(LineAsked, api::TokenInfo)>,
+    standing: Option<api::Limits>,
+    back: String,
+) -> Result<bool> {
+    let (asker, user, now) = (host::origin(), host::user(), now_seconds());
+    let about = format!("to move {}", amounts_said(&lines));
+    let mut asked = PaymentAsked {
+        lines: lines.into_iter().map(|(line, _)| line).collect(),
+        standing,
+        back,
+    };
+
+    // 1. This very request, decided since it was asked.
+    let table = Table::<Asked>::new();
+    let rows = table
+        .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
+        .await?;
+    let (mut waiting_id, mut waiting) = (None, 0);
+    for row in rows
+        .nodes()
+        .filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str()))
+    {
+        let Some(recorded) = row
+            .payment
+            .as_ref()
+            .filter(|_| row.what == api::what::PAYMENT)
+        else {
+            continue;
+        };
+        let live = !past(row, now)
+            && matches!(
+                row.status.as_str(),
+                api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED
+            );
+        if !live {
+            // Run out, or withdrawn: it leaves the table.
+            table.erase(&row.id).await?;
+            state::decisions_changed();
+            continue;
+        }
+        // THE SAME REQUEST: equal lines in equal order (`LineAsked`'s
+        // equality: units and the numbers of accounts) and the same
+        // standing permission asked for. (Where to return is not part of
+        // what is paid.)
+        let same = row.origin == asker
+            && recorded.lines == asked.lines
+            && recorded.standing == asked.standing;
+        match (same, row.status.as_str()) {
+            (true, api::decision::ALLOWED) => {
+                // WHAT WAS RECORDED AND SHOWN is what is added: its lines
+                // with what the user was told of each (an acceptance).
+                let actions = actions_of(&recorded.lines)?;
+                // Used up BEFORE the actions are added, and only by the
+                // one retry that finds it as it was.
+                if table.erase_if(&row.id, row).await? {
+                    state::decisions_changed();
+                    // THE WALLET'S WORD (gofractally/psibase#2463): the user approved exactly this, on the
+                    // wallet's own page, and that approval is now used up. The host signs on it, unasked.
+                    add_allowed(tx, actions, host::Allowed::Once).await?;
+                    return Ok(true);
+                }
+            }
+            (true, api::decision::DECLINED) => {
+                // No, for this request only: heard once.
+                table.erase(&row.id).await?;
+                state::decisions_changed();
+                return Ok(false);
+            }
+            (true, _) => waiting_id = Some(row.id.clone()),
+            (false, api::decision::WAITING) => waiting += 1,
+            _ => {}
+        }
+    }
+
+    // What an approval would also accept: found by the wallet, now.
+    asked.lines = with_acceptances(&user, asked.lines).await?;
+
+    // 2. Standing permissions for this app, each line's token and
+    //    destination, from the user's balance, while the user is in that
+    //    app: EVERY line, or the whole request is the user's to decide.
+    //    Never where a line needs the user's acceptance of a token:
+    //    nothing is accepted that the user was not shown.
+    let mut counted: Vec<((u32, String), Permission, Kept)> = Vec::new();
+    let mut covered = asker == sender;
+    for line in asked.lines.iter().filter(|_| asker == sender) {
+        if !is_own(&line.from, &user) || line.accepts {
+            covered = false;
+            break;
+        }
+        let key = (line.token_id, line.to.key());
+        let at = match counted.iter().position(|(counted, ..)| *counted == key) {
+            Some(at) => at,
+            None => match kept_permission(&sender, line.token_id, &line.to).await? {
+                Some((permission, kept)) => {
+                    counted.push((key, permission, kept));
+                    counted.len() - 1
+                }
+                None => {
+                    covered = false;
+                    break;
+                }
+            },
+        };
+        // Each line against what the lines before it left of the same
+        // permission: one line over a limit, and the list is not covered.
+        let permission = &mut counted[at].1;
+        if permission.check(line.units, now).is_err() {
+            covered = false;
+            break;
+        }
+        permission.record(line.units, &line.memo, now);
+    }
+    if covered {
+        let actions = actions_of(&asked.lines)?;
+        // Counted before they are added, and for good (`pay`): every
+        // permission in ONE write, which is made only if each is still
+        // as it was read.
+        let mut batch = Batch::new();
+        for (_, permission, kept) in &counted {
+            batch = match kept {
+                Kept::Own(before) => batch.put_if(&standing_row(permission), Some(before)),
+                Kept::To(before) => batch.put_if(
+                    &StandingTo {
+                        permission: psio::to_pssz(permission),
+                        ..before.clone()
+                    },
+                    Some(before),
+                ),
+            };
+        }
+        if !batch.commit().await? {
+            return Err(Error::new("another payment was being counted: ask again"));
+        }
+        psibase_client_plugin::rt::state_changed();
+        for ((token, _), ..) in &counted {
+            state::permission_changed(&sender, *token);
+        }
+        if let Some(id) = waiting_id {
+            table.erase(&id).await?;
+            state::decisions_changed();
+        }
+        // THE WALLET'S WORD: standing permissions of the user's cover every line, and each is counted.
+        // (A host that keeps a record of standing permissions signs only while its record stands.)
+        add_allowed(tx, actions, host::Allowed::Standing).await?;
+        return Ok(true);
+    }
+
+    // 3. The user decides, in the wallet's own view.
+    if let Some(id) = waiting_id {
+        return Err(shown_to_the_user(&id, &sender, &about).await);
+    }
+    if waiting >= api::MAX_WAITING {
+        return Err(Error::new(format!(
+            "{sender} has {} requests waiting for {user} in the wallet already: no more are taken until those are decided or run out",
+            api::MAX_WAITING
+        )));
+    }
+    let request = Asked {
+        id: new_id()?,
+        app: sender.clone(),
+        origin: asker,
+        what: api::what::PAYMENT.to_string(),
+        status: api::decision::WAITING.to_string(),
+        token_id: asked.lines.first().map_or(0, |line| line.token_id),
+        asked_at: now,
+        user: Some(user),
+        decide_by: Some(now + api::PAYMENT_WITHIN),
+        payment: Some(asked),
+        ..Asked::default()
+    };
+    table.put(&request).await?;
+    state::decisions_changed();
+    Err(shown_to_the_user(&request.id, &sender, &about).await)
 }
 
 /// A standing permission that may cover a payment to `to`, and where it
@@ -5200,6 +5682,9 @@ impl ApiHandler for Tokens {
             return Ok(api::Back::default());
         }
         let mut row = row;
+        if allow {
+            coverable(&row).await?;
+        }
         if allow && row.what == api::what::PERMISSION {
             give_permission(&row.app, row.token_id, &row.each, &row.total, row.days).await?;
             row.given = Some(given_limits(row.token_id, &row.each, &row.total, row.days).await?);
@@ -5230,14 +5715,19 @@ impl ApiHandler for Tokens {
                     row.app, row.origin
                 )));
             }
-            if !is_own(&payment.from, row.user.as_deref().unwrap_or_default()) {
+            // One payment, one destination: a list is all approved once,
+            // or declined.
+            let [line] = payment.lines.as_slice() else {
+                return Err(Error::new("a standing permission is given on one payment: a list of payments is approved once or declined"));
+            };
+            if !is_own(&line.from, row.user.as_deref().unwrap_or_default()) {
                 return Err(Error::new("a standing permission is for payments from your balance: this one is approved once or declined"));
             }
+            coverable(&row).await?;
             // The limits are the user's, whatever was asked (within the
             // wallet's own for any permission). Refused limits decide nothing.
-            give_payment_permission(&row.app, row.token_id, &payment.to, &each, &total, days)
-                .await?;
-            let given = given_limits(row.token_id, &each, &total, days).await?;
+            give_payment_permission(&row.app, line.token_id, &line.to, &each, &total, days).await?;
+            let given = given_limits(line.token_id, &each, &total, days).await?;
             return decided(
                 Asked {
                     given: Some(given),
@@ -5323,44 +5813,19 @@ impl ApiHandler for Tokens {
         let sender = calling_app()?;
         signed_in()?;
         let (asker, user, now) = (host::origin(), host::user(), now_seconds());
-        let info = known_token(token).await?;
-        let units = units_of(&amount, info.precision)?;
-        // The user's own balance where the app names no source; otherwise
-        // an address whose beneficiary is the user: only the user's tokens.
-        let from = if from == api::Address::default() {
-            Place {
-                trustee: user.clone(),
-                beneficiary: user.clone(),
-                kind: 0,
-                tag: 0,
-            }
-        } else {
-            place_of(&from)?
-        };
-        if !api::same_account(&from.beneficiary, &user) {
-            return Err(Error::new("a payment is of the user's own tokens: its source is the user's balance, or what somebody holds for the user"));
-        }
-        let to = place_of(&to)?;
-        if from == to {
-            return Err(Error::new("from an address to itself is no payment"));
-        }
-        // OUT OF WHAT AN APP HOLDS FOR THE USER (an app's escrow: a type
-        // of 16 or more, held by another account than the user): an app
-        // may ask to bring the user's tokens HOME, out of what IT holds,
-        // and nothing else. Not out of what another app holds, and not
-        // to anywhere but the user's own balance. (`../../APP-REQUESTS.md`, 2.)
-        if !api::same_account(&from.trustee, &user) && from.kind >= tokens_core::kind::FIRST_FREE {
-            if !api::same_account(&from.trustee, &sender) {
-                return Err(Error::new(format!("{sender} may ask to take your tokens out of what it holds for you, not out of what {} holds for you", from.trustee)));
-            }
-            if !is_own(&to, &user) {
-                return Err(Error::new(format!("out of what {sender} holds for you, it may ask only to bring your tokens into your own balance")));
-            }
-            if standing.is_some() {
-                return Err(Error::new("a standing permission to bring your tokens home is not given yet: each time is asked"));
-            }
-        }
-        let memo = memo(&memo_text)?;
+        let (line, info) = line_asked(
+            &sender,
+            &user,
+            &api::Payment {
+                token,
+                amount,
+                from,
+                to,
+                memo: memo_text,
+            },
+            standing.is_some(),
+        )
+        .await?;
         back_on_the_askers_origin(&back, &asker)?;
         if let Some(limits) = &standing {
             // Only the app the user is in asks for one, and never for
@@ -5375,155 +5840,55 @@ impl ApiHandler for Tokens {
             Permission::new(&sender, token, each, total, limits.days, now)
                 .map_err(|why| refusal(why, info.precision))?;
         }
-        let asked = PaymentAsked {
-            amount: tokens_core::decimal::format(units, info.precision),
-            units,
-            from: from.clone(),
-            to: to.clone(),
-            memo: memo_text.clone(),
-            standing,
-            back,
-        };
-        let pay = Service::pack().transfer(
-            token,
-            chain_address(&from)?,
-            chain_address(&to)?,
-            Quantity::new(units),
-            memo,
-            vec![],
-            TransferFlags::NONE,
-            Terms::NONE,
-        );
+        payments_asked(tx, sender, vec![(line, info)], standing, back).await
+    }
 
-        // 1. This very request, decided since it was asked: an approval
-        //    covers exactly what was recorded, once.
-        let table = Table::<Asked>::new();
-        let rows = table
-            .range(Page::first(psibase_client_plugin::page::MAX_PAGE))
-            .await?;
-        let (mut waiting_id, mut waiting) = (None, 0);
-        for row in rows
-            .nodes()
-            .filter(|row| row.app == sender && row.user.as_deref() == Some(user.as_str()))
-        {
-            let Some(recorded) = row
-                .payment
-                .as_ref()
-                .filter(|_| row.what == api::what::PAYMENT)
-            else {
-                continue;
-            };
-            let live = !past(row, now)
-                && matches!(
-                    row.status.as_str(),
-                    api::decision::WAITING | api::decision::ALLOWED | api::decision::DECLINED
-                );
-            if !live {
-                // Run out, or withdrawn: it leaves the table.
-                table.erase(&row.id).await?;
-                state::decisions_changed();
-                continue;
-            }
-            // (Where to return is not part of what is paid.)
-            let same = row.origin == asker
-                && row.token_id == token
-                && PaymentAsked {
-                    back: String::new(),
-                    ..recorded.clone()
-                } == PaymentAsked {
-                    back: String::new(),
-                    ..asked.clone()
-                };
-            match (same, row.status.as_str()) {
-                (true, api::decision::ALLOWED) => {
-                    // Used up BEFORE the action is added, and only by the
-                    // one retry that finds it as it was.
-                    if table.erase_if(&row.id, row).await? {
-                        state::decisions_changed();
-                        // THE WALLET'S WORD (gofractally/psibase#2463): the user approved exactly this, on the
-                        // wallet's own page, and that approval is now used up. The host signs on it, unasked.
-                        add_allowed(&host::join_transaction(tx), pay, host::Allowed::Once).await?;
-                        return Ok(true);
-                    }
-                }
-                (true, api::decision::DECLINED) => {
-                    // No, for this request only: heard once.
-                    table.erase(&row.id).await?;
-                    state::decisions_changed();
-                    return Ok(false);
-                }
-                (true, _) => waiting_id = Some(row.id.clone()),
-                (false, api::decision::WAITING) => waiting += 1,
-                _ => {}
-            }
+    async fn request_payments(
+        &self,
+        tx: u64,
+        payments: Vec<api::Payment>,
+        back: String,
+    ) -> Result<bool> {
+        // Who asks: as for one payment, the broker's stamps and no
+        // argument.
+        let sender = calling_app()?;
+        signed_in()?;
+        let (asker, user) = (host::origin(), host::user());
+        // REFUSED WHOLE, before anything is recorded or anybody is asked:
+        // no line, too many, one movement twice, and any line that one
+        // payment's rules refuse (named by its place, from 1).
+        if payments.is_empty() {
+            return Err(Error::new("a list of payments names at least one"));
         }
-
-        // 2. A standing permission for this app, token and destination,
-        //    from the user's balance, while the user is in that app.
-        if asker == sender && is_own(&from, &user) {
-            if let Some((mut permission, kept)) = kept_permission(&sender, token, &to).await? {
-                if permission.check(units, now).is_ok() {
-                    // Counted before it is added, and for good (`pay`).
-                    permission.record(units, &memo_text, now);
-                    let counted = match &kept {
-                        Kept::Own(before) => {
-                            Table::<StandingRow>::new()
-                                .put_if(&standing_row(&permission), Some(before))
-                                .await?
-                        }
-                        Kept::To(before) => {
-                            let next = StandingTo {
-                                permission: psio::to_pssz(&permission),
-                                ..before.clone()
-                            };
-                            Table::<StandingTo>::new()
-                                .put_if(&next, Some(before))
-                                .await?
-                        }
-                    };
-                    if !counted {
-                        return Err(Error::new("another payment was being counted: ask again"));
-                    }
-                    state::permission_changed(&sender, token);
-                    if let Some(id) = waiting_id {
-                        table.erase(&id).await?;
-                        state::decisions_changed();
-                    }
-                    // THE WALLET'S WORD: a standing permission of the user's covers this, and it is counted.
-                    // (A host that keeps a record of standing permissions signs only while its record stands.)
-                    add_allowed(&host::join_transaction(tx), pay, host::Allowed::Standing).await?;
-                    return Ok(true);
-                }
-            }
-        }
-
-        // 3. The user decides, in the wallet's own view.
-        let about = format!("to move {} {}", asked.amount, info.label.clone());
-        if let Some(id) = waiting_id {
-            return Err(shown_to_the_user(&id, &sender, &about).await);
-        }
-        if waiting >= api::MAX_WAITING {
+        if payments.len() > api::MAX_PAYMENTS {
             return Err(Error::new(format!(
-                "{sender} has {} requests waiting for {user} in the wallet already: no more are taken until those are decided or run out",
-                api::MAX_WAITING
+                "a list of payments names at most {}: this one has {}",
+                api::MAX_PAYMENTS,
+                payments.len()
             )));
         }
-        let request = Asked {
-            id: new_id()?,
-            app: sender.clone(),
-            origin: asker,
-            what: api::what::PAYMENT.to_string(),
-            status: api::decision::WAITING.to_string(),
-            token_id: token,
-            asked_at: now,
-            user: Some(user),
-            decide_by: Some(now + api::PAYMENT_WITHIN),
-            payment: Some(asked),
-            ..Asked::default()
-        };
-        table.put(&request).await?;
-        state::decisions_changed();
-        Err(shown_to_the_user(&request.id, &sender, &about).await)
+        let mut lines: Vec<(LineAsked, api::TokenInfo)> = Vec::new();
+        for (at, payment) in payments.iter().enumerate() {
+            let (line, info) =
+                line_asked(&sender, &user, payment, false)
+                    .await
+                    .map_err(|refused| {
+                        Error::new(format!("payment {}: {}", at + 1, refused.message()))
+                    })?;
+            // (The same two places: by the numbers of their accounts.)
+            if let Some(same) = lines.iter().position(|(had, _)| {
+                (had.token_id, &had.from, &had.to) == (line.token_id, &line.from, &line.to)
+            }) {
+                return Err(Error::new(format!(
+                    "payment {} moves the same token between the same two addresses as payment {}: one line for one movement",
+                    at + 1,
+                    same + 1
+                )));
+            }
+            lines.push((line, info));
+        }
+        back_on_the_askers_origin(&back, &asker)?;
+        payments_asked(tx, sender, lines, None, back).await
     }
 
     async fn cancel_request(&self, id: String) -> Result<()> {
@@ -5763,12 +6128,8 @@ impl ApiHandler for Tokens {
                     if table.erase_if(&row.id, row).await? {
                         state::decisions_changed();
                         // THE WALLET'S WORD: the user approved exactly this on the wallet's own page.
-                        add_allowed(
-                            &host::join_transaction(tx),
-                            Service::pack().accept(token),
-                            host::Allowed::Once,
-                        )
-                        .await?;
+                        add_allowed(tx, vec![Service::pack().accept(token)], host::Allowed::Once)
+                            .await?;
                         return Ok(api::accepting::ADDED.to_string());
                     }
                 }

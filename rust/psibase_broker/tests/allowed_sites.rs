@@ -24,18 +24,24 @@ use std::path::{Path, PathBuf};
 /// (file, function) -> how many times. THE LIST. Each entry says what was
 /// consulted before the word is said.
 const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
-    // The wallet's one helper that makes the call; reached only from the two lines below.
+    // The wallet's one helper that makes the call (the host's `tx_add_allowed`, with every action of a request in
+    // the one call); reached only from the lines below.
     (
         "packages/user/Tokens/client-plugin/src/plugin.rs",
         "add_allowed",
         1,
     ),
-    // 1. `Allowed::Once`: after `erase_if` used up the record of exactly this request, approved by the user on
-    //    the wallet's own page. 2. `Allowed::Standing`: after `put_if` counted the payment against a standing
-    //    permission of the user's for this app, token and destination.
+    // The one decision about the payments an app asks for: `request_payment` (one line) and `request_payments`
+    // (a list, gofractally/psibase#2744) both end here.
+    // 1. `Allowed::Once`: after `erase_if` used up the record of exactly this request (every line of it, in
+    //    order), approved by the user on the wallet's own page. Its actions are the transfers of the RECORDED
+    //    lines and, before the first transfer of a token the record said the approval also accepts, the user's
+    //    `accept` of it: nothing the record did not show.
+    // 2. `Allowed::Standing`: after one conditional write counted EVERY line against the user's standing
+    //    permission for this app, that line's token and destination; never where a line needs an acceptance.
     (
         "packages/user/Tokens/client-plugin/src/plugin.rs",
-        "request_payment",
+        "payments_asked",
         2,
     ),
     // `Allowed::Once`: after `erase_if` used up the record of exactly this request (kind `accept`, this asker, this
