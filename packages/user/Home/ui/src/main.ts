@@ -1240,16 +1240,20 @@ const settingsUi = settingsView(el, {
         const name = who ? roles.nameOf(inUse(who, rolePath)) : "";
         return { name: `Settings for you in ${name}`, about: `Only you see these, and only while you act as ${name}. Your own settings as @${who ?? ""} are separate` };
     },
-    // ON A PHONE the list leads to a section and the section's row leads back: one entry of the tab's history each
-    // way, so the browser's Back does what the row does. Wide, the list stands beside the section: choosing another
-    // section is no step of the history, and Back leaves Settings.
+    // EVERY SECTION IS A PLACE WITH AN ADDRESS OF ITS OWN (the address decides the view: place.ts). Choosing one is
+    // the person's move: ONE entry of the tab's history, on a wide screen as on a phone, so that Back returns to what
+    // was shown before. Only where the row names what is shown already (wide, at the bare address, the first section
+    // stands beside the list) is nothing added: the same view takes its own address.
+    // ON A PHONE the section's row back to the list is the browser's Back where the list is the entry before
+    // (`settingsList`: the row then does what Back does); where it is not (the section was opened by its address),
+    // it is a move to the list.
     go: (section) => {
         const narrow = document.body.dataset.width === "narrow";
         if (!section) {
             if (place.carried().settingsList) return place.back();
-            place.corrected(settingsAddress(), null);
-        } else if (narrow) place.moved(settingsAddress(section), { settingsList: true });
-        else place.corrected(settingsAddress(section), null);
+            place.moved(settingsAddress());
+        } else if (!narrow && shownFor(settingsWanted() ?? { word: "" }, narrow, rolePath.length > 0).section === section) place.corrected(settingsAddress(section), null);
+        else place.moved(settingsAddress(section), narrow ? { settingsList: true } : null);
         draw();
     },
 });
