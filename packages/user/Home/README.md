@@ -1751,12 +1751,33 @@ it, each with what it needs.
   - *The word is for that load only.* Counting the frame's `load` events:
     at the first the dock posts `{type:"word", word}` to the frame's
     window for the app's origin only (the browser hands it to no document
-    of another origin). At any later one (the frame moved itself, loaded
-    itself again, or the browser moved it) nothing is posted, W is dead,
-    and the slot is covered at once: "<App>'s page left for another page."
-    with "Reload <App>", which makes a new frame at the last place the dock
-    loaded. Such a page has no say: its `route`, title and requests to open
-    things are not taken.
+    of another origin). At any later one the word is not posted again.
+  - *A later load puts a shown slot in doubt.* A browser fires the frame's
+    `load` again for a new document, and also with the same document still
+    in the frame (when the tab steps back over a place the page pushed).
+    The dock cannot read which, so it asks, once: it posts
+    `{type:"challenge", challenge}` (fresh and random, as long as a word)
+    to the frame's window for the app's origin only. The page that holds W
+    answers `{type:"proof", word, challenge}` (the library does), from the
+    frame's own window at the app's origin, and the slot is as it was, the
+    load counted.
+    - *In doubt* the frame stays drawn and takes no press and no key, and
+      nothing it says is taken. What it says at the app's origin is kept,
+      up to 64 things, and taken in order when the answer comes; the 65th
+      ends the doubt.
+    - *No answer within 330 ms* (`PROOF_WAIT_MS`: one wait, nothing asked
+      twice), or the challenge with another word: W is dead and the slot is
+      covered, "<App>'s page left for another page." with "Reload <App>",
+      which makes a new frame at the last place the dock loaded. Such a
+      page has no say: its `route`, title and requests to open things are
+      not taken.
+    - *Any other answer changes nothing:* another challenge, another
+      origin, a window inside the frame, a second answer.
+    - *A slot that is not shown* (no hello yet, covered, in doubt already)
+      is dead at a later load at once.
+    - *A page that cannot answer* is covered when the wait runs out: one
+      whose library is from before the challenge, and "Account & keys",
+      which keeps its own few words with the dock.
   - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
     it starts, so its hello is as early as before the word; one that starts
     after the load never heard the post). Answered only to the frame's own
@@ -1839,11 +1860,15 @@ it, each with what it needs.
   - *The approval window's frame* is under the same rule (a word, the
     path of the owning app's `approve.html`, one load; `slot.ts`
     `askPage`): nothing of its page is drawn, and it takes no press, until
-    its hello is taken. A page there that brings neither, or moves itself,
-    is never shown, and the window says nothing can be answered here.
-  - One limit: the cover comes at the frame's `load`, the first thing the
-    browser tells the dock, so a page that takes its frame elsewhere can be
-    on screen from the other page's first paint until its `load`.
+    its hello is taken. A page there that brings neither, or moves itself
+    before its hello, is never shown, and the window says nothing can be
+    answered here. A later load of a page that was shown puts it in doubt
+    as above: drawn, no press, until it answers; with no answer the window
+    says nothing can be answered here.
+  - One limit: the dock hears of a new document only at the frame's `load`,
+    so a page that takes its frame elsewhere is on screen from the other
+    page's first paint until its `load`, and then, drawn but with no press
+    and no key, for the 330 ms of the doubt.
 
 ## Somebody who is not signed in
 
