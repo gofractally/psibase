@@ -10,6 +10,8 @@ export const usdText = (atoms: bigint, places = 2): string => num(usd(atoms), pl
 export const btcText = (atoms: bigint): string => btc(atoms).toLocaleString("en-US", { maximumFractionDigits: 8 }) + " BTC";
 /** A price of the example's market: USD for 1 BTC. */
 export const priceText = (v: number): string => num(v, 2);
+/** A price of the book, or the step between two of them, exactly: with the places it has, never fewer than the cents. */
+export const stepText = (v: number): string => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 /** A rate a year, from millionths. */
 export const rateText = (ppm: number, places = 2): string => (ppm / 1e4).toFixed(places) + "%";
 /** A margin level: how many times what is owed the collateral is worth. */

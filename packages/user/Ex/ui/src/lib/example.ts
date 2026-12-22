@@ -130,3 +130,121 @@ export const DEAR = {
     loan: 19_029_461n,
     firstSale: { after: 734_400, sold: 7_324n, repaid: 39_464n },
 };
+
+// ---------------------------------------------- the pool and the book in turn
+/** A price as the exchange counts it: `quote` of the smallest unit of USD for `base` of the smallest unit of BTC. */
+export type At = { quote: bigint; base: bigint };
+/** That price in USD for 1 BTC. */
+export const priceOf = (a: At): number => (Number(a.quote) / Number(a.base)) * 1e4;
+/** A price in USD for 1 BTC, as the exchange counts it. */
+export const at = (usdForOne: number): At => ({ quote: BigInt(Math.round(usdForOne * 1e4)), base: BTC });
+
+/** The whole part of a square root. */
+function root(n: bigint): bigint {
+    if (n < 2n) return n;
+    let x = 1n << BigInt((n.toString(2).length + 1) >> 1);
+    for (;;) {
+        const y = (x + n / x) >> 1n;
+        if (y >= x) return x;
+        x = y;
+    }
+}
+/** Orders resting at one price: the price, and how much BTC they offer together. */
+export type Resting = { at: At; base: bigint };
+/** A part of a purchase: who sold it, how much, what it cost, the fee on it, and the pool as it stands after it. */
+export type Part = { by: "pool" | "orders"; base: bigint; quote: bigint; fee: bigint; after: Pool };
+/**
+ * A PURCHASE AT THE MARKET, FILLED IN TURN (the service's rule 9). The pool sells while its price is under the price
+ * of the next resting orders, and stops where it would pass it; those orders sell at their price; then the pool sells
+ * again. `asks`: the orders resting, the cheapest first. `p`: a pool as it was made (what it keeps multiplied is its
+ * two amounts multiplied). Each part pays its own fee, and every rounding is in the pool's or the orders' favour.
+ */
+export function buyInTurn(p: Pool, asks: Resting[], want: bigint, ppm: bigint = FEE_PPM): Part[] {
+    const kept = p.base * p.quote, parts: Part[] = []; // prettier-ignore
+    let { base, quote } = p, left = want; // prettier-ignore
+    const least = (a: bigint, b: bigint) => (a < b ? a : b);
+    /** The pool sells: all that is left, or up to the price `ahead`. */
+    const fromPool = (ahead: At | null) => {
+        // (the pool's last unit of BTC is not sold; before a price it sells until one more unit would take it there)
+        let sells = least(left, base - 1n);
+        if (ahead) sells = least(sells, base - (root((kept * ahead.base) / ahead.quote) + 1n));
+        if (sells <= 0n) return;
+        const cost = ceilDiv(kept, base - sells) - quote, pays = cost > 1n ? cost : 1n; // prettier-ignore
+        base -= sells; quote += pays; left -= sells; // prettier-ignore
+        parts.push({ by: "pool", base: sells, quote: pays, fee: feeOn(pays, ppm), after: { base, quote } });
+    };
+    for (const ask of asks) {
+        fromPool(ask.at);
+        if (left <= 0n) break;
+        const sells = least(left, ask.base), pays = costAt(sells, ask.at); // prettier-ignore
+        left -= sells;
+        parts.push({ by: "orders", base: sells, quote: pays, fee: feeOn(pays, ppm), after: { base, quote } });
+    }
+    if (left > 0n) fromPool(null);
+    return parts;
+}
+/**
+ * WHAT SUCH A PURCHASE MOVES, as the transfers it makes: the BTC arrives from the pool (once) and from the resting
+ * orders; the buyer pays the resting orders their price (it waits in the market's account) and pays the pool the
+ * price of its parts and the fee of every part.
+ */
+export function movedBy(parts: Part[]) {
+    const of = (by: Part["by"], what: (p: Part) => bigint) => parts.filter((p) => p.by === by).reduce((all, p) => all + what(p), 0n);
+    const fee = parts.reduce((all, p) => all + p.fee, 0n);
+    return { fromPool: of("pool", (p) => p.base), fromOrders: of("orders", (p) => p.base), toOrders: of("orders", (p) => p.quote), toPool: of("pool", (p) => p.quote) + fee };
+}
+/**
+ * THE DOCS' ORDER: a purchase of 1 BTC at the market while the two orders of `LEVEL` rest (0.1 BTC together, at
+ * 54,062.50). The pool sells until its price is theirs, they sell all they offer, the pool sells the rest. `alone`:
+ * the same purchase had no order rested, and `dearer` how much more that costs with its fee. `moved`: its transfers.
+ */
+export const TURN = (() => {
+    const want = BTC, rests: Resting = { at: LEVEL.at, base: LEVEL.bea + LEVEL.dan }; // prettier-ignore
+    const parts = buyInTurn(POOL, [rests], want), sum = (of: (p: Part) => bigint) => parts.reduce((all, p) => all + of(p), 0n); // prettier-ignore
+    const pays = sum((p) => p.quote), fee = sum((p) => p.fee), alone = buyFromPool(POOL, want); // prettier-ignore
+    return { want, rests, parts, pays, fee, total: pays + fee, after: parts[parts.length - 1].after, alone, dearer: alone.total - (pays + fee), moved: movedBy(parts) };
+})();
+/** While that order fills, after `bought` of it: who sells the next bit, and its price in USD for 1 BTC. */
+export function nextBit(bought: bigint): { by: "pool" | "orders"; price: number } {
+    const [first, orders] = TURN.parts, done = bought > 0n ? buyInTurn(POOL, [TURN.rests], bought) : []; // prettier-ignore
+    if (bought >= first.base && bought < first.base + orders.base) return { by: "orders", price: priceOf(TURN.rests.at) };
+    return { by: "pool", price: price(done.length ? done[done.length - 1].after : POOL) };
+}
+
+// ------------------------------------------------------------ the book's prices
+/**
+ * WHERE AN ORDER RESTS: at the book's price BACK from the price typed, never past it. A buy: the highest price of the
+ * book at or under it. A sell: the lowest at or over it. A price of the book is a whole number of ten binary digits
+ * (512 to 1,023), multiplied or divided by two as often as needed, in the tokens' smallest units.
+ */
+export function restsBack(typed: At, side: "buy" | "sell"): At {
+    let up = 1n, down = 1n; // prettier-ignore
+    const digits = (rounded: "down" | "up") => (rounded === "up" ? ceilDiv(typed.quote * down, typed.base * up) : (typed.quote * down) / (typed.base * up));
+    while (digits("down") < 512n) down *= 2n;
+    while (digits("down") > 1_023n) up *= 2n;
+    const m = digits(side === "sell" ? "up" : "down");
+    // (rounded up past 1,023: the next price is 512, at the next doubling)
+    if (m > 1_023n) return down > 1n ? { quote: 512n, base: down / 2n } : { quote: 1_024n * up, base: 1n };
+    return { quote: m * up, base: down };
+}
+/** The ten digits of a price of the book. */
+const digitsOf = (a: At): bigint => {
+    let m = a.quote;
+    while (m > 1_023n) m /= 2n;
+    return m;
+};
+/**
+ * The smallest order that may rest at a price of the book: one whole token (`whole` of its smallest units) over the
+ * price's ten digits, rounded up. It is worth one step of the price.
+ */
+export const leastResting = (a: At, whole: bigint = BTC): bigint => ceilDiv(whole, digitsOf(a));
+/**
+ * THE BOOK'S PRICES round the pool's price of 54,000: the price under it and the price over it (where the orders of
+ * `LEVEL` rest), the step between two, and two orders typed between the book's prices with where each rests. `least`:
+ * the smallest order that may rest at the price over the pool's, and what it is worth there.
+ */
+export const BOOK = (() => {
+    const pool = at(price(POOL)), under = restsBack(pool, "buy"), over = restsBack(pool, "sell"), least = leastResting(over); // prettier-ignore
+    const typed = (usdForOne: number, side: "buy" | "sell") => ({ typed: usdForOne, rests: restsBack(at(usdForOne), side) });
+    return { under, over, step: priceOf(over) - priceOf(under), buy: typed(53_950, "buy"), sell: typed(54_100, "sell"), least, leastWorth: costAt(least, over) };
+})();

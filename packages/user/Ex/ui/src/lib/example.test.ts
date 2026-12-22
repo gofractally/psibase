@@ -5,11 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AFTER_SALES, BEFORE_SALES, DEAR, FALL, LEAST, LEVEL, LONG, POOL, SALES, TESTED, YEAR, costAt, cover, feeOn, interest, partOf, price, ratePath, standing, usd } from "./example";
+import { AFTER_SALES, type At, BEFORE_SALES, BOOK, BTC, DEAR, FALL, FEE_PPM, LEAST, LEVEL, LONG, POOL, type Part, SALES, TESTED, TURN, YEAR, at, buyInTurn, costAt, cover, feeOn, interest, leastResting, movedBy, nextBit, partOf, price, priceOf, ratePath, restsBack, standing, usd } from "./example";
+import { minimumBase, restsAt } from "./price";
+import { take } from "./take";
 
 type Transfer = { token: number; from: string; to: string; amount: string; memo: string };
 type Event = { name: string; fields: (string | number)[] };
-type Step = { time: number; sender: string; action: string; args: Record<string, unknown>; expect: { result: Record<string, string> | null; transfers: Transfer[]; events: Event[] } };
+type Step = { time: number; sender: string; action: string; args: Record<string, unknown>; expect: { result: Record<string, string> | null; refused?: string | null; transfers: Transfer[]; events: Event[] } };
 type Vector = { steps: Step[]; final: { rows: { address: string; token: number; amount: string }[] } };
 const vector = (name: string): Vector => JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../vectors", name + ".vec.json"), "utf8"));
 
@@ -140,5 +142,93 @@ describe("the example's figures, against the exchange's own test files", () => {
         expect(first.time - dear.steps[open].time).toBe(DEAR.firstSale.after);
         expect(first.expect.transfers.find((t) => t.memo === "Forced cover")!.amount).toBe(String(DEAR.firstSale.sold));
         expect(String(events(first, "coverMade")[0][4])).toBe(String(DEAR.firstSale.repaid));
+    });
+
+    // ------------------------------------------------ the pool and the book in turn
+    type OrderArg = { side: number; amount: string; limit: { quote: string; base: string } };
+    const rests = (s: Step): At => { const r = (s.expect.result as unknown as { restsAt: { m: number; x: number } }).restsAt; return { quote: BigInt(r.m), base: 1n << BigInt(-r.x) }; }; // prettier-ignore
+    const typedAt = (s: Step): At => { const l = (s.args.order as OrderArg).limit; return { quote: BigInt(l.quote), base: BigInt(l.base) }; }; // prettier-ignore
+    const sum = (parts: Part[], of: (p: Part) => bigint) => parts.reduce((all, p) => all + of(p), 0n);
+
+    it("an order filled in turn: the example's rule gives the three-price play's purchase, part by part, as its transfers say it, and leaves the pool as it left it", () => {
+        // (`take-level-three`: 1,001 for sale at 801/8, 2,003 at 802/8, 3,001 at 803/8; a buy with 803/8 as its worst price fills 1,875,747)
+        const play = vector("take-level-three"), made = play.steps[0], buy = play.steps.find((s) => s.action === "take")!, r = buy.expect.result!; // prettier-ignore
+        const asks = play.steps.filter((s) => s.action === "placeLimit").map((s) => ({ at: typedAt(s), base: BigInt((s.args.order as OrderArg).amount) }));
+        const parts = buyInTurn({ base: BigInt(made.args.baseAmount as string), quote: BigInt(made.args.quoteAmount as string) }, asks, BigInt(r.base));
+        expect(parts.map((p) => p.by)).toEqual(["pool", "orders", "pool", "orders", "pool", "orders"]);
+        expect([sum(parts, (p) => p.base), sum(parts, (p) => p.quote), sum(parts, (p) => p.fee)].map(String)).toEqual([r.base, r.quote, r.fee]);
+        expect(parts[parts.length - 1].after).toEqual(poolAfter(buy));
+        const sent = (memo: string, side: "from" | "to", account: string) => buy.expect.transfers.filter((t) => t.memo === memo && t[side].startsWith(account)).map((t) => t.amount);
+        const moved = movedBy(parts);
+        // what was bought arrives once from each price's orders (kind 19) and once from the pool (kind 18)
+        expect(sent("Order filled", "from", "ex.ex.19.")).toEqual(parts.filter((p) => p.by === "orders").map((p) => String(p.base)));
+        expect(sent("Order filled", "from", "ex.ex.19.").reduce((all, a) => all + BigInt(a), 0n)).toBe(moved.fromOrders);
+        expect(sent("Order filled", "from", "ex.ex.18.")).toEqual([String(moved.fromPool)]);
+        // what is paid leaves once for the resting orders (the market's account, kind 22) and once for the pool, every fee with it
+        expect(sent("Payment for a trade", "to", "ex.ex.22.")).toEqual([String(moved.toOrders)]);
+        expect(sent("Payment for a trade", "to", "ex.ex.18.")).toEqual([String(moved.toPool)]);
+    });
+
+    it("the docs' order of 1 BTC: the pool, the two resting orders of the page before, the pool again; the page's own order library fills it the same", () => {
+        const [first, orders, last] = TURN.parts;
+        expect(TURN.parts.map((p) => p.by)).toEqual(["pool", "orders", "pool"]);
+        expect([TURN.want, TURN.rests.at, TURN.rests.base]).toEqual([BTC, LEVEL.at, LEVEL.bea + LEVEL.dan]);
+        expect(orders.base).toBe(TURN.rests.base);
+        expect([orders.quote, orders.fee]).toEqual([costAt(TURN.rests.base, LEVEL.at), feeOn(costAt(TURN.rests.base, LEVEL.at))]);
+        expect([TURN.pays, TURN.fee, TURN.total]).toEqual([sum(TURN.parts, (p) => p.quote), sum(TURN.parts, (p) => p.fee), sum(TURN.parts, (p) => p.quote + p.fee)]);
+        const filled = take({ ...POOL, k: POOL.base * POOL.quote }, [{ side: "SELL", price: restsAt(LEVEL.at, "SELL")!, remaining: TURN.rests.base }], "BUY", TURN.want, null, 32, Number(FEE_PPM));
+        expect([filled.left, filled.base, filled.quote, filled.fee, filled.pool_base, filled.pool]).toEqual([0n, TURN.want, TURN.pays, TURN.fee, first.base + last.base, TURN.after]);
+        // the pool sells up to the orders' price and not past it: its price as the turn passes is theirs, to the cent
+        expect([two(price(first.after)), price(first.after) <= LEVEL.price]).toEqual([LEVEL.price, true]);
+        // from the pool alone the same purchase is the plain rule's, and dearer by the difference
+        const alone = take({ ...POOL, k: POOL.base * POOL.quote }, [], "BUY", TURN.want, null, 32, Number(FEE_PPM));
+        expect([TURN.alone.pays, TURN.alone.fee]).toEqual([alone.quote, alone.fee]);
+        expect(TURN.dearer).toBe(alone.quote + alone.fee - TURN.total);
+        expect(TURN.dearer > 0n).toBe(true);
+        // what it moved is the same rule's, and is all of it: the BTC bought, the price and the fee
+        expect(TURN.moved).toEqual(movedBy(TURN.parts));
+        expect([TURN.moved.fromPool + TURN.moved.fromOrders, TURN.moved.toPool + TURN.moved.toOrders]).toEqual([TURN.want, TURN.total]);
+    });
+
+    it("while that order fills: who sells the next bit and at what price, at the start, as each turn passes, and at the end", () => {
+        const [first, orders] = TURN.parts, mid = first.base + orders.base / 2n; // prettier-ignore
+        expect(nextBit(0n)).toEqual({ by: "pool", price: price(POOL) });
+        expect(nextBit(first.base - 1n).by).toBe("pool");
+        expect(nextBit(first.base)).toEqual({ by: "orders", price: LEVEL.price });
+        expect(nextBit(mid)).toEqual({ by: "orders", price: LEVEL.price });
+        expect(nextBit(first.base + orders.base)).toEqual({ by: "pool", price: price(first.after) });
+        expect(nextBit(TURN.want)).toEqual({ by: "pool", price: price(TURN.after) });
+        // half-way through the pool's first part its price is what a purchase of that much alone leaves
+        expect(nextBit(first.base / 2n).price).toBe(price(take({ ...POOL, k: POOL.base * POOL.quote }, [], "BUY", first.base / 2n, null, 32, Number(FEE_PPM)).pool));
+    });
+
+    it("the book's prices: an order rests back from the price typed as the play's orders do, and the example's four prices are the page's own", () => {
+        // (`back-between`: a buy typed at 100.1 rests at 800/8, a sell at 801/8; prices typed on the book rest there)
+        const play = vector("back-between").steps.filter((s) => s.action === "placeLimit");
+        expect(play.length).toBe(6);
+        for (const s of play) expect(restsBack(typedAt(s), (s.args.order as OrderArg).side === 0 ? "buy" : "sell")).toEqual(rests(s));
+        const same = (a: At, side: "BUY" | "SELL") => { const p = restsAt(a, side)!; return p.x >= 0 ? { quote: BigInt(p.m) << BigInt(p.x), base: 1n } : { quote: BigInt(p.m), base: 1n << BigInt(-p.x) }; }; // prettier-ignore
+        expect([BOOK.under, BOOK.over, BOOK.buy.rests, BOOK.sell.rests]).toEqual([same(at(price(POOL)), "BUY"), same(at(price(POOL)), "SELL"), same(at(BOOK.buy.typed), "BUY"), same(at(BOOK.sell.typed), "SELL")]);
+        // the first price over the pool's is where the two orders of the docs rest; the four are neighbours, one step apart
+        expect(BOOK.over).toEqual(LEVEL.at);
+        expect([BOOK.buy.rests, BOOK.under, BOOK.over, BOOK.sell.rests].map(priceOf)).toEqual([-2, -1, 0, 1].map((n) => LEVEL.price + n * BOOK.step));
+        expect(BOOK.step).toBe(78.125);
+        // never past what was typed
+        expect([priceOf(BOOK.buy.rests) <= BOOK.buy.typed, priceOf(BOOK.sell.rests) >= BOOK.sell.typed]).toEqual([true, true]);
+        // a sell typed just over the last price before the prices double rests at the first price after it (127.98 at 128, 1,023.5 at 1,024)
+        for (const typed of [{ quote: 8_191n, base: 64n }, { quote: 2_047n, base: 2n }]) expect(restsBack(typed, "sell")).toEqual(same(typed, "SELL"));
+        expect([restsBack({ quote: 8_191n, base: 64n }, "sell"), restsBack({ quote: 2_047n, base: 2n }, "sell")]).toEqual([{ quote: 512n, base: 4n }, { quote: 1_024n, base: 1n }]);
+    });
+
+    it("the smallest order that may rest: one under it is refused in the play and it rests, and the example's is the page's own and worth one step", () => {
+        // (`rest-under-minimum`: tokens of 4 places; at 801/8 an order of 12 is refused, one of 13 rests)
+        const play = vector("rest-under-minimum").steps.filter((s) => s.action === "placeLimit").slice(-2);
+        const least = leastResting(typedAt(play[1]), 10_000n);
+        expect(play.map((s) => [(s.args.order as OrderArg).amount, s.expect.refused ?? null])).toEqual([[String(least - 1n), "order too small"], [String(least), null]]);
+        expect(BOOK.least).toBe(minimumBase(restsAt(LEVEL.at, "SELL")!, 8));
+        // (a price written with more than ten digits counts by its ten: 1,024 is 512 doubled)
+        expect(leastResting({ quote: 1_024n, base: 1n }, 10_000n)).toBe(minimumBase({ m: 512, x: 1 }, 4));
+        expect(BOOK.leastWorth).toBe(costAt(BOOK.least, LEVEL.at));
+        expect(Math.abs(usd(BOOK.leastWorth) - BOOK.step)).toBeLessThan(0.001);
     });
 });
