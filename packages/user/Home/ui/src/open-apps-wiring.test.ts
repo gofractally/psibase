@@ -60,7 +60,7 @@ describe("a close, in the page", () => {
     });
     it("THE APP IN FRONT CLOSED: the home screen, as the panel's own Home shows it", () => {
         expect(handed).toContain("home: () => goHome(),");
-        expect(body("goHome")).toMatch(/storeUp = false;\s*drawDesktop\(\);\s*showDesktop\(true\);\s*$/);
+        expect(body("goHome")).toMatch(/save\(\);\s*drawDesktop\(\);\s*showDesktop\(true\);\s*$/);
         expect(main).toMatch(/case "desktop":\s*closePanel\(\);\s*(?:\/\/[^\n]*\s*)*return goHome\(\);/);
     });
     it("an app behind closed: what the dock shows is drawn again", () => {

@@ -56,7 +56,6 @@ const PROMPT = `void navigator.credentials.get({ publicKey: { challenge: new Uin
 const FAULTS = [
     // ---- step 2: the app is added and opened from Home's grid; never asked, its plugin's own send is refused ----
     { step: 2, name: "an icon of the home screen opens nothing", file: MAIN, find: `            tryAgain(app);\n            show(app, undefined, true, undefined, "pressed");\n        },\n        onRemove:`, put: `            tryAgain(app);\n        },\n        onRemove:` },
-    { step: 2, name: "adding an app asks the passkey", file: MAIN, find: "    adding = app;\n    drawStore();\n    void hooks\n        .addApp(app)", put: `    adding = app;\n    drawStore();\n    ${PROMPT}\n    void hooks\n        .addApp(app)` },
     {
         // (THE WALK'S PREMISE: what the app sends by itself has no call of its page at its root. Planted away, the
         // host does not judge the send by the switch, and nothing after step 2 would say anything about the switch.)

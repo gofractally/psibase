@@ -51,7 +51,6 @@ const FAULTS = [
     // (`dockCant`). With every connection cut both are so, and either alone keeps the badges away: the fault takes
     // both. The store unreachable WITH a network, the account's apps known, is a state no walk here makes.)
     { name: `"Remove" is offered with no network`, own: true, file: MAIN, find: "        offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),", put: "        offer: !!carry && dockRead," },
-    { name: `the store's list offers "Add" with no network`, own: true, file: MAIN, find: "              link.dark(STORE_APP)\n              ? []", put: "              link.dark(STORE_APP) && mine\n              ? []" },
     // ---- what is kept, and when ----
     { name: "the layout handed back is not put in the account's settings", own: true, file: MAIN, find: "            putSettings({ launcher: layout });", put: '            console.warn("home: not kept", layout.pages.length);' },
     { name: "every drop is handed to be kept", own: true, file: TSX, find: "        land(f, air.key, made.into ?? null);", put: "        land(f, air.key, made.into ?? null);\n        dirty = false;\n        props.onKeep(layout());" },
@@ -103,9 +102,8 @@ const FAULTS = [
         put: '    const had = dockRead ? apps.length : -1;\n    apps = dockOf(cards, CANDIDATES, who ?? "");\n    if (had >= 12 && apps.length > had) return location.reload();\n    dockRead = true;',
     },
     { name: "an app that comes is handed to be kept", own: true, file: TSX, find: "                const now = layout();\n                // (What was in the air", put: "                const now = layout();\n                if (was.apps.length < next.apps.length) next.onKeep(now);\n                // (What was in the air" },
-    { name: "the store's list is asked for again whenever the store says the account's apps", own: true, file: MAIN, find: '    apps = dockOf(cards, CANDIDATES, who ?? "");\n    dockRead = true;', put: '    apps = dockOf(cards, CANDIDATES, who ?? "");\n    if (dockRead) readStore();\n    dockRead = true;' },
     // ---- whose it is ----
-    { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "        storeUp = false;\n        return launcher.clear();", put: "        storeUp = false;\n        return;" },
+    { name: "signed out, the icons of the account stay in the page", own: true, file: MAIN, find: "    if (!as) return launcher.clear();", put: "    if (!as) return;" },
     { name: "signing out removes the device's copy of the settings", own: true, file: MAIN, find: "            return void account.signOut();", put: '            localStorage.removeItem(settingsStoreFor(who ?? "", rolePath));\n            return void account.signOut();' },
     { name: "the device keeps one copy of the settings for every account", own: true, file: MAIN, find: "    const key = settingsStoreFor(who, rolePath);", put: '    const key = settingsStoreFor("everybody", rolePath);' },
     {

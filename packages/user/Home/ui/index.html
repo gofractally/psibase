@@ -86,25 +86,6 @@
                 <div id="tiles"></div>
                 <!-- THE ACCOUNT'S APPS AS A HOME SCREEN: icons on screens that are swiped, folders, a mode in which they are moved (src/launcher.tsx, put here by main.ts `drawLauncher`). -->
                 <div id="launcher-root"></div>
-                <!-- THE APP STORE's own list, to find more in (main.ts, "the store"): the screen behind the store's icon, with the way back. -->
-                <section id="store-screen" hidden aria-labelledby="store-head">
-                    <button id="store-back" class="st-back" type="button" data-do="store-back"><span aria-hidden="true">‹</span> Home</button>
-                    <div id="store">
-                        <label id="store-find-row">
-                            <span aria-hidden="true">⌕</span>
-                            <input id="store-find" type="search" placeholder="Search apps" aria-label="Search apps" autocomplete="off" spellcheck="false" />
-                        </label>
-                        <div class="list-head-row">
-                            <h2 id="store-head" class="list-head">App Store</h2>
-                            <a id="store-all" class="link" href="/@appstore/" data-open="appstore" data-path="/">See all</a>
-                        </div>
-                        <div id="store-cats" role="group" aria-label="Categories"></div>
-                        <h3 id="store-featured-head" class="list-sub" hidden>Featured</h3>
-                        <div id="store-featured" class="rows-card"></div>
-                        <div id="store-list" class="rows-card"></div>
-                        <p id="store-said" hidden></p>
-                    </div>
-                </section>
             </section>
             <!-- SETTINGS: the dock's own page for the account's settings (src/settings.ts), at `/#settings`. Not a frame, and not in the account's drop-down. -->
             <section id="settings" hidden aria-label="Settings"></section>

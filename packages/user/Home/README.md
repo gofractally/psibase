@@ -863,9 +863,10 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
-    page is the store's front** (2026-12-11; the owner: "the app store is
-    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
+36. **Which apps are in a dock is the app store's answer; the store
+    itself is the store's own page** (2026-12-11; the owner: "the app
+    store is what puts an app in a dock"; 2026-12-21, the owner, of the
+    store's icon: "this is the page I expected to see: /@appstore/"). `ui/src/store.ts` (the rules, tested
     apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
     `appstore`'s `my_apps` for the account: the apps the network pre-adds
     plus the ones the account added, in the account's order, each with the
@@ -875,12 +876,18 @@ Each with the alternative that was not taken.
     and no app is opened to learn it. The last answer is kept on the
     device per account (`home.dock.v1`) and is the first picture of the
     next load; the store's answer replaces it.
-    THE LANDING PAGE under the account's own apps is discovery: the
-    store's categories, its featured apps and its list, each row with
-    "Add" (one call, `add`, on the same channel; the dock redraws on the
-    store's `changed`) or "Open". A row's name opens the store's page of
-    that app in the frame. "Get more apps" in the network's panel opens
-    the store. PICTURES are the
+    THE DOCK DRAWS NO LIST OF THE STORE'S (2026-12-21). Until then the
+    landing page had one of its own behind the store's icon (categories,
+    featured apps, a list with "Add"): a view with no address, which the
+    tab's Back and a reload could not return to. THE STORE'S ICON on the
+    home screen is an app's icon like any other: the store's own page, in
+    its frame, at `/@appstore/`, one entry of the tab's history; finding,
+    reading about and adding an app are that page's. "Get more apps" in
+    the network's panel opens the same page. What the dock still asks of
+    the store is what it must know: the account's apps, and which apps
+    the store names (its list and its featured apps, watched and drawn
+    nowhere: `noteCards`), so that a row of the dock's own is offered
+    only for an app this network has. PICTURES are the
     store's own door for a listing's picture, asked through the dock
     (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
     so a gated network needs no exception. A picture that fails is the
@@ -893,9 +900,7 @@ Each with the alternative that was not taken.
     AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
     added it (the store is asked about that one account, once); it is in
     no list until it is added. An account the store does not list gets
-    the line and the link to a tab of its own, as before. The search
-    field looks in both parts and says `No app matches "..."` once, when
-    neither has it.
+    the line and the link to a tab of its own, as before.
     The worker (decision 29) keeps none of this: `/proxy/...` and the
     store's queries are never cached.
     ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query

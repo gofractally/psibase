@@ -142,7 +142,7 @@ button.item:hover, a.item:hover { background: var(--hi); }
 .item.cant .again { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
 body[data-width="narrow"] .item.cant .again { font-size: 15px; }
 /* (In a list of the landing page: the first row of the list's own card.) */
-#tiles .item.cant, .rows-card .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
+#tiles .item.cant { min-height: 44px; padding: 8px 12px; border-radius: 0; }
 #stray .dot.notice { margin-right: 8px; vertical-align: 1px; }
 #stray b { color: var(--text); font-weight: 600; }
 .item.dim { color: var(--dim); }
@@ -214,57 +214,23 @@ body[data-width="narrow"] #welcome { padding: 20px 16px; }
 #unreached { text-align: center; padding: 18vh 24px 0; margin: 0; color: var(--dim); }
 h1 { font-size: 26px; margin: 0 0 18px; }
 /* ---- the landing page: the dock's own page, when no app is in front. It fills the stage: the account's apps as a
-   home screen, or the App Store's list behind the store's icon (launcher.css); or, alone, the line of an address
+   home screen (launcher.css); or, alone, the line of an address
    that led nowhere (#lead) or the reason the apps could not be read (#tiles). ---- */
 #desktop { display: flex; flex-direction: column; height: 100%; }
-#find-row, #store-find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
-#find-row:focus-within, #store-find-row:focus-within { border-color: var(--acc); }
-#find, #store-find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
-#find::placeholder, #store-find::placeholder { color: var(--dim); }
+#find-row { display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 0 18px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--dim); }
+#find-row:focus-within { border-color: var(--acc); }
+#find { flex: 1; min-width: 0; height: 38px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+#find::placeholder { color: var(--dim); }
 #tiles { flex: none; display: flex; flex-direction: column; width: min(640px, calc(100% - 48px)); margin: 40px auto 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
 body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 #tiles:empty { display: none; }
-.app-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; color: inherit; text-decoration: none; border-top: 1px solid var(--line); }
-.app-row:first-child { border-top: 0; }
-.app-row:hover { background: var(--hi); }
-.app-row:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.app-row .mark { width: 40px; height: 40px; border-radius: 11px; font-size: 18px; }
-.app-words { flex: 1; min-width: 0; display: grid; }
-.app-words b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.app-words small { color: var(--dim); font-size: 12.5px; }
-.app-open { flex: none; padding: 5px 14px; border-radius: 999px; background: var(--hi); color: var(--acc); font-weight: 600; }
-.app-row:hover .app-open { background: var(--track); }
-/* The store's list (main.ts, "the store"). */
-.list-head { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); letter-spacing: 0.02em; text-transform: uppercase; }
-.list-sub { margin: 0 2px 8px; font-size: 13px; font-weight: 600; color: var(--dim); }
-.list-head-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-#store-all { color: var(--acc); text-decoration: none; font-weight: 600; padding: 4px 2px; }
-#store-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
-#store-cats:empty { display: none; }
 .chip { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
 .chip:hover { background: var(--hi); }
 .chip.on { background: var(--acc); border-color: var(--acc); color: #fff; }
 .chip:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-.rows-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; margin-bottom: 14px; }
-.rows-card:empty { display: none; }
-.store-row { padding: 0 12px 0 0; }
-.store-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0 8px 12px; color: inherit; text-decoration: none; }
-.store-about:focus-visible, .store-row .app-open:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-.store-row .app-open { border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
-.app-add { background: var(--acc); color: #fff; }
-.store-row:hover .app-add { background: var(--acc); }
-.app-add[disabled] { opacity: 0.6; cursor: default; }
-#store-said { color: var(--dim); margin: 4px 2px 14px; }
-body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }
 body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }
-body[data-width="narrow"] .store-about { min-height: 64px; }
-body[data-width="narrow"] #store-all { min-height: 44px; display: inline-grid; place-items: center; }
-body[data-width="narrow"] #find-row, body[data-width="narrow"] #store-find-row { min-height: 44px; }
-body[data-width="narrow"] #find, body[data-width="narrow"] #store-find { height: 44px; font-size: 17px; }
-body[data-width="narrow"] .app-row { min-height: 64px; }
-body[data-width="narrow"] .app-words small { font-size: 14px; }
-/* (The whole row is the link, 64 pt high. Its "Open" marks where to press, itself 44 pt.) */
-body[data-width="narrow"] .app-open { min-width: 64px; min-height: 44px; display: grid; place-items: center; padding: 0 14px; }
+body[data-width="narrow"] #find-row { min-height: 44px; }
+body[data-width="narrow"] #find { height: 44px; font-size: 17px; }
 .sub, .hint, small { color: var(--soft); }
 .sub { margin: 0; font-size: 12px; }
 #lead { flex: none; width: min(640px, calc(100% - 48px)); margin: 40px auto 18px; color: var(--soft); }
