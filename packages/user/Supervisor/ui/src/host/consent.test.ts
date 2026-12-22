@@ -9,7 +9,7 @@ import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENI
 import { accountName as hashedText, accountNumber as encodeAccountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packGrant, packTransaction, packTransfer, setAppPathOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -238,6 +238,27 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
         expect(await check([chunk, put()], under, { entered })).toBe("app-folder");
         expect(await check([act("ipfs", "setPath")], under, { entered })).toMatch(/^app-folder: /);
         expect(await check([put("home")], under, { entered })).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's/);
+    });
+    // gofractally/psibase#2624: the first write of an app the account added carries its own grant.
+    const grant = (app = "shop", quota = 262144n) => act("ipfs", "grant", packGrant({ app: n(app), quota }));
+    it("is signed: ONE grant of exactly 262,144 bytes to the page's own app, leading the write", async () => {
+        expect(await check([grant(), chunk, put()], under)).toBe("app-folder");
+        expect(await check([grant(), put()], under)).toBe("app-folder");
+    });
+    it("refused: a leading grant of ANOTHER AMOUNT, to ANOTHER APP, twice, not first, or with no write after it", async () => {
+        for (const quota of [262145n, 262143n, 0n, 1n << 40n])
+            expect(await check([grant("shop", quota), chunk, put()], under), String(quota)).toBe("app-folder: the grant that leads an app's first write is 262144 bytes, no other amount");
+        expect(await check([grant("home"), chunk, put()], under)).toBe("app-folder: a page of shop is granted shop's own folder, not another app's");
+        expect(await check([grant("home"), put("home")], under)).toMatch(/^app-folder: a page of shop is granted shop's own folder/);
+        expect(await check([grant(), grant(), put()], under)).toMatch(/^app-folder: /);
+        expect(await check([chunk, grant(), put()], under)).toMatch(/^app-folder: /);
+        expect(await check([put(), grant()], under)).toMatch(/^app-folder: /);
+        expect(await check([grant()], under)).toMatch(/^app-folder: /);
+        expect(await check([grant(), chunk], under)).toMatch(/^app-folder: /);
+        // Arguments that are not exactly grant's.
+        expect(await check([act("ipfs", "grant", Uint8Array.of(1, 2, 3)), put()], under)).toBe("app-folder: grant's arguments are not the grant that leads an app's first write");
+        const good = packGrant({ app: n("shop"), quota: 262144n });
+        expect(await check([act("ipfs", "grant", Uint8Array.of(...good, 0)), put()], under)).toMatch(/^app-folder: /);
     });
     it("refused: A PAGE NAMING ANOTHER APP's folder", async () => {
         const rx = /^app-folder: a page of shop writes shop's own folder, not another app's$/;
