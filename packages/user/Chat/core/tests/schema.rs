@@ -5,8 +5,8 @@
 
 mod common;
 use chat_core::clear::{
-    make_knock, make_room_line, make_welcome, verify_knock, verify_room_line, verify_welcome,
-    ClearError, KNOCK_WINDOW_MS,
+    make_knock, make_room_line, make_room_note, make_welcome, verify_knock, verify_room_line,
+    verify_welcome, ClearError, KNOCK_WINDOW_MS,
 };
 use chat_core::hello::make_hello;
 use chat_core::schema::{self, Carrier, ChatWire, MessageError, MessageSchema, Messages, Refused};
@@ -74,6 +74,18 @@ fn sample(name: &str) -> Option<ChatWire> {
                 "good morning",
                 Some([9; 16]),
                 &[[8; 16]],
+            )
+            .unwrap(),
+        ),
+        "room-note" => ChatWire::RoomNote(
+            make_room_note(
+                &alice.id,
+                "lobby",
+                ID,
+                alice.account,
+                1,
+                1000,
+                RoomNoteWhat::Pin(Some([9; 16])),
             )
             .unwrap(),
         ),
@@ -177,7 +189,7 @@ const SEALED: [&str; 2] = ["mail", "intro"];
 #[test]
 fn every_declared_type_goes_round() {
     let schema = ChatWire::schema();
-    assert_eq!((schema.app.as_str(), schema.version), ("chat", 1));
+    assert_eq!((schema.app.as_str(), schema.version), ("chat", 2));
     let published: MessageSchema = psio::from_pssz(&schema::published()).unwrap();
     let mut wire = 0;
     for of in &schema.messages {
@@ -225,7 +237,7 @@ fn every_declared_type_goes_round() {
                 header.sealed,
                 header.id
             ),
-            ("chat", of.name.as_str(), 1, of.sealed, None)
+            ("chat", of.name.as_str(), 2, of.sealed, None)
         );
         // The flag turned: refused, each way.
         let turned = psio::to_pssz(&MessageEnvelope {
@@ -254,8 +266,8 @@ fn every_declared_type_goes_round() {
         );
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 19, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 21);
+    assert_eq!(wire, 20, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 22);
 }
 
 #[test]
@@ -318,6 +330,7 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "want clear",
             "fetched clear",
             "state clear",
+            "room-note clear",
             "message clear in mail",
             "introduction clear in intro",
         ]
@@ -363,10 +376,10 @@ fn an_unknown_type_and_a_bare_sealed_are_refused() {
     );
     // A type of a LATER version that this build does not know: refused; one it knows, from a later version: read.
     assert_eq!(
-        schema::open(Carrier::Mailbox, &envelope("letter", true, 2)),
+        schema::open(Carrier::Mailbox, &envelope("letter", true, 3)),
         Err(Refused::Message(MessageError::UnknownType("letter".into())))
     );
-    assert!(schema::open(Carrier::Mailbox, &envelope("mail", true, 2)).is_ok());
+    assert!(schema::open(Carrier::Mailbox, &envelope("mail", true, 3)).is_ok());
     // An inner type's name is no type of the wire.
     assert_eq!(
         schema::open(Carrier::Mailbox, &envelope("message", false, 1)),
@@ -430,7 +443,19 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part"]);
     assert_eq!(taken(Carrier::Signal), ["intro", "part"]);
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
-    assert_eq!(taken(Carrier::Room), ["room-line"]);
+    assert_eq!(taken(Carrier::Room), ["room-line", "room-note"]);
+    // A room's line and a note on one ride the room's log and nothing else.
+    for name in ["room-line", "room-note"] {
+        for carrier in [
+            Carrier::Mailbox,
+            Carrier::Peer,
+            Carrier::Signal,
+            Carrier::Handshake,
+            Carrier::Channel,
+        ] {
+            assert!(!taken(carrier).contains(&name), "{name} by {carrier:?}");
+        }
+    }
     // What is clear and unsigned rides only a verified channel.
     for name in [
         "typing",

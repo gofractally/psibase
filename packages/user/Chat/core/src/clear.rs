@@ -1,19 +1,23 @@
 //! The clear, signed messages: what is sent WITHOUT sealing, because the
 //! reader has no key to seal to (a `Knock` and its `Welcome`) or because
-//! everybody may read it (a `RoomLine` of a public room). Each is signed by
+//! everybody may read it (a `RoomLine` of a public room, and a `RoomNote`
+//! on one of its messages). Each is signed by
 //! its sender's chat signing key over a domain of its own, and verified
 //! against the key row of the version it names.
 
 use crate::keys::{digest, verify_digest, Identity, PinnedKey};
 use crate::wire::{
-    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, Welcome, WelcomeSigned,
-    MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME,
+    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, RoomNote, RoomNoteSigned,
+    RoomNoteWhat, Welcome, WelcomeSigned, MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME,
 };
 use crate::Id;
 
 pub const DOMAIN_KNOCK: &[u8] = b"psibase chat/1/knock";
 pub const DOMAIN_WELCOME: &[u8] = b"psibase chat/1/welcome";
 pub const DOMAIN_ROOM_LINE: &[u8] = b"psibase chat/1/room-line";
+/// (A digest is the label and then the bytes, with nothing between: no
+/// label may be the beginning of another.)
+pub const DOMAIN_ROOM_NOTE: &[u8] = b"psibase chat/1/room-note";
 
 /// A knock, or its welcome, older or newer than this against the reader's
 /// clock is not taken.
@@ -150,13 +154,16 @@ pub fn verify_welcome(
     Ok(())
 }
 
+/// Whether these bytes may be a room's name: 3 to 32 of them.
+fn room_named(room: &str) -> bool {
+    (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&room.len())
+}
+
 /// Whether a room's name and a line's text are allowed: a name of 3 to 32
 /// bytes, a text of 1 to `MAX_ROOM_TEXT`. (More earlier messages than
 /// `MAX_ROOM_AFTER` do not pack, so such a line has no digest.)
 fn line_allowed(line: &RoomLineSigned) -> bool {
-    (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len())
-        && !line.text.is_empty()
-        && line.text.len() <= MAX_ROOM_TEXT
+    room_named(&line.room) && !line.text.is_empty() && line.text.len() <= MAX_ROOM_TEXT
 }
 
 fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
@@ -212,6 +219,59 @@ pub fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), Clear
         return Err(ClearError::WrongKeyVersion);
     }
     if !verify_digest(&author.sign, &line_digest(said)?, &line.sig) {
+        return Err(ClearError::BadSignature);
+    }
+    Ok(())
+}
+
+fn note_digest(note: &RoomNoteSigned) -> [u8; 32] {
+    digest(
+        DOMAIN_ROOM_NOTE,
+        &wire::pack(note).expect("a RoomNoteSigned with a room's name is within its size"),
+    )
+}
+
+/// A note on a message of the public room `room`, by `author`. `id`: the
+/// note's own, 16 fresh random bytes.
+pub fn make_room_note(
+    identity: &Identity,
+    room: &str,
+    id: Id,
+    author: Account,
+    author_version: u32,
+    at_ms: u64,
+    what: RoomNoteWhat,
+) -> Result<RoomNote, ClearError> {
+    if !room_named(room) {
+        return Err(ClearError::Malformed);
+    }
+    let note = RoomNoteSigned {
+        room: room.to_string(),
+        id,
+        author,
+        author_version,
+        at_ms,
+        what,
+    };
+    let sig = identity.sign_digest(&note_digest(&note));
+    Ok(RoomNote { note, sig })
+}
+
+/// Whether a note is its author's: signed by `author`, the key row of the
+/// account and version the note names. (Whether its author MAY say what it
+/// says is not asked here.)
+pub fn verify_room_note(note: &RoomNote, author: &PinnedKey) -> Result<(), ClearError> {
+    let said = &note.note;
+    if !room_named(&said.room) {
+        return Err(ClearError::Malformed);
+    }
+    if said.author != author.account {
+        return Err(ClearError::WrongSender);
+    }
+    if said.author_version != author.version {
+        return Err(ClearError::WrongKeyVersion);
+    }
+    if !verify_digest(&author.sign, &note_digest(said), &note.sig) {
         return Err(ClearError::BadSignature);
     }
     Ok(())

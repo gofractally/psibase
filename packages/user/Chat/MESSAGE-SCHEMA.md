@@ -34,7 +34,7 @@ The helper is two modules of `rust/psibase_client_plugin` (a plugin and a view a
 - `src/message_calls.rs` — the pairing of a request with its replies (§7). On its own so it can be taken out.
 
 The file is written by a test (`UPDATE_SCHEMA=1 cargo test -p chat-core --test schema`), committed
-(`site-settings/message-schema`, 28,247 bytes) and compared by the same test on every run: a change to a
+(`site-settings/message-schema`, 29,491 bytes) and compared by the same test on every run: a change to a
 message type that is not also a change to the published file fails.
 
 ## 3. The envelope
@@ -76,7 +76,7 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 1):
+Chat's types (`core/src/schema.rs`, app `chat`, version 2):
 
 | type | | what protects it |
 |---|---|---|
@@ -84,12 +84,14 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 1):
 | `intro` | sealed | sealed to the recipient's pinned key; holds an `introduction` |
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
+| `room-note` | clear | a note on a message of a public room (it is taken back; it is the pinned one, or none is): signed by its author, readable by anyone by design. The signature says who wrote the note, not that they may |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
-`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three and
-`room-line`. A type on the wrong carrier is refused.
+`dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three,
+`room-line` and `room-note`; a room's log takes those two and nothing else. A type on the wrong carrier is
+refused.
 
 `part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
 only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
@@ -113,6 +115,10 @@ newest messages of the room that the writer's device held when it wrote the line
 that a reader can tell that a message named by a line it holds is missing. That is a changed type under an old
 name, which the rule above forbids. It was done once because no client has ever sent a `room-line` (§10): there
 is no older line and no older reader of one. The number stayed 1 for it.
+
+**Version 2** adds `room-note`: one more name, as the rule says. Every envelope Chat packs says version 2 from
+then on; a reader of version 1 reads each type it knows as before, and refuses `room-note` as a name it does not
+know.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
@@ -195,4 +201,4 @@ Open:
   type is sent and taken by the direct carrier (DESIGN.md, "Transport": as built).
 - Chat's CLI view decodes nothing yet; `describe` exists and is tested for it.
 - The stable id and name of one's own instances (§8).
-- The room line is a type with sign and verify; nothing sends one.
+- The room line and the room note are types with sign and verify; nothing sends one.

@@ -666,6 +666,42 @@ pub struct RoomLine {
     pub sig: [u8; 64],
 }
 
+/// What a `RoomNote` says of a message of its room.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub enum RoomNoteWhat {
+    /// "This message is taken back."
+    Delete(Id),
+    /// "This message is the room's pinned one"; with none: "nothing is
+    /// pinned".
+    Pin(Option<Id>),
+}
+
+/// What a `RoomNote` signs: all of it but the signature.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomNoteSigned {
+    /// The room's name: its key on the chain.
+    #[psio(max = 32)]
+    pub room: String,
+    /// The note's own id: a device takes a note once and passes it on once,
+    /// as it does a line.
+    pub id: Id,
+    pub author: Account,
+    /// The version of `author`'s key row that signed.
+    pub author_version: u32,
+    pub at_ms: u64,
+    pub what: RoomNoteWhat,
+}
+
+/// A note on a message of a PUBLIC room: that it is taken back, or that it
+/// is the pinned one. Clear and signed by its author's chat signing key, as
+/// a line is, and like a line never on chain. The signature says who wrote
+/// the note, not that they may.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomNote {
+    pub note: RoomNoteSigned,
+    pub sig: [u8; 64],
+}
+
 // ------------------------------------------------------------- local store
 
 /// A sealed row of the local store.
@@ -719,6 +755,8 @@ wire! {
     Welcome => 128,
     RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 100,
     RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164,
+    RoomNoteSigned => MAX_ROOM_NAME + 64,
+    RoomNote => MAX_ROOM_NAME + 128,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,
