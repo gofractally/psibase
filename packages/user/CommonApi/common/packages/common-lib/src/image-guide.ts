@@ -14,6 +14,11 @@
 // picture of their own or their robot, with a rim or none, and what the person is called under it) and its one
 // line. WORDS AND WHAT IS SHOWN, NO DRAWING: a page draws the examples with its own elements, each image by
 // `personCoin` (the picture is `GUIDE_PICTURE`, which is in this file: nothing is fetched for the guide).
+//
+// A PAGE SAYS ONLY WHAT IS SO ON ITS NETWORK. An example that speaks of something a network may not have says what
+// it needs (`needs`), and A PAGE TAKES THE GUIDE FROM `imageGuide(network)`, which leaves out every example whose
+// need is not met there: a page on a network where no picture is sold never tells a person that one is paid for.
+// `IMAGE_GUIDE` is the words, whole; what a page draws is `imageGuide`'s answer. The credit is owed on every network.
 
 /** One image of an example: whose it is, whether it shows a picture of their own (else their robot), and whether it has its rim. */
 export type GuideImage = {
@@ -24,8 +29,20 @@ export type GuideImage = {
     called?: string;
 };
 
-/** One example: its images in order, whether the first BECOMES the second (an arrow between them), and its one line. */
-export type GuideExample = { id: string; images: readonly GuideImage[]; becomes: boolean; line: string };
+/**
+ * What an example speaks of that a network may not have. `paid`: a picture of one's own inside the rim, or an image
+ * with no rim, that an account pays for.
+ */
+export type GuideNeed = "paid";
+
+/**
+ * One example: its images in order, whether the first BECOMES the second (an arrow between them), and its one line.
+ * `needs`: what a network must have for the example to be so there; none: it is so on every network.
+ */
+export type GuideExample = { id: string; images: readonly GuideImage[]; becomes: boolean; line: string; needs?: GuideNeed };
+
+/** What a network has of what the guide speaks of. `paid`: a picture of one's own, and an image with no rim, can be paid for there. */
+export type GuideNetwork = { paid: boolean };
 
 /** The picture the examples use for "a picture of your own": hills under a sun. */
 export const GUIDE_PICTURE: string = `data:image/svg+xml,${encodeURIComponent(
@@ -54,15 +71,26 @@ export const IMAGE_GUIDE: { title: string; examples: readonly GuideExample[] } =
             ],
             becomes: true,
             line: "A robot is free. A picture of your own is paid for, and so is every copy of it.",
+            needs: "paid",
         },
         {
             id: "no-rim",
             images: [{ account: "samlee", picture: true, rim: false }],
             becomes: false,
             line: "An image with no rim costs the most to have, and to copy.",
+            needs: "paid",
         },
     ],
 };
+
+/**
+ * THE GUIDE FOR A NETWORK: its title, and the examples that are so there, in their order. An example that needs
+ * what the network does not have is left out; only a plain `true` is a yes. What a page draws.
+ */
+export const imageGuide = (network: GuideNetwork): { title: string; examples: readonly GuideExample[] } => ({
+    title: IMAGE_GUIDE.title,
+    examples: IMAGE_GUIDE.examples.filter((one) => one.needs === undefined || (one.needs === "paid" && network?.paid === true)),
+});
 
 /** The credit for the robots' drawings: the words before the licence's name, the licence's name and its own page, the words after. */
 export const ROBOT_CREDIT: { before: string; licence: { words: string; href: string }; after: string } = {

@@ -1,9 +1,10 @@
 // The guide of a person's image and the credit for the robots' drawings (src/image-guide.ts): the credit says what
-// the drawings' licence asks of whoever shows them, and each example of the guide shows what its line says.
+// the drawings' licence asks of whoever shows them, each example of the guide shows what its line says, and the
+// guide a page takes for its network (`imageGuide`) has only the examples that are so there.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { GUIDE_PICTURE, IMAGE_GUIDE, ROBOT_CREDIT, robotCredit } = await import("../src/image-guide.ts");
+const { GUIDE_PICTURE, IMAGE_GUIDE, ROBOT_CREDIT, imageGuide, robotCredit } = await import("../src/image-guide.ts");
 const { personCoin } = await import("../src/person-coin.ts");
 const { ROBOT_PARTS } = await import("../src/robot-parts.ts");
 
@@ -87,4 +88,30 @@ test("the examples' picture is in the page: an image as a data address, with not
     const markup = decodeURIComponent(GUIDE_PICTURE.slice("data:image/svg+xml,".length));
     assert.match(markup, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 \d+ \d+">.*<\/svg>$/);
     assert.doesNotMatch(markup.replace('xmlns="http://www.w3.org/2000/svg"', ""), /https?:|href|url\(/);
+});
+
+const ids = (guide) => guide.examples.map((one) => one.id);
+
+test("for a network where no picture and no image without a rim is paid for, the guide is its question and exactly the examples that need nothing", () => {
+    const guide = imageGuide({ paid: false });
+    assert.equal(guide.title, IMAGE_GUIDE.title);
+    assert.deepEqual(ids(guide), ["copy"]);
+    // (What is left is the guide's own example, whole: its images and its line.)
+    assert.deepEqual(guide.examples, [example("copy")]);
+    for (const one of guide.examples) assert.doesNotMatch(one.line, /paid|costs|no rim/);
+});
+
+test("where they are paid for the guide has every example, in the guide's own order", () => {
+    assert.deepEqual(imageGuide({ paid: true }), { title: IMAGE_GUIDE.title, examples: [...IMAGE_GUIDE.examples] });
+    assert.deepEqual(ids(imageGuide({ paid: true })), ["copy", "picture", "no-rim"]);
+});
+
+test("only a plain yes is a yes: anything else said of a network leaves the examples that need nothing", () => {
+    for (const said of [{}, { paid: undefined }, { paid: null }, { paid: 1 }, { paid: "true" }, undefined]) assert.deepEqual(ids(imageGuide(said)), ["copy"], JSON.stringify(said));
+});
+
+test("an example says that it needs paying exactly where its line speaks of paying, of a cost, or of an image with no rim", () => {
+    for (const one of IMAGE_GUIDE.examples) assert.equal(one.needs, /paid|costs|no rim/.test(one.line) ? "paid" : undefined, `${one.id}: ${one.line}`);
+    // (And an example shows a picture alone, with no rim, only where it says so.)
+    for (const one of IMAGE_GUIDE.examples) if (one.images.some((image) => !image.rim)) assert.equal(one.needs, "paid", one.id);
 });
