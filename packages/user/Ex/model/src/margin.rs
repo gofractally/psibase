@@ -1365,12 +1365,13 @@ pub struct Notes {
 
 /// THE GROUP A POSITION STOOD ON, AS IT WAS BEFORE THE POSITION LEFT IT: the step's key
 /// and its row; and, where the position was the group's last and the row went, the units of
-/// the group nobody answered for, which left the token's units with it.
+/// the group nobody answered for, which left the token's units with it, and the row as the
+/// position left it (emptied).
 #[derive(Clone)]
 pub struct Stood {
     key: (u32, u32, i32),
     step: Step,
-    gone: Option<u128>,
+    gone: Option<(u128, Step)>,
 }
 
 /// The three moves.
@@ -1538,12 +1539,12 @@ impl Run {
                     } else {
                         st.units
                     };
-                    book.steps.remove(&sk);
+                    let emptied = book.steps.remove(&sk).ok_or(alarm)?;
                     let debt = book.debts.get_mut(&(mk, p.token)).expect("row");
                     debt.shares = debt.shares.checked_sub(left).ok_or(alarm)?;
                     debt.steps -= 1;
                     if let Some(stood) = &mut stood {
-                        stood.gone = Some(left);
+                        stood.gone = Some((left, emptied));
                     }
                 }
                 self.x2.mg.stood = stood;
@@ -1650,9 +1651,9 @@ impl Run {
         // 1. The payment.
         let have = self.held(mk, d);
         let debt = self.m.s2.margin.debts[&(mk, d)].clone();
-        let mut repaid = false;
+        let (mut repaid, mut paid_units) = (false, 0u128);
         if let Some((n, removed, pay)) = payment(p.units, debt.sd, debt.shares, have, f) {
-            repaid = true;
+            (repaid, paid_units) = (true, n);
             self.send(
                 d,
                 row.clone(),
@@ -1823,41 +1824,72 @@ impl Run {
                 }
             }
         };
-        // FILED NO LOWER THAN A COVER LEFT HIM (the owner's ruling by the coordinator, 22
-        // Dec, 08:30; the tested design accepts every deposit, and a deposit files nothing
-        // there). The figure a cover in part writes for a group is the line's own, between
-        // two steps of the ladder: the ladder's step under it counts LESS collateral a unit
-        // than the cover left him at, and stands under the raised line. A DEPOSIT OF
-        // COLLATERAL (`toMargin` of the token he does not owe; nothing paid back, nothing
-        // borrowed, nothing taken out) that the filing would not put on a figure ABOVE the
-        // one the cover wrote for the group he stood on LEAVES HIM ON THAT GROUP AS HE
-        // STOOD: the group's row as it was before he left it, his own row as his hand-over
-        // wrote it. What he put in lies in his margin row, his own, counted for nothing
-        // until it reaches a step. So every deposit is accepted. No row, no index; every
-        // other action of his own, and every loan, is filed as before.
-        // PLANTED (DpOff): a deposit is filed as every action is. (DpAnyAction): every
-        // action is left so. (DpNeverUp): though it reaches a higher figure. (DpAtomGained):
-        // with an atom he did not put in.
-        let deposit = self.x2.mg.put_in.is_some_and(|(token, _)| token == c)
-            && !(repaid || loaned || took_out);
+        // FILED NO LOWER THAN A COVER LEFT HIM (the rulings of 22 Dec by the coordinator;
+        // the tested design accepts every deposit and every payment back, and leaves its
+        // member on his level). The figure a cover in part writes for a group is the line's
+        // own, between two steps of the ladder: the ladder's step under it counts LESS
+        // collateral a unit than the cover left him at, and stands under the raised line.
+        // AN ACTION OF HIS OWN THAT BORROWS NOTHING AND TAKES NOTHING OUT (collateral put in;
+        // a payment back by a move, by a margin take that buys the token owed, or by what a
+        // cancel of his own margin order gives back; a claim) and that the filing would not
+        // put on a figure ABOVE the one the cover wrote for the group he stood on LEAVES HIM
+        // ON THAT GROUP:
+        // - his units as they were: exactly as he stood (`stands_on`: the group's row as it
+        //   was before he left it, his own row as his hand-over wrote it); what the action
+        //   brought lies in his margin row, his own, counted for nothing until it reaches a
+        //   step;
+        // - fewer units (he paid back): he joins that group again AT ITS FIGURE with the
+        //   units he has left, counted for exactly those (`back_on`, then the filing below
+        //   at the group's key); the group's record changes by his change and nothing else.
+        // Each only where his row holds what the group then counts for him. It does not
+        // where a margin take spent collateral the group counts and what it bought pays
+        // nothing back (less than one part in a million of what he owes), or pays back less
+        // than it cost (bought dearer than the group's collateral a unit); nor where the
+        // rounding allowance was raised since he was filed and the payment frees less than
+        // the raise. There the ladder's answer stands, as before. No row, no index; a loan
+        // and collateral taken out are filed as before.
+        // PLANTED (DpOff): every action is filed by the ladder. (RpOff): only a deposit of
+        // collateral is left so (the rule of 22 Dec, 08:30). (DpAnyAction): every action is
+        // left so, a loan and a withdrawal too. (DpNeverUp): though it reaches a higher
+        // figure. (DpAtomGained): with an atom he did not put in. (RpShortStays): after a
+        // payment, though his row does not hold what the group counts for the units he has
+        // left. (RpShortStands): with nothing paid back, though his row holds less than the
+        // group counts for him.
+        let no_weaker = !(loaned || took_out);
+        let deposit = self.x2.mg.put_in.is_some_and(|(token, _)| token == c) && !repaid;
+        let left_so = if f.has(Fault::RpOff) {
+            no_weaker && deposit
+        } else {
+            no_weaker
+        };
         let stood = self.x2.mg.stood.take();
+        let (mut target, mut rejoined) = (target, false);
         if let (true, Some(stood)) = (
-            (deposit || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff),
+            (left_so || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff),
             stood,
         ) {
             let higher = matches!(&target, Ok((_, r)) if *r > stood.step.ratio);
-            if !higher || f.has(Fault::DpNeverUp) {
+            let holds = if repaid {
+                let needs = counted(answers, stood.step.ratio);
+                counts.is_some_and(|c| needs.is_some_and(|n| n <= c)) || f.has(Fault::RpShortStays)
+            } else {
+                collateral >= p.held || f.has(Fault::RpShortStands)
+            };
+            if (!higher || f.has(Fault::DpNeverUp)) && holds {
                 // PLANTED (DpAtomGained): an atom of the pool's row is paid into his row.
                 if f.has(Fault::DpAtomGained) {
                     self.send(
                         c,
                         Address::pool(mk),
-                        row,
+                        row.clone(),
                         1,
                         Data::new(transfer::MOVE.0, mk),
                     )?;
                 }
-                return self.stands_on(mk, d, &key.0, stood);
+                if !repaid {
+                    return self.stands_on(mk, d, &key.0, stood);
+                }
+                (target, rejoined) = (Ok(self.back_on(mk, d, stood)), true);
             }
         }
         let (step, ratio) = target?;
@@ -1873,11 +1905,18 @@ impl Run {
         // PLANTED (RaNotLocked): the atoms no test counted are not the group's; they are
         // free to leave, and no cover finds them.
         let kept_aside = if f.has(Fault::RaNotLocked) { 0 } else { allow };
+        // PLANTED (RpAtomKept): back on his group after a payment he is counted an atom
+        // more than his units at its figure. (RpUnitsStay): the group keeps the units he
+        // paid back.
+        let over = (rejoined && f.has(Fault::RpAtomKept)) as u64;
         let locked = counted(answers, ratio)
-            .and_then(|c| c.checked_add(kept_aside))
+            .and_then(|c| c.checked_add(kept_aside + over))
             .expect("it fits");
         (p.extra, p.allow) = (extra, kept_aside);
         st.units += p.units;
+        if rejoined && f.has(Fault::RpUnitsStay) {
+            st.units += paid_units;
+        }
         st.locked += locked;
         st.held += locked;
         st.extra += extra;
@@ -2005,7 +2044,7 @@ impl Run {
         }
         book.filed
             .insert((mk, token, p.step, p.round, p.seen, key.0.clone()));
-        if let Some(left) = stood.gone {
+        if let Some((left, _)) = stood.gone {
             let debt = book.debts.get_mut(&(mk, token)).expect("row");
             // PLANTED (DpSpareNotBack): the units nobody answers for stay out.
             if !f.has(Fault::DpSpareNotBack) {
@@ -2015,6 +2054,27 @@ impl Run {
         }
         book.steps.insert(stood.key, st);
         Ok(())
+    }
+
+    /// THE GROUP THE SENDER STOOD ON IS THERE FOR IT TO JOIN AGAIN AT ITS FIGURE (a payment
+    /// back that reaches no higher figure, `margin_end`): where the sender was its last
+    /// member and the row had gone, the row is back as the sender left it, emptied, and the
+    /// units of the group nobody answers for are back in the token's units. (The tested
+    /// design keeps such a level, empty, for its member to join again at once at the same
+    /// ratio.) Answers where the filing goes: the group's step and its figure.
+    fn back_on(&mut self, mk: u32, token: u32, stood: Stood) -> (i32, W) {
+        let f = self.f();
+        let book = &mut self.m.s2.margin;
+        if let Some((left, emptied)) = stood.gone {
+            let debt = book.debts.get_mut(&(mk, token)).expect("row");
+            // PLANTED (RpSpareNotBack): the units nobody answers for stay out.
+            if !f.has(Fault::RpSpareNotBack) {
+                debt.shares += left;
+            }
+            debt.steps += 1;
+            book.steps.insert(stood.key, emptied);
+        }
+        (stood.key.2, book.ratio(mk, token, stood.key.2, f))
     }
 
     /// A margin take's end: the loan's books, then `margin_end`. `need`:

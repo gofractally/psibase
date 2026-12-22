@@ -1366,6 +1366,139 @@ fn deposit_after_covers() -> (String, Value) {
     v.done()
 }
 
+/// The least quote of his own with which `who`'s margin sale of 1,000,000 base he borrows
+/// files him on `target` (none: on the step 12,000,000 would file him on): the two steps.
+fn own_and_sale(v: &V, who: &'static str, target: Option<(i32, u32)>) -> Vec<(&'static str, Step)> {
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let (m, now) = (v.model(), v.clock);
+    let files = |own: u64| {
+        let m1 = m.step(now, who, &act(&mv("toMargin", 2, own))).ok()?.0;
+        let m2 = m1.step(now, who, &act(&sell_m(1_000_000))).ok()?.0;
+        let p = m2.s2.margin.positions.get(&(who.to_string(), 1))?;
+        Some((p.step, p.round))
+    };
+    let target = target
+        .or_else(|| files(12_000_000))
+        .expect("the loan opens");
+    let (mut lo, mut hi) = (1u64, 24_000_000);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if files(mid).is_some_and(|s| s >= target) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    assert_eq!(files(lo), Some(target), "{who} with {lo} of his own");
+    vec![(who, mv("toMargin", 2, lo)), (who, sell_m(1_000_000))]
+}
+
+/// `cover-payment-after-covers`: his own actions that make him no weaker, after covers in
+/// part, leave him on the group he stood on (the ruling of 22 Dec by the coordinator: the
+/// model is brought to the tested design, which accepts every payment back and leaves its
+/// member on his level with fewer units).
+fn payment_after_covers() -> (String, Value) {
+    use crate::fault::{Fault, Faults};
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let position =
+        |m: &crate::Model, who: &str| m.s2.margin.positions.get(&(who.to_string(), 1)).cloned();
+    let step_of = move |m: &crate::Model, who: &str| position(m, who).map(|p| (p.step, p.round));
+    let note = "A PAYMENT BACK AFTER FORCED COVERS IN PART IS ALWAYS ACCEPTED AND LEAVES HIM ON THE GROUP HE STOOD ON (the ruling of 22 Dec: the tested design accepts every payment back and leaves its member on his level with fewer units; before it, every such action was refused `under the maintenance margin` until it was large enough to reach the next step of the ladder). The opening margin is set to the line's own figure, and the least loan to 100 atoms. (1) Bob sells 1,000,000 base he borrows with the least quote of his own that files him on the step 12,000,000 would (his row then holds next to nothing his step does not count); carol the same, on bob's step: one group of two. Bob then puts a little more quote into his margin row and posts a margin ask of 100 base far over the price (order 1: the loan is made as it is posted, and the base rests in the order); he stays on his step. (2) Ten minutes later the maintenance margin is raised to 0.12, and ten minutes after that to 0.15: each raise covers the group in part (events 13, 11, the pool's, 8), and the action hands over for one of the two. The figure a cover writes for the group is the raised line's own, between two steps of the ladder; after the second it is past the group's own step, and the ladder's step under it would stand under the line. (3) Bob moves 1 atom of base, the token he owes, into his margin row (his own action hands over for him first: event 15 and its transfer): it pays back one part in a million of his units (transfer `repay`, event 11). (4) He cancels order 1: the 100 base that rested come back to his margin row and pay back. (5) He moves 100 atoms of base in: they pay back. (6) A margin take of his buys 1,000 base with the quote of his margin row: all of it pays back. EACH IS ACCEPTED AND LEAVES HIM ON THE GROUP HE STOOD ON, at the figure the cover wrote, with the units he has left: his event 10 says the same step, fewer units and the same `ratio`; he is counted for exactly those units at that figure, and the collateral this frees lies in his margin row, his own, counted for nothing until it reaches a step. Carol is not moved, and the group's units fall by exactly what he paid back. (7) Ten minutes later the line is raised to 0.16: the group, both of them still, is covered in part again. (Planted: by the rule before, where only a deposit of collateral left him on his group, the move at (3) is refused `under the maintenance margin`.)";
+    let line = |ppm: u64| {
+        let fields = [
+            ("openMarginPpm", 1_000_000),
+            ("minBorrow", 100),
+            ("maintMarginPpm", ppm),
+        ];
+        set_params(1, &fields)
+    };
+    let mut v = s2("cover-payment-after-covers", &["CV2", "MG4"], note, M)
+        .usual()
+        .step(
+            "ex",
+            set_params(1, &[("openMarginPpm", 1_000_000), ("minBorrow", 100)]),
+        )
+        .then(|v| own_and_sale(v, "bob", None))
+        .same()
+        .then(|v| own_and_sale(v, "carol", step_of(&v.model(), "bob")))
+        .then(|v| {
+            // The least quote more, by thousands, with which bob's margin ask of 100 base
+            // far over the price rests (order 1) and leaves him on his step.
+            let (m, now) = (v.model(), v.clock);
+            let stood = step_of(&m, "bob").expect("bob owes");
+            let ask = order(1, 1, SELL, 100, p(880), 0);
+            let mut said = vec![];
+            for own in (1..60).map(|i| i * 1_000u64) {
+                let put = mv("toMargin", 2, own);
+                let m1 = m.step(now, "bob", &act(&put)).expect("a deposit").0;
+                match m1.step(now, "bob", &act(&ask)) {
+                    Ok((m2, _)) if m2.orders.contains_key(&1) => {
+                        if step_of(&m2, "bob") == Some(stood) {
+                            return vec![("bob", put), ("bob", ask)];
+                        }
+                        said.push(format!("{own}: on {:?}", step_of(&m2, "bob")));
+                    }
+                    Ok(_) => said.push(format!("{own}: no order 1")),
+                    Err(t) => said.push(format!("{own}: {t}")),
+                }
+            }
+            said.dedup_by_key(|t| t.split(": ").nth(1).map(str::to_string));
+            panic!("no quote more lets bob's ask rest and leaves him on {stood:?}: {said:?}");
+        });
+    for ppm in [120_000, 150_000] {
+        v = v.wait(600).then(|v| {
+            let (m, now) = (v.model(), v.clock);
+            let (_, out) = m.step(now, "ex", &act(&line(ppm))).expect("the line");
+            let parts = out.more.cover_steps.iter().filter(|c| c.num > 0);
+            assert_eq!(
+                parts.count(),
+                1,
+                "the raise to {ppm} covers the group in part"
+            );
+            vec![("ex", line(ppm))]
+        });
+    }
+    v = v.same().then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let stood = step_of(&m, "bob").expect("bob owes");
+        assert_eq!(step_of(&m, "carol"), Some(stood), "one group of two");
+        let units = |m: &crate::Model| position(m, "bob").expect("bob owes").units;
+        let acts = [
+            mv("toMargin", 1, 1),
+            cancel(1),
+            mv("toMargin", 1, 100),
+            buy_m(1_000),
+        ];
+        let mut at = m;
+        for (i, a) in acts.iter().enumerate() {
+            // By the rule before (only a deposit of collateral left him on his group).
+            let mut before = at.clone();
+            before.faults = Faults::one(Fault::RpOff);
+            assert_eq!(
+                before.step(now, "bob", &act(a)).err().as_deref(),
+                Some(crate::margin::text::PAST_LINE),
+                "the action {i}, by the rule before"
+            );
+            let had = units(&at);
+            at = match at.step(now, "bob", &act(a)) {
+                Ok((next, _)) => next,
+                Err(t) => panic!("the action {i} is refused: {t}"),
+            };
+            assert_eq!(step_of(&at, "bob"), Some(stood), "after the action {i}");
+            assert!(units(&at) < had, "the action {i} pays back");
+        }
+        acts.into_iter().map(|a| ("bob", a)).collect()
+    });
+    v = v.wait(600).then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let (_, out) = m.step(now, "ex", &act(&line(160_000))).expect("the line");
+        let covered: Vec<u32> = out.more.cover_steps.iter().map(|c| c.members).collect();
+        assert_eq!(covered, [2], "the group of two is covered again");
+        vec![("ex", line(160_000))]
+    });
+    v.done()
+}
+
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much
 /// (the least part, and the exact collateral a unit written on the step), CV3 the charge,
 /// CV4 the whole cover and the crossing, CV5 filing meets a written ratio.
@@ -1430,6 +1563,7 @@ fn covers() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(deposit_after_covers());
+    out.push(payment_after_covers());
     for (name, note, stream) in cover_streams() {
         out.push(stream_vector(name, note, &stream));
     }

@@ -12058,3 +12058,207 @@ judge whole, printers too: 54 green. `ex-vec gen`: the one new file, no other mo
 `check`: 204 vectors, none failed. `faults`: 194 caught by their families, 134 held by the
 crate's tests, none uncaught. `coverage`: 36 rules and 28 refusals looked for, none not
 covered.
+
+## 22 Dec, 10:00: HIS OTHER ACTIONS AFTER COVERS IN PART LEAVE HIM ON THE GROUP HE STOOD ON TOO (a payment back, a buy-back, a cancel, a claim; the model is brought to the tested design)
+
+The ruling, 22 Dec, as the coordinator gave it, on the one ground that the tested design
+(T) is the reference: for a part payment back (from one atom), a buy-back by a margin take,
+a cancel and a `cancelAll` of his own resting margin order, and a claim that brings little,
+FIRST ask T what it does; where T accepts and leaves him on his level with fewer units the
+model does the same, and where T refuses the model refuses too.
+
+**WHAT T ANSWERS** (asked alone, on a copy of its side as each play of the pin leaves it:
+`what_the_tested_model_answers_a_borrower_covered_in_part`, judge/judge.rs, `--ignored`;
+the three after two covers, the three after one, one alone after two; taker's level is 514
+in each, and its ratio is the figure the cover wrote).
+- A PAYMENT BACK (`Repay`, by parts in a million of his units): ACCEPTED in every state
+  and at every size, from 1 part in a million (one atom of base here) to all of it. He
+  stays on his level with the units left, counted at the level's figure; what the level no
+  longer counts is his wallet's again; the level's ratio does not move. After two covers,
+  the three: 52,232,674,083 units and 135,952,496 atoms counted; after 1 part in a million
+  52,232,621,851 and 135,952,360 (136 atoms back in his wallet, one atom of base paid);
+  after 100,000 parts 47,009,406,675 and 122,357,246. All of it paid: no position, and
+  where he was alone the level is gone. `Repay` has no test of a margin or of the line.
+  Its only refusals: no debt, nothing to remove (parts that round to no unit), no funds.
+- A BUY-BACK is two actions there, a purchase from his wallet and the payment: ACCEPTED,
+  the same.
+- A LEVEL DOWN (collateral out): REFUSED `withdraw: below the creation bound` in every
+  state. A LEVEL UP: accepted after one cover (516); after two covers the grid's next level
+  counts less a unit than the figure the cover wrote, so the move is a move down and is
+  refused by the same words (here: the ladder's step under the figure is under the line).
+- A LOAN MORE on his level: REFUSED `borrow: its own level would be past the edge`.
+- T HAS NO MARGIN ORDER (the loan of an order as it is posted is this exchange's own) and
+  pays the makers of an order as it fills, into the wallet: no cancel and no claim files a
+  position there. What a cancel of his margin order gives back here pays back: T's `Repay`.
+  What a claim brings is collateral come in: in T it is in his wallet, and nothing is
+  filed.
+- T HAS NO BORROWER WHO IS BEHIND: its cover brings every member to date, so with nobody
+  collecting here its side, and its answers, are the same as with everybody handed over.
+
+**WHAT HE IS ANSWERED NOW.** An action of his own that borrows nothing and takes nothing
+out, after covers in part, is accepted whatever its size: collateral put in; a payment
+back by a move of the token owed or by a margin take that buys it; the cancel or
+`cancelAll` of his own margin order; a claim. Where it reaches a higher step of the ladder
+he is filed there, as before. Where it does not, he stays on the group he stood on, at
+the figure the cover wrote: with the units he had, exactly as his hand-over left him;
+with fewer (he paid back), counted for exactly the units he has left at that figure, the
+rest of what his row holds lying there uncounted, his own. Nobody else of the group
+moves; the group's units and count change by his change and nothing else of its record
+does. A loan, collateral taken out and a margin order that needs a loan are judged as
+before.
+
+**AS BUILT** (`margin_end`, `stands_on`, `back_on`, src/margin.rs). The rule of 08:30 read
+"a deposit of collateral"; it now reads "an action that borrowed nothing and took nothing
+out". With the units he had: `stands_on`, as for the deposit, where his row still holds
+what his position counts. With fewer: `back_on` (where he was the group's last member the
+row is back as he left it, emptied, with the units nobody answers for back in the token's
+units; T keeps such a level, empty, for its member to join again at once), and then the
+filing's own lines at the group's step and figure, where his row holds what the group
+counts for the units he has left. Where his row does not hold it, the ladder's answer
+stands as before. No row, no index; a cover reads the group as before; new loans file as
+before.
+
+**WHAT IS HELD** (tests/cover_accounting.rs; every line has a planted fault that turns it
+red, by name).
+`his_other_actions_after_covers_in_part_leave_him_on_the_group_he_stood_on`. THE STATES:
+the pin's play after two covers in part as it stood (two of the three behind), with
+everybody handed over for, and with `m1` the last of his group; the three after ONE cover
+with nothing in `m1`'s row that his step did not count; and ten times the pin's sizes with
+two small margin asks of `m1` (one filled and not claimed, one resting). In each of the
+pin's three states, for a payment by a move of 1 and 100 base and of one atom less than
+the rule of 08:30 accepted (3,843 as the pin stood), and for a margin take that buys 1,000
+and 5,000 base and one atom less than that rule accepted; in the state after one cover for
+the small ones; in the state with orders for the claim of the filled ask, the cancel of
+the resting one, and `cancelAll` (each `under the maintenance margin` by the rule of
+08:30). Against the same state after pokes that hand over for the same people:
+| held | planted | its red line |
+|---|---|---|
+| the action is accepted | `RpOff` (the rule of 08:30: only a deposit of collateral is left so) | `[an action that makes him no weaker is accepted after covers in part] as the pin stood: m1 pays back 1 base: under the maintenance margin` |
+| (a) he stays on the group he stood on, counted for exactly the units he has left: the same step, round and covers seen; with the units he had his row is the hand-over's to the atom, with fewer it counts them at the group's figure and not an atom more | `RpAtomKept` (an atom more counted) | `[he stays on the group he stood on, counted for exactly the units he has left] ... his row (step, units, collateral counted) is (514, 52197217034, 135837946), was (514, 52197269231, 135838080); the group's figure counts Some(135837945) for the units he has left` |
+| the units he paid back leave the token's units and nothing else does (the group's units nobody answers for come back with a group he was the last of) | `RpSpareNotBack` | `[the units he paid back leave the token's units, and nothing else does] the last of his group: m1 pays back 1 base: he paid back 52197 units; the token's units and steps in use are (223287643340, 2), were (223287695540, 2)` |
+| (c) nobody else moves, and his group changes by exactly his change: the whole margin book is the pokes' but for his row, the payment's debt rows, and his group's units and count less what he had plus what he has | `RpUnitsStay` (the group keeps the units he paid back) | `[nobody else moves, and his group changes by exactly his change] ... the groups (step, units, count, kept for roundings, members) are [(514, 223287695540, 581083144, 2, 3)]; by his change alone, [(514, 223287643343, 581083144, 2, 3)]` |
+| (b) no atom comes to him that his action did not bring (a move, a cancel, a claim: the pool's row of his collateral is the pokes'; for a take the judge holds his balances) | `DpAtomGained` | `[no atom comes to him that his action did not bring] ... the pool's row of his collateral holds 149999452438690; after the pokes alone, 149999452438691` |
+| an action that reaches a higher step files him there, as before (the same books as the rule of 08:30 leaves) | `DpNeverUp` | `[an action that reaches a higher step files him there, as before] as the pin stood: m1 pays back 3844 base: accepted; by the rule before: accepted` |
+| (d) what makes him weaker is judged as before: after a payment of 100 base, taking out one atom of collateral, borrowing 100,000 base more and posting a margin ask of 100,000 are answered as the rule of 08:30 answers them, books and words (`collateral in use`, `under the opening margin`, `under the opening margin`) | `DpAnyAction` (a withdrawal and a loan are left so too) | `[what makes him weaker is judged as before] after a payment, m1 takes out one atom of collateral: accepted; by the rule before: collateral in use` |
+| a take that spends collateral his group counts and pays nothing back is judged as before | `RpShortStands` | `[a take that spends collateral his group counts and pays nothing back is judged as before] m2 buys 1 base with his collateral: accepted; by the rule before: under the maintenance margin` |
+| a payment that frees less than his row is short of is judged as before | `RpShortStays` | `[a payment that frees less than his row is short of is judged as before] m3 pays back 1 base after the allowance was raised to 1000: accepted; by the rule before: under the maintenance margin` |
+
+(d) AGAINST T. T refuses each of the three as well: a level down is `withdraw: below the
+creation bound`, a loan more `borrow: its own level would be past the edge`. But T's member
+has the collateral a payment freed back in his wallet, where there is nothing to refuse;
+here those atoms lie in his margin row and cannot leave while he stands at the raised line
+(`collateral in use`, as measured for the deposit at 08:30). The coordinator's proviso
+("provided the tested design refuses it too") is not met for them: its own job follows.
+
+`his_other_actions_mixed_into_the_hourly_plays_keep_the_bounds_of_the_findings` (e). The
+four hourly plays, with every hour and with every third hour an action of one of the three
+borrowers in turn: a payment back by a move (1 atom, which pays nothing back yet and lies
+in his row, to 20,000,000), a margin take that buys back (1,000 to 1,000,000), a deposit.
+Every walk passes every check of the reference (a cover never starts over the members'
+sum; no member's row counts more than his units at his group's figure; the bounds of the
+findings of 05:50), and no action of theirs is refused `under the maintenance margin`.
+Planted, red by name in the walks of one play: `RpOff` (`[every action of his own that
+makes him no weaker is accepted] maker ToMargin { market: 1, token: 2, amount: 1 }: under
+the maintenance margin`), `RpAtomKept` (`[his own action leaves his row counting never
+more than his units at his group's figure] lender: his row counts 980969905 for
+233018810905210 units on step -134; his group's figure counts Some(980969904) for them`).
+THE TABLE (`the_table_with_his_other_actions_mixed_into_the_hourly_plays`, `--ignored`;
+the four plays together; the columns as in the table of 08:30; with an action every hour
+the payments keep them over the line longer, and 49 covers in part are made, not 100):
+| the allowance, collected an action | no action of his: before all; start, member, group; hand-overs | an action every hour (49 covers) | every third hour (100 covers) |
+|---|---|---|---|
+| nothing, 1 | 72; 6, 4, 6; 106 | 18; 3, 3, 4; 88 | 72; 6, 5, 7; 127 |
+| nothing, 2 | 72; 4, 3, 4; 178 | 3; 2, 1, 3; 106 | 51; 3, 2, 3; 199 |
+| nothing, nobody collecting | 72; 37, 25, 37; 10 | 27; 6, 4, 7; 41 | 72; 16, 11, 16; 34 |
+| defaults, 1 | 72; 6, 4, 7; 106 | 18; 3, 2, 3; 88 | 72; 5, 4, 5; 127 |
+| defaults, 2 | 72; 4, 3, 4; 178 | 3; 2, 1, 3; 106 | 51; 3, 3, 4; 199 |
+| defaults, nobody collecting | 72; 35, 25, 35; 10 | 27; 5, 3, 6; 41 | 72; 16, 12, 16; 34 |
+In every line: no cover started over the members' sum; none came earlier than from the
+members' sum and none was made only here; at most 2 were one part of 2^20 larger (11,300
+atoms more bought), as without his actions. In one line (the allowance at nothing, one
+collected an action, every third hour) the largest a member stood under T's figure and the
+largest for a group are one atom more than without his actions (5 and 7 against 4 and 6):
+other plays, the same bound, which the walks hold cover for cover.
+
+**THE JUDGE** (`a_payment_back_after_covers_in_part_stands_where_the_tested_models_member_stands`,
+judge/judge.rs; the world of the judge's deposit plays). T's side of a payment: its `Repay`
+with the parts in a million that remove the units removed here; of a buy-back: the
+purchase from his wallet, then `Repay`; a move of level only where this model filed him on
+another step. In each state, for payments of 1, 100 and 1,000 atoms by a move and margin
+takes that buy 1,000 and 5,000, the whole play is the same in both, step for step: the
+action is accepted, he stands on the step he stood on with T's units to the unit, counted
+for what T's level counts to the atom; the later cover of his group is the same cover in
+both, and so is every hand-over after it.
+- The three after two covers, everybody handed over for: (514; 52,232,674,083 units;
+  135,952,496 counted) before. After 1 atom: 52,232,621,851 and 135,952,360 in both (T
+  asked alone answers the same figures); after 100: 52,226,144,999 and 135,935,502; after
+  1,000 by a move or bought: 52,167,174,310 and 135,782,011; after 5,000 bought:
+  51,905,018,519 and 135,099,666. The later cover (the line to 0.15) buys 336,060, 336,047,
+  335,955 or 335,958, and 335,554 for the three.
+- One alone after two covers (a group of one, the last of his group at every action):
+  (514; 52,205,164,529; 135,863,633); after 1 atom 52,205,112,324 and 135,863,498; after
+  5,000 bought 51,877,524,917 and 135,010,953.
+- The three after ONE cover, where taker took out before it all that his step did not
+  count: (514; 58,543,714,863; 150,411,344); after 1 atom 58,543,656,320 and 150,411,193
+  (T asked alone: the same); after 5,000 bought 58,216,045,691 and 149,569,491.
+- The three after one cover as the pin's play leaves them: his row already holds what the
+  next step counts (one atom put in reaches it, 08:30), and every one of these actions
+  files him on step 516, as before the ruling and as his deposit does. T's `Repay` alone
+  leaves its member on 514; the judge brings it to 516 by T's own move a level up, which T
+  accepts in that state, and the two are the same to the atom ((516; 58,543,656,320;
+  151,645,241) after 1 atom).
+- Planted, the judge's own lines (the three after two covers; a payment of 100 atoms, a
+  purchase of 1,000). `RpOff`: `we refuse the move: under the maintenance margin`, `we
+  refuse the take: under the maintenance margin`. `RpAtomKept`: `taker's collateral counted
+  on the base step 514: ours 135935503, tested 135935502`, and `ours 135782012, tested
+  135782011` (b). `DpAtomGained`: `taker's quote: ours moved by 119351707, tested by
+  119351706`, and `119201701` against `119201700` (b). `RpUnitsStay`: `the base debt's
+  units: ours 223432620119 are 1 more than the tested model's; the steps keep 6529085 that
+  no member answers for`.
+- SOMEBODY BEHIND (nobody collecting): as at 08:30 the judge cannot go past finding 1 of
+  05:50 (the three after two covers part at the second cover, before the action; after one
+  cover at the cover after it, by the same line). Held by the model's own walks above,
+  inside the bounds of that finding.
+
+**WHERE THE MODEL AND T STILL PART AFTER SUCH AN ACTION** (neither was bent; none is new
+but 3):
+1. WHAT A PAYMENT FREES CANNOT LEAVE while he stands at the raised line: (d) above.
+2. WHERE HIS ROW ALREADY HOLDS WHAT A HIGHER STEP COUNTS, every action of his files him
+   there, as before (the three after one cover). T's member stays on its level until it
+   moves itself; it may, and then the two are the same.
+3. WHERE HIS ROW DOES NOT HOLD WHAT HIS GROUP WOULD COUNT FOR HIM, the ladder's answer
+   stands as before (in these states `under the maintenance margin`). Two ways into it,
+   neither of which T has: (i) a margin take pays from his margin row, T's purchase from
+   the wallet: with nothing uncounted in his row, a take that buys less than one part in a
+   million of what he owes (it pays nothing back), or one that buys dearer than his
+   group's collateral a unit, would leave him counted for less; (ii) the rounding
+   allowance (T has none) raised since he was filed, where a payment frees less than the
+   raise: one atom paid back frees about 100 atoms, the raise from 3 to 1,000 asks 997. A
+   deposit first, or a larger payment, is accepted in both.
+4. A PAYMENT UNDER ONE PART IN A MILLION OF WHAT HE OWES pays nothing back yet, as before
+   (T: `repay: nothing`); the atoms lie in his margin row, and he stands as he stood.
+5. With somebody behind: finding 1. One atom under T's member: finding 3 (not met in
+   these plays).
+6. T has no margin order: the cancel, `cancelAll` and the claim are held by the model's
+   own play alone.
+
+**THE VECTORS.** One new file, `cover-payment-after-covers` (stage 2, 15 steps; rules CV2,
+MG4); no other file moved, and none moved before it was added (no file paid back a little,
+cancelled or claimed after covers that had carried the figure past a step). The least loan
+is set to 100 atoms. Bob and carol sell 1,000,000 base borrowed on one step, each with the
+least quote of his own that files him there (11,983,535 and 12,213,561); bob puts in 12,000
+more and posts a margin ask of 100 base at 110 (order 1; the loan is made as it is posted);
+the line is raised to 0.12 and to 0.15, a cover in part each. Then bob, in one block: moves
+1 atom of base into his margin row (his hand-over first: 17,908,910 of his row to the
+pool's; the atom pays back, 50,749,904,323 units left); cancels order 1 (the 100 base come
+back and pay back: 50,743,357,586); moves 100 atoms in (50,736,811,693); buys 1,000 by a
+margin take for 99,691 and a fee of 100 (50,671,310,470). Each is accepted; his event 10
+says step 474 and the same `ratio` each time, and his margin row holds the 89,258,638 quote
+it held until the take pays 99,791 of it. The line to 0.16 covers the group of two in part
+again (event 13: 2 accounts). Planted, of the family `cover-payment`: `RpOff` (the move of
+one atom is refused).
+
+**WHAT RAN.** The model's suite whole: 181 green (12 more are printers, `--ignored`). The
+judge whole, printers too: 57 green. `ex-vec gen`: the one new file, no other moved.
+`check`: 205 vectors, none failed. `coverage`: 36 rules and 28 refusals looked for, none
+not covered. `faults`: its result is in the next section.

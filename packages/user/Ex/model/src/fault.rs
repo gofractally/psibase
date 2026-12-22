@@ -368,9 +368,15 @@ faults! {
     DpAtomCounted = "", "a deposit that leaves him on the group he stood on counts an atom of what he put in as his group's";
     DpSlackDropped = "", "a deposit that leaves him on the group he stood on drops the atoms the group keeps for its members' roundings";
     DpSpareNotBack = "", "a deposit by the last member of a covered group puts him back on it, and not the units of the group that nobody answers for";
-    DpNeverUp = "cover-deposit", "a deposit leaves him on the group he stood on though what he put in reaches a higher step";
+    DpNeverUp = "cover-deposit", "an action that makes him no weaker leaves him on the group he stood on though it reaches a higher step";
     DpAnyAction = "", "whatever his own action is, it leaves him on the group he stood on where it would file him no higher (a withdrawal and a loan too)";
-    DpAtomGained = "", "a deposit that leaves him on the group he stood on pays an atom of the pool's row into his margin row";
+    DpAtomGained = "", "an action that leaves him on the group he stood on pays an atom of the pool's row into his margin row";
+    RpOff = "cover-payment", "only a deposit of collateral leaves him on the group he stood on; a payment back, a buy-back, a cancel and a claim of his own are filed by the ladder, under the figure a cover wrote (the rule of 22 Dec, 08:30)";
+    RpAtomKept = "", "back on the group he stood on after a payment, he is counted an atom more than his units at its figure";
+    RpUnitsStay = "", "the group he joins again after a payment keeps the units he paid back";
+    RpSpareNotBack = "", "the last member of a covered group joins it again after a payment, and the units of the group that nobody answers for stay out of the token's units";
+    RpShortStays = "", "after a payment he joins the group he stood on again though his margin row does not hold what it counts for the units he has left";
+    RpShortStands = "", "with nothing paid back he is left on the group he stood on though his margin row holds less than it counts for him";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

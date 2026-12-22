@@ -6,6 +6,34 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22 (third): A PAYMENT BACK IS ALWAYS ACCEPTED, AND SO ARE A CANCEL AND A CLAIM OF HIS
+  OWN (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 10:00; the model is brought to the
+  tested design, which accepts every payment back and leaves its member on his level with
+  fewer units). The rule of the entry below read "a deposit of collateral"; it now reads AN
+  ACTION OF HIS OWN THAT BORROWS NOTHING AND TAKES NOTHING OUT: collateral put in; a payment
+  back by a `toMargin` of the token he owes, from one atom, or by a margin take that buys it;
+  the `cancel` or `cancelAll` of his own margin order (what rested comes back and pays back);
+  a `claim`. Where what his margin row then holds reaches a higher step of the ladder he is
+  filed there, as before. Where it does not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE
+  THE COVER WROTE: with the units he had, exactly as his hand-over left him; with fewer, his
+  event 10 says the same step, the units he has left and the same `ratio`, he is counted for
+  exactly those units at that figure, and the collateral this frees lies in his margin row,
+  his own, counted for nothing until it reaches a step. His group's units and count change by
+  his change alone; no other position and nothing else of any group's record moves. Before,
+  each of these was `under the maintenance margin` until it was large enough to reach the
+  next step. ONLY WHERE HIS ROW HOLDS WHAT THE GROUP THEN COUNTS FOR HIM: where it does not
+  (a margin take that spent collateral the group counts and paid nothing back, or paid back
+  less than it cost; the rounding allowance raised since he was filed and a payment that
+  frees less than the raise) the ladder's answer stands, as before. A loan, collateral taken
+  out and a margin order that needs a loan are judged as before. ONE NEW FILE in `stage2/`,
+  `cover-payment-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step
+  (the least loan set to 100 atoms), and one of them posts a margin ask of 100 base far over
+  the price; two raises of the line cover the group in part; then he moves 1 atom of the
+  token he owes into his margin row, cancels the ask, moves 100 atoms in, and buys 1,000 by a
+  margin take: each is accepted and pays back, and his event 10 says the same step, fewer
+  units and the same `ratio` each time; a third raise covers the group, both of them still,
+  in part again. Planted fault of the family `cover-payment`: `RpOff` (only a deposit of
+  collateral leaves him on his group: the move of one atom is refused).
 - 2026-12-22 (second): A DEPOSIT OF COLLATERAL IS ALWAYS ACCEPTED (`../model/CONTRACT-NOTES.md`,
   the section of 22 Dec, 08:30; the divergence from the tested design that the section of
   06:55 pinned is mended). After forced
