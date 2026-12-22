@@ -57,7 +57,9 @@ settings with `signedKeep(account, keep)`.
   byte string among the arguments is its length and its first 16 bytes,
   and the bytes as sent are not drawn beside a reading. The reader is
   Config's (`packages/shared-ui/lib/action-arguments.ts`).
-  **Seen on made-up rows only**: no chain has served this page a schema.
+  **Walked on a scratch chain, inside Home, in Chromium**
+  (`packages/user/Supervisor/ui/e2e/signed-log.mjs`, steps 9 and 10): a
+  transfer's three actions, each read with the schema the node served.
 - **In a browser tab** the screen says "your history may be lost" and how
   to keep it. It says so only where Home's greeting says the network runs
   in a tab (`level: "web"`), and Home does not say yet: until it does,

@@ -29,20 +29,26 @@
 //   8. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
 //      bytes only when one row is asked for. Taken back, the call is refused again.
 //      THE LEAVE IS WRITTEN BY THIS PROGRAM, in the supervisor's own frame (`signedLog.setReader`, which no page of an
-//      app can reach), STANDING IN FOR HOME: the question and the switch are Home's to show, and no Home has them yet.
+//      app can reach), STANDING IN FOR HOME: the wallet's page is at its own address here, where nobody asks.
 //   9. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
 //      (an app is used in Home, and Home opens only an app the person has added). "Add app" there is a transaction
 //      of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as the page that
-//      showed it (not Home as the app). Activity then opens in Home and says, in its own words, that Home does not
-//      pass the log to apps yet: nothing of the log is shown to it.
-//  10. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
+//      showed it (not Home as the app). Activity then opens in Home, and HOME ASKS THE PERSON whether it may see
+//      their activity (Home/ui/src/signed.tsx). Until the answer Activity is shown nothing of the log. "Allow" is
+//      pressed, as a person does, once its answers are no longer dim.
+//  10. WITH THAT LEAVE ACTIVITY SHOWS WHAT WAS SENT: the transfer of step 2 is in its list, and its own screen shows
+//      EACH ACTION'S ARGUMENTS AS JSON, read with the schema the action's service publishes (packages/user/Activity,
+//      packages/shared-ui/lib/action-arguments.ts): the transfer's receiver, amount and memo as they were sent. The
+//      page asked the node, at its own address, for the schema of each service of that transaction, once each, and
+//      for nothing before the transaction was opened.
+//  11. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
-//   - the question Home puts, its one-a-minute bound, and the Settings switch (signed-ask.test.ts,
-//     frame-signed-ask.test.ts): no Home asks yet;
-//   - the Activity app reading the log in Home (packages/user/Activity): the Home of this tree does not pass the log
-//     to apps. Step 9 holds what it says until then, and is the step to change when Home does;
+//   - "Not now" to Home's question, its one-a-minute bound, and the Settings switch (signed-ask.test.ts,
+//     frame-signed-ask.test.ts; Home's own: Home/ui/e2e/signed-mock.mjs);
+//   - the bytes that were sent, the space the records use and the two settings, inside Home: Home's carry does not
+//     pass those requests on yet (../../SIGNED-LOG.md, "For Home");
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
 //     (signed-log.test.ts);
 //   - Safari and Firefox: this walk is Chromium's;
@@ -154,6 +160,7 @@ let passed = 0;
 const check = (ok, what) => {
     if (!ok) throw new Error(what);
 };
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const step = async (label, fn) => {
     const from = log.length;
     try {
@@ -390,10 +397,22 @@ await step("WITH LEAVE (written by this program in the supervisor's frame, stand
     return `${said.rows.length} rows to the page, the transfer ${mine.state} ${mine.answer.block.number}; the wallet stays on the list as an app without leave`;
 });
 
-await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then says Home does not pass the log yet", async () => {
+// What any page asks the node for a schema (`packages`' `/schema?service=`, through the asking page's own address).
+const schemaAsks = [];
+context.on("request", (request) => {
+    const u = new URL(request.url());
+    if (!u.pathname.endsWith("/schema")) return;
+    const entry = { from: u.host.split(".")[0], path: u.pathname, service: u.searchParams.get("service"), status: undefined };
+    schemaAsks.push(entry);
+    request
+        .response()
+        .then((response) => (entry.status = response?.status() ?? 0))
+        .catch(() => (entry.status = 0));
+});
+const frameAt = (app) => page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin(app)}/`));
+await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity opens, HOME ASKS, and until the answer Activity shows nothing of the log", async () => {
     await page.goto(`${origin("activity")}/`);
     await page.waitForURL((u) => u.host === `home.${root}`, { timeout: 60000 });
-    const frameAt = (app) => page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin(app)}/`));
     const store = await (async () => {
         for (const end = Date.now() + 60000; Date.now() < end; await page.waitForTimeout(200)) if (frameAt("appstore")) return frameAt("appstore");
         throw new Error(`Home did not show the App Store for Activity's address; it is at ${page.url()} (is the Activity package installed on this chain?)`);
@@ -416,11 +435,54 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === added.reply.block.id, `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
     const activity = frameAt("activity");
     check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
-    await activity.locator("text=Home does not pass the log to apps yet.").waitFor({ state: "visible", timeout: 30000 });
+    // HOME'S QUESTION, in Home's own page (not in the app's frame).
+    await page.locator("#signed-ask-allow").waitFor({ state: "visible", timeout: 30000 });
+    const title = (await page.locator("#signed-ask-title").innerText()).trim();
+    check(/activity/i.test(title), `Home's question is "${title}"`);
     const says = (await activity.locator("body").innerText()).replace(/\s+/g, " ").trim();
-    check(!says.includes(added.reply.id.slice(0, 8)) && !/appstore|tokens/.test(says), `Activity shows something of the log: "${says.slice(0, 200)}"`);
+    check((await activity.locator("a.li").count()) === 0 && !says.includes(added.reply.id.slice(0, 8)) && !says.includes(sent.reply.id.slice(0, 8)) && !/appstore|tokens/.test(says), `before the answer Activity shows something of the log: "${says.slice(0, 200)}"`);
+    check(schemaAsks.filter((a) => a.from === "activity").length === 0, `Activity asked the node for a schema before anything was opened: ${JSON.stringify(schemaAsks)}`);
+    if (shots) await page.screenshot({ path: `${shots}/home-asks.png` });
+    // (A press is taken once the answers are no longer dim: Home holds them a moment, so that a press meant for the page under the sheet is not an answer.)
+    await page.waitForFunction(() => getComputedStyle(document.getElementById("signed-ask-allow")).opacity === "1", null, { timeout: 15000 });
+    await page.locator("#signed-ask-allow").click();
+    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${title}"; Activity until then: "${says.slice(0, 100)}"`;
+});
+
+await step("WITH THAT LEAVE ACTIVITY SHOWS WHAT WAS SENT: the transfer is in its list, and its screen shows each action's arguments as JSON, read with the schema the node served for its service, asked once a service", async () => {
+    const activity = frameAt("activity");
+    await activity.locator("a.li").first().waitFor({ state: "visible", timeout: 30000 });
+    check(schemaAsks.filter((a) => a.from === "activity").length === 0, `the list asked the node for a schema: ${JSON.stringify(schemaAsks)}`);
+    // (The row of step 2, by its time and its name, as the list links it.)
+    const line = activity.locator(`a.li[href="#/tx/${row.at}/${row.name}"]`);
+    check((await line.count()) === 1, `the list has no line for the transfer: ${JSON.stringify(await activity.locator("a.li").evaluateAll((all) => all.map((a) => a.getAttribute("href"))))}`);
+    await line.click();
+    await activity.locator(".li.flat .args").first().waitFor({ state: "visible", timeout: 30000 });
+    await activity.waitForFunction(() => [...document.querySelectorAll(".args")].every((a) => !a.textContent.includes("is being read")), null, { timeout: 30000 });
+    const actions = await activity.locator(".li.flat").evaluateAll((lines) =>
+        lines.map((each) => {
+            const holder = each.querySelector(".args");
+            return { name: each.querySelector(".w")?.textContent, json: holder?.querySelector(".json")?.textContent, says: [...(holder?.querySelectorAll(":scope > .s") ?? [])].map((s) => s.firstChild?.textContent) };
+        }),
+    );
     if (shots) await page.screenshot({ path: `${shots}/activity-in-home.png` });
-    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Activity: "${says.slice(0, 120)}"`;
+    // THE DECIDING CHECK: what the screen says of the transfer is what was sent, by name.
+    check(same(actions.map((a) => a.name), row.actions.map((a) => `${a.service} · ${a.method}`)), `the screen names ${JSON.stringify(actions.map((a) => a.name))}; the row has ${JSON.stringify(row.actions.map((a) => `${a.service}/${a.method}`))}`);
+    const transfer = actions.find((a) => a.name === `${WALLET} · transfer`);
+    check(transfer?.json, `the transfer's arguments were not read: ${JSON.stringify(transfer)}; asked: ${JSON.stringify(schemaAsks)}`);
+    const said = JSON.parse(transfer.json);
+    check(said.memo === "walked into the log" && said.to?.beneficiary === "prod" && said.from?.beneficiary === A && String(said.amount) === "15000" && said.token_id === 1, `the transfer reads as ${transfer.json.replace(/\s+/g, " ")}`);
+    check(transfer.says.includes("as the service's schema reads them today"), `the reading is not said to be by today's schema: ${JSON.stringify(transfer.says)}`);
+    // (Every action of this transaction is of a service that publishes a schema: each is read, the one declared with a capital letter too.)
+    const unread = actions.filter((a) => !a.json);
+    check(unread.length === 0, `not read: ${JSON.stringify(unread)}`);
+    // WHAT THE NODE WAS ASKED: the schema of each service of this transaction, once, at Activity's own address.
+    const mine = schemaAsks.filter((a) => a.from === "activity");
+    for (const end = Date.now() + 10000; mine.some((a) => a.status === undefined) && Date.now() < end; ) await page.waitForTimeout(100);
+    const services = [...new Set(row.actions.map((a) => a.service))].sort();
+    check(same(mine.map((a) => a.service).sort(), services) && mine.every((a) => a.status === 200 && a.path === "/proxy/packages/schema"), `the page asked ${JSON.stringify(mine)}; the transaction's services are ${services.join(", ")}`);
+    check(schemaAsks.length === mine.length, `another page asked for a schema: ${JSON.stringify(schemaAsks)}`);
+    return `${actions.map((a) => `${a.name}: ${a.json.replace(/\s+/g, " ").slice(0, 160)}`).join(" || ")}; asked of the node: ${mine.map((a) => `${a.path}?service=${a.service} ${a.status}`).join(", ")}`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {
