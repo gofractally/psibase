@@ -197,17 +197,18 @@ const openNew = async (p) => {
         const at = frameOf(p.page, APP);
         return at && new URL(at.url()).pathname === "/new.html" ? at : undefined;
     });
-    await frame.locator("#new-shared #name, #created, #shared").first().waitFor({ state: "visible", timeout: T });
+    await frame.locator("#new-shared #handle, #created, #shared").first().waitFor({ state: "visible", timeout: T });
     return frame;
 };
 /** ONE shared account made on that page: (after another, the page's own "＋ New shared account" first) named, `others` added, the stepper pressed down to `needed`, "Create shared account". */
 const make = async (p, frame, name, others, needed) => {
     if (await frame.locator("#created #another").isVisible()) await press(p, p.page, frame, "#another", 'Shared account created: "＋ New shared account"');
-    await frame.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
-    await press(p, p.page, frame, "#name", "New shared account: the name");
+    // (The field of the account's name: MultiAuth ui/new/src/quiet.ts `CALLED_WORDS`.)
+    await frame.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
+    await press(p, p.page, frame, "#handle", "New shared account: the name");
     await p.page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
     await p.page.keyboard.type(name, { delay: 10 });
-    check((await frame.locator("#name").inputValue()) === name, `the field holds "${await frame.locator("#name").inputValue()}"`);
+    check((await frame.locator("#handle").inputValue()) === name, `the field holds "${await frame.locator("#handle").inputValue()}"`);
     for (const other of others) {
         if (await frame.locator(`#people [data-person="${other}"]`).count()) continue;
         await type(p, p.page, frame, "#add-person", other, "New shared account: add a person");
