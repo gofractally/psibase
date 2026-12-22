@@ -239,12 +239,20 @@ exactly this on its own chain, and says which of the two it had to do).
   and nothing is refused. `ex` opens its rows without the bit, so over a
   chain the history has the person's trades, payouts and pool entries and
   exits (the exchange's own lines of them, `me.history`) and no deposit
-  and no withdrawal.
+  and no withdrawal. THAT COVERS A TRANSFER OUT OF MARGIN TO THE WALLET
+  TOO: it is a move to the exchange balance and the person's own
+  withdrawal in one transaction, and over a chain its history is the one
+  line "Moved to spot", with no line of the withdrawal.
   (For a list that could NOT be read, whatever failed it, the page and
   the terminal view say "Not available" with Refresh; the node's words are behind Details: H3,
   2026-12-18.) What linking costs and touches:
   `service/CONTRACT-NOTES.md`, LINKS. The lines themselves are tested on
   the mock's token log.
+- `withdrawMargin` IS NO LONGER USED BY THE PAGE, the client plugin or
+  the terminal view (what `ex` itself pays into a person's own balance
+  waits in the wallet until they accept it). The action is still in the
+  service and the model: its removal from the model and the service is a
+  job of its own after the forced-covers model work.
 - THE COUNTERPARTY TERMS BIT on the rows `ex` opens: the token service has
   it now (`Terms::LINKS`); `ex` does not set it
   (`service/CONTRACT-NOTES.md`).
