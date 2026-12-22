@@ -173,7 +173,7 @@ export class FakePlugin implements StorePlugin {
             mine: this.mine.has(account),
             rating: { reviews: list.length, average: String(card.average), bars: [5, 4, 3, 2, 1].map((stars) => list.filter((r) => r.stars === stars).length) },
             my_review: list.find((r) => r.account === this.user) ?? null,
-            storage_says: this.storage[account]?.says ?? `${card.name} may keep up to 256 KB in your files. You are asked before it is added.`,
+            storage_says: this.storage[account]?.says ?? `${card.name} may keep up to 256 KB in your files once you use it.`,
             fits: this.storage[account]?.fits ?? true,
         };
     }
@@ -227,8 +227,8 @@ export class FakePlugin implements StorePlugin {
                 this.tell();
                 return (
                     method === "add"
-                        ? `Added to your dock. ${this.cards.find((c) => c.account === account)?.name ?? account} may keep up to 256 KB in your files.`
-                        : "Removed from your dock. Its files stay in your files until you delete them in Files."
+                        ? `Added to @${this.user}'s apps.`
+                        : `Removed from @${this.user}'s apps.`
                 ) as Methods[K]["result"];
             case "review": {
                 const { stars, text } = args as Methods["review"]["args"];

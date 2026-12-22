@@ -86,7 +86,9 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                     {page.mine ? (
                         <>
                             <span className="inline-flex items-center gap-1 text-sm font-medium" data-testid="in-dock">
-                                In your dock <Check aria-hidden className="size-4" />
+                                {/* WHOSE: the account the page is told. While a person acts as another account that is the
+                                    account in use, and nothing tells the page so: the account is always named. */}
+                                In {user ? `@${user}'s` : "your"} apps <Check aria-hidden className="size-4" />
                             </span>
                             <span className="flex gap-2">
                                 {/* A PLAIN LINK, in the same place: in the dock the library hands it to the dock, which shows
@@ -113,6 +115,12 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                     )}
                     {/* WHAT ADDING IT GIVES IT (gofractally/psibase#2624): said before the press, in the plugin's words; an app
                         that cannot be given what it asks for is not added, and this says why. */}
+                    {/* WHOSE APPS IT IS ADDED TO: the account the page is told (see above), named before the press. */}
+                    {!page.mine && user && (
+                        <p className="text-muted-foreground max-w-xs text-sm sm:text-right" data-testid="adds-for">
+                            Adds to @{user}&apos;s apps.
+                        </p>
+                    )}
                     {!page.mine && page.storage_says && (
                         <p className={`max-w-xs text-sm sm:text-right ${page.fits ? "text-muted-foreground" : "text-destructive"}`} role="note" data-testid="storage-says" data-fits={page.fits}>
                             {page.storage_says}

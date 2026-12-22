@@ -475,6 +475,32 @@ mod service {
                 .max(last_block_of("preAddedSet", None)))
         }
 
+        /// Whether `account` ADDED `app`: its row of the store's table
+        /// (one keyed read). An add is public (the event `added` is to
+        /// everybody), so this is answered to anybody, of any account.
+        /// It says nothing of the apps everybody has without adding
+        /// them: whether an account hid one of those is the account's
+        /// own, and is not answered here (false for a pre-added app).
+        ///
+        /// What it is for: the store's client plugin, which is told the
+        /// account a person ACTS AS and must know whether THAT account's
+        /// add has reached the chain. The other reads of an account's
+        /// apps (`myApps`, `app { mine }`) answer for whoever's session
+        /// asks, which while a person acts as another account is the
+        /// person's and not that account's.
+        fn added(&self, account: String, app: String) -> bool {
+            let (Ok(account), Ok(app)) = (
+                AccountNumber::from_exact(&account),
+                AccountNumber::from_exact(&app),
+            ) else {
+                return false;
+            };
+            AddedTable::with_service(STORE)
+                .get_index_pk()
+                .get(&(account, app))
+                .is_some()
+        }
+
         /// The apps of the account that asks: the pre-added ones it did
         /// not remove, then the ones it added. At most 200. Only the
         /// account itself is answered here.

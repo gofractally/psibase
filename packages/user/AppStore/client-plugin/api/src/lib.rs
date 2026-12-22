@@ -236,36 +236,47 @@ interface! {
         /// (Home's README, decision 17).
         fn my_apps() -> Vec<Card>;
 
-        /// ADDS THE APP to the signed-in account's dock AND GIVES IT ITS
-        /// PLACE IN THE ACCOUNT'S FILES, in one transaction or not at all
-        /// (gofractally/psibase#2624): the store's `add`, and the file
-        /// store's `grant` of 262,144 bytes (or what the app's listing
-        /// states it needs, if more) for the folder `apps/<app>`. The
-        /// grant is the Files app's plugin's to build and the person's to
-        /// allow: this plugin asks it (`ipfs.apps` `app_grant_into`) and
-        /// names no number of its own. What a caller gets:
+        /// ADDS THE APP to the apps of the SIGNED-IN ACCOUNT (the account
+        /// this plugin is told: while a person acts as another account,
+        /// that account) (gofractally/psibase#2624).
         ///
-        /// - a sentence saying what was done ("Added to your dock. Chat
-        ///   may keep up to 256 KB in your files."): added;
+        /// AN APP WHOSE LISTING STATES NO NEED of the account's files
+        /// (`minQuota` absent or 0): NOTHING IS SENT AND NOBODY IS ASKED.
+        /// The add is kept on this device for that account, the lists
+        /// are answered with it at once, and the answer is a sentence
+        /// ("Added to @alice's apps."). It reaches the chain in the next
+        /// transaction of that account that this plugin builds or is
+        /// asked into (`crate::kept` of the plugin). The app gets its
+        /// place in the account's files when it first uses them.
+        ///
+        /// AN APP WHOSE LISTING STATES A NEED: one transaction of the
+        /// store's `add` and the file store's `grant` of the larger of
+        /// 262,144 bytes and that need, with the kept adds before them.
+        /// The grant is the Files app's plugin's to build and the
+        /// person's to allow (`ipfs.apps` `app_grant_into`). Then:
+        ///
+        /// - a sentence saying what was done: added, with its grant;
         /// - a failure of the kind `needs-user`, whose text begins
-        ///   `ipfs add-<app>: `: the person has not answered Files' one
-        ///   question yet; nothing was sent. The host shows that question
-        ///   where it can and delivers the call again when it is
-        ///   answered; a caller that is answered this at once (the dock's
-        ///   own channel) calls again after the person answered;
+        ///   `ipfs add-<app>: `: Files' one question waits; nothing was
+        ///   sent. The host shows that question where it can and delivers
+        ///   the call again when it is answered; a caller that is
+        ///   answered this at once (the dock's own channel) calls again
+        ///   after the person answered;
         /// - a failure of the kind `declined`: they said no; nothing was
-        ///   added. Heard once: the next call asks again;
-        /// - a failure of no kind (the plugin's own sentence): the app
-        ///   cannot be added, and why (what its listing states is more
-        ///   than any app may be given, or cannot be read; it is not in
-        ///   the store; nobody is signed in is `not-signed-in`).
+        ///   added. Heard once: the next call asks again.
+        ///
+        /// EITHER WAY, a failure of no kind (the plugin's own sentence):
+        /// the app cannot be added, and why (what its listing states is
+        /// more than any app may be given, or cannot be read; the
+        /// account has it already). Nobody signed in: `not-signed-in`.
         fn add(account: String) -> String;
-        /// REMOVES THE APP from the dock AND ENDS ITS GRANT, in one
-        /// transaction: the store's `remove` and the file store's
-        /// `revoke` (`ipfs.apps` `app_revoke_into`; nobody is asked). The
-        /// files in `apps/<app>` stay the person's until they delete them
-        /// in Files; the app can no longer write there. The answer is a
-        /// sentence saying what was done.
+        /// REMOVES THE APP from the signed-in account's apps. An add that
+        /// never reached the chain is dropped: NOTHING IS SENT. Otherwise
+        /// one transaction: the store's `remove` and, where the app has a
+        /// grant, the file store's `revoke` (`ipfs.apps`
+        /// `app_revoke_into`; nobody is asked). The files in `apps/<app>`
+        /// stay the account's until they are deleted in Files. The
+        /// answer is a sentence saying what was done.
         fn remove(account: String) -> String;
 
         /// The reviews of an app, newest first, at most 20 at a time.
@@ -284,6 +295,33 @@ interface! {
         /// REMOVE YOUR REVIEW of an app: the signed-in account's own, and
         /// nobody else's. One transaction.
         fn remove_review(account: String) -> String;
+    }
+}
+
+/// FOR THE FILES APP'S PLUGIN, and no other caller (the host's stamp
+/// says who calls): what Files needs of the store when an app first
+/// writes into an account's files (gofractally/psibase#2624).
+pub mod files {
+    use super::*;
+    /// The Files app: the one caller.
+    pub const FILES: &str = "ipfs";
+    interface! {
+        pub trait Api = "appstore.files" {
+            /// Whether the signed-in account HAS ADDED `app`: its add is
+            /// kept on this device, or the chain has its row. The store's
+            /// own answer: an app's own word is never asked. False for an
+            /// app the account did not add (also one everybody has
+            /// without adding it).
+            fn added(app: String) -> bool;
+            /// THE SIGNED-IN ACCOUNT'S ADDS THAT HAVE NOT REACHED THE
+            /// CHAIN are added to the transaction `tx` (one another app's
+            /// plugin opened and Files' plugin was asked into), each as
+            /// the store's `add` with the store's word that the account
+            /// allowed it: the account pressed Add in the store on this
+            /// device. Only that account's: never another's. How many
+            /// were added.
+            fn pending_into(tx: u64) -> u32;
+        }
     }
 }
 

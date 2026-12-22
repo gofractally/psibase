@@ -45,6 +45,9 @@ pub struct Files {
     pub dropped: usize,
     /// What the chain says to the next submit, if it refuses it.
     pub refuses: Option<String>,
+    /// What this plugin added, WITH ITS WORD, to a transaction it did not open (the Files plugin asked it
+    /// into one): (handle, the word as a number, the action).
+    pub joined: Vec<(u64, u8, String)>,
     next: u64,
 }
 
@@ -58,6 +61,7 @@ impl Default for Files {
             submitted: Vec::new(),
             dropped: 0,
             refuses: None,
+            joined: Vec::new(),
             next: 100,
         }
     }
@@ -73,10 +77,32 @@ pub fn files_set(change: impl FnOnce(&mut Files)) {
     FILES.with(|f| change(&mut f.borrow_mut()))
 }
 
+/// An action as these tests name it: the store's `add` and `remove` with the app they are of (`add:chat`).
+pub fn named(action: &host::Action) -> String {
+    match action.method.as_str() {
+        "add" | "remove" => {
+            let (app,): (psibase::AccountNumber,) = psio::from_pssz(&action.data).unwrap();
+            format!("{}:{app}", action.method)
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Serves the shared transactions and the calls of Files' plugin the
 /// store's plugin sent; whether there was any.
 fn serve_files() -> bool {
     let mut any = false;
+    for e in take("tx_add_allowed") {
+        any = true;
+        let add = psio::from_pssz::<args::tx_add_allowed>(&e.body).unwrap();
+        FILES.with(|f| {
+            let mut f = f.borrow_mut();
+            for action in &add.actions {
+                f.joined.push((add.handle, add.how, named(action)));
+            }
+        });
+        reply(e.request, OK, Vec::new());
+    }
     for e in take("tx_open") {
         any = true;
         let handle = FILES.with(|f| {
@@ -94,7 +120,7 @@ fn serve_files() -> bool {
         FILES.with(|f| {
             let mut f = f.borrow_mut();
             let actions = f.open.get_mut(&add.handle).expect("an open transaction");
-            actions.extend(add.actions.into_iter().map(|a| a.method));
+            actions.extend(add.actions.iter().map(named));
         });
         reply(e.request, OK, Vec::new());
     }
@@ -489,8 +515,34 @@ pub fn page(card: &str, mine: bool, my_review: &str) -> String {
 /// person's files: the members the plugin reads before an add.
 pub fn stated(name: &str, min_quota: u64, quota_fault: &str) -> String {
     format!(
-        r#""app":{{"card":{{"name":"{name}"}},"minQuota":{min_quota},"quotaFault":"{quota_fault}"}}"#
+        r#""app":{{"card":{{"name":"{name}","preAdded":false}},"minQuota":{min_quota},"quotaFault":"{quota_fault}"}}"#
     )
+}
+
+/// The store's answer to the plugin's question whether an account's adds are on the chain
+/// (`a0: added(account: "…", app: "…") a1: …`), from `there`: the (account, app) rows the chain has. None:
+/// the query is not that question.
+pub fn added_answer(query: &str, there: &[(&str, &str)]) -> Option<String> {
+    if !query.contains(": added(account: ") {
+        return None;
+    }
+    let answers: Vec<String> = query
+        .split(": added(account: \"")
+        .skip(1)
+        .enumerate()
+        .map(|(i, rest)| {
+            let account = rest.split('"').next().unwrap();
+            let app = rest
+                .split("app: \"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            format!(r#""a{i}":{}"#, there.contains(&(account, app)))
+        })
+        .collect();
+    Some(answers.join(","))
 }
 
 /// A review as the store's query service writes it.
@@ -509,7 +561,20 @@ pub fn serve_with(node: &dyn Fn(&str) -> Result<String, String>) -> Vec<String> 
         let mut any = serve_files();
         for e in take("submit") {
             any = true;
-            reply(e.request, OK, psio::to_pssz(&host::Applied::default()));
+            // (A transaction of the store's own alone: filed with the others, as what was sent.)
+            let actions = psio::from_pssz::<args::submit>(&e.body).unwrap().actions;
+            let refused = FILES.with(|f| {
+                let mut f = f.borrow_mut();
+                let refused = f.refuses.take();
+                if refused.is_none() {
+                    f.submitted.push(actions.iter().map(named).collect());
+                }
+                refused
+            });
+            match refused {
+                None => reply(e.request, OK, psio::to_pssz(&host::Applied::default())),
+                Some(why) => reply(e.request, ERROR, psio::to_pssz(&why)),
+            }
         }
         for (request, query) in queries() {
             any = true;

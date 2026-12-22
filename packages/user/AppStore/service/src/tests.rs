@@ -514,6 +514,49 @@ fn the_page_query_says_what_a_listing_states_it_needs_of_a_persons_files_or_that
     Ok(())
 }
 
+/// gofractally/psibase#2624. NEVER RUN (as the test above). The fault it is for: the store's client plugin
+/// carrying to the chain an add the chain already has (the transaction that carried it is refused whole), or
+/// not knowing that the add of the ACCOUNT IT IS TOLD has landed: `added(account, app)` not answering the
+/// row of exactly that account and app, to whoever asks.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_whether_an_account_added_an_app_and_nothing_of_the_apps_it_hid(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "alice", "bob"]);
+    let (todo, alice, bob) = (who[0], who[1], who[2]);
+    deploy(&chain, todo, "/rel-1", "<p>To do</p>", true);
+    assert_eq!(list(&chain, todo, "/site", "To do", "productivity"), "");
+    let added = |asker: Option<AccountNumber>, account: &str, app: &str| {
+        let reply = ask(
+            &chain,
+            asker,
+            &format!(r#"query {{ added(account: "{account}", app: "{app}") }}"#),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["added"].as_bool().unwrap()
+    };
+    assert!(!added(Some(alice), "alice", "todo"));
+    Wrapper::push_from(&chain, alice).add(todo).get()?;
+    // Of that account and that app, whoever asks (the account itself, another account, a visitor).
+    for asker in [Some(alice), Some(bob), None] {
+        assert!(added(asker, "alice", "todo"));
+        assert!(!added(asker, "bob", "todo"));
+        assert!(!added(asker, "alice", "bob"));
+    }
+    // A pre-added app is no row: false, whether or not the account hid it.
+    assert!(!added(Some(alice), "alice", "tokens"));
+    Wrapper::push_from(&chain, alice)
+        .remove(account!("tokens"))
+        .get()?;
+    assert!(!added(Some(bob), "alice", "tokens"));
+    // Removed: no row.
+    Wrapper::push_from(&chain, alice).remove(todo).get()?;
+    assert!(!added(None, "alice", "todo"));
+    // What is not an account is nobody's.
+    assert!(!added(None, "Not An Account", "todo"));
+    Ok(())
+}
+
 fn key(hex: &str) -> services::auth_sig::KeySpec {
     services::auth_sig::KeySpec::of(core::unhex(hex).unwrap().into())
 }

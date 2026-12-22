@@ -52,7 +52,7 @@ const page = (over: Partial<AppPage> = {}): AppPage => ({
     mine: false,
     rating: { reviews: 0, average: "", bars: [0, 0, 0, 0, 0] },
     my_review: null,
-    storage_says: "To do may keep up to 256 KB in your files. You are asked before it is added.",
+    storage_says: "To do may keep up to 256 KB in your files once you use it.",
     fits: true,
     ...over,
 });
@@ -125,7 +125,7 @@ describe("an app's page", () => {
     it("shows everything about the app, and Add app", () => {
         const markup = view(page());
         expect(words(markup)).toBe(
-            "To do A list of things to do by To Do Makers @todo Add app To do may keep up to 256 KB in your files. You are asked before it is added. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
+            "To do A list of things to do by To Do Makers @todo Add app Adds to @alice's apps. To do may keep up to 256 KB in your files once you use it. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 About About It keeps a list . Ratings and reviews No reviews yet. Add this app to write a review Works with Wallet : it moves tokens Links Source code github.com",
         );
         expect(markup).toContain('data-testid="add-app"');
         expect((markup.match(/<img /g) ?? []).length).toBe(3);
@@ -145,7 +145,7 @@ describe("an app's page", () => {
 
     it("says it is in the dock, with Open and Remove", () => {
         const markup = view(page({ mine: true }));
-        expect(words(markup)).toContain("In your dock Open Remove");
+        expect(words(markup)).toContain("In @alice's apps Open Remove");
         expect(markup).toContain('href="https://todo.net.example/"');
         // (Open is a plain link: the dock shows the app in its frame. It never asks for a window of its own, which
         // an installed dock could only give by handing the person to the browser.)
@@ -161,7 +161,7 @@ describe("an app's page", () => {
 
     it("leaves out what a listing does not have: no empty section", () => {
         const bare = view(page({ card: card({ icon: "", line: "" }), developer_name: "", about: "", shots: [], works_with: [], source: "", terms: "" }));
-        expect(words(bare)).toBe("T To do by @todo Add app To do may keep up to 256 KB in your files. You are asked before it is added. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
+        expect(words(bare)).toBe("T To do by @todo Add app Adds to @alice's apps. To do may keep up to 256 KB in your files once you use it. Category Productivity Added Added by 2 Published 10 Dec 2026 Updated 11 Dec 2026 Ratings and reviews No reviews yet. Add this app to write a review");
         expect(bare).not.toMatch(/About|Works with|Links/);
     });
 
@@ -331,7 +331,8 @@ describe("what an app may keep in your files, on its page", () => {
     const addIsOff = (markup: string) => / disabled=""/.test(markup.match(/<button[^>]*data-testid="add-app"[^>]*>/)?.[0] ?? "no button");
     it("is said beside Add app, in the plugin's words, before anything is pressed", () => {
         const markup = view(page());
-        expect(words(markup)).toContain("Add app To do may keep up to 256 KB in your files. You are asked before it is added.");
+        // (No stated need: nothing is asked at Add, so nothing is said of a question.)
+        expect(words(markup)).toContain("Add app Adds to @alice's apps. To do may keep up to 256 KB in your files once you use it.");
         expect(markup).toContain('data-testid="storage-says" data-fits="true"');
         expect(markup).toContain('data-testid="add-app"');
         expect(addIsOff(markup)).toBe(false);
@@ -351,6 +352,28 @@ describe("what an app may keep in your files, on its page", () => {
     });
     it("is said to a visitor too, who signs in to add", () => {
         const markup = view(page(), "");
-        expect(words(markup)).toContain("Sign in to add To do may keep up to 256 KB in your files.");
+        expect(words(markup)).toContain("Sign in to add To do may keep up to 256 KB in your files once you use it.");
+        expect(markup).not.toContain("adds-for");
+    });
+});
+
+// gofractally/psibase#2624, as refined: an app is added for the account the page is told, which while a person
+// acts as another account is THAT account. The fault: the page saying "your" of an account that is not the
+// person's own, so that an app lands in a shared account's apps unnoticed.
+describe("whose apps an app is added to", () => {
+    it("is said before the press, by the account's name, for whichever account the page is told", () => {
+        expect(words(view(page(), "alice"))).toContain("Add app Adds to @alice's apps.");
+        const acting = view(page(), "larimerllc");
+        expect(words(acting)).toContain("Add app Adds to @larimerllc's apps.");
+        expect(acting).not.toContain("alice");
+        // (The button is there and on: adding for the account in use is the same as adding for oneself.)
+        expect(acting).toContain('data-testid="add-app"');
+        expect(/ disabled=""/.test(acting.match(/<button[^>]*data-testid="add-app"[^>]*>/)?.[0] ?? "")).toBe(false);
+    });
+    it("is said of an app the account has, the same way", () => {
+        expect(words(view(page({ mine: true }), "larimerllc"))).toContain("In @larimerllc's apps Open Remove");
+    });
+    it("is not said while nobody is signed in", () => {
+        expect(view(page(), "")).not.toContain("adds-for");
     });
 });

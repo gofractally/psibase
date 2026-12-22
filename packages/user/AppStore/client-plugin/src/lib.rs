@@ -16,6 +16,7 @@
 
 pub use appstore_client_api as api;
 
+pub mod kept;
 pub mod live;
 
 use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
@@ -65,16 +66,18 @@ pub fn storage_says(name: &str, min: u64, fault: &str) -> (String, bool) {
             ),
             false,
         ),
-        Some(quota) if min > ipfs::apps::ADDED_QUOTA => (
+        Some(quota) if min > 0 => (
             format!(
                 "{name} needs up to {} of your files to work. You are asked before it is added.",
                 size_says(quota)
             ),
             true,
         ),
+        // (No stated need: nothing is granted and nobody is asked at Add; Files gives it this much, by itself, the
+        // first time the app uses the account's files.)
         Some(quota) => (
             format!(
-                "{name} may keep up to {} in your files. You are asked before it is added.",
+                "{name} may keep up to {} in your files once you use it.",
                 size_says(quota)
             ),
             true,
@@ -430,7 +433,8 @@ impl ApiHandler for Store {
                 .collect(),
             source: page.source,
             terms: page.terms,
-            mine: page.mine,
+            // (Also where the account's add is kept here and has not reached the chain.)
+            mine: page.mine || kept::has(&account).await?,
             rating: Rating {
                 reviews: page.rating.reviews,
                 average: page.rating.average,
@@ -452,7 +456,27 @@ impl ApiHandler for Store {
             my_cards: Vec<CardJson>,
         }
         let data: Data = ask(format!("query {{ myCards {{ {CARD} }} }}")).await?;
-        Ok(data.my_cards.into_iter().map(card).collect())
+        let mut cards: Vec<Card> = data.my_cards.into_iter().map(card).collect();
+        // THE ADDS KEPT ON THIS DEVICE are the account's apps too: each
+        // with its card, at its place among the apps it added.
+        let kept: Vec<String> = kept::of_mine()
+            .await?
+            .into_iter()
+            .map(|kept| kept.app)
+            .filter(|app| cards.iter().all(|card| card.account != *app))
+            .collect();
+        if !kept.is_empty() {
+            let number =
+                |account: &str| psibase::AccountNumber::from_exact(account).map_or(0, |a| a.value);
+            for found in cards_of(&kept).await?.into_iter().flatten() {
+                let place = cards
+                    .iter()
+                    .position(|c| !c.pre_added && number(&c.account) > number(&found.account))
+                    .unwrap_or(cards.len());
+                cards.insert(place, found);
+            }
+        }
+        Ok(cards)
     }
 
     async fn add(&self, account: String) -> Result<String> {
@@ -538,11 +562,18 @@ fn signed_in_for(app: &str) -> Result<(String, psibase::AccountNumber)> {
     Ok((name, number))
 }
 
-/// One action of the store's service as the person's own transaction;
-/// then the views are told that `app` changed. A refusal the store has a
-/// plain sentence for is said in that sentence.
+/// One action of the store's service as the account's own transaction,
+/// AFTER ITS KEPT ADDS (an add that has not reached the chain rides every
+/// transaction of the store's own: a review of an app is taken only from
+/// an account that has it); then the views are told that `app` changed.
+/// A refusal the store has a plain sentence for is said in that sentence.
 async fn send(method: String, data: Vec<u8>, app: &str) -> Result<()> {
+    let riders = riders().await?;
     let mut transaction = host::transaction();
+    for (_, number) in &riders {
+        let add = Service::pack().add(*number);
+        transaction.add(add.method.to_string(), add.rawData.to_vec());
+    }
     transaction.add(method, data);
     if let Err(error) = transaction.submit().await {
         return Err(match refusal(&error.to_string()) {
@@ -550,8 +581,79 @@ async fn send(method: String, data: Vec<u8>, app: &str) -> Result<()> {
             None => error,
         });
     }
+    landed(&riders).await?;
     events::api::Proxy(Notify::views()).changed(app.to_string());
     Ok(())
+}
+
+/// THE SIGNED-IN ACCOUNT'S KEPT ADDS THAT RIDE NOW: each with its app's
+/// number. The chain is asked first, by key, whether that account's add
+/// is there already (`added(account, app)`: of the account this plugin
+/// is told, whoever's session asks): one that is has landed and its kept
+/// row is dropped, so that no transaction carries an add the chain would
+/// refuse. One that rode less than a minute ago is not carried again.
+async fn riders() -> Result<Vec<(String, psibase::AccountNumber)>> {
+    let ready: Vec<String> = kept::of_mine()
+        .await?
+        .into_iter()
+        .filter(kept::may_ride)
+        .map(|kept| kept.app)
+        .collect();
+    if ready.is_empty() {
+        return Ok(Vec::new());
+    }
+    let there = added_on_chain(&ready).await?;
+    let mut over = Vec::new();
+    let mut ride = Vec::new();
+    for (app, there) in ready.into_iter().zip(there) {
+        match psibase::AccountNumber::from_exact(&app) {
+            Ok(number) if !there => ride.push((app, number)),
+            _ => over.push(app),
+        }
+    }
+    if !over.is_empty() {
+        kept::drop_all(&over).await?;
+    }
+    Ok(ride)
+}
+
+/// A transaction of the store's own that carried `riders` was applied:
+/// their kept rows are over.
+async fn landed(riders: &[(String, psibase::AccountNumber)]) -> Result<()> {
+    if riders.is_empty() {
+        return Ok(());
+    }
+    let apps: Vec<String> = riders.iter().map(|(app, _)| app.clone()).collect();
+    kept::drop_all(&apps).await?;
+    Ok(())
+}
+
+/// Whether the chain has the signed-in account's add of each of `apps`
+/// (each an account's name, well formed), in their order: one read, each
+/// a keyed row. Of the account this plugin is told, by its number's text.
+async fn added_on_chain(apps: &[String]) -> Result<Vec<bool>> {
+    let account = psibase_client_plugin::rt::user_number().to_string();
+    let fields: String = apps
+        .iter()
+        .enumerate()
+        .map(|(i, app)| format!(r#" a{i}: added(account: "{account}", app: "{app}")"#))
+        .collect();
+    let mut data: std::collections::BTreeMap<String, bool> =
+        ask(format!("query {{{fields} }}")).await?;
+    (0..apps.len())
+        .map(|i| {
+            data.remove(&format!("a{i}"))
+                .ok_or_else(|| Error::new("the app store's answer could not be read"))
+        })
+        .collect()
+}
+
+/// The account's name as a sentence says whose apps they are. (While a
+/// person acts as another account this plugin is told THAT account, and
+/// nothing says it is not the person's own: so the account is always
+/// named, and "your" is never said of it.)
+fn whose() -> String {
+    format!("@{}", host::user())
 }
 
 async fn change(app: &str, add: bool) -> Result<String> {
@@ -561,17 +663,47 @@ async fn change(app: &str, add: bool) -> Result<String> {
     let name = account(app)?;
     let number = psibase::AccountNumber::from_exact(&name)
         .map_err(|_| Error::new("that is not an account"))?;
-    // What the listing states is read BEFORE anything is opened: a
-    // listing that cannot be read adds nothing.
+    let whose = whose();
+    let was_kept = kept::has(&name).await?;
+    if !add && was_kept {
+        // THE ADD NEVER REACHED THE CHAIN: it is dropped, and nothing is sent.
+        kept::drop_all(&[name.clone()]).await?;
+        live::own_mine(&name, false);
+        events::api::Proxy(Notify::views()).changed(name);
+        return Ok(format!("Removed from {whose}'s apps."));
+    }
+    // What the listing states is read BEFORE anything is kept or opened:
+    // a listing that cannot be read adds nothing.
     let stated = if add {
-        Some(stated(&name).await?)
+        if was_kept {
+            return Err(Error::new(ALREADY));
+        }
+        let listing = stated(&name).await?;
+        if let Some(listing) = &listing {
+            if listing.min == 0 && !listing.pre_added {
+                if added_on_chain(std::slice::from_ref(&name)).await?[0] {
+                    return Err(Error::new(ALREADY));
+                }
+                // NO STATED NEED: nothing is granted, nobody is asked,
+                // nothing is sent. The add is kept for this account and
+                // said to every view at once.
+                if kept::keep(&name).await? {
+                    live::own_mine(&name, true);
+                    events::api::Proxy(Notify::views()).changed(name);
+                    return Ok(format!("Added to {whose}'s apps."));
+                }
+                // (As many are kept as may be: this one is sent now, with them.)
+            }
+        }
+        Some(listing)
     } else {
         None
     };
-    // ONE TRANSACTION: the store's own action, and the file store's,
-    // which its own plugin adds.
+    // ONE TRANSACTION: the kept adds, the store's own action, and the
+    // file store's, which its own plugin adds.
+    let riders = riders().await?;
     let tx = host::open_transaction().await?;
-    let said = match with_its_place(&tx, &name, number, stated).await {
+    let said = match with_its_place(&tx, &riders, &name, number, stated).await {
         Ok(said) => said,
         Err(why) => {
             // Nothing is sent. (Why it was not built is what the caller
@@ -581,18 +713,38 @@ async fn change(app: &str, add: bool) -> Result<String> {
         }
     };
     tx.submit().await?;
+    landed(&riders).await?;
+    for (rider, _) in &riders {
+        live::own_command(rider, false);
+    }
     live::own_command(&name, false);
     events::api::Proxy(Notify::views()).changed(name);
     Ok(said)
 }
 
-/// What the listing of `app` states: the bytes it needs (0: nothing, also
-/// for an app with no listing, as a pre-added one may be) and the name
-/// it gives. A listing whose statement cannot be read is refused here.
-async fn stated(app: &str) -> Result<(u64, String)> {
+/// What the chain says of an add of an app the account has.
+const ALREADY: &str = "you have that app already";
+
+/// What a listing states, as an add reads it.
+struct Listing {
+    /// The bytes it needs; 0: it states nothing.
+    min: u64,
+    /// The name it gives.
+    name: String,
+    /// The app is one everybody has without adding it (an account that
+    /// removed it takes it back by a transaction: nothing of it is kept).
+    pre_added: bool,
+}
+
+/// What the listing of `app` states. None: it has no listing (an app
+/// that is not in the store; a pre-added one may have none). A listing
+/// whose statement cannot be read is refused here.
+async fn stated(app: &str) -> Result<Option<Listing>> {
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct CardName {
         name: String,
+        pre_added: bool,
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -606,43 +758,58 @@ async fn stated(app: &str) -> Result<(u64, String)> {
         app: Option<Stated>,
     }
     let data: Data = ask(format!(
-        "query {{ app(account: \"{app}\") {{ card {{ name }} minQuota quotaFault }} }}"
+        "query {{ app(account: \"{app}\") {{ card {{ name preAdded }} minQuota quotaFault }} }}"
     ))
     .await?;
     let Some(listing) = data.app else {
-        return Ok((0, String::new()));
+        return Ok(None);
     };
     if !listing.quota_fault.is_empty() {
         return Err(Error::new(
             storage_says(shown_name(app, &listing.card.name), 0, &listing.quota_fault).0,
         ));
     }
-    Ok((listing.min_quota, listing.card.name))
+    Ok(Some(Listing {
+        min: listing.min_quota,
+        name: listing.card.name,
+        pre_added: listing.card.pre_added,
+    }))
 }
 
-/// Builds the transaction of adding (`stated`: what the listing states)
-/// or removing `app`: the store's action, then the file store's, added
+/// Builds the transaction of adding (`stated`: what the listing states;
+/// the inner none: it has no listing) or removing `app`: the account's
+/// kept adds (`riders`), the store's action, then the file store's, added
 /// by ITS plugin. The sentence that says what was done, once it is
 /// applied. A failure of Files' plugin is passed on AS IT IS (its kind,
 /// and for `needs-user` the app and the request's id, are how the host
 /// and a caller tell a question that waits from a no).
 async fn with_its_place(
     tx: &host::SharedTransaction,
+    riders: &[(String, psibase::AccountNumber)],
     app: &str,
     number: psibase::AccountNumber,
-    stated: Option<(u64, String)>,
+    stated: Option<Option<Listing>>,
 ) -> Result<String> {
+    let whose = whose();
+    for (_, rider) in riders {
+        let add = Service::pack().add(*rider);
+        tx.add(add.method.to_string(), add.rawData.to_vec()).await?;
+    }
     match stated {
-        Some((min, listed)) => {
+        Some(listing) => {
             let action = Service::pack().add(number);
             tx.add(action.method.to_string(), action.rawData.to_vec())
                 .await?;
+            // A GRANT AT ADD ONLY WHERE THE LISTING STATES A NEED.
+            let Some(listing) = listing.filter(|listing| listing.min > 0) else {
+                return Ok(format!("Added to {whose}'s apps."));
+            };
             let quota = files()
-                .app_grant_into(tx.handle(), app.to_string(), min)
+                .app_grant_into(tx.handle(), app.to_string(), listing.min)
                 .await?;
             Ok(format!(
-                "Added to your dock. {} may keep up to {} in your files.",
-                shown_name(app, &listed),
+                "Added to {whose}'s apps. {} may keep up to {} in {whose}'s files.",
+                shown_name(app, &listing.name),
                 size_says(quota)
             ))
         }
@@ -653,8 +820,62 @@ async fn with_its_place(
             files()
                 .app_revoke_into(tx.handle(), app.to_string())
                 .await?;
-            Ok("Removed from your dock. Its files stay in your files until you delete them in Files.".to_string())
+            Ok(format!("Removed from {whose}'s apps. Its files stay in {whose}'s files until they are deleted in Files."))
         }
+    }
+}
+
+/// FOR THE FILES APP'S PLUGIN (`api::files`): the caller is Files, by the
+/// host's stamp, and nobody else.
+pub struct ForFiles;
+
+fn files_calling() -> Result<()> {
+    if host::sender() != api::files::FILES {
+        return Err(Error::new(
+            "whether an account added an app is told to the Files app's own plugin",
+        ));
+    }
+    if host::user().is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    Ok(())
+}
+
+impl api::files::ApiHandler for ForFiles {
+    async fn added(&self, app: String) -> Result<bool> {
+        files_calling()?;
+        let name = account(&app)?;
+        if kept::has(&name).await? {
+            return Ok(true);
+        }
+        Ok(added_on_chain(std::slice::from_ref(&name)).await?[0])
+    }
+
+    async fn pending_into(&self, tx: u64) -> Result<u32> {
+        files_calling()?;
+        let riders = riders().await?;
+        let transaction = host::join_transaction(tx);
+        for (_, number) in &riders {
+            let add = Service::pack().add(*number);
+            // THE STORE'S WORD, ON THE STORE'S OWN RECORD: the account signed in now pressed Add for this app in
+            // the store's own view on this device, and the row of that (`kept::KeptAdds`, under this account's
+            // number) was just read. Asked for by the Files app's plugin only (`files_calling`), for a
+            // transaction of this same account. The host signs `add` on it, unasked.
+            transaction
+                .add_allowed(
+                    add.method.to_string(),
+                    add.rawData.to_vec(),
+                    host::Allowed::Once,
+                )
+                .await?;
+        }
+        // (Whether that transaction is applied is not this plugin's to see: the rows stay, are not carried again
+        // for a minute, and are dropped when the chain says the add is there.)
+        let apps: Vec<String> = riders.iter().map(|(app, _)| app.clone()).collect();
+        if !apps.is_empty() {
+            kept::rode(&apps).await?;
+        }
+        Ok(riders.len() as u32)
     }
 }
 
@@ -700,10 +921,14 @@ pub async fn my_review_of(app: &str) -> Result<Option<Review>> {
 psibase_client_plugin::export! {
     // (It answers live queries: a request answered more than once.)
     contract: 2,
-    interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [],
+    interfaces: [api::api::Tag, api::events::api::Tag, api::files::api::Tag],
+    tables: [kept::KeptAdds],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
-        api::api_dispatch(&Store, &m.method, &m.body).await
+        match api::api_dispatch(&Store, &m.method, &m.body).await {
+            // What the Files app's plugin asks.
+            Err(error) if error.is_unknown_method() => api::files::api_dispatch(&ForFiles, &m.method, &m.body).await,
+            answer => answer,
+        }
     },
 }
 
