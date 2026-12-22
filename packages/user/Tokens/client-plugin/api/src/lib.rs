@@ -2505,6 +2505,9 @@ pub mod own_list {
     pub const NAME_MAX: usize = 24;
     /// A list of more tokens than this can be searched.
     pub const SEARCH_FROM: usize = 8;
+    /// How many digits the one number of a token in the list has
+    /// ([`super::ListedToken::total`]): at least 3.
+    pub const TOTAL_DIGITS: usize = 4;
     /// The most names of their own a person keeps on one device. A name
     /// past it takes the place of the oldest name of a token that is not
     /// in the person's list now.
@@ -2555,6 +2558,14 @@ pub struct ListedToken {
     pub status: String,
     /// The accounts written `@name` in `to_claim`.
     pub names: Vec<String>,
+    /// THE ONE NUMBER A LIST SHOWS OF THE TOKEN: all of it that is the
+    /// person's, wherever it is kept (Yours and Held for you; not Held by
+    /// you, which is somebody else's), at [`own_list::TOTAL_DIGITS`]
+    /// digits, cut down and never rounded up, so that it never says more
+    /// than there is: "98.00", "0.01500", "1,234", "90.00K", "1.234M";
+    /// "0" where nothing of it is the person's. `figures` has the
+    /// amounts in full, for the token's own screen.
+    pub total: String,
 }
 
 /// The tokens of one issuer in the person's list; or every token, where

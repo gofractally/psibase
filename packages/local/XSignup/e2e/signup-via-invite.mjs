@@ -353,7 +353,7 @@ const walletShows = async (home) => {
     for (;;) {
         const frame = home.frames().find((f) => f.parentFrame() === home.mainFrame() && new URL(f.url() || "about:blank").host === `tokens.${root}`);
         const row = frame?.locator('main [data-testid="token-row"]').filter({ hasText: UNIT }).first();
-        if (row && (await row.isVisible().catch(() => false))) return Number((await row.locator('[data-testid="token-amount"]').innerText()).replace(/,/g, ""));
+        if (row && (await row.isVisible().catch(() => false))) return Number((await row.locator('[data-testid="token-total"][data-yours]').getAttribute("data-yours")).replace(/,/g, ""));
         if (Date.now() > end) throw new Error(`the wallet did not come up in Home: the window is at ${home.url().slice(0, 120)}`);
         await home.waitForTimeout(300);
     }

@@ -38370,7 +38370,8 @@
                 "status": "",
                 "names": [
                   "genesis"
-                ]
+                ],
+                "total": "222.4"
               }
             ]
           }
@@ -38383,14 +38384,13 @@
       },
       "says": [
         "psi",
-        "Held for you",
-        "222.4500",
-        "Held by you",
-        "25.0000",
+        "222.4",
         "100.0000 waiting from @genesis: accept psi's terms to claim it"
       ],
       "says_not": [
-        "Yours"
+        "Yours",
+        "Held for you",
+        "Held by you"
       ]
     },
     {
@@ -38438,7 +38438,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "1,204"
               }
             ]
           }
@@ -38451,10 +38452,10 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "1,204.5000"
+        "1,204"
       ],
       "says_not": [
+        "Yours",
         "Held for you",
         "Held by you"
       ]
@@ -38504,7 +38505,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "1,456"
               }
             ]
           }
@@ -38517,10 +38519,10 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "1,456.0000"
+        "1,456"
       ],
       "says_not": [
+        "Yours",
         "Held for you",
         "Held by you"
       ]
@@ -38576,7 +38578,8 @@
                 "waiting": true,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "8.000"
               }
             ]
           }
@@ -38589,12 +38592,11 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "3.0000",
-        "Held for you",
-        "5.0000"
+        "8.000"
       ],
       "says_not": [
+        "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -38645,7 +38647,8 @@
                 "status": "",
                 "names": [
                   "bob"
-                ]
+                ],
+                "total": "5.000"
               }
             ]
           }
@@ -38658,12 +38661,12 @@
       },
       "says": [
         "psi",
-        "Held for you",
-        "5.0000",
+        "5.000",
         "5.0000 waiting from @bob: accept psi's terms to claim it"
       ],
       "says_not": [
         "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -38712,7 +38715,8 @@
                 "waiting": true,
                 "to_claim": "7.5000 waiting: accept psi's terms to claim it",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "7.500"
               }
             ]
           }
@@ -38725,12 +38729,12 @@
       },
       "says": [
         "psi",
-        "Held for you",
-        "7.5000",
+        "7.500",
         "7.5000 waiting: accept psi's terms to claim it"
       ],
       "says_not": [
         "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -38785,7 +38789,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "132.4"
               }
             ]
           }
@@ -38798,12 +38803,11 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held for you",
-        "122.4500"
+        "132.4"
       ],
       "says_not": [
+        "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -38858,7 +38862,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "10.30"
               }
             ]
           }
@@ -38871,12 +38876,11 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held for you",
-        "0.3000"
+        "10.30"
       ],
       "says_not": [
+        "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -38931,7 +38935,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "34.50"
               }
             ]
           }
@@ -38944,12 +38949,11 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held for you",
-        "24.5000"
+        "34.50"
       ],
       "says_not": [
+        "Yours",
+        "Held for you",
         "Held by you"
       ]
     },
@@ -39004,7 +39008,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "10.00"
               }
             ]
           }
@@ -39017,13 +39022,12 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held by you",
-        "16.0000"
+        "10.00"
       ],
       "says_not": [
-        "Held for you"
+        "Yours",
+        "Held for you",
+        "Held by you"
       ]
     },
     {
@@ -39083,7 +39087,8 @@
                 "waiting": true,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "27.50"
               }
             ]
           }
@@ -39096,14 +39101,13 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held for you",
-        "17.5000",
-        "Held by you",
-        "1.0000"
+        "27.50"
       ],
-      "says_not": []
+      "says_not": [
+        "Yours",
+        "Held for you",
+        "Held by you"
+      ]
     },
     {
       "name": "a cancelled token: nothing of it moves",
@@ -39162,7 +39166,8 @@
                 "waiting": true,
                 "to_claim": "",
                 "status": "cancelled, to be removed",
-                "names": []
+                "names": [],
+                "total": "27.50"
               }
             ]
           }
@@ -39175,15 +39180,14 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "10.0000",
-        "Held for you",
-        "17.5000",
-        "Held by you",
-        "1.0000",
+        "27.50",
         "cancelled, to be removed"
       ],
-      "says_not": []
+      "says_not": [
+        "Yours",
+        "Held for you",
+        "Held by you"
+      ]
     },
     {
       "name": "the issuer's own token: it may freeze and take",
@@ -39242,7 +39246,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "1,040"
               }
             ]
           }
@@ -39255,14 +39260,13 @@
       },
       "says": [
         "alice.#3",
-        "Yours",
-        "1,000",
-        "Held for you",
-        "40",
-        "Held by you",
-        "7"
+        "1,040"
       ],
-      "says_not": []
+      "says_not": [
+        "Yours",
+        "Held for you",
+        "Held by you"
+      ]
     },
     {
       "name": "lists that go on past what was read",
@@ -39309,7 +39313,8 @@
                 "waiting": false,
                 "to_claim": "",
                 "status": "",
-                "names": []
+                "names": [],
+                "total": "1.000"
               }
             ]
           }
@@ -39322,10 +39327,10 @@
       },
       "says": [
         "psi",
-        "Yours",
-        "1.0000"
+        "1.000"
       ],
       "says_not": [
+        "Yours",
         "Held for you",
         "Held by you"
       ]
@@ -39383,7 +39388,8 @@
                 "status": "",
                 "names": [
                   "genesis"
-                ]
+                ],
+                "total": "222.4"
               }
             ]
           }
@@ -39397,14 +39403,13 @@
       "says": [
         "Rainy day",
         "psi",
-        "Held for you",
-        "222.4500",
-        "Held by you",
-        "25.0000",
+        "222.4",
         "100.0000 waiting from @genesis: accept psi's terms to claim it"
       ],
       "says_not": [
-        "Yours"
+        "Yours",
+        "Held for you",
+        "Held by you"
       ]
     }
   ]
