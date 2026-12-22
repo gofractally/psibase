@@ -94,6 +94,7 @@ members = [
     "Mining/client-plugin/api",
     "Mining/test",
     "Mining/test/btcrelay",
+    "LuckyBlock/generator",
     "Relay",
     "Relay/core",
     "Relay/service",
