@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { useSession } from "@/hooks/use-session";
 import { bridgeUnits } from "@/lib/coin-amount";
@@ -40,25 +40,32 @@ export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; f
             (error) => setFollowed({ refusal: refusalOf(error) }),
         );
     };
+    // Which calls were asked for last: those of any other amount or coin are shown under nothing.
+    const asking = useRef(0);
     const ask = (event: FormEvent) => {
         event.preventDefault();
         if (!coin) return;
         const typed = bridgeUnits(amount, coin.places);
         if (typed.units === undefined) return setSaid({ refusal: typed.refusal });
+        const mine = ++asking.current;
+        // (Another coin or amount since: these calls are of nothing on the screen.)
+        const still = () => asking.current === mine;
         setSaid({ busy: true });
         const units = typed.units;
         const deposit = () => depositCall(plugin, account, coin.token, units);
         (coin.contract.length === 0
             ? deposit().then((call) => [{ step: "", call }])
             : approveCall(plugin, account, coin.token, units).then((allow) =>
-                  deposit().then((call) => [
-                      { step: "1. Allow the vault", call: allow },
-                      { step: "2. Deposit", call },
-                  ]),
+                  still()
+                      ? deposit().then((call) => [
+                            { step: "1. Allow the vault", call: allow },
+                            { step: "2. Deposit", call },
+                        ])
+                      : [],
               )
         ).then(
-            (calls) => setSaid({ calls }),
-            (error) => setSaid({ refusal: refusalOf(error) }),
+            (calls) => still() && setSaid({ calls }),
+            (error) => still() && setSaid({ refusal: refusalOf(error) }),
         );
     };
     return (
@@ -69,7 +76,8 @@ export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; f
                 id={`${id}-coin`}
                 value={coin?.token}
                 onChange={(event) => {
-                    // (Another coin: what was shown is not its call any more.)
+                    // (Another coin: what was shown is not its call any more, nor is one on its way.)
+                    asking.current++;
                     setToken(Number(event.target.value));
                     setSaid({});
                 }}
@@ -89,7 +97,8 @@ export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; f
                 placeholder="0.00"
                 value={amount}
                 onChange={(event) => {
-                    // (Another amount: what was shown is not its call any more.)
+                    // (Another amount: what was shown is not its call any more, nor is one on its way.)
+                    asking.current++;
                     setAmount(event.target.value);
                     setSaid({});
                 }}

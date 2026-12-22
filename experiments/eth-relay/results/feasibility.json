@@ -2,7 +2,7 @@
   "machine": "macOS-26.3.1-arm64-arm-64bit-Mach-O",
   "host": "aarch64-apple-darwin",
   "rustc": "rustc 1.94.1 (e408947bf 2026-03-25)",
-  "psitest": "/Users/dlarimer/psibase-exchange/build/psitest",
+  "psitest": "build/psitest",
   "psitest_sha256": "ee94376b8f9af0a2aac148f5569e9651b9d63b60ca1e831efe21291eef535bce",
   "blst": "0.3.17",
   "wasm_bytes": 237026,

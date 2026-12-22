@@ -111,7 +111,13 @@ fn used(user: AccountNumber, app: &str) -> u64 {
     store::find(crate::Wrapper::SERVICE, user, &[APPS, app]).map_or(0, |entry| entry.tsize)
 }
 
-pub fn set_app_path(user: AccountNumber, app: AccountNumber, path: &str, id: &str) {
+pub fn set_app_path(
+    user: AccountNumber,
+    app: AccountNumber,
+    path: &str,
+    id: &str,
+    expect: store::Expect,
+) {
     let Some(quota) = quota_of(user, app) else {
         fail("that app has no grant to store in your files")
     };
@@ -126,6 +132,9 @@ pub fn set_app_path(user: AccountNumber, app: AccountNumber, path: &str, id: &st
     let before = used(user, &app);
     let mut full = format!("/{APPS}/{app}");
     if id.is_empty() {
+        if expect != store::Expect::Any {
+            fail("a conditional write puts a file: it takes nothing out");
+        }
         // Taking something out: nothing is made for it.
         for name in &names {
             full.push('/');
@@ -144,7 +153,7 @@ pub fn set_app_path(user: AccountNumber, app: AccountNumber, path: &str, id: &st
                 store::ensure_folder(user, &full);
             }
         }
-        store::set_path(user, &full, id);
+        store::set_path_expecting(user, &full, id, expect);
     }
     let after = used(user, &app);
     if after > quota && after > before {

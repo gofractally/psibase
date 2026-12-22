@@ -17,5 +17,9 @@ psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 invite-client-api = { path = "api", version = "0.29.0" }
 # The shapes of the wallet's addresses, for `request_payment`.
 tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+# Favor's table of units and its ONE RULE for an amount a person reads
+# (`written`): how an invite's favor is said. No unit is named here: the
+# query says the unit's letters, and its row is found by them.
+favor-core = { path = "../../Favor/core", version = "0.29.0" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,7 +1,7 @@
 use crate::bindings::auth_sig::plugin as AuthSig;
 use crate::bindings::exports::host::login_prompt::api::{Credential, Guest as Api};
 use crate::bindings::host::{
-    accounts::admin as HostAccountsAdmin, accounts::api as HostAccountsApi, client::api as Client,
+    accounts::api as HostAccountsApi, client::api as Client, login::admin as HostLoginAdmin,
     types::types::Error,
 };
 use crate::bindings::invite::plugin::redemption as Invites;
@@ -26,7 +26,7 @@ impl Api for LoginPrompt {
 
     fn import_existing(credentials: Vec<Credential>) -> Result<(), Vec<(String, Error)>> {
         assert_eq!(Client::get_sender(), Client::get_receiver());
-        HostAccountsAdmin::import_existing(&credentials)
+        HostLoginAdmin::import_existing(&credentials)
     }
 
     fn create_account(account_name: String) -> Result<String, Error> {
@@ -49,13 +49,13 @@ impl Api for LoginPrompt {
         assert_eq!(Client::get_sender(), Client::get_receiver());
 
         // The account must already have been imported
-        assert!(HostAccountsAdmin::get_connected_accounts(HOST_APP).contains(&account));
+        assert!(HostLoginAdmin::get_connected_accounts(HOST_APP).contains(&account));
 
         let app = Client::get_active_app();
-        HostAccountsAdmin::add_connected_app(&account, &app);
+        HostLoginAdmin::add_connected_app(&account, &app);
 
-        if HostAccountsAdmin::login(&account, &app).is_err() {
-            HostAccountsAdmin::remove_connected_app(&account, &app);
+        if HostLoginAdmin::login_to_app(&account, &app).is_err() {
+            HostLoginAdmin::remove_connected_app(&account, &app);
         }
 
         if Invites::get_active_invite().is_some() {

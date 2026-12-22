@@ -29,15 +29,15 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-performance-serialized",
+        "<home>/psibase-foundation-psitri/build-storage-performance-serialized",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang",
         "-DPSIBASE_STORAGE_BENCHMARK_TRIEDENT=ON",
         "-DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/psitri",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/ucc"
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=<home>/psibase-foundation-psitri/.caches/psitri-sources/psitri",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=<home>/psibase-foundation-psitri/.caches/psitri-sources/ucc"
       ],
       "exit_code": 0,
       "seconds": 0.8300739580299705
@@ -47,7 +47,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-performance-serialized",
+        "<home>/psibase-foundation-psitri/build-storage-performance-serialized",
         "--target",
         "storage_benchmark",
         "--parallel",
@@ -59,8 +59,8 @@
     {
       "name": "benchmark",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-performance-serialized/storage_benchmark",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-performance-serialized/benchmark-database"
+        "<home>/psibase-foundation-psitri/build-storage-performance-serialized/storage_benchmark",
+        "<home>/psibase-foundation-psitri/build-storage-performance-serialized/benchmark-database"
       ],
       "exit_code": 0,
       "seconds": 0.8475456250598654

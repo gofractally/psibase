@@ -1388,6 +1388,155 @@ pub mod service {
         run(Action::RemoveIcon { token: token_id });
     }
 
+    /// WHAT THE TOKEN IS, IN ITS ISSUER'S WORDS: three short texts a
+    /// wallet shows beside the token's unique name, so that no code of
+    /// the issuer's is asked for them (gofractally/psibase#2987). The
+    /// three are given together and replace what was said before; an
+    /// empty text takes that one away, and three empty texts take the
+    /// row away.
+    ///
+    /// - `token_id`: the number of the token described.
+    /// - `display_name`: what the issuer calls the token ("Bond due 13
+    ///   December 2027"). At most 32 bytes.
+    /// - `description`: what the token is. At most 60 characters (at
+    ///   most 240 bytes).
+    /// - `rim`: the words on its coin's rim ("2027 · 12 · 13"). At most
+    ///   16 bytes.
+    ///
+    /// Each is ONE LINE of UTF-8: no control character (U+0000 to
+    /// U+001F, U+007F to U+009F) and no line or paragraph separator
+    /// (U+2028, U+2029). Nothing else about the text is judged here
+    /// (marks that turn the direction of writing are the showing
+    /// program's to deal with). NONE IS
+    /// UNIQUE AND NONE IS THE TOKEN'S IDENTITY: two tokens may say the
+    /// same words, and a wallet shows them as text beside the unique
+    /// name (`issuer.name`), never in its place and never as an
+    /// account.
+    ///
+    /// Who: the token's issuer, at any time; the words may change.
+    /// After: `WordsTable` holds the three (the query service's
+    /// `tokensDisplay`), and the issuer's log has a `Described` line. The words the token has already change
+    /// nothing.
+    ///
+    /// Emits: `Described` with the token's number only (public) where
+    /// the words changed: a reader that shows the token asks for them.
+    ///
+    /// Refused: "display name longer than 32 bytes"; "description longer
+    /// than 60 characters"; "rim longer than 16 bytes"; "not one line of
+    /// text"; "token not found"; "this token is cancelled"; "only the
+    /// token's owner may do this".
+    #[action]
+    fn describe(token_id: u32, display_name: String, description: String, rim: String) {
+        run(Action::Describe {
+            token: token_id,
+            display_name,
+            description,
+            rim,
+        });
+    }
+
+    /// THE SENDER'S MARK: sets it, or puts another in its place. A mark
+    /// is the HANDLE of an image file in the content store, in binary,
+    /// under an icon's rule (`setIcon`): the file is in the store when
+    /// the mark is set and is at most 32 KiB (32,768 stored bytes). A
+    /// wallet shows it as the back of the coins of the tokens the
+    /// account issues.
+    ///
+    /// - `handle`: the 36 bytes of the file's content id, as `setIcon`'s.
+    ///
+    /// Who: any account, for itself: the row is keyed by the sender, so
+    /// nobody sets another's. After: `MarkTable` holds the handle for
+    /// the sender (the query service's `marks`). The handle the account
+    /// has already changes nothing.
+    ///
+    /// Emits: `MarkSet` with the account and the handle (public) where
+    /// it changed.
+    ///
+    /// Refused: "not a content id"; "the mark's file is not in the file
+    /// store: store it first"; "a mark's file is at most 32,768 bytes".
+    #[action]
+    fn setMark(handle: PackageHandle) {
+        run(Action::SetMark { handle });
+    }
+
+    /// Takes the sender's mark away: the account then has none. (The
+    /// file is the content store's and is not touched.)
+    ///
+    /// Who: any account, for itself. Emits: `MarkRemoved` with the
+    /// account (public).
+    ///
+    /// Refused: "the account has no mark".
+    #[action]
+    fn removeMark() {
+        run(Action::RemoveMark);
+    }
+
+    /// THE SENDER'S NAME FOR A KIND OF ACCOUNT IT KEEPS: an exchange
+    /// that keeps people's tokens in accounts of kind 16 says "Trading
+    /// balance" once, here, and a wallet shows that under the
+    /// exchange's account name in place of the number, with no code of
+    /// the exchange's asked.
+    ///
+    /// - `kind`: the kind named: 16 to 255 (the kinds below are the
+    ///   token rule's own and are named by whoever shows them).
+    /// - `name`: the name: at most 24 bytes, one line of UTF-8 (no
+    ///   control character and no line or paragraph separator, as
+    ///   `describe`'s texts). Empty takes the name away.
+    ///
+    /// The name is across every token: a kind is the trustee's. IT IS
+    /// THE TRUSTEE'S WORD ABOUT ITS OWN ACCOUNTS and is shown as text
+    /// beside the trustee's account name, never as an account.
+    ///
+    /// Who: any account, for the kinds of account IT keeps: the row is
+    /// keyed by (sender, kind). After: `KindNameTable` holds the name
+    /// (the query service's `kindNames`). The name the kind has already
+    /// changes nothing.
+    ///
+    /// Emits: `KindNamed` with the trustee, the kind and the name
+    /// (public; an empty name: it was taken away) where it changed.
+    ///
+    /// Refused: "a trustee names its kinds of account from 16 up";
+    /// "kind name longer than 24 bytes"; "not one line of text".
+    #[action]
+    fn nameKind(kind: u8, name: String) {
+        run(Action::NameKind { kind, name });
+    }
+
+    /// THE TWO TOKENS A TOKEN STANDS FOR: a pool's share stands for the
+    /// pool's two tokens, and a wallet draws its coin from the two.
+    ///
+    /// - `token_id`: the number of the token that stands for the two.
+    /// - `a`, `b`: the two tokens' numbers. Each is a token that exists
+    ///   when this is said (a cancelled one too), is not `token_id`, and
+    ///   is not the other. `setHalves(token_id, 0, 0)` TAKES THE HALVES
+    ///   AWAY: the row is removed and the token stands for none (as an
+    ///   empty name does in `nameKind`; there is no action of its own).
+    ///
+    /// IT IS THE ISSUER'S WORD AND NOTHING HERE HOLDS IT TRUE: this
+    /// service does not know what a share can be redeemed for. A half
+    /// whose record is swept later is still named in the row: a reader
+    /// that finds no such token shows that half plain.
+    ///
+    /// Who: the token's issuer, at any time. After: `HalvesTable` holds
+    /// the two (the query service's `tokensDisplay`), and the issuer's
+    /// log has a `HalvesSet` line. The halves the token has already
+    /// change nothing.
+    ///
+    /// Emits: `HalvesSet` with the token and the two numbers (public;
+    /// both 0: taken away) where they changed.
+    ///
+    /// Refused: "token not found"; "this token is cancelled"; "only the
+    /// token's owner may do this"; "the halves are two other tokens that
+    /// exist".
+    #[action]
+    fn setHalves(token_id: u32, a: u32, b: u32) {
+        run(Action::SetHalves {
+            token: token_id,
+            a,
+            b,
+        });
+    }
+
     /// THE ISSUER NAMES ITS TOKEN, ONCE: a name is never changed. Issuer
     /// only, at any time after the token is created. Never proxied.
     ///
@@ -1621,6 +1770,8 @@ pub mod service {
 }
 
 /// Writes a history event to the stored history.
+#[cfg(test)]
+mod display_tests;
 #[cfg(test)]
 mod history_tests;
 #[cfg(test)]
