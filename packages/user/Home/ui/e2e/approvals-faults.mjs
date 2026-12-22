@@ -21,7 +21,7 @@ const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.f
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
 /** The dock's line for a send that was not sent (roles-core.ts `notSentWords`), and the mock's press to the account's page. */
 const FUEL = "    (failure as { code?: unknown } | null | undefined)?.code === OUT_OF_FUEL ? `It was not sent: ${nameOf(sender)} is out of fuel` : `It was not sent as ${nameOf(account)}`;";
-const PAGE = `    if (refused) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, \`See \${account}'s page\`));\n`;
+const PAGE = `    if (refused && toPage) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, \`See \${account}'s page\`));\n`;
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
     // ---- a host for an app's files ----
@@ -72,6 +72,7 @@ const FAULTS = [
     { name: "the dock's own line is quoted under itself as somebody's reason", file: MADE, find: "export const refusedPlainly = (title: string): RoleRefusal => ({ title, told: title });", put: 'export const refusedPlainly = (title: string): RoleRefusal => ({ title, told: title, said: { by: "The node gave this reason:", text: title } });' },
     { name: "the way to the account's page is not drawn", file: MOCK, find: PAGE, put: "" },
     { name: "the way to the account's page is a second primary press", file: MOCK, find: PAGE, put: PAGE.replace('"press quiet"', '"press"') },
+    { name: "the way to the account's page is drawn under a reason the account's service gave, too", file: MOCK, find: PAGE, put: PAGE.replace("refused && toPage", "refused") },
     { name: "the window's title pushes its foot out of the window", file: DOCK, find: "#ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }", put: "#ask > header b { display: block; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; padding-bottom: 100vh; }" },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },

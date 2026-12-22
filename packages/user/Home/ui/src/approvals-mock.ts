@@ -13,7 +13,7 @@
 //   #role-approve-rung     the same sheet where AN ACCOUNT BETWEEN SENDS FOR IT (the account in use was entered
 //                          through another, and that one's service answered keys)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
-//   #role-refused    a send in a role that the account's service refused, with the reason it gave
+//   #role-refused    a send in a role that the account's service refused, with the reason it gave (Close alone)
 //   #role-out-of-fuel      a send as the account in use that the node refused because that account, which pays for
 //                          it, is out of fuel: the dock's plain line, and the way to the account's page
 import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
@@ -65,11 +65,14 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             : word === "role-out-of-fuel"
               ? refusedPlainly(notSentWords({ code: OUT_OF_FUEL }, shop.account, shop.account, nameOf))
               : undefined;
+    // (THE WAY TO THE ACCOUNT'S PAGE is drawn where main.ts draws it, `refuse(…, true)`: after a send that went out
+    // and was not sent. Not where the account's own service said no: its reason is the answer, and Close the one press.)
+    const toPage = word === "role-out-of-fuel";
     const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
     const row = el("div", { class: "row" });
     if (road) row.append(el("button", { class: "press", type: "button", id: "ask-role-approve" }, sheet.approve));
     row.append(el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", id: "ask-role-close" }, refused ? "Close" : sheet.cancel));
-    if (refused) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`));
+    if (refused && toPage) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`));
     const ask = el(
         "section",
         { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why", "data-own": "1", "data-layer": layer ? shop.account : "" },

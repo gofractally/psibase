@@ -142,6 +142,10 @@ const refused = async ({ page, check }) => {
     check(inSight(by) && by.text.endsWith("gave this reason:") && !!text && by.bottom <= text.top + 0.5, "the dock's line of who gave the reason stands over it, in sight", { by, text: text?.top });
     check(inSight(text) && setApart(text), "the reason is set apart as somebody else's: a rule down its left edge and a ground of its own", text);
     check(inSight(close), "Close is in sight", close);
+    // (The way to the account's page belongs to a send that went out and was not sent. Here the account's own
+    // service said no, and its reason is the answer: Close is the one press.)
+    const presses = await page.locator("#ask-role-foot button").allInnerTexts();
+    check((await page.locator("#ask-role-page").count()) === 0 && presses.length === 1, "where the account's service said no, Close is the one press: no way to the account's page is offered", presses);
 };
 /** A send as the account in use that the node refused because that account, which pays for it, is out of fuel (issue 3031). */
 const outOfFuel = async ({ page, check }) => {
