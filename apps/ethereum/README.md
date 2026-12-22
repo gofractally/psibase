@@ -682,8 +682,11 @@ table.
 What the vault keeps for a receiver is a direct obligation to that Ethereum
 address and no longer backs a Psibase token. Sparse proofs are not a complete
 balance/deposit-history audit. Custody/governance trust remains comparable to the BTC 2-of-3 design.
-The token retains bridge mint administration and is unrecallable; do not describe
-it as an immutable-admin margin asset.
+The bridge mints and burns each of its tokens, which is its work, and has
+given up all three of an issuer's rights over what others hold: it can neither
+take a token back, freeze it nor cancel it (`UNRECALLABLE`, `UNFREEZABLE`,
+`UNCANCELLABLE`, set where each token is created). Whoever holds the account
+`eth` can still replace the bridge's program.
 
 ## The Ethereum test evidence
 
