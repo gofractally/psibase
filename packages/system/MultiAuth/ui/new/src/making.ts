@@ -8,8 +8,8 @@
 //   changes, so nothing moves as the person types; with nothing typed it is drawn empty. It has no caption. (The
 //   robot inside the rim is drawn where the build hands over the robots' parts, `drawn.robots`; without them the
 //   rim alone.) THE IMAGE IS THE WAY TO ITS GUIDE (account-image.ts): its tip is the guide's question, and choosing
-//   it, by a press or from the keyboard, opens why every account has an image of its own, with the credit for the
-//   robots' drawings. THE FORM IS ONE GRID: a column of faces (that image, and under it each owner's) and a column
+//   it, by a press or from the keyboard, opens why every account has an image of its own (as far as that is so on
+//   the network the page is on: `drawn.paid`), with the credit for the robots' drawings. THE FORM IS ONE GRID: a column of faces (that image, and under it each owner's) and a column
 //   of what is written, so both field boxes are one width
 //   under the name WHAT THE NAME COSTS and nothing else. NO LIST OF WHAT A NAME MUST BE STANDS
 //   UNDER IT: the field keeps to the rule by itself as the person types (below). WHERE THE RULE HAS NO SHORTEST
@@ -59,7 +59,7 @@ import type { FieldWords } from "../../../../../user/CommonApi/common/packages/c
 import type { RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 import { cleanName, keepTyped } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
-import { type Drawn, face, opensImageGuide, partsOf, redrawFaces } from "./account-image";
+import { type Drawn, face, networkOf, opensImageGuide, partsOf, redrawFaces } from "./account-image";
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
 import { CROSS, type Child, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
@@ -514,7 +514,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         stopImage();
         stopImage = namePreview(input, image, { size: NAME_IMAGE.size, robots: drawn.robots }).stop;
         stopGuide();
-        stopGuide = opensImageGuide(image, root, () => parts);
+        stopGuide = opensImageGuide(image, root, () => parts, networkOf(drawn));
         return made;
     };
 

@@ -44,6 +44,10 @@
 // case's row looks as the list's own row does (part by part: sizes, letters, colours), that each card's drawing,
 // band and words stand out from their ground (the contrast it measured), and that nothing there is running text.
 //
+// AT THE LONG TEXT: that its last section is the same guide of an account's image (the library's question, its
+// examples each drawn, and the credit for the robots' drawings with the licence's own page), so the credit can be
+// reached from the pages that show faces and have no image to choose.
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
 // It ends "all held" or "<n> failed".
@@ -360,6 +364,50 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     // the licence, the licence's name a link to the licence's own page.
     const tip = await page.locator("#handle-image").evaluate((image) => [image.tagName, image.title, image.getAttribute("aria-label")].join(" | "));
     held(tip === ["BUTTON", IMAGE_GUIDE.title, IMAGE_GUIDE.title].join(" | "), `the image is a control whose tip, and whose name to somebody who hears the page, is its guide's question: ${tip}`);
+    /** A guide of an account's image as this engine drew it (the one over the page, or the long text's section): its question, its lines, its images, its credit. */
+    const guideRead = (selector) =>
+        page.locator(selector).evaluate((guide) => {
+            const credit = guide.querySelector(".credit");
+            const at = credit?.getBoundingClientRect();
+            const sides = [...guide.querySelectorAll(".guide-image")].map((image) => {
+                const [box, drawing] = [image.getBoundingClientRect(), image.querySelector("svg")?.getBoundingClientRect()];
+                return drawing && Math.round(drawing.width) === Math.round(box.width) && Math.round(drawing.height) === Math.round(box.height) ? `${Math.round(box.width)} by ${Math.round(box.height)}` : "not drawn";
+            });
+            return {
+                title: guide.querySelector("h2")?.textContent,
+                lines: [...guide.querySelectorAll("[data-shows] p")].map((line) => line.textContent),
+                sides,
+                robots: guide.querySelectorAll(".guide-image svg g path").length,
+                pictures: guide.querySelectorAll(".guide-image svg image").length,
+                // (An example's one line stands beside what it shows, not under it.)
+                beside: [...guide.querySelectorAll("[data-shows]")].every((row) => {
+                    const [shows, line] = [row.querySelector(".drawing")?.getBoundingClientRect(), row.querySelector("p")?.getBoundingClientRect()];
+                    return !!shows && !!line && line.left >= shows.right && line.top < shows.bottom && line.bottom > shows.top;
+                }),
+                credit: credit?.textContent ?? "",
+                links: [...(credit?.querySelectorAll("a") ?? [])].map((link) => `${link.textContent} -> ${link.href}`),
+                // (What is at the credit's first letters is the credit: nothing lies over it, and the guide's own box
+                // does not cut it off.)
+                onTop: !!at && credit.contains(document.elementFromPoint(at.left + 8, at.top + 8)),
+                last: !!credit && guide.lastElementChild === credit,
+            };
+        });
+    /**
+     * What is held of a guide wherever it is drawn. (THE MOCK SHOWS THE GUIDE WHOLE, as it is where a picture of
+     * one's own can be paid for: every example of the library's.)
+     */
+    const guideHeld = (guide, from) => {
+        const images = IMAGE_GUIDE.examples.flatMap((one) => one.images);
+        held(guide.title === IMAGE_GUIDE.title && guide.lines.join(" | ") === IMAGE_GUIDE.examples.map((one) => one.line).join(" | "), `the guide reached from ${from} is the library's: its question, and one line an example (${guide.lines.length} lines)`);
+        held(
+            guide.sides.length === images.length && guide.sides.every((side) => side === "56 by 56") && guide.robots > 3 && guide.pictures === images.filter((image) => image.picture).length && guide.beside,
+            `each example of the guide reached from ${from} is drawn, its line beside it${guide.beside ? "" : " (NOT beside it)"}: ${guide.sides.join(", ")}; ${guide.robots} of a robot's parts, ${guide.pictures} pictures`,
+        );
+        held(
+            guide.credit === robotCredit() && /Zikri Kader/.test(guide.credit) && /Robohash/.test(guide.credit) && /CC BY 4\.0/.test(guide.credit) && guide.links.join() === `${ROBOT_CREDIT.licence.words} -> ${ROBOT_CREDIT.licence.href}` && guide.last,
+            `the credit for the robots' drawings can be reached from ${from}: the guide's last line, with the licence's own page (${guide.credit} ${guide.links.join()})`,
+        );
+    };
     const guideOpen = () => page.waitForSelector("#image-guide[open]", { timeout: 5000 }).then(
         () => true,
         () => false,
@@ -372,37 +420,8 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const opened = await guideOpen();
     held(opened, "a press on the image opens its guide");
     if (opened) {
-        const guide = await page.locator("#image-guide").evaluate((dialog) => {
-            const credit = dialog.querySelector("#image-credit");
-            const at = credit?.getBoundingClientRect();
-            const sides = [...dialog.querySelectorAll(".guide-image")].map((image) => {
-                const [box, drawing] = [image.getBoundingClientRect(), image.querySelector("svg")?.getBoundingClientRect()];
-                return drawing && Math.round(drawing.width) === Math.round(box.width) && Math.round(drawing.height) === Math.round(box.height) ? `${Math.round(box.width)} by ${Math.round(box.height)}` : "not drawn";
-            });
-            return {
-                title: dialog.querySelector("h2")?.textContent,
-                lines: [...dialog.querySelectorAll("[data-shows] p")].map((line) => line.textContent),
-                sides,
-                robots: dialog.querySelectorAll(".guide-image svg g path").length,
-                pictures: dialog.querySelectorAll(".guide-image svg image").length,
-                credit: credit?.textContent ?? "",
-                links: [...(credit?.querySelectorAll("a") ?? [])].map((link) => `${link.textContent} -> ${link.href}`),
-                // (What is at the credit's first letters is the credit: nothing lies over it, and the guide's own box
-                // does not cut it off.)
-                onTop: !!at && credit.contains(document.elementFromPoint(at.left + 8, at.top + 8)),
-                last: !!credit && dialog.lastElementChild === credit,
-            };
-        });
-        const images = IMAGE_GUIDE.examples.flatMap((one) => one.images);
-        held(guide.title === IMAGE_GUIDE.title && guide.lines.join(" | ") === IMAGE_GUIDE.examples.map((one) => one.line).join(" | "), `the guide is the library's: its question, and one line an example (${guide.lines.length} lines)`);
-        held(
-            guide.sides.length === images.length && guide.sides.every((side) => side === "56 by 56") && guide.robots > 3 && guide.pictures === images.filter((image) => image.picture).length,
-            `each example is drawn: ${guide.sides.join(", ")}; ${guide.robots} of a robot's parts, ${guide.pictures} pictures`,
-        );
-        held(
-            guide.credit === robotCredit() && /Zikri Kader/.test(guide.credit) && /Robohash/.test(guide.credit) && /CC BY 4\.0/.test(guide.credit) && guide.links.join() === `${ROBOT_CREDIT.licence.words} -> ${ROBOT_CREDIT.licence.href}` && guide.last,
-            `the credit for the robots' drawings can be reached from the form: the guide's last line, with the licence's own page (${guide.credit} ${guide.links.join()})`,
-        );
+        const guide = await guideRead("#image-guide");
+        guideHeld(guide, "the form");
         held((await inView("#image-guide")) && guide.onTop && (await inView("#image-credit")), "the guide lies over the page, whole in the window, with the credit in sight");
         await shot("form-image-guide");
         await press("#image-guide-close", "the guide's “×”");
@@ -690,8 +709,28 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await pressBelow("#details-link", "the link to the long text");
     await page.waitForSelector("#details");
     held((await page.locator("#details h2").first().textContent()) === "An account of your own" && (await page.locator("#details [data-section]").count()) > 3, "the long text starts with an account of the person's own");
+    // THE GUIDE OF AN ACCOUNT'S IMAGE IS THE LONG TEXT'S LAST SECTION: the same guide as the one the form's image
+    // opens, drawn where it is read, and with it the credit for the robots' drawings. A person reading down comes to
+    // it: the walk scrolls to its end, and the credit is in sight with nothing over it.
+    const SECTION = '#details [data-section="image"]';
+    const lastSection = await page.locator("#details").evaluate((text) => text.lastElementChild?.dataset.section ?? text.lastElementChild?.tagName);
+    held(lastSection === "image" && (await page.locator(SECTION).count()) === 1, `the long text ends with the guide of an account's image (its last part: ${lastSection})`);
+    if ((await page.locator(SECTION).count()) === 1) {
+        // (To the section's last part, whatever that is: a section with no credit is said as one, below.)
+        await page.locator(`${SECTION} > :last-child`).scrollIntoViewIfNeeded();
+        const section = await guideRead(SECTION);
+        guideHeld(section, "the long text");
+        held(section.onTop && (await inView(`${SECTION} .credit`)), "read down to, the credit is in sight in the long text");
+        // (The examples stand in the long text's own column: no wider than its paragraphs.)
+        const column = await page.locator("#details").evaluate((text) => {
+            const right = (node) => Math.round(node.getBoundingClientRect().right);
+            return { text: Math.max(...[...text.querySelectorAll("section:not(.image-guide) p")].map(right)), examples: right(text.querySelector(".image-guide .guide-shows")) };
+        });
+        held(column.examples <= column.text, `the guide's examples stand in the long text's own column (their right edge at ${column.examples}, the text's at ${column.text})`);
+    }
     await shot("details");
-    await press("#back", "the way back to the cases");
+    // (From the foot of the long text the person goes back up to the way back.)
+    await pressBelow("#back", "the way back to the cases");
     await page.waitForSelector("#guide #cases");
     held((await hash()) === "#how", "the long text leads back to the cases");
     await press("#back", "the way back");

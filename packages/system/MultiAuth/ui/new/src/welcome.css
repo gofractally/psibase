@@ -112,12 +112,13 @@ button.name-image { min-width: 0; min-height: 0; padding: 0; border: 0; backgrou
    wherever it stands (a row's 44 px, 22 px beside a handle among several). No ground of its own: nothing shows
    behind the image where its rim is not round. */
 .avatar.image { background: none; border-radius: 0; }
-/* THE GUIDE OF AN ACCOUNT'S IMAGE (account-image.ts): over the page, in the middle of the window. Each example is
-   what it shows and its one line beside it; the credit is last and small. */
+/* THE GUIDE OF AN ACCOUNT'S IMAGE (account-image.ts): over the page, in the middle of the window; and the same guide
+   as the last section of the long text. Each example is what it shows and its one line beside it; the credit is
+   last and small. */
 dialog.image-guide { width: min(24rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; padding: 0.6rem 0.7rem 1.1rem 1.1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
 dialog.image-guide::backdrop { background: rgb(0 0 0 / 0.45); }
 .image-guide .guide-head { display: flex; align-items: flex-start; gap: 0.5rem; }
-.image-guide h2 { flex: 1; margin: 0.55rem 0 0; font-size: 1.1rem; line-height: 1.3; }
+.image-guide .guide-head h2 { flex: 1; margin: 0.55rem 0 0; font-size: 1.1rem; line-height: 1.3; }
 .image-guide button.close { flex: none; min-height: 44px; width: 44px; padding: 0; border: 0; background: none; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--muted); }
 .image-guide .guide-shows { list-style: none; margin: 0.7rem 0.4rem 0 0; padding: 0; display: grid; gap: 0.9rem; }
 .image-guide .guide-shows li { display: grid; grid-template-columns: 8.4rem minmax(0, 1fr); gap: 0.8rem; align-items: center; }
@@ -243,6 +244,8 @@ button.in-field { min-height: 44px; border: 0; background: none; color: var(--ac
 .guide p + p, .guide dl + p, .guide p + dl { margin-top: 0.6rem; }
 .guide dl { max-width: 38rem; font-size: inherit; gap: 0.4rem 1.2rem; }
 .guide dt { color: var(--ink); font-weight: 600; }
+/* (The guide of an account's image as the long text's last section: its examples stand in the text's own column.) */
+.guide .guide-shows { max-width: 38rem; }
 .guide .button { margin-top: 2rem; }
 
 /* The mock's own, not the page's (welcome-mock.ts): the strip above, a stand-in, the notes for the owner. */

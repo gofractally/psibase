@@ -36,7 +36,7 @@
 // one action at its end.
 import type { RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
-import { type Drawn, face, partsOf, redrawFaces } from "./account-image";
+import { type Drawn, face, guideSection, partsOf, redrawFaces } from "./account-image";
 import { type Group, type Invite, type SharedHooks, why } from "./hooks";
 import type { Makings } from "./making";
 import { CHECK, type Child, el, handle, icon } from "./page";
@@ -315,8 +315,12 @@ export const guide = (ways: { back: string; making: string; details: string }, d
     );
 };
 
-/** THE LONG TEXT, in sections, one link away from the cases; the way back to them first. */
-export const details = (ways: { back: string }): HTMLElement =>
+/**
+ * THE LONG TEXT, in sections, one link away from the cases; the way back to them first. ITS LAST SECTION IS THE GUIDE
+ * OF AN ACCOUNT'S IMAGE (account-image.ts `guideSection`: as far as it is so on the network `drawn` says), with the
+ * credit for the robots' drawings: these views show faces and have no image to choose, and the credit is here.
+ */
+export const details = (ways: { back: string }, drawn: Drawn = {}): HTMLElement =>
     el(
         "article",
         { class: "guide details", id: "details" },
@@ -330,4 +334,5 @@ export const details = (ways: { back: string }): HTMLElement =>
                 ...section.parts.map((part) => (typeof part === "string" ? el("p", {}, part) : el("dl", {}, ...part.terms.flatMap(([term, means]) => [el("dt", {}, term), el("dd", {}, means)])))),
             ),
         ),
+        guideSection(drawn),
     );

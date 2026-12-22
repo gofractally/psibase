@@ -25,14 +25,14 @@ const psi = (amount: number, precision = 4): Amount => ({ units: Math.round(amou
 const priced = (name: string): NameQuote => ({ total: psi(10 ** Math.max(0, 9 - name.length)) });
 const SAVINGS: SampleGroup = { account: "savings22", people: [ME], needed: 1, approvers: 1 };
 
-const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string; robots?: Drawn["robots"] } = {}) => {
+const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string; robots?: Drawn["robots"]; paid?: Drawn["paid"] } = {}) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
     const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3", "dave4"], ...options });
     if (!hooks.making || !hooks.watchShared) throw new Error("the dummy makes no account, or lists none");
     const makings = shared.makings ?? makingsOf(hooks.making.create);
     const left = { times: 0 };
-    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit, { robots: shared.robots });
+    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit, { robots: shared.robots, paid: shared.paid });
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (selector: string, typed: string) => {
@@ -565,8 +565,8 @@ describe("the guide the image opens", () => {
         expect.soft([page.asked(), page.left.times, page.q<HTMLInputElement>("#handle")!.value]).toEqual([[], 0, "rent-fund"]);
     });
 
-    it("shows the library's examples, each as what it says with its one line, and last the credit for the robots' drawings with the licence's own page", async () => {
-        const page = await open({}, { robots: ROBOT_PARTS });
+    it("where a picture of one's own can be paid for shows every example of the library's, each as what it says with its one line, and last the credit for the robots' drawings with the licence's own page", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS, paid: true });
         await page.press(IMAGE);
         const guide = page.q<HTMLDialogElement>(GUIDE)!;
         const rows = [...guide.querySelectorAll<HTMLElement>("[data-shows]")];
@@ -581,14 +581,30 @@ describe("the guide the image opens", () => {
         expect.soft(notAPersonsWord(wordsDrawn(page.root))).toBe("");
     });
 
+    it("says only what is so on the network: where nothing is said of pictures being paid for, or a no, it has exactly the examples that need nothing, and the credit all the same", async () => {
+        const free = IMAGE_GUIDE.examples.filter((one) => one.needs === undefined);
+        // (Some of the library's examples need something of the network and some nothing: so this is a comparison of something.)
+        expect.soft([free.length > 0, free.length < IMAGE_GUIDE.examples.length]).toEqual([true, true]);
+        // (Only a plain yes is a yes: whatever else a page was handed is a no.)
+        for (const paid of [undefined, false, "yes" as unknown as boolean, 1 as unknown as boolean]) {
+            const page = await open({}, { robots: ROBOT_PARTS, paid });
+            await page.press(IMAGE);
+            const guide = page.q<HTMLDialogElement>(GUIDE)!;
+            const rows = [...guide.querySelectorAll<HTMLElement>("[data-shows]")];
+            expect.soft(rows.map((row) => [row.dataset.shows, row.querySelector("p")?.textContent]), String(paid)).toEqual(free.map((one) => [one.id, one.line]));
+            expect.soft(images(guide), String(paid)).toEqual(free.map((one) => one.images.map((image) => shown(image, ROBOT_PARTS))));
+            expect.soft([page.q(`#${IMAGE_GUIDE_AT.title}`)?.textContent, page.q(`#${IMAGE_GUIDE_AT.credit}`)?.textContent, guide.lastElementChild?.id], String(paid)).toEqual([IMAGE_GUIDE.title, robotCredit(), IMAGE_GUIDE_AT.credit]);
+        }
+    });
+
     it("draws its examples with the robots' parts the form has when it is opened: none, and an image is its rim or its picture alone; promised, with the robots once they are there", async () => {
-        const plain = await open();
+        const plain = await open({}, { paid: true });
         await plain.press(IMAGE);
         expect.soft(images(plain.q(GUIDE)!)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image))));
         // (The credit is there all the same: the guide is one, whatever this page could draw.)
         expect.soft(plain.q(`#${IMAGE_GUIDE_AT.credit}`)?.textContent).toBe(robotCredit());
         let arrive = (_parts: RobotParts) => {};
-        const later = await open({}, { robots: new Promise<RobotParts>((done) => (arrive = done)) });
+        const later = await open({}, { robots: new Promise<RobotParts>((done) => (arrive = done)), paid: true });
         await later.press(IMAGE);
         expect.soft(images(later.q(GUIDE)!)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image))));
         await later.press(`#${IMAGE_GUIDE_AT.close}`);

@@ -140,8 +140,12 @@ if (show === "making") makings.start(BEING_MADE);
 if (show === "refused") makings.start(REFUSED);
 opening = false;
 
-/** What the faces are drawn with: the robots' parts, which the mock carries in its one file. */
-const DRAWN = { robots: ROBOT_PARTS };
+/**
+ * What the images are drawn with: the robots' parts, which the mock carries in its one file. And THE MOCK SHOWS THE
+ * GUIDE OF AN IMAGE WHOLE (`paid`), as it will be where a picture of one's own is sold; its notes say that none is
+ * yet. A page on a network says only what is so there.
+ */
+const DRAWN = { robots: ROBOT_PARTS, paid: true };
 const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
 /** The first page itself, from any of its views. */
 const LIST = "#";
@@ -198,7 +202,7 @@ const route = () => {
         page.replaceChildren(guide({ back: LIST, making: WAYS.making, details: "#details" }, DRAWN));
     } else if (at === "#details") {
         document.body.dataset.view = "guide";
-        page.replaceChildren(details({ back: WAYS.guide }));
+        page.replaceChildren(details({ back: WAYS.guide }, DRAWN));
     } else if (at === "#separate" && making.separate) {
         document.body.dataset.view = "form";
         shown = mountSeparate(page, { session: dummy.session, making: { separate: making.separate } }, { form: WAYS.making });

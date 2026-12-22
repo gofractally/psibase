@@ -4,10 +4,11 @@
 // nothing drawn says what an account is made of, or says anything in words a person does not have (welcome.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { GUIDE_PICTURE, type GuideExample, type GuideImage, IMAGE_GUIDE, ROBOT_CREDIT, robotCredit } from "../../../../../user/CommonApi/common/packages/common-lib/src/image-guide";
 import { personCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/person-coin";
 import { ROBOT_PARTS, type RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
-import type { Drawn } from "./account-image";
+import { type Drawn, IMAGE_GUIDE_AT } from "./account-image";
 import type { Group, Live } from "./hooks";
 import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { makingsOf } from "./making";
@@ -246,8 +247,10 @@ describe("the words", () => {
         const cases = guide(GUIDE_WAYS);
         expect.soft(cases.querySelectorAll("[data-case] .more").length).toBe(5);
         expect.soft(notAPersonsWord(wordsDrawn(cases))).toBe("");
-        const long = details({ back: "#how" });
+        // (The long text as it is where a picture of one's own can be paid for: with every example of the image's guide.)
+        const long = details({ back: "#how" }, { paid: true });
         expect.soft(long.querySelectorAll("[data-section]").length).toBeGreaterThan(3);
+        expect.soft(long.querySelectorAll("[data-shows]").length).toBe(IMAGE_GUIDE.examples.length);
         expect.soft(notAPersonsWord(wordsDrawn(long))).toBe("");
     });
 });
@@ -348,7 +351,7 @@ describe("how it works", () => {
 
     it("keeps the long text one link further: every section of it, and the way back to the cases", () => {
         const page = details({ back: "#how" });
-        expect.soft([...page.querySelectorAll<HTMLElement>("[data-section]")].map((one) => one.dataset.section)).toEqual(["own", "what", "making", "invitations", "levels", "proposals", "acting", "paying", "changes", "seen", "limits"]);
+        expect.soft([...page.querySelectorAll<HTMLElement>("[data-section]")].map((one) => one.dataset.section)).toEqual(["own", "what", "making", "invitations", "levels", "proposals", "acting", "paying", "changes", "seen", "limits", "image"]);
         expect.soft(page.querySelector("h1")!.textContent).toBe("All the details");
         expect.soft(page.querySelector('[data-section="own"] p')!.textContent).toContain("You act for it by yourself; nobody else has to approve.");
         expect.soft([page.querySelector("#back")!.textContent, page.querySelector("#back")!.getAttribute("href")]).toEqual(["‹ How it works", "#how"]);
@@ -471,6 +474,72 @@ describe("an account's face", () => {
         arrive(ROBOT_PARTS);
         await settle();
         expect.soft([face.innerHTML, later.contains(face)]).toEqual([image("savings2", 44, ROBOT_PARTS), true]);
+    });
+});
+
+describe("the guide of an account's image, in the long text", () => {
+    const drawnAs = (markup: string) => {
+        const place = document.createElement("span");
+        place.innerHTML = markup;
+        return place.innerHTML;
+    };
+    /** An example's image as the library draws it at the guide's size. */
+    const shown = (image: GuideImage, robots?: RobotParts) => drawnAs(personCoin(image.account, { size: IMAGE_GUIDE_AT.size, picture: image.picture ? GUIDE_PICTURE : undefined, rim: image.rim, robots }).svg);
+    const section = (page: HTMLElement) => page.querySelector<HTMLElement>('[data-section="image"]')!;
+    /** The section's examples as they are drawn: which, its one line, the names under its images, and its images. */
+    const rows = (page: HTMLElement) =>
+        [...section(page).querySelectorAll<HTMLElement>("[data-shows]")].map((row) => [row.dataset.shows, row.querySelector("p")?.textContent, [...row.querySelectorAll(".called")].map((called) => called.textContent), [...row.querySelectorAll(".guide-image")].map((image) => image.innerHTML)]);
+    const as = (examples: readonly GuideExample[], robots?: RobotParts) => examples.map((one) => [one.id, one.line, one.images.flatMap((image) => (image.called ? [image.called] : [])), one.images.map((image) => shown(image, robots))]);
+    /** The library's examples that need nothing of a network. */
+    const free = IMAGE_GUIDE.examples.filter((one) => one.needs === undefined);
+
+    it("is the long text's last section: the guide's question as its title, where a picture of one's own can be paid for every example of the library's, and last the credit for the robots' drawings with the licence's own page", () => {
+        const page = details({ back: "#how" }, { robots: ROBOT_PARTS, paid: true });
+        const part = section(page);
+        expect.soft(page.lastElementChild).toBe(part);
+        expect.soft([...part.children].map((one) => one.tagName)).toEqual(["H2", "UL", "P"]);
+        expect.soft(part.querySelector("h2")!.textContent).toBe(IMAGE_GUIDE.title);
+        expect.soft(rows(page)).toEqual(as(IMAGE_GUIDE.examples, ROBOT_PARTS));
+        const credit = part.lastElementChild as HTMLElement;
+        expect.soft([credit.className, credit.textContent]).toEqual(["credit", robotCredit()]);
+        expect.soft([...credit.querySelectorAll("a")].map((link) => [link.getAttribute("href"), link.textContent, link.getAttribute("target"), link.getAttribute("rel")])).toEqual([[ROBOT_CREDIT.licence.href, ROBOT_CREDIT.licence.words, "_blank", "noopener noreferrer"]]);
+    });
+
+    it("says only what is so on the network: where nothing is said of pictures being paid for, or a no, it has exactly the examples that need nothing, and the credit all the same", () => {
+        // (Some of the library's examples need something of the network and some nothing: so this is a comparison of something.)
+        expect.soft([free.length > 0, free.length < IMAGE_GUIDE.examples.length]).toEqual([true, true]);
+        const said: [string, Drawn | undefined][] = [
+            ["nothing handed over", undefined],
+            ["nothing said", { robots: ROBOT_PARTS }],
+            ["a no", { robots: ROBOT_PARTS, paid: false }],
+            ["not a plain yes", { robots: ROBOT_PARTS, paid: "yes" as unknown as boolean }],
+        ];
+        for (const [what, drawn] of said) {
+            const page = details({ back: "#how" }, drawn);
+            expect.soft(rows(page), what).toEqual(as(free, drawn?.robots as RobotParts | undefined));
+            expect.soft([section(page).querySelector("h2")!.textContent, section(page).lastElementChild!.textContent], what).toEqual([IMAGE_GUIDE.title, robotCredit()]);
+        }
+    });
+
+    it("draws its examples as the page draws its images: with the parts only promised their rims at once and the robots once the parts are here; parts that could not be fetched leave the rims, and nothing is said or thrown", async () => {
+        let arrive: (parts: RobotParts) => void = () => {};
+        const page = details({ back: "#how" }, { robots: new Promise<RobotParts>((kept) => (arrive = kept)), paid: true });
+        expect.soft(rows(page)).toEqual(as(IMAGE_GUIDE.examples));
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft(rows(page)).toEqual(as(IMAGE_GUIDE.examples, ROBOT_PARTS));
+        // (A robot is something to see: the two drawings are not one.)
+        expect.soft(as(IMAGE_GUIDE.examples, ROBOT_PARTS)).not.toEqual(as(IMAGE_GUIDE.examples));
+        // (What nobody took of a promise that failed is told to the process: heard here.)
+        const thrown: string[] = [];
+        const heard = (reason: unknown) => void thrown.push(String(reason));
+        process.on("unhandledRejection", heard);
+        const failed = details({ back: "#how" }, { robots: Promise.reject(new Error("no parts")), paid: true });
+        await settle();
+        process.off("unhandledRejection", heard);
+        expect.soft(thrown).toEqual([]);
+        expect.soft(rows(failed)).toEqual(as(IMAGE_GUIDE.examples));
+        expect.soft(failed.textContent).not.toMatch(/no parts/i);
     });
 });
 
