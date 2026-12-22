@@ -161,12 +161,6 @@ impl Views {
         self.queue.retain(|(s, _, _)| *s != seat);
     }
 
-    /// The terminal whose view made the outside request `root` (a host
-    /// call's `root`), if it is still there.
-    pub fn seat_of(&self, root: u64) -> Option<SeatId> {
-        self.asked_by(root).map(|(seat, _)| seat)
-    }
-
     /// WHOSE VIEW made the outside request `root`, and of which app, by
     /// this file's own record of what each view sent: none once that
     /// request was answered or let go of, or its view or terminal ended.
@@ -590,6 +584,12 @@ pub(crate) mod tests {
     /// The number the broker gave the one open request of a terminal's
     /// view (what `request_as` returned: a reply's `in_reply_to`, a host
     /// call's `root`). The plugin sees another: the broker's own for it.
+    /// The terminal whose view made the outside request `root`, while
+    /// that request is open.
+    fn seat_of(views: &Views, root: u64) -> Option<SeatId> {
+        views.asked_by(root).map(|(seat, _)| seat)
+    }
+
     fn number_of(views: &Views, seat: SeatId) -> u64 {
         let numbers: Vec<u64> = views
             .asked
@@ -683,9 +683,9 @@ pub(crate) mod tests {
         let (root_one, root_two) = (number_of(&views, 1), number_of(&views, 2));
         assert_eq!(
             (
-                views.seat_of(root_one),
-                views.seat_of(root_two),
-                views.seat_of(999)
+                seat_of(&views, root_one),
+                seat_of(&views, root_two),
+                seat_of(&views, 999)
             ),
             (Some(1), Some(2), None)
         );
@@ -698,7 +698,7 @@ pub(crate) mod tests {
             one.replies(7).is_empty(),
             "the other terminal's view heard nothing"
         );
-        assert_eq!(views.seat_of(root_two), None, "answered: forgotten");
+        assert_eq!(seat_of(&views, root_two), None, "answered: forgotten");
         // A stream: each `next` under the view's number, until it ends.
         plugin.will_reply(first, NEXT, b"a");
         plugin.will_reply(first, NEXT, b"b");
@@ -711,7 +711,7 @@ pub(crate) mod tests {
                 (NEXT.to_string(), b"b".to_vec())
             ]
         );
-        assert_eq!(views.seat_of(root_one), Some(1));
+        assert_eq!(seat_of(&views, root_one), Some(1));
         assert_eq!(two.replies(7).len(), 1);
     }
 
@@ -774,7 +774,7 @@ pub(crate) mod tests {
         assert_eq!(one.got().last().unwrap().from, HOST);
         assert!(two.replies(3).is_empty());
         // Not an answer: the request is still the view's.
-        assert_eq!(views.seat_of(first), Some(1));
+        assert_eq!(seat_of(&views, first), Some(1));
         views.held(999);
     }
 

@@ -191,6 +191,9 @@ pub struct App {
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
+    /// The client's own settings screen, while it is shown
+    /// ([`crate::settings_screen`]).
+    settings: Option<crate::settings_screen::Screen>,
     /// The app the user came home from: the home key, pressed at home,
     /// goes back to it.
     back: Option<String>,
@@ -257,6 +260,7 @@ impl App {
             typed: String::new(),
             home,
             signin: None,
+            settings: None,
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
@@ -603,6 +607,10 @@ impl App {
             let signin = self.sign_in_screen(driver, driver.accounts(), &then);
             self.signin = Some(signin);
         }
+        // The client's own settings screen: what it asked for has come, or not yet.
+        if let Some(settings) = self.settings.as_mut() {
+            settings.settle(driver);
+        }
         // The account's key was replaced: said on the frame, and the
         // client's sign-in screen comes up for signing in again.
         if std::mem::take(&mut driver.terminal(self.seat).key_replaced)
@@ -665,6 +673,8 @@ impl App {
             let back = self.front.clone();
             match self.open(driver, &presentation.app) {
                 Ok(()) => {
+                    // (The person is taken to that view: the client's settings screen is over.)
+                    self.settings_left(driver);
                     let body =
                         psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
                     driver.tell_view(self.seat, &presentation.app, "present", body);
@@ -886,6 +896,20 @@ impl App {
                 self.told.pop_front();
                 return;
             }
+            // The client's own settings screen takes every key while shown:
+            // no view is sent one. The home key and Esc lead back to where
+            // the person was.
+            if let Some(settings) = self.settings.as_mut() {
+                let now = crate::driver::now_ms();
+                if home_key
+                    || settings.key(driver, &key, now) == crate::settings_screen::Step::Leave
+                {
+                    self.settings_left(driver);
+                }
+                // (What the key asked for is carried, and what came is looked at.)
+                self.settle(driver);
+                return;
+            }
             if home_key {
                 if !self.direct {
                     self.toggle_home(driver);
@@ -973,8 +997,27 @@ impl App {
         }
     }
 
+    /// The client's own settings screen comes up, over whatever is in
+    /// front (which stays as it is behind it). One at a time: asked for
+    /// while it is shown, it is the one that is shown.
+    fn settings_shown(&mut self, driver: &mut Driver) {
+        if self.settings.is_none() {
+            self.settings = Some(crate::settings_screen::Screen::open(driver, self.seat));
+            // (What it asked for is carried, and what came is looked at.)
+            self.settle(driver);
+        }
+    }
+
+    /// The settings screen is left: what was in front is in front again.
+    fn settings_left(&mut self, driver: &mut Driver) {
+        if let Some(settings) = self.settings.take() {
+            settings.close(driver);
+        }
+    }
+
     /// The home screen's keys: an app by its row or its number; `u`: the
-    /// next account of the vault; `o`: sign out; `q`: leave.
+    /// next account of the vault; `t`: the settings; `o`: sign out; `q`:
+    /// leave.
     fn home_key(&mut self, driver: &mut Driver, key: &Key) {
         use term::numbered::{self, Meant};
         let count = self.available.len();
@@ -1010,6 +1053,7 @@ impl App {
                     driver.terminal(self.seat).quit = true;
                 }
             }
+            ("t", _) => self.settings_shown(driver),
             ("o", _) if !driver.user.is_empty() => {
                 driver.terminal(self.seat).switch = Some(None);
                 driver.terminal(self.seat).quit = true;
@@ -1121,6 +1165,11 @@ impl App {
             }
             return;
         }
+        // The client's own settings screen is the keys': a press in it does
+        // nothing, and reaches no view behind it.
+        if self.settings.is_some() {
+            return;
+        }
         match self.view() {
             Some(view) => {
                 // A press on a region the view declared for what it drew
@@ -1181,8 +1230,12 @@ impl App {
         let app = self.bar_name();
         let (home, _, account) = screen::bar_regions(&app, &driver.user, &self.network);
         if home.contains(&x) {
-            if self.signin.take().is_none() && !self.direct {
-                self.toggle_home(driver);
+            if self.signin.take().is_none() {
+                if self.settings.is_some() {
+                    self.settings_left(driver);
+                } else if !self.direct {
+                    self.toggle_home(driver);
+                }
             }
             self.signin_wake(driver);
         } else if account.contains(&x) && self.signin.is_none() {
@@ -1207,6 +1260,7 @@ impl App {
     fn bar_name(&self) -> String {
         match (&self.signin, &self.front) {
             (Some(_), _) => "sign in".to_string(),
+            _ if self.settings.is_some() => "settings".to_string(),
             (None, Some(service)) => service.clone(),
             (None, None) => "home".to_string(),
         }
@@ -1335,6 +1389,13 @@ impl App {
                 home = signin.frame(cols, rows);
                 ("sign in", Some(&home), signin.hint())
             }
+            // The client's own settings screen, in the view's region.
+            _ if self.settings.is_some() => {
+                let settings = self.settings.as_ref().unwrap();
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = settings.frame(cols, rows);
+                ("settings", Some(&home), settings.hint())
+            }
             (None, front) => match front {
                 Some(service) => (
                     service.as_str(),
@@ -1348,14 +1409,14 @@ impl App {
                 ),
                 None => {
                     home = self.home(driver);
-                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   t settings   o sign out   q quit")
                 }
             },
         };
         // The way out is always said, and is always the client's.
         let leave = if self.presenting.is_some() {
             "F1 back, undecided".to_string()
-        } else if self.signin.is_some() {
+        } else if self.signin.is_some() || self.settings.is_some() {
             "Esc back  Ctrl-C leaves".to_string()
         } else if self.direct {
             "Ctrl-C leaves".to_string()
@@ -2198,6 +2259,115 @@ mod tests {
         seat.key(key("Down"));
         let text = seat.grid().to_text();
         assert!(!text.contains("changed in another terminal"), "{text}");
+    }
+
+    /// THE SETTINGS SCREEN IS THE CLIENT'S OWN, reached from the person's
+    /// place on clpsi's own list with `t`: the bar names it, it shows what
+    /// is kept, EVERY KEY AND PRESS IS ITS OWN (none reaches the list
+    /// behind it), a choice made in it is written, and Esc, the home key or
+    /// a press on the bar's `clpsi` leads back. A view presented for a
+    /// decision takes its place.
+    #[test]
+    fn t_on_clpsis_own_list_brings_up_the_settings_screen_and_esc_or_the_home_key_leads_back() {
+        use crate::settings::tests::{alices_of, DARK};
+        let mut alice = alices_of("tui-settings", true);
+        alice.keeps(DARK);
+        // (One app on the list, its view open already: a key or a press that reached the list behind
+        // would bring it to the front, and no network is needed for that.)
+        alice.driver.open_view(1, "shop", Box::new(Fake::default()));
+        let mut app = App::new(
+            &mut alice.driver,
+            1,
+            false,
+            vec!["shop".to_string()],
+            "psibase.test",
+            (160, 24),
+        );
+        app.open.push("shop".to_string());
+        let text = |app: &App, driver: &Driver| app.grid(driver).to_text();
+        let bar = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        // The home screen says the key, in the person's place.
+        let home = text(&app, &alice.driver);
+        assert!(
+            home.contains("u switch account   t settings   o sign out"),
+            "{home}"
+        );
+        press(&mut app, &mut alice.driver, &["t"]);
+        let shown = text(&app, &alice.driver);
+        assert!(
+            bar(&shown).contains("clpsi  settings │ alice")
+                && shown.contains("appearance: Dark")
+                && shown.contains("↑↓ or a number, then Enter: choose")
+                && shown.contains("Esc back"),
+            "{shown}"
+        );
+        // EVERY KEY AND PRESS IS THE SCREEN'S: `q` does not leave clpsi, a number opens no app (here it
+        // marks what is chosen already), and a press where the list behind has its row opens nothing.
+        let (vx, vy, _, _) = screen::view_region(160, 24);
+        press(&mut app, &mut alice.driver, &["q", "1"]);
+        app.mouse(&mut alice.driver, "down", vx + 4, vy + HOME_FIRST_ROW);
+        assert_eq!(
+            (alice.driver.terminal(1).quit, app.front.clone()),
+            (false, None)
+        );
+        // A choice made here is written, and the line is the new one.
+        press(&mut app, &mut alice.driver, &["Down", "Enter"]);
+        let shown = text(&app, &alice.driver);
+        assert!(
+            shown.contains("appearance: Auto")
+                && alice
+                    .kept()
+                    .is_ok_and(|kept| kept.contains(r#""appearance":"auto""#)),
+            "{shown}"
+        );
+        // Esc leads back to the list; so do the home key and a press on the bar's `clpsi`.
+        press(&mut app, &mut alice.driver, &["Esc"]);
+        let after_esc = text(&app, &alice.driver);
+        press(&mut app, &mut alice.driver, &["t", "F1"]);
+        let after_home = text(&app, &alice.driver);
+        press(&mut app, &mut alice.driver, &["t"]);
+        let (clpsi, _, _) = screen::bar_regions("settings", "alice", "psibase.test");
+        app.mouse(&mut alice.driver, "down", clpsi.start, 0);
+        let after_press = text(&app, &alice.driver);
+        assert!(
+            bar(&after_esc).contains("clpsi  home") && after_esc.contains("Your apps"),
+            "{after_esc}"
+        );
+        assert_eq!(
+            (after_home == after_esc, after_press == after_esc),
+            (true, true),
+            "{after_home}\n{after_press}"
+        );
+        // The bar's own regions are where the bar is drawn while this screen is shown: a press on the
+        // account's last cell is the sign-in screen's, as from any other place.
+        press(&mut app, &mut alice.driver, &["t"]);
+        let (_, _, account) = screen::bar_regions("settings", "alice", "psibase.test");
+        app.mouse(&mut alice.driver, "down", account.end - 1, 0);
+        assert!(app.signin.take().is_some());
+        press(&mut app, &mut alice.driver, &["Esc"]);
+        // A view presented for a decision takes the screen's place: the person is taken to that view,
+        // and what the screen had asked for (it has not come yet) is kept for nobody when it comes.
+        alice.home.takes_its_time();
+        press(&mut app, &mut alice.driver, &["t"]);
+        alice
+            .driver
+            .terminal(1)
+            .presentations
+            .push_back(psibase_broker::Presentation {
+                app: "shop".to_string(),
+                route: "decide".to_string(),
+                request: "r1".to_string(),
+                asker: "home".to_string(),
+                origin: "home".to_string(),
+            });
+        app.settle(&mut alice.driver);
+        let presented = text(&app, &alice.driver);
+        assert!(
+            presented.contains("You are now in shop") && !presented.contains("appearance:"),
+            "{presented}"
+        );
+        alice.home.answers(&mut alice.driver);
+        assert_eq!(alice.driver.own_waiting(), (0, 0));
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN

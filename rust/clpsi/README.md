@@ -447,7 +447,11 @@ wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs
-out. One session is one user: the session ends, and another begins with a
+out, and `t` shows the settings: clpsi's own screen, with what `clpsi
+settings` prints and the three appearances to choose from (↑↓ or a number,
+written at Enter; Esc or `F1` leads back). In a terminal the dock has no
+view, so a person's settings are the client's to show, as signing in is: no
+app's module draws that screen or sees one of its keys. One session is one user: the session ends, and another begins with a
 new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
