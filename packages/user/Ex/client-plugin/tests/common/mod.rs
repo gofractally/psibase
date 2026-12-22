@@ -520,24 +520,25 @@ pub struct Host {
     pub no_session: bool,
     subs: BTreeMap<u64, Sub>,
     held_subs: Vec<(u64, String)>,
-    /// THE BROWSER'S HOST, AS IT TAKES A SUBSCRIPTION ITS PLUGIN LETS GO OF (`Supervisor/ui/src/host/host.ts`:
-    /// `cancelled`, `letGo`, `retryAfter`; its own test, `host-let-go.test.ts`). One the plugin lets go of
-    /// within `KEPT_MS` of its answer came to nothing, as one the node refused: the app's NEXT subscription is
-    /// not sent to the node for 2 s, then 4 s, 8 s ... a minute at the most, counted from the last such. One
-    /// that was kept that long (found so when it is let go of, or at a block) ends the count. A subscription
-    /// the host ended itself for a newer one (`replaced by a newer subscription`) is not counted. And ONE THAT
-    /// WAITS TO BE SENT IS NOT FOUND BY ITS CANCEL (the host looks among those it sent): when its wait is over
-    /// it is sent all the same, to nobody.
+    /// THE BROWSER'S HOST, AS IT TAKES A SUBSCRIPTION ITS PLUGIN LETS GO OF: the main line's
+    /// `Supervisor/ui/src/host/host.ts` as of the commit 9ecce0bd71 (`cancelled`, `letGo`, `subFailed`,
+    /// `retryAfter`, `due`, `passOn`, `moment`; `events.ts`: `subscribe`).
+    ///
+    ///   - One the plugin lets go of within `KEPT_MS` of its answer CAME TO NOTHING, as one the node refused. One
+    ///     that was kept that long (found so when it is let go of, or at a block) ends the count. One the host
+    ///     ended itself for a newer one (`replaced by a newer subscription`) is not counted.
+    ///   - After one came to nothing THE APP'S NEXT SUBSCRIPTIONS ARE HELD, ON NO TIMER: the call stays open, the
+    ///     plugin is told nothing, and nothing is scheduled. They are passed on at A MOMENT OF THE APP'S PAGE (it
+    ///     calls its plugin, or opens a live query on it) that comes after the wait: 2 s after one, doubling, a
+    ///     minute at the most, from the last. A moment inside the wait does nothing. From the moment that passed
+    ///     them on, the app's subscriptions are not held, until the next that comes to nothing.
+    ///   - One that is held and that its plugin lets go of is never asked for.
     pub browser: bool,
-    /// How many subscriptions in a row came to nothing, and when the last did (ms).
-    failed_subs: Option<(u32, u64)>,
-    /// The subscriptions that wait to be sent: (when, the request, the text), in the order they were asked.
-    waiting_subs: Vec<(u64, u64, String)>,
-    /// THE ORDER IN WHICH THE HOST SENDS THOSE WHOSE WAIT ENDS TOGETHER. Each waits on a timer of its own for
-    /// what was left of the same wait when it was asked, so they come due in the same millisecond and the
-    /// order they are sent in is the browser's, not the order they were asked in. Set: the newest first, so
-    /// that one the plugin let go of long ago is the last sent, and is the one the node follows.
-    pub late_subs_newest_first: bool,
+    /// How many subscriptions in a row came to nothing, when the last did (ms), and whether a moment of the
+    /// app's page has come since, after the wait.
+    failed_subs: Option<(u32, u64, bool)>,
+    /// The subscriptions that are held, in the order they were asked: the request and the text.
+    held_back: Vec<(u64, String)>,
     /// A SUBSCRIPTION THAT FAILS BEFORE IT REACHES THE NODE (the browser's host could not make its query ready,
     /// `host.ts` `subscribe`): it is failed at once in these words and counted as come to nothing; the
     /// service's older subscription is not touched, and is the node's still.
@@ -546,6 +547,8 @@ pub struct Host {
     /// before it can compile a query, `host.ts` `subscribe`): what is asked now is not sent, and the
     /// service's older subscription is the node's still.
     pub making_ready: bool,
+    /// What was asked while the host was making ready: not sent (and nothing here ever sends it).
+    not_ready: Vec<(u64, String)>,
     /// Every subscription asked for, by its query's text.
     pub subscribed: Vec<String>,
     /// Every read (`read`, `read_at`), by its query's text.
@@ -916,10 +919,10 @@ impl Host {
             held_subs: Vec::new(),
             browser: false,
             failed_subs: None,
-            waiting_subs: Vec::new(),
-            late_subs_newest_first: false,
+            held_back: Vec::new(),
             fail_unsent: None,
             making_ready: false,
+            not_ready: Vec::new(),
             subscribed: Vec::new(),
             reads: Vec::new(),
             fail_reads: false,
@@ -985,7 +988,8 @@ impl Host {
         broker::set_now(self.chain.time as u64 * 1000);
         self.subs.clear();
         self.held_subs.clear();
-        self.waiting_subs.clear();
+        self.held_back.clear();
+        self.not_ready.clear();
         self.failed_subs = None;
         self.sleepers.clear();
         self.wallet.lives.clear();
@@ -1120,27 +1124,77 @@ impl Host {
         }
     }
 
-    /// How long the browser's host waits before it sends the app's next subscription (`retryAfter`).
+    /// THE WAIT of an app whose subscriptions came to nothing (`retryAfter`): how long from now before a moment
+    /// of its page passes its subscriptions on. A bound on what a moment causes: nothing happens when it is over.
     fn retry_after(&self) -> u64 {
         match self.failed_subs {
-            Some((count, at)) if self.browser => (1000u64 << count.min(6))
+            Some((count, at, _)) if self.browser => (1000u64 << count.min(6))
                 .min(60_000)
                 .saturating_sub(psibase_client_plugin::now_ms().saturating_sub(at)),
             _ => 0,
         }
     }
 
-    /// The host sends a subscription to the node. `before`: the ones it sent in the same moment just before
-    /// this one, whose answers have not come: like every older one of the service they are over when this
-    /// one is sent, so the node's answer is taken for this one alone.
-    fn send_subscription(&mut self, id: u64, text: String, before: Vec<u64>) {
+    /// One more of the app's subscriptions came to nothing (`subFailed`): from now its subscriptions are held.
+    fn sub_failed(&mut self) {
+        let count = self.failed_subs.map_or(0, |f| f.0) + 1;
+        self.failed_subs = Some((count, psibase_client_plugin::now_ms(), false));
+    }
+
+    /// A subscription is asked for (`due`): at once; but after one of the app's came to nothing it is held, until
+    /// a moment of the app's page that comes after the wait.
+    fn due(&mut self, id: u64, text: String) {
+        match self.failed_subs {
+            Some((_, _, false)) if self.browser => self.held_back.push((id, text)),
+            _ => self.pass_on(id, text),
+        }
+    }
+
+    /// A subscription is passed on: its query is made ready, and it is sent to the node.
+    fn pass_on(&mut self, id: u64, text: String) {
+        // (The host is making it ready: not sent, and no cancel finds it.)
+        if self.making_ready {
+            self.not_ready.push((id, text));
+            return;
+        }
+        // (It cannot be made ready: failed before it is sent, a subscription that came to nothing; the
+        // service's older one is not touched.)
+        if let Some(why) = self.fail_unsent.clone() {
+            broker::reply(plugin, id, ERROR, failure("refused", &why));
+            if self.browser {
+                self.sub_failed();
+            }
+            return;
+        }
+        self.send_subscription(id, text);
+    }
+
+    /// A MOMENT OF THE APP'S PAGE (`moment`, `passOn`): it calls its plugin, or opens a live query on it. Where
+    /// the wait since a subscription came to nothing is over, what is held is passed on, in the order asked,
+    /// and from here the app's subscriptions are not held. Inside the wait: nothing.
+    fn moment(&mut self) {
+        if !self.browser {
+            return;
+        }
+        if let Some((count, at, false)) = self.failed_subs {
+            if self.retry_after() > 0 {
+                return;
+            }
+            self.failed_subs = Some((count, at, true));
+        }
+        for (id, text) in std::mem::take(&mut self.held_back) {
+            self.pass_on(id, text);
+        }
+    }
+
+    /// The host sends a subscription to the node.
+    fn send_subscription(&mut self, id: u64, text: String) {
         // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
         let older: Vec<u64> = self
             .subs
             .keys()
             .copied()
             .chain(self.held_subs.iter().map(|(id, _)| *id))
-            .chain(before)
             .collect();
         self.subs.clear();
         self.held_subs.clear();
@@ -1168,9 +1222,9 @@ impl Host {
         }
     }
 
-    /// The subscriptions the browser's host has not sent to the node yet.
-    pub fn subscriptions_waiting(&self) -> usize {
-        self.waiting_subs.len()
+    /// The subscriptions the browser's host holds: asked, open, and not passed on to the node.
+    pub fn subscriptions_held_back(&self) -> usize {
+        self.held_back.len()
     }
 
     /// How many subscriptions in a row the browser's host took as come to nothing.
@@ -1456,13 +1510,14 @@ impl Host {
                         // (The browser's host: let go of as soon as it was answered, it came to nothing.)
                         if self.browser {
                             let now = psibase_client_plugin::now_ms();
-                            self.failed_subs = match now.saturating_sub(sub.at) >= KEPT_MS {
-                                true => None,
-                                false => Some((self.failed_subs.map_or(0, |f| f.0) + 1, now)),
-                            };
+                            match now.saturating_sub(sub.at) >= KEPT_MS {
+                                true => self.failed_subs = None,
+                                false => self.sub_failed(),
+                            }
                         }
                     }
-                    // (One that waits to be sent is not found: `waiting_subs` is left as it is.)
+                    // (One that is held was not asked for, and now never is.)
+                    self.held_back.retain(|(id, _)| *id != gone);
                     self.held_subs.retain(|(id, _)| *id != gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
                     continue;
@@ -1495,29 +1550,7 @@ impl Host {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
-                        if let Some(why) = &self.fail_unsent {
-                            broker::reply(plugin, id, ERROR, failure("refused", why));
-                            if self.browser {
-                                self.failed_subs = Some((
-                                    self.failed_subs.map_or(0, |f| f.0) + 1,
-                                    psibase_client_plugin::now_ms(),
-                                ));
-                            }
-                            continue;
-                        }
-                        if self.making_ready {
-                            self.waiting_subs.push((u64::MAX, id, text));
-                            continue;
-                        }
-                        // (The browser's host: an app whose subscriptions came to nothing waits.)
-                        match self.retry_after() {
-                            0 => self.send_subscription(id, text, Vec::new()),
-                            wait => self.waiting_subs.push((
-                                psibase_client_plugin::now_ms() + wait,
-                                id,
-                                text,
-                            )),
-                        }
+                        self.due(id, text);
                         continue;
                     }
                     "read" | "read_at" => {
@@ -1816,7 +1849,8 @@ impl Host {
         broker::reset();
         self.subs.clear();
         self.held_subs.clear();
-        self.waiting_subs.clear();
+        self.held_back.clear();
+        self.not_ready.clear();
         self.failed_subs = None;
         self.sleepers.clear();
         self.late_reads.clear();
@@ -1838,7 +1872,6 @@ impl Host {
                 .sleepers
                 .iter()
                 .map(|(at, _)| *at)
-                .chain(self.waiting_subs.iter().map(|(at, ..)| *at))
                 .min()
                 .filter(|at| *at < until && *at > psibase_client_plugin::now_ms());
             let Some(at) = next else { break };
@@ -1860,26 +1893,6 @@ impl Host {
         self.sleepers.retain(|(at, _)| *at > now);
         for id in due {
             broker::reply(plugin, id, OK, Vec::new());
-        }
-        // The subscriptions whose wait is over are sent together (if the app has failed again meanwhile, they
-        // wait on): each ends the one sent before it, and the node's answer is taken for the last alone.
-        let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting_subs)
-            .into_iter()
-            .partition(|(at, ..)| *at <= now);
-        self.waiting_subs = later;
-        match self.retry_after() {
-            0 => {
-                if self.late_subs_newest_first {
-                    due.reverse();
-                }
-                if let Some((_, id, text)) = due.pop() {
-                    let before = due.into_iter().map(|(_, id, _)| id).collect();
-                    self.send_subscription(id, text, before);
-                }
-            }
-            wait => self
-                .waiting_subs
-                .extend(due.into_iter().map(|(_, id, text)| (now + wait, id, text))),
         }
         broker::tick();
         self.serve(None);
@@ -1921,6 +1934,11 @@ impl Host {
     }
 
     pub fn send(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
+        // (The exchange's own page calls its plugin or opens a live query on it: a moment, taken by the
+        // browser's host before the plugin has the call.)
+        if origin == "ex" && from == VIEW {
+            self.moment();
+        }
         let request = next_request();
         rt::deliver(
             Envelope {

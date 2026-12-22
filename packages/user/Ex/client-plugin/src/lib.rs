@@ -855,11 +855,12 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
 ///
 /// Let go of first, it was a subscription given up within a moment of its
 /// answer, at every market the person came to: the browser's host takes
-/// such a one as come to nothing and holds the app's NEXT subscription back
-/// (2 s, then longer), and what waits there is sent later whether or not
-/// anybody still listens to it, in no certain order: the list stood still
-/// for the wait, or, where one that had been let go of was sent last, until
-/// the person's next move (issue 3035).
+/// such a one as come to nothing and HOLDS the app's next subscription, on
+/// no timer, until a moment of the app's page (a call, a live query opened)
+/// that comes after its wait. The plugin's call stayed open and unanswered,
+/// what it held still said it was followed, and with nothing more pressed
+/// nothing passed the call on: the cards stood still and the page said
+/// "live" (issue 3035).
 ///
 /// The one case in which the host does not end it: the newer opening came
 /// to nothing before the host took it, and no opening stands. Then nobody
