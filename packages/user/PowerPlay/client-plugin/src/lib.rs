@@ -8,6 +8,12 @@
 //! query selects changes. An intent is one transaction of the service's
 //! own actions.
 //!
+//! WHAT IT KEEPS ON THE DEVICE: the person's wins that wait to be sent
+//! (`keep`, `kept`; the table `Waiting`, kept by the host and not in the
+//! page's own storage), one row an account, so that a page loaded again
+//! loses none. Whether their round still takes wins is the chain's to
+//! say; what is kept of a round it has closed is dropped, not sent.
+//!
 //! WHO MAY CALL: every method is for PowerPlay's own view (the request
 //! began in a view of this app and is sent by a view). Anybody else is
 //! refused in the same words.
@@ -23,8 +29,21 @@ pub mod query;
 
 use api::ApiHandler;
 use picture::{Change, Part};
-use powerplay_core::MAX_BATCH;
+use powerplay_core::{closed, MAX_BATCH};
+use psibase_client_plugin::table::Table;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, live::Live, Error, Result};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// THE WINS OF AN ACCOUNT THAT WAIT TO BE SENT: those of one round, as
+/// its view last said them (`keep`). Kept by the host, for the device.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Kept {
+    pub account: String,
+    pub window: u32,
+    pub since: u64,
+    pub wins: Vec<api::Win>,
+}
+pcp::table!(Kept as "Waiting", persistent, String, |row| row.account.clone());
 
 struct PowerPlay;
 
@@ -118,6 +137,58 @@ impl ApiHandler for PowerPlay {
         // there, at the block's time: no clock is read here.
         act(vec![("collect", psio::to_pssz(&()))], Change::Collecting).await
     }
+
+    async fn keep(&self, window: u32, since: u64, wins: Vec<api::Win>) -> Result<()> {
+        own_view_only()?;
+        let account = signed_in()?;
+        let ascending = wins.windows(2).all(|pair| pair[0].nonce < pair[1].nonce);
+        if wins.len() > MAX_BATCH || !ascending || wins.iter().any(|win| win.digest.len() != 32) {
+            return Err(Error::new(api::NOT_WINS));
+        }
+        let table = Table::<Kept>::new();
+        if wins.is_empty() {
+            // Nothing waits of that round any more. (A row of another
+            // round is that round's, and stays.)
+            if table
+                .get(&account)
+                .await?
+                .is_some_and(|row| row.window == window)
+            {
+                table.erase(&account).await?;
+            }
+            return Ok(());
+        }
+        table
+            .put(&Kept {
+                account,
+                window,
+                since,
+                wins,
+            })
+            .await
+    }
+
+    async fn kept(&self) -> Result<Option<api::Waiting>> {
+        own_view_only()?;
+        let account = signed_in()?;
+        let table = Table::<Kept>::new();
+        let Some(row) = table.get(&account).await? else {
+            return Ok(None);
+        };
+        // Whether the round still takes wins is the chain's to say: no
+        // clock is read. Where the chain has opened a round two windows
+        // later it takes none, and what is kept of it is dropped.
+        picture::ensure(&[Part::Head].into_iter().collect()).await?;
+        if picture::head().is_some_and(|head| closed(row.window, head.newest)) {
+            table.erase(&account).await?;
+            return Ok(None);
+        }
+        Ok(Some(api::Waiting {
+            window: row.window,
+            since: row.since,
+            wins: row.wins,
+        }))
+    }
 }
 
 /// One answer of a live query: the query run over what is held, after
@@ -162,7 +233,7 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag],
-    tables: [],
+    tables: [Kept],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&PowerPlay, &m.method, &m.body).await
     },

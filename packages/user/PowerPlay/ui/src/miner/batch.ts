@@ -62,3 +62,15 @@ export function combine(batch: Batch | null, work: Work, add: Winner[], now: num
     const winners = [...items.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, winner]) => winner);
     return { work, winners, units: totalUnits(winners, work.difficulty), since: batch?.since ?? now };
 }
+
+/**
+ * Of a batch, the wins the chain can still take: those from the nonce `next` on, the least the account's
+ * next win in the round may have (below it the chain has taken them, or takes them no more). Null: none.
+ */
+export function fromNonce(batch: Batch, next: bigint): Batch | null {
+    const winners = batch.winners.filter((winner) => BigInt(winner.nonce) >= next);
+    if (winners.length === batch.winners.length) return batch;
+    if (!winners.length) return null;
+    const rest = combine(null, batch.work, winners, batch.since);
+    return batch.retry ? { ...rest, retry: true } : rest;
+}

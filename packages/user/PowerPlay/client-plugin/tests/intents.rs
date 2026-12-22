@@ -294,3 +294,150 @@ fn collecting_sends_nothing_where_no_share_is_held_and_nothing_is_earned() {
     );
     assert_eq!(host.submitted.len(), 1);
 }
+
+fn win(nonce: u64) -> api::Win {
+    api::Win {
+        nonce,
+        digest: vec![nonce as u8; 32],
+    }
+}
+
+fn keep(host: &mut Host, window: u32, since: u64, wins: Vec<api::Win>) -> Result<(), String> {
+    host.view("keep", psio::to_pssz(&(window, since, wins)))
+        .map(|_| ())
+}
+
+fn kept(host: &mut Host) -> Result<Option<api::Waiting>, String> {
+    host.view("kept", psio::to_pssz(&()))
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+#[test]
+fn wins_that_wait_are_kept_on_the_device_and_a_page_loaded_again_loses_none() {
+    let (mut host, _, _) = mining();
+    assert_eq!(kept(&mut host), Ok(None));
+    let waiting = api::Waiting {
+        window: 1000,
+        since: 420_000_123,
+        wins: vec![win(5), win(9)],
+    };
+    assert_eq!(
+        keep(&mut host, 1000, waiting.since, waiting.wins.clone()),
+        Ok(())
+    );
+    // Kept by the host, for the device; nothing was sent for it.
+    assert_eq!(host.store.len("Waiting"), 1);
+    assert!(host.submitted.is_empty());
+
+    // THE PAGE IS LOADED AGAIN, and the plugin with it: they are there.
+    let mut host = host.loaded_again();
+    assert_eq!(kept(&mut host), Ok(Some(waiting.clone())));
+    // One more was found: what is kept is what the view says now.
+    let more = api::Waiting {
+        wins: vec![win(5), win(9), win(40)],
+        ..waiting.clone()
+    };
+    assert_eq!(keep(&mut host, 1000, more.since, more.wins.clone()), Ok(()));
+    // The round takes wins through the next window: they still wait.
+    host.node.rounds.insert(1001, opened(1001));
+    host.node.newest = 1001;
+    let mut host = host.loaded_again();
+    assert_eq!(kept(&mut host), Ok(Some(more)));
+    // Each account has its own, and nobody signed in has none.
+    host.sign_in("bob");
+    assert_eq!(kept(&mut host), Ok(None));
+    assert_eq!(keep(&mut host, 1001, 7, vec![win(3)]), Ok(()));
+    assert_eq!(host.store.len("Waiting"), 2);
+    host.sign_in("");
+    assert_eq!(
+        kept(&mut host),
+        Err("not-signed-in: sign in first".to_string())
+    );
+    assert_eq!(
+        keep(&mut host, 1001, 7, vec![win(3)]),
+        Err("not-signed-in: sign in first".to_string())
+    );
+
+    // Sent, or given up: nothing waits of that round any more. (Said
+    // of another round, it changes nothing.)
+    host.sign_in("alice");
+    assert_eq!(keep(&mut host, 999, 0, vec![]), Ok(()));
+    assert!(kept(&mut host).unwrap().is_some());
+    assert_eq!(keep(&mut host, 1000, 0, vec![]), Ok(()));
+    assert_eq!(kept(&mut host), Ok(None));
+    assert_eq!(host.store.len("Waiting"), 1);
+    // Nothing of it was ever sent by the plugin itself.
+    assert!(host.submitted.is_empty());
+}
+
+#[test]
+fn wins_kept_of_a_round_the_chain_has_since_closed_are_dropped_and_not_handed_back() {
+    let (mut host, _, _) = mining();
+    assert_eq!(keep(&mut host, 1000, 1, vec![win(5), win(9)]), Ok(()));
+    // The chain opens the round two windows later while the page is
+    // away: round 1,000 takes no more wins.
+    for window in [1001, 1002] {
+        host.node.rounds.insert(window, opened(window));
+    }
+    host.node.newest = 1002;
+    let mut host = host.loaded_again();
+    assert_eq!(kept(&mut host), Ok(None));
+    // Dropped, not only passed over: nothing is kept of it.
+    assert_eq!(host.store.len("Waiting"), 0);
+    assert!(host.submitted.is_empty());
+
+    // The same where the page stayed open and the service said so (the
+    // `Round` event): no clock is read for it, whatever the device's says.
+    let (mut host, _, _) = mining();
+    assert_eq!(keep(&mut host, 1000, 1, vec![win(5)]), Ok(()));
+    host.clock(0);
+    assert!(kept(&mut host).unwrap().is_some());
+    host.clock(2_000 * WINDOW);
+    assert!(kept(&mut host).unwrap().is_some());
+    host.node.rounds.insert(1002, opened(1002));
+    host.node.newest = 1002;
+    let event = host.node.round_event(1002);
+    host.next_block(vec![event]);
+    assert_eq!(kept(&mut host), Ok(None));
+    assert_eq!(host.store.len("Waiting"), 0);
+}
+
+#[test]
+fn what_is_no_list_of_wins_is_not_kept() {
+    let (mut host, _, _) = mining();
+    let refused = Err(api::NOT_WINS.to_string());
+    // More than a transaction carries; nonces that do not ascend; a
+    // digest that is not 32 bytes.
+    assert_eq!(
+        keep(&mut host, 1000, 1, (1..=17).map(win).collect()),
+        refused
+    );
+    assert_eq!(keep(&mut host, 1000, 1, vec![win(9), win(5)]), refused);
+    assert_eq!(keep(&mut host, 1000, 1, vec![win(5), win(5)]), refused);
+    let short = api::Win {
+        nonce: 5,
+        digest: vec![5; 31],
+    };
+    assert_eq!(keep(&mut host, 1000, 1, vec![short]), refused);
+    assert_eq!(host.store.len("Waiting"), 0);
+    assert_eq!(
+        keep(&mut host, 1000, 1, (1..=16).map(win).collect()),
+        Ok(())
+    );
+    // It is for PoWer Play's own view and nobody else.
+    for (origin, from) in [("other", VIEW), (APP, "other")] {
+        assert_eq!(
+            host.call_on(origin, from, "kept", psio::to_pssz(&())),
+            Err(api::NOT_YOURS.to_string())
+        );
+        assert_eq!(
+            host.call_on(
+                origin,
+                from,
+                "keep",
+                psio::to_pssz(&(1000u32, 1u64, vec![win(5)]))
+            ),
+            Err(api::NOT_YOURS.to_string())
+        );
+    }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { BATCH_WAIT_MS, combine as combineAt, deadline, dueAt, expiry, sendAt } from "./batch";
+import { BATCH_WAIT_MS, combine as combineAt, deadline, dueAt, expiry, fromNonce, sendAt } from "./batch";
 import { formatShares } from "./payline";
 import { MAX_BATCH, practiceWork } from "./spin";
 
@@ -21,6 +21,19 @@ describe("batched work", () => {
         expect(formatShares(next.units)).toBe("5.6598");
         expect(formatShares("10001")).toBe("1.0001");
         expect(first.units).toBe(45_394);
+    });
+
+    it("keeps, of wins found before the page was loaded again, those the chain can still take", () => {
+        const batch = combine(null, work, [winner("14"), winner("20"), winner("21")]);
+        // The chain has taken none of them: the batch as it was.
+        expect(fromNonce(batch, 0n)).toBe(batch);
+        expect(fromNonce(batch, 14n)).toBe(batch);
+        // It has taken the first two (its next is past them): the third waits, found when the first was.
+        const rest = fromNonce({ ...batch, retry: true }, 21n);
+        expect(rest?.winners).toEqual([winner("21")]);
+        expect([rest?.since, rest?.retry, rest?.units]).toEqual([FOUND, true, combine(null, work, [winner("21")]).units]);
+        // It has taken them all.
+        expect(fromNonce(batch, 22n)).toBeNull();
     });
 
     it("preserves unsigned numeric order beyond 53 bits", () => {

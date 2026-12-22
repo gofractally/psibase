@@ -10,14 +10,16 @@
 //      proof. A PROOF IS AN OCCASIONAL FIND (some spins have one, not all); IT LANDS A MATCH ON THE
 //      REELS AND PAYS POINTS (what the machine says it found and what the reels show are one thing), and says
 //      its size (how many times it beats the round's target: its shares); POINTS ADD UP (the meter is the sum
-//      of what the spins said). "Send now"; the page says they are taken, at
+//      of what the spins said). THE PAGE IS LOADED AGAIN with proofs found and not yet sent: they wait
+//      again, the points are as they were. "Send now"; the page says they are taken, at
 //      the sizes the spins said; Rewards says the person's shares of the round as the chain has them, the
 //      round's target, and what they are worth as the round stands;
 //   5. a phone's width: nothing of the page is wider than the window.
 // WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
 //   6. the round closes (the chain's figure, which the page shows as a time): pressed then, what closed is
 //      paid, and again when a second round closes (the walk's proofs can be in two rounds); then nothing is
-//      left earned or in open rounds, and what the Wallet's own page then says of the account is printed.
+//      left to collect, the lifetime earnings are what was collected, and what the Wallet's own page then
+//      says of the account is printed and compared.
 // WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
 // without Home's own bar, 1280 x 800, each at most 262,144 bytes): the machine at rest, a proof found,
 // and Rewards. They go in `listing/appstore/img/screenshot-<n>.jpg`.
@@ -136,7 +138,7 @@ if (added.card !== undefined) {
 }
 for (const end = Date.now() + 15000; !appFrame() && Date.now() < end; ) await home.waitForTimeout(250);
 if (!appFrame()) await home.goto(`${HOME}/@${APP}/`);
-const view = await until("PowerPlay's page in Home's frame", async () => appFrame());
+let view = await until("PowerPlay's page in Home's frame", async () => appFrame());
 await until("the machine, ready", async () => view.locator("#start:not([disabled])").isVisible(), 90000);
 // (The store's pictures: the app's frame alone, made 1280 x 800 by the window's size, as a JPEG that fits.)
 const frameBox = async () => (await view.frameElement()).boundingBox();
@@ -225,7 +227,8 @@ await closePanel();
 say(`3. THE PAGE under Home: ${await mode()}; a round shares ${first["Each round"]}`);
 
 // 4. mining: Auto pull, every spin read as it ends, until twelve spins are made, three of them found a
-// proof, and the last one did (sixty at most)
+// proof, and the last one did with nothing waiting before it (sixty at most): its proof then waits up to
+// a minute to be sent, which is when the page is loaded again below
 // (Home's question, where it asks one: answered only once it lets a press through.)
 const answerHome = async () => {
     const ask = home.locator("#ask:not(.hold)");
@@ -248,16 +251,19 @@ const read = (message) => {
 const began = Date.now();
 await view.locator(".switch").click();
 await view.locator("#start").click();
-let asked = 0, between = true, overlay = "", foundAfter = 0;
+let asked = 0, between = true, overlay = "", foundAfter = 0, waited = false;
 const spins = [];
-const enough = () => spins.length >= 12 && spins.filter((spin) => spin.proofs).length >= 3 && spins.at(-1).proofs > 0;
-await until("twelve spins, three with a proof, the last with one (sixty spins at most)", async () => {
+const enough = () => spins.length >= 12 && spins.filter((spin) => spin.proofs).length >= 3 && spins.at(-1).first;
+await until("twelve spins, three with a proof, the last with the first proof of those that wait (sixty spins at most)", async () => {
     if (await answerHome()) asked += 1;
     const message = words(await view.locator(".message span").innerText());
     if (/…$|^Spin |^Pull /.test(message)) { between = true; return false; }
     if (!between) return false;
     between = false;
     const spin = read(message);
+    // (The first of those that wait: nothing waited when the spin before it ended.)
+    spin.first = spin.proofs > 0 && !waited;
+    waited = /waiting/.test(await line());
     spins.push(spin);
     if (spin.proofs && !overlay) {
         // (The first proof: what the machine says over the reels, and the store's picture of it.)
@@ -300,6 +306,31 @@ check("the hit rate shown counts proofs", hitRate === (likely * 100).toFixed(2) 
 await home.waitForTimeout(500);
 const metered = await meter();
 check("points add up on the meter", pointsWon > 0 && metered === pointsWon, `the meter says ${figure(metered)}; the ${paying.length} paying spins said ${paying.map((spin) => figure(spin.points)).join(" + ")} = ${figure(pointsWon)} (${paying.filter((spin) => spin.proofs).length} of them with a proof)`);
+// (THE PAGE IS LOADED AGAIN, with proofs found and not yet sent where there are any: none is lost. The
+// plugin kept them on the device, the page asks it for them, and they wait again. The points and the
+// session's counts go on from where they were: the check of what the network took, below, counts on it.)
+const waits = (said) => (/([\d,.]+) shares? waiting\s*([\d,]+) proofs?/.exec(said) ?? []).slice(1, 3).join(" shares, ");
+const beforeReload = await line();
+await home.reload();
+view = await until("PoWer Play's page in Home's frame, loaded again", async () => appFrame());
+await until("the machine, ready again", async () => view.locator("#start:not([disabled])").isVisible(), 90000);
+for (const end = Date.now() + 30000; (await mode()) !== "live" && Date.now() < end; ) await home.waitForTimeout(250);
+if (waits(beforeReload)) {
+    // (They wait again, the same count and shares; or, a minute after the first was found, the page has
+    // sent them by itself and the count taken has grown to all the spins found. What the page says it
+    // took before is not enough: that line is kept for the tab and says nothing of what waited.)
+    let again = "", back = false;
+    for (const end = Date.now() + 60000; Date.now() < end && !back; ) {
+        if (await answerHome()) asked += 1;
+        again = await line();
+        const took = /([\d,.]+) shares? taken · ([\d,]+) proofs?/.exec(again);
+        back = waits(again) === waits(beforeReload) || (!!took && !/waiting/.test(again) && Number(took[2]) === found);
+        if (!back) await home.waitForTimeout(200);
+    }
+    check("loaded again with proofs found and not yet sent: they wait again, none lost", back, `before: "${beforeReload}"; loaded again: "${again}"`);
+} else check("a proof waited to be sent when the page was loaded again (the walk's own timing: walk again if not)", false, `"${beforeReload}"`);
+const meteredAgain = await until("the points meter, loaded again", async () => { const now = await meter(); return Number.isFinite(now) ? { now } : undefined; }, 20000);
+check("loaded again: the points are as they were", meteredAgain.now === pointsWon, `the meter says ${figure(meteredAgain.now)}`);
 // (What waits is sent by a press; what was a minute old went by itself.)
 let pressed = false;
 if (/waiting/.test(await line()) && !/Sending/.test(await line())) {
@@ -324,6 +355,8 @@ check("the machine's face says what is not yet collected and when the round clos
 await panel("Rewards");
 const after = await until("Rewards, with a share of the open round", async () => { const f = await figures(); return amountOf(f["Not yet collected"]) > 0 ? f : undefined; }, 30000);
 check("Rewards says what they are worth as the round stands", amountOf(after["Not yet collected"]) > 0 && after["Not yet collected"].includes(coin), `Not yet collected ${after["Not yet collected"]}`);
+// (LIFETIME EARNINGS: what Collect has paid so far, which the chain keeps, plus what is not yet collected.)
+check("Rewards says the lifetime earnings: nothing collected yet, so what is not yet collected", amountOf(after["Collected so far"]) === 0 && amountOf(after["Lifetime earnings"]) === amountOf(after["Not yet collected"]) && /lifetime ≈ [\d,.]+/.test(purse), `Collected so far ${after["Collected so far"]}; Lifetime earnings ${after["Lifetime earnings"]}`);
 // (The chain's own figure of the person's shares in the round shown. Where every proof of this walk is
 // in that round, it is the sum of the sizes the spins said: the chain weighs a find as the page does.)
 const [, mine, all] = /([\d,.]+) of ([\d,.]+) this round/.exec(after["Your shares"] ?? "") ?? [];
@@ -385,13 +418,17 @@ if (process.env.WALK_LATER === "1") {
         presses.push(`${((Date.now() - closed) / 1000).toFixed(1)} s after the close: Ready now ${before["Ready now"]}, Not yet collected ${before["Not yet collected"]}; pressed: Ready now ${paid["Ready now"]}, Not yet collected ${paid["Not yet collected"]}`);
     }
     check("pressed once the round had closed by the chain's figure, Collect paid", presses.length > 0 && late < 30000, presses[0]);
-    check("collected: nothing is left earned or in open rounds", left === 0, `${presses.length} press(es): ${presses.join(" | ")}`);
+    check("collected: nothing is left to collect", left === 0, `${presses.length} press(es): ${presses.join(" | ")}`);
+    const ever = await figures();
     const alert = words(await view.locator("dialog[open] [role=alert]").innerText().catch(() => ""));
     check("no refusal is said", alert === "", alert);
     if (shots) await home.screenshot({ path: path.join(shots, "collected.png") });
     await closePanel();
     const faceAfter = words(await view.locator(".purse").innerText().catch(() => ""));
     check("the machine's face says where the amount went", /Paid to your Wallet/.test(faceAfter), `"${faceAfter}"`);
+    // (All of it is collected: the lifetime earnings are what the chain says it has paid, to the unit.)
+    const collectedEver = amountOf(ever["Collected so far"]), lifetimeOnFace = amountOf((/lifetime ([\d,.]+)/.exec(faceAfter) ?? [])[1]);
+    check("the lifetime earnings are what was collected, in Rewards and on the machine's face", collectedEver > 0 && ever["Lifetime earnings"] === ever["Collected so far"] && lifetimeOnFace === collectedEver, `Collected so far ${ever["Collected so far"]}; Lifetime earnings ${ever["Lifetime earnings"]}; the face: lifetime ${lifetimeOnFace}`);
     if (shots) await home.screenshot({ path: path.join(shots, "face-after.png") });
     // (What the Wallet's own page then says of the account: printed, for a person to read.)
     await home.goto(`${HOME}/@tokens/`);
@@ -401,6 +438,9 @@ if (process.env.WALK_LATER === "1") {
     say(`   the Wallet's page says: "${walletSays.slice(0, 400)}"`);
     // (A new account's balance is the 100 it was given: mining, the refused press and collecting took none of it.)
     check("nothing was taken from the person's balance", /Yours 100\.0000/i.test(walletSays), (/Yours [\d,.]+/i.exec(walletSays) ?? ["-"])[0]);
+    // (A new account's only income is this: what the Wallet holds for it is what the page says was collected.)
+    const heldFor = amountOf((/Held for you ([\d,.]+)/i.exec(walletSays) ?? [])[1]);
+    check("the Wallet holds what the page says was collected", heldFor === collectedEver, `Held for you ${heldFor}; Collected so far ${collectedEver}`);
     if (shots) await home.screenshot({ path: path.join(shots, "wallet.png") });
 }
 

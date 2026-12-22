@@ -4,7 +4,7 @@ import { SEND_EARLY_MS } from "@/miner/batch";
 import { fromHex } from "@/miner/bytes";
 import { SPIN_MS } from "@/miner/spin";
 
-import { amount, closes, collectable, collectedEver, firstNonce, inRounds, type Me, notCollected, ready, readyNow, type Round, roundToMine, span, windowOf, workOf } from "./rounds";
+import { amount, closes, collectable, collectedEver, firstNonce, inRounds, keptBatch, type Me, notCollected, ready, readyNow, type Round, roundToMine, span, windowOf, workOf } from "./rounds";
 
 const round = (window: number, mine: Round["mine"] = null): Round => ({
     window,
@@ -48,6 +48,47 @@ describe("the round a spin is made in", () => {
         expect(roundToMine([null, round(999)], enough)?.window).toBe(999);
         expect(roundToMine([null, round(999)], end - SEND_EARLY_MS - SPIN_MS)).toBeUndefined();
         expect(roundToMine([null, round(999)], end + 1)).toBeUndefined();
+    });
+});
+
+/** What `keptBatch` gives to send; null where it gives nothing to send. */
+const toSend = (...of: Parameters<typeof keptBatch>) => {
+    const got = keptBatch(...of);
+    return got === "taken" ? null : got;
+};
+
+describe("wins the plugin kept while the page was loaded again", () => {
+    // (Difficulty 12: a digest of all zeros is a win; one of all ones is none.)
+    const zeros = new Uint8Array(32);
+    const kept = { window: 1000, since: 420_100_000, wins: [5, 9, 40].map((nonce) => ({ nonce, digest: zeros })) };
+    const during = 1000 * 420_000 + 60_000;
+    it("wait again as the batch they were, of the round the page holds", () => {
+        const batch = toSend(kept, [round(1001), round(1000)], me(), during);
+        expect(batch?.work).toEqual(workOf(round(1000), me()));
+        expect(batch?.winners).toEqual([5, 9, 40].map((nonce) => ({ nonce: String(nonce), digest: "0".repeat(64) })));
+        expect([batch?.since, batch?.retry]).toEqual([420_100_000, undefined]);
+        // (A call that gave no bytes is answered in hex, IN CAPITAL LETTERS as the host writes bytes, and a
+        // large nonce in its digits. The page's own digests are in small letters.)
+        const asText = { ...kept, since: "420100000", wins: [{ nonce: "18446744073709551615", digest: "0000AB" + "0".repeat(56) + "EF" }] };
+        expect(toSend(asText, [round(1000)], me(), during)?.winners).toEqual([{ nonce: "18446744073709551615", digest: "0000ab" + "0".repeat(56) + "ef" }]);
+    });
+    it("are sent as far as the chain has not taken them", () => {
+        const taken = (next: bigint) => [round(1000, { weight: 1n, next, share: 1n, sending: 0 })];
+        expect(toSend(kept, taken(9n), me(), during)?.winners.map((w) => w.nonce)).toEqual(["9", "40"]);
+        expect(toSend(kept, taken(10n), me(), during)?.winners.map((w) => w.nonce)).toEqual(["40"]);
+        // The chain has them all: nothing of it is kept any longer.
+        expect(keptBatch(kept, taken(41n), me(), during)).toBe("taken");
+    });
+    it("are not sent, and stay kept, where their round takes no more wins, is not held, or they are no wins of it", () => {
+        expect(keptBatch(null, [round(1000)], me(), during)).toBeNull();
+        // Through the window after its own, and no longer.
+        expect(keptBatch(kept, [round(1000)], me(), 1002 * 420_000 - 1)).not.toBeNull();
+        expect(keptBatch(kept, [round(1000)], me(), 1002 * 420_000)).toBeNull();
+        expect(keptBatch(kept, [round(1002), round(1001)], me(), during)).toBeNull();
+        expect(keptBatch(kept, [null], me(), during)).toBeNull();
+        expect(keptBatch(kept, undefined, me(), during)).toBeNull();
+        const none = { ...kept, wins: [{ nonce: 5, digest: new Uint8Array(32).fill(255) }] };
+        expect(keptBatch(none, [round(1000)], me(), during)).toBeNull();
     });
 });
 

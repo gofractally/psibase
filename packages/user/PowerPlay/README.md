@@ -139,6 +139,23 @@ the reels, a better one the further past the target; a spin's points
 (the reels' own game, on the device only) are shown and added whether or
 not the spin found one.
 
+**A page loaded again loses nothing that counts.** Proofs found and not
+yet sent are handed to the plugin as they are found (`keep`), which
+keeps them in a table of its own on the device, a row an account, held
+by the host and not in the page's storage (an app's page is untrusted
+code, and a browser may give it storage of its own under each address).
+A page that opens asks for them (`kept`) and they wait again to be sent.
+The plugin hands back none of a round the chain has since closed: it
+drops them, by the chain's word (a later round opened), not by a clock.
+What is earned and not collected is read from the chain, as always. The
+figures of one sitting that are only for show (proofs sent, their
+shares, the reels' points) are kept in the tab's own session storage so
+that the counters go on where they were; nothing is decided by them.
+
+After the app is installed again, a tab that was open holds the old
+plugin with the new page, and the page says so: every tab of the network
+has to be closed, a reload is not enough (issue #2705).
+
 The machine's moving parts, three reels and the lever, are drawn on a
 canvas over the cabinet's picture: directly with WebGL2
 (`ui/src/machine/gl.ts`, `display.ts`, `lever.ts`), or with the 2D

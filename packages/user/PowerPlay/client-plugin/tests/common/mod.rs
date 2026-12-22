@@ -18,6 +18,7 @@ use psibase_client_plugin::host::{Action, Applied, Update};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
+use psibase_client_plugin::store::Store;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -181,6 +182,8 @@ pub struct Host {
     /// it goes. Otherwise the node answers it at once and its next block
     /// follows: the plugin is sent the service's events from then on.
     pub hold_subscriptions: bool,
+    /// What the host keeps for the device: the plugin's persistent tables.
+    pub store: Store,
     /// Every other request to the host, by method.
     pub other: Vec<String>,
     replies: BTreeMap<u64, Envelope>,
@@ -236,6 +239,16 @@ impl Host {
         };
         broker::login(plugin, user, APP, "c0ffee");
         host.serve();
+        host
+    }
+
+    /// THE PAGE IS LOADED AGAIN, and the plugin with it: nothing either
+    /// held in memory is left. What the host keeps for the device, and
+    /// the node, are as they were.
+    pub fn loaded_again(self) -> Host {
+        let mut host = Host::start_as(&self.user);
+        host.store = self.store;
+        host.node = self.node;
         host
     }
 
@@ -426,6 +439,14 @@ impl Host {
                         let answer = self.answer(&query);
                         self.reads.push(query);
                         psio::to_pssz(&answer.into_bytes())
+                    }
+                    "table_get" => {
+                        let a: args::table_get = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.get(&a.table, &a.key))
+                    }
+                    "table_apply" => {
+                        let a: args::table_apply = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.store.apply(&a.writes))
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();

@@ -8,7 +8,8 @@
 // block's time, and nothing the page shows as a fact comes from the device's clock.
 import type { MineData } from "@/generated/mine.pql";
 import type { PlayData } from "@/generated/play.pql";
-import { MIN_WINDOW_MS, SEND_EARLY_MS } from "@/miner/batch";
+import type { Kept } from "@/lib/plugin";
+import { type Batch, combine, fromNonce, MIN_WINDOW_MS, SEND_EARLY_MS } from "@/miner/batch";
 import { toHex } from "@/miner/bytes";
 import { SPIN_MS, ticketOf, type Work } from "@/miner/spin";
 
@@ -50,6 +51,28 @@ export const firstNonce = (round: Round, tried: bigint | undefined): bigint => {
     const taken = round.mine?.next ?? 0n;
     return tried !== undefined && tried > taken ? tried : taken;
 };
+
+/**
+ * WHAT THE PLUGIN KEPT FOR THE PERSON AS WAITING, after the page was loaded again, as the batch to send:
+ * the wins the chain can still take (it has the ones below the least nonce it takes next), if their round
+ * is one the page holds and takes wins yet. "taken": the chain has them all, so nothing of it is kept any
+ * longer. Null: nothing of it can be sent by what the page holds now; it stays kept (the plugin drops it
+ * when the chain says its round is closed, never the page by the device's clock).
+ */
+export function keptBatch(kept: Kept | null, rounds: readonly (Round | null)[] | null | undefined, me: Pick<Me, "account" | "number">, now: number): Batch | "taken" | null {
+    const round = (rounds ?? []).find((r): r is Round => !!r && r.window === kept?.window);
+    if (!kept || !round || now >= closesOf(round)) return null;
+    let batch: Batch;
+    try {
+        // (A call that gave no bytes is answered with bytes as hex text, in capital letters: the page's are small.)
+        const winners = kept.wins.map((win) => ({ nonce: BigInt(win.nonce).toString(), digest: typeof win.digest === "string" ? win.digest.toLowerCase() : toHex(win.digest) }));
+        // (`combine` takes only wins of this round: a digest under its target.)
+        batch = combine(null, workOf(round, me), winners, Number(kept.since));
+    } catch {
+        return null;
+    }
+    return fromNonce(batch, round.mine?.next ?? 0n) ?? "taken";
+}
 
 /** The service's words where Collect is pressed before any round of the person's has closed. */
 export const NOT_CLOSED = "none of your rounds has closed yet";

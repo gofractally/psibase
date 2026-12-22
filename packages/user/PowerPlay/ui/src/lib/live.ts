@@ -25,7 +25,10 @@ export type Answer<T> = {
 
 export const WAITING: Answer<never> = { data: undefined, error: undefined, pending: false, followed: false };
 
-export const UPDATED = "PoWer Play was updated. Reload this page.";
+// (The page and the app's plugin are of different versions. The plugin runs once for every open tab of
+// the network and is not replaced while one of them stays open, gofractally/psibase#2705: loading this
+// page again changes nothing.)
+export const UPDATED = "PoWer Play was updated. Close every tab of this network, then open it again. Reloading is not enough.";
 const ENDED = "PoWer Play stopped answering.";
 
 /** In the plugin's words, what a person can be told. */

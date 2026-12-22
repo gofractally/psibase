@@ -15,9 +15,16 @@
 //! What a win is and what it weighs is the service's to say; this
 //! plugin says what the service said.
 //!
+//! WINS THAT WAIT TO BE SENT ARE KEPT HERE (`keep`, `kept`): a view
+//! holds a round's wins for up to a minute to send them in one
+//! transaction, and has the plugin keep them on the device meanwhile,
+//! in a table of the host's and not in the page's own storage. A page
+//! loaded again asks for them and sends them.
+//!
 //! Every method is for PowerPlay's own view and nobody else.
 
 use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub mod live;
 
@@ -27,6 +34,27 @@ pub const SERVICE: &str = "pwp";
 pub const NOT_YOURS: &str = "this is for PoWer Play's own view";
 pub const NO_WINS: &str = "1 to 16 wins at a time";
 pub const NOTHING: &str = "there is nothing to collect yet";
+pub const NOT_WINS: &str = "at most 16 wins, nonces ascending, each with its 32-byte digest";
+
+/// A win as a view holds it until the chain has taken it: its nonce and
+/// the digest it made (32 bytes).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Win {
+    pub nonce: u64,
+    pub digest: Vec<u8>,
+}
+
+/// The person's wins of one round that wait to be sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Waiting {
+    pub window: u32,
+    /// When the first of them was found, as the view said it
+    /// (milliseconds since 1970): the view's own figure for when to send
+    /// them, and nothing else.
+    pub since: u64,
+    /// Nonces ascending.
+    pub wins: Vec<Win>,
+}
 
 interface! {
     pub trait Api = "pwp" {
@@ -61,5 +89,19 @@ interface! {
         /// and sends nothing, where the person holds a share in no round
         /// and has nothing earned. The transaction's id.
         fn collect() -> String;
+
+        /// KEEPS THE PERSON'S WINS THAT WAIT TO BE SENT, on this device,
+        /// in place of what was kept for them: the wins of ONE round, at
+        /// most 16, nonces ascending. No wins: nothing waits of that
+        /// round any more (what is kept of another round stays). Nothing
+        /// is sent and nobody is asked. It fails with [`NOT_WINS`] for
+        /// what is no such list.
+        fn keep(window: u32, since: u64, wins: Vec<Win>);
+        /// WHAT IS KEPT FOR THE PERSON AS WAITING. None: nothing, or
+        /// what was kept is of a round the chain has since closed (a
+        /// round two windows later was opened): that is dropped here and
+        /// never handed back to be sent. A view sends what it is handed,
+        /// less what the chain has taken already (`Stake.next`).
+        fn kept() -> Option<Waiting>;
     }
 }

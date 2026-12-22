@@ -8,10 +8,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type MineData, mineQuery } from "@/generated/mine.pql";
 import { type PlayData, playQuery } from "@/generated/play.pql";
+import { addCounts, addPoints, keepRate, keptCounts, keptPoints, keptRate } from "@/lib/kept";
 import { type Answer, WAITING, watch } from "@/lib/live";
 import { type PowerPlayPlugin, u64, why } from "@/lib/plugin";
-import { closes, collectable, firstNonce, NOT_CLOSED, ready, roundToMine, windowOf, workOf } from "@/lib/rounds";
+import { closes, collectable, firstNonce, keptBatch, NOT_CLOSED, ready, roundToMine, windowOf, workOf } from "@/lib/rounds";
 import { type Batch, combine, deadline, dueAt, expiry, MIN_WINDOW_MS, sendAt } from "@/miner/batch";
+import { fromHex } from "@/miner/bytes";
 import { localPayline } from "@/miner/points";
 import { MAX_BATCH, practiceWork, type Progress, SETTLE_MS, SPIN_MS, type SpinResult, type Work, type WorkerReply, type WorkerRequest } from "@/miner/spin";
 
@@ -72,7 +74,10 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
     const [collecting, setCollecting] = useState(false);
     const [tooEarly, setTooEarly] = useState(false);
     const [collected, setCollected] = useState(false);
-    const [points, setPoints] = useState(0);
+    const [points, setPoints] = useState(keptPoints);
+    /** The tries a second of the last spin that finished, kept for the tab: what "next proof" goes by between spins. */
+    const [lastRate, setLastRate] = useState(keptRate);
+    const rateNow = useRef(0);
     const [localOnly, setLocalOnly] = useState(practice);
     const [networkIssue, setNetworkIssue] = useState("");
     const [result, setResult] = useState<SpinResult | null>(null);
@@ -94,10 +99,23 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
     const opened = useRef(0);
     /** For a ticket, the first nonce this page has not tried. */
     const tried = useRef(new Map<string, bigint>());
-    const retain = useCallback((batch: Batch | null) => {
-        queue.current = batch;
-        setPending(batch);
-    }, []);
+    /** The account whose kept wins were looked at since it signed in ("": nobody's yet). */
+    const restored = useRef("");
+    // WINS THAT WAIT ARE KEPT ON THE DEVICE until the chain has taken them, so that a page loaded again
+    // loses none: by the plugin, in the host's storage (the plugin's `keep`), never in the page's own.
+    // (A failure to keep changes nothing here: they wait in the page as before.)
+    const retain = useCallback(
+        (batch: Batch | null) => {
+            const of = batch ?? queue.current;
+            if (live && of && live.state().user === of.work.account) {
+                const wins = (batch?.winners ?? []).map((w) => ({ nonce: u64(BigInt(w.nonce)), digest: fromHex(w.digest) }));
+                void live.call("keep", { window: of.work.window, since: of.since, wins }).catch(() => undefined);
+            }
+            queue.current = batch;
+            setPending(batch);
+        },
+        [live],
+    );
 
     const setAuto = useCallback((enabled: boolean) => {
         autoRequested.current = enabled;
@@ -130,14 +148,18 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
             setWork(null);
             setLocalOnly(!state.user);
             setNetworkIssue("");
-            retain(null);
+            // (What waits stays kept for its account, by the plugin: it is asked for when that account is here.)
+            queue.current = null;
+            setPending(null);
+            restored.current = "";
             opened.current = 0;
             tried.current.clear();
             setAttempts(0);
             setRate(0);
             setStrength(0);
-            setAccepted(0);
-            setCredits(0);
+            const kept = keptCounts(state.status === "live" ? (state.user ?? "") : "");
+            setAccepted(kept.proofs);
+            setCredits(kept.shares);
             setResult(null);
             setFailure("");
         });
@@ -151,7 +173,14 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
             worker.current?.terminate();
             worker.current = null;
         };
-    }, [live, stop, retain]);
+    }, [live, stop]);
+
+    // The session's counts of whoever is signed in, as kept for this tab.
+    useEffect(() => {
+        const kept = keptCounts(account);
+        setAccepted(kept.proofs);
+        setCredits(kept.shares);
+    }, [account]);
 
     const wake = () => {
         for (const waiter of waiters.current.splice(0)) waiter();
@@ -260,8 +289,9 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
                 if (queue.current !== batch) return;
                 retain(null);
                 setNetworkIssue("");
-                setAccepted((n) => n + batch.winners.length);
-                setCredits((n) => n + batch.units);
+                const now = addCounts(batch.work.account, batch.winners.length, batch.units);
+                setAccepted(now.proofs);
+                setCredits(now.shares);
             })
             .catch((error: unknown) => {
                 if (queue.current !== batch) return;
@@ -308,6 +338,33 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
             document.removeEventListener("visibilitychange", arm);
         };
     }, [pending, phase, sending, sendNow, retain]);
+
+    // WINS KEPT FROM BEFORE THE PAGE WAS LOADED: once the chain's newest rounds and the person's own are
+    // here, the plugin is asked what it kept for them (`kept`), and what the chain can still take of it
+    // waits again and is sent as any batch is. The rest the chain has already, or its round is closed.
+    const latest = play.data?.latest;
+    const signedIn = own.data?.me?.account;
+    useEffect(() => {
+        if (!live || !account || !latest || signedIn !== account || restored.current === account) return;
+        restored.current = account;
+        void live
+            .call("kept", {})
+            .then((kept) => {
+                const me = ownNow.current.data?.me;
+                if (!kept || queue.current || !me || me.account !== account || live.state().user !== account) return;
+                const rest = keptBatch(kept, playNow.current.data?.latest, me, Date.now());
+                // (The chain has them all: they are kept no more.)
+                if (rest === "taken") return void live.call("keep", { window: kept.window, since: 0, wins: [] }).catch(() => undefined);
+                // (Nothing of it can be sent by what is held now: it stays kept, and is looked at again when
+                // the rounds shown change. The plugin drops it once the chain says its round is closed.)
+                if (!rest) return void (restored.current = "");
+                retain(rest);
+                // (A spin after this tries from past them.)
+                const past = BigInt(rest.winners[rest.winners.length - 1].nonce) + 1n;
+                if (past > (tried.current.get(rest.work.ticket) ?? 0n)) tried.current.set(rest.work.ticket, past);
+            })
+            .catch(() => void (restored.current = ""));
+    }, [live, account, latest, signedIn, retain]);
 
     const pull = useCallback(
         async function pull() {
@@ -378,7 +435,8 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
                 const best = await mine(worker.current, request, signal, (progress) => {
                     setAttempts(progress.attempts);
                     setStrength(localPayline(progress.digest, progress.attempts).percentile);
-                    setRate((progress.attempts * 1_000) / Math.max(1, progress.elapsedMs));
+                    rateNow.current = (progress.attempts * 1_000) / Math.max(1, progress.elapsedMs);
+                    setRate(rateNow.current);
                 });
                 signal.throwIfAborted();
                 if (document.hidden) return stop();
@@ -392,7 +450,8 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
                 // lands a match (its best try is its best proof): the reels and the points say what
                 // the machine says it found.
                 const { reels, award, pointUnits, slot } = localPayline(best.digest, best.attempts, best.winners.length ? job.difficulty : undefined);
-                setPoints((total) => total + pointUnits);
+                setPoints(addPoints(pointUnits));
+                if (rateNow.current > 0) setLastRate(keepRate(rateNow.current));
                 setResult({
                     work: job,
                     localOnly: localSpin,
@@ -486,6 +545,8 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
         stop,
         result,
         attempts,
+        /** The tries a second "next proof" goes by: this spin's so far, or the last finished spin's. */
+        pace: rate > 0 ? rate : lastRate,
         strength,
         rate,
         accepted,

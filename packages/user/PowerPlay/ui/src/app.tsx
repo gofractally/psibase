@@ -221,7 +221,7 @@ function Purse({ m, more }: { m: Miner; more: () => void }) {
     // (How long a proof takes to find, on average: one try in 2^target is one, at the tries a second this
     // device last made.)
     const target = m.rounds.find((r) => !!r)?.difficulty;
-    const every = target !== undefined && m.rate > 0 ? 2 ** target / m.rate : undefined;
+    const every = target !== undefined && m.pace > 0 ? 2 ** target / m.pace : undefined;
     const note = m.tooEarly ? <span role="status" className="early">Not yet{m.closes !== undefined && <>: your round closes at {timeOfDay(m.closes)}</>}. Nothing was taken.</span> :
         m.collected && !mine ? <span role="status">Paid to your Wallet. If it shows there as waiting, accept it.</span> :
         !m.canCollect ? <span>Find a proof to share {paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</span> :
@@ -230,7 +230,7 @@ function Purse({ m, more }: { m: Miner; more: () => void }) {
     return <div className="batch-line purse">
         <div><strong title="What your proofs are worth as the rounds stand, not yet collected. A round's pot is shared among its proofs by size: it falls as others find proofs, and grows by a round's share for each new round you find one in.">Not yet collected: ≈ {paid(m, mine, state.token)}</strong>
             <span className="pace" title="Everything this account has earned mining here: what Collect has paid so far, plus what is not yet collected.">lifetime {mine ? "≈ " : ""}{paid(m, lifetime, state.token)}</span>
-            {every !== undefined && target !== undefined && <span className="pace" title={`At the round's target of ${target} bits one try in ${(2 ** target).toLocaleString("en-US")} is a proof. At ${Math.round(m.rate).toLocaleString("en-US")} tries a second that is one about every ${span(every)} of mining, on average.`}>next proof ≈ {span(every)}</span>}
+            {every !== undefined && target !== undefined && <span className="pace" title={`At the round's target of ${target} bits one try in ${(2 ** target).toLocaleString("en-US")} is a proof. At ${Math.round(m.pace).toLocaleString("en-US")} tries a second that is one about every ${span(every)} of mining, on average.`}>next proof ≈ {span(every)}</span>}
             {note}</div>
         <button className="claim" disabled={!m.canCollect || m.collecting} onClick={() => void m.collect()}>{m.collecting ? "Collecting…" : "Collect"}</button>
         <button className="more" aria-label="Rewards: the figures in full" title="The figures in full" onClick={more}>i</button>
