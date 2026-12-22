@@ -119,6 +119,23 @@ nix build .#psibase
 
 This runs the normal CMake build (`cmake --build` then `cmake --install`) in the Nix sandbox, so the result has the same layout as a `make install`: `bin/psinode`, `bin/psibase`, `share/psibase/packages/*.psi` and `index.json`, and the SDK. The SDK includes the WASI SDK's compiler and sysroot, as a regular release does, so `result/bin/psidk-cmake-args` works outside `nix develop`.
 
+## Cached package build tools
+
+The release uses two independent host tools. Build them separately to warm the cache or inspect their outputs:
+
+```bash
+nix build --max-jobs 1 --cores 4 --out-link result-packager .#cargo-psibase
+nix build --max-jobs 1 --cores 4 --out-link result-tester .#psitest-rs
+```
+
+`cargo-psibase` packages applications and embeds the WASI polyfill. `psitest-rs` runs schema generation. Neither depends on the application workspaces' lockfiles or UI sources. Both depend on the shared Rust SDK, including the IPFS format module it imports. A cold build still compiles both tools; subsequent application edits reuse them. This does not make the rest of the release incremental.
+
+CMake builds the tools from source by default. To reuse matching binaries in a separate build directory, pass `-DPSIBASE_CARGO_PSIBASE=/absolute/path/to/cargo-psibase` and `-DPSIBASE_TESTER_EXECUTABLE=/absolute/path/to/psitest-rs` at configure time. The tester override applies only to `PSIBASE_TESTER=rust`.
+
+Run `python3 nix/test-tool-cache.py` from a checkout with submodules initialized to check which edits invalidate each tool without compiling them.
+
+## Standalone Rust node
+
 To build only the Rust node with passkey vault support, without rebuilding the SDK or applications:
 
 ```bash
