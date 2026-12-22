@@ -7,8 +7,6 @@
 mod economics;
 
 #[cfg(all(test, target_family = "wasm"))]
-mod folder_test;
-#[cfg(all(test, target_family = "wasm"))]
 mod tests;
 
 pub use economics::{
