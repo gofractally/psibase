@@ -14,7 +14,8 @@
 // run, improve-faults.mjs, reads every red). WALK_STOP=1: each part ends at its first check that fails instead.
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
 //
-// THE WALK PRESSES ONLY WHAT IS IN SIGHT (launcher-steps.mjs `pressOn`). NOTHING HERE WAITS ON A CLOCK OF ITS OWN: the
+// THE WALK PRESSES ONLY WHAT IS IN SIGHT, AND EACH PRESS IS HEARD BY THE PAGE WHERE IT WAS AIMED (heard-press.mjs
+// `pressOn`: a press that was not is a FAIL). NOTHING HERE WAITS ON A CLOCK OF ITS OWN: the
 // moment in which a question's answers take no press is waited for by what the page draws, and times are the page's
 // own, read at the walk's presses.
 //
@@ -29,7 +30,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { pressOn, seen, until } from "./launcher-steps.mjs";
+import { hearPresses, pressOn } from "./heard-press.mjs";
+import { seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -147,6 +149,8 @@ const ready = (page) => page.waitForFunction(() => document.documentElement.data
 /** A person's browser at the page, at one of its addresses. */
 const open = async (browser, { width, height, scheme = "light", touch = false, fragment = "", tag }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false });
+    // (Every press the page hears is noted by the page, where it came and on what: heard-press.mjs.)
+    await hearPresses(context);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error)));

@@ -14,7 +14,8 @@
 // run, signed-keep-faults.mjs, reads every red). WALK_STOP=1: each part ends at its first check that fails instead.
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
 //
-// THE WALK PRESSES ONLY WHAT IS IN SIGHT (launcher-steps.mjs `pressOn`). NOTHING HERE WAITS ON A CLOCK OF ITS OWN: the
+// THE WALK PRESSES ONLY WHAT IS IN SIGHT, AND EACH PRESS IS HEARD BY THE PAGE WHERE IT WAS AIMED (heard-press.mjs
+// `pressOn`: a press that was not is a FAIL). NOTHING HERE WAITS ON A CLOCK OF ITS OWN: the
 // moment in which the two answers take no press is waited for by what the page draws (the answers dim, then whole),
 // and what the page drew when a press reached it is noted by the page itself (`walkPressed`), so that "pressed while
 // dim" is what happened and not what the walk hoped for.
@@ -28,7 +29,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
+import { hearPresses, pressAt, pressOn } from "./heard-press.mjs";
+import { icon, seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -172,6 +174,8 @@ const ready = (page) => page.waitForFunction(() => document.documentElement.data
 /** A person's browser at the page, at one of its addresses. */
 const open = async (browser, { width, height, scheme = "light", touch = false, fragment = "", tag }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false });
+    // (Every press the page hears is noted by the page, where it came and on what: heard-press.mjs.)
+    await hearPresses(context);
     // (How an answer was drawn when a press reached it is noted by the page at that press: the walk reads it after.)
     await context.addInitScript(() => {
         window.walkPressed = [];
@@ -324,8 +328,13 @@ async function keyboard(t) {
         const box = document.querySelector(selector).getBoundingClientRect();
         return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     }, icon("contacts"));
-    await page.mouse.click(under.x, under.y);
-    check(Boolean(await sheetNow(page)) && (await told(page)).length === 0 && (await inFront(page)) === "home", "a press on the dimmed ground beside the sheet does nothing: the sheet stays, the icon under it is not opened, nothing is answered");
+    // (THE PRESS IS HEARD BY THE PAGE, at that point and on the sheet's ground itself: only then does "nothing
+    // happened" say anything of the page. heard-press.mjs.)
+    const ground = await pressAt(t, under, KEEP);
+    check(
+        ground.there && ground.onGround && Boolean(await sheetNow(page)) && (await told(page)).length === 0 && (await inFront(page)) === "home",
+        `a press on the dimmed ground beside the sheet, over an icon, comes to the ground and does nothing: the sheet stays, the icon under it is not opened, nothing is answered (aimed at ${Math.round(under.x)},${Math.round(under.y)}; the page heard ${ground.on})`,
+    );
 
     // ---- Escape: the sheet goes at once, that is a no, and the keyboard is back where it was ----
     await page.keyboard.press("Escape");

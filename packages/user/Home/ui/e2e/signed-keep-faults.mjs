@@ -73,6 +73,9 @@ const FAULTS = [
     { name: "on a narrow window an answer is 30 points tall", file: FRAME, find: `body[data-width="narrow"] #signed-ask .row .press { flex: 1; }`, put: `body[data-width="narrow"] #signed-ask .row .press { flex: 1; min-height: 30px; padding: 4px 16px; }` },
     { name: "the sheet's dimmed ground ends above the stage's foot", file: FRAME, find: "height: var(--signed-stage-h, 100%);", put: "height: calc(var(--signed-stage-h, 100%) - 40px);" },
     { name: "the sheet hangs a little under the bar's lower edge", file: FRAME, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask { --signed-w: 520px; position: absolute; top: 12px;" },
+    // ---- a press, and where the page hears it (heard-press.mjs) ----
+    { name: "the sheet's dimmed ground lets a press through to the icon under it", file: FRAME, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask > * { pointer-events: auto; } #signed-ask { pointer-events: none; --signed-w: 520px; position: absolute; top: 0;" },
+    { name: "\"Keep less\" moves away when the mouse comes over it", file: CSS, find: "#signed-keep-refused { padding-bottom: 6px; }", put: "#signed-keep-refused { padding-bottom: 6px; } #signed-keep-yes:hover { transform: translateX(-200vw); }" },
     { name: "the page does not count this sheet among its sheets", file: MOCK, find: `const SHEET_ROOTS = ["bg-root", "signed-root", "signed-keep-root"];`, put: `const SHEET_ROOTS = ["bg-root", "signed-root"];` },
     // ---- the device's scheme ----
     { name: "the present value is as loud as the new one", file: CSS, find: "#signed-keep-changes span { color: var(--dim); }", put: "#signed-keep-changes span { color: inherit; }" },

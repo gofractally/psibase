@@ -36,6 +36,8 @@ const FAULTS = [
     { name: "the press at the sheet's top says another word", file: VIEW, find: `"data-pwa": IMPROVE_CLOSES }, "Done")`, put: `"data-pwa": IMPROVE_CLOSES }, "Close")` },
     { name: "the sheet covers the bar", file: CSS, find: "margin: 0; padding: var(--top) 0 0; border: 0;", put: "margin: 0; padding: 0; border: 0;" },
     { name: "\"Done\" does not close the sheet", file: VIEW, find: `"data-pwa": IMPROVE_CLOSES }, "Done")`, put: `"data-pwa": IMPROVE_OPENS }, "Done")` },
+    // (A press is heard by the page where it was aimed, on what it was aimed at: heard-press.mjs.)
+    { name: "\"Done\" moves away when the mouse comes over it", file: CSS, find: ".up-done:hover { background: var(--hi); }", put: ".up-done:hover { background: var(--hi); transform: translateX(-200vw); }" },
     // ---- where the person is ----
     { name: "the line that says where the person is says again that what is kept may be cleared", file: WORDS, find: `It works, but you take the word of the {provider} for everything.";`, put: `It works, but you take the word of the {provider} for everything, and what the browser keeps for you may be cleared.";` },
     { name: "who the provider is is not said", file: VIEW, find: "say(hereOf(said.level, said.device), said.host)", put: "hereOf(said.level, said.device)" },
