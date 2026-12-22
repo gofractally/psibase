@@ -877,7 +877,11 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     let (more, over) = (300_000, spot + 300_000);
     let short = move_quote(&mut host, BASE, over, "SPOT", "MARGIN");
     assert_eq!(
-        (short["refused"].as_str(), n(&short["most"]), n(&short["repays"])),
+        (
+            short["refused"].as_str(),
+            n(&short["most"]),
+            n(&short["repays"])
+        ),
         (Some("insufficient funds"), spot, 0),
         "{short}"
     );
@@ -914,8 +918,14 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     assert_eq!(
         pair(&arrives["heldAfter"]),
         (
-            funded.model.ledger.balance(&Address::margin("alice", 1), BASE),
-            funded.model.ledger.balance(&Address::margin("alice", 1), QUOTE)
+            funded
+                .model
+                .ledger
+                .balance(&Address::margin("alice", 1), BASE),
+            funded
+                .model
+                .ledger
+                .balance(&Address::margin("alice", 1), QUOTE)
         ),
         "{arrives}"
     );
@@ -928,9 +938,18 @@ fn one_and_a_quarter_is_held_after_the_movement_and_the_figures_are_the_chains()
     // (the wallet's figure is the wallet's: the plugin says no most for it)
     assert!(arrives["most"].is_null(), "{arrives}");
     // A pair of places that is no move of a margin account is refused, whatever the amount.
-    for (from, to) in [("WALLET", "SPOT"), ("SPOT", "WALLET"), ("MARGIN", "MARGIN"), ("WALLET", "WALLET")] {
+    for (from, to) in [
+        ("WALLET", "SPOT"),
+        ("SPOT", "WALLET"),
+        ("MARGIN", "MARGIN"),
+        ("WALLET", "WALLET"),
+    ] {
         let none = move_quote(&mut host, BASE, 1, from, to);
-        assert_eq!(none["refused"].as_str(), Some("bad target"), "{from} to {to}: {none}");
+        assert_eq!(
+            none["refused"].as_str(),
+            Some("bad target"),
+            "{from} to {to}: {none}"
+        );
     }
     let receipt = moved(&mut host, "to_spot", QUOTE, held);
     assert_eq!(
@@ -1570,10 +1589,7 @@ fn margin_to_the_persons_own_balance_is_one_transaction_and_a_no_moves_nothing()
     assert_eq!(
         host.applied[sent..],
         [vec![
-            Step::Ex(
-                "toSpot".into(),
-                psio::to_pssz(&(1u32, QUOTE, 2_000_000u64))
-            ),
+            Step::Ex("toSpot".into(), psio::to_pssz(&(1u32, QUOTE, 2_000_000u64))),
             Step::Pay {
                 token: QUOTE,
                 from: Address::spot("alice"),

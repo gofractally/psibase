@@ -571,7 +571,11 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             "margin-move",
             moved(QUOTE, 500_000, "MARGIN", "WALLET"),
         ),
-        ("move-in-use", "margin-move", moved(QUOTE, held, "MARGIN", "SPOT")),
+        (
+            "move-in-use",
+            "margin-move",
+            moved(QUOTE, held, "MARGIN", "SPOT"),
+        ),
         (
             "move-insufficient",
             "margin-move",
