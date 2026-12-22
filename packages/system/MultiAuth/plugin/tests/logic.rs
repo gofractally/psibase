@@ -1834,6 +1834,18 @@ struct Played {
     signed_in: Option<&'static str>,
     /// What was asked, in order.
     asked: Vec<String>,
+    /// Every proof asked of a sign-in service's plugin, with the claim
+    /// handed on.
+    proved: Vec<(ProofAsk, Option<Key>)>,
+}
+
+impl Proves for Played {
+    type Error = String;
+
+    fn prove(&mut self, ask: &ProofAsk, claim: Option<&Key>) -> Result<Option<Vec<u8>>, String> {
+        self.proved.push((ask.clone(), claim.cloned()));
+        Ok(Some(b"signed by the sign-in service".to_vec()))
+    }
 }
 
 impl Reads for Played {
@@ -2201,12 +2213,37 @@ fn only_the_transactions_own_plugin_is_answered_a_claim_or_a_proof() {
             Err(Refusal::NotTransact),
             "{caller:?}"
         );
+        // THE HOOK ITSELF, as the plugin runs it: refused, AND THE SIGN-IN
+        // SERVICE WAS NOT ASKED FOR A PROOF AT ALL (nothing can be signed),
+        // whatever claim the caller hands in.
+        assert_eq!(
+            proof_for(&mut host, caller, SHOP, &hash, Some(&key_of(1))),
+            Err(NoProof::Refused(Refusal::NotTransact)),
+            "{caller:?}"
+        );
+        assert_eq!(host.proved, vec![], "{caller:?} had a proof asked for");
         assert_eq!(host.asked, Vec::<String>::new(), "{caller:?}");
     }
     let mut host = signed_in(record(), Some("alice"));
     assert_eq!(claim_for(&mut host, "transact", SHOP), Ok(key_of(1)));
     assert!(proof_ask(&mut host, "transact", SHOP, &hash).is_ok());
     assert_eq!(TRANSACT, psibase::services::transact::SERVICE.to_string());
+    // For the transaction's own plugin the proof is asked for ONCE, as
+    // `proof_ask` says it, with the claim it handed back; its answer is the
+    // hook's.
+    let mut host = signed_in(record(), Some("alice"));
+    assert_eq!(
+        proof_for(&mut host, "transact", SHOP, &hash, Some(&key_of(1))),
+        Ok(Some(b"signed by the sign-in service".to_vec()))
+    );
+    let asked = ProofAsk {
+        service: "auth-sig".to_string(),
+        plugin: "plugin".to_string(),
+        interface: "transact-hook-user-auth".to_string(),
+        account: "alice".to_string(),
+        hash: hash.clone(),
+    };
+    assert_eq!(host.proved, vec![(asked, Some(key_of(1)))]);
 }
 
 // FAULT: the claim is another key than the sign-in key of the account
@@ -2369,4 +2406,19 @@ fn the_proof_is_asked_of_the_signers_own_sign_in_service_under_the_signers_name_
             "shop-2026 is not sent with the one signature of carol: it sends by proposal."
         ))
     );
+    // And wherever the claim is refused NO PROOF IS ASKED FOR: nothing is
+    // signed for a send that goes by proposal, or with nobody to sign it.
+    for (record, who) in [
+        (needs_two(), Some("alice")),
+        (two(), None),
+        (two(), Some("carol")),
+    ] {
+        let mut host = signed_in(record, who);
+        let answered = proof_for(&mut host, "transact", SHOP, &hash, Some(&key_of(1)));
+        assert!(
+            matches!(answered, Err(NoProof::Refused(Refusal::Nobody(_)))),
+            "{who:?}: {answered:?}"
+        );
+        assert_eq!(host.proved, vec![], "{who:?} had a proof asked for");
+    }
 }

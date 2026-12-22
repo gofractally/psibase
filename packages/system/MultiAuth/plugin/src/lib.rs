@@ -184,19 +184,37 @@ impl HookUserAuth for AuthMulti {
         transaction_hash: Vec<u8>,
         claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
-        let ask = proof_ask(
+        // (The sign-in service's plugin is asked only inside `proof_for`,
+        // after the caller and the signer are settled.)
+        let handed = claim.map(|claim| (claim.verify_service, claim.raw_data));
+        let caller = Client::get_sender();
+        let proved = proof_for(
             &mut Chain,
-            &Client::get_sender(),
+            &caller,
             &account_name,
             &transaction_hash,
-        )
-        .map_err(refusal)?;
-        member_plugin::on_user_auth_proof(
+            handed.as_ref(),
+        );
+        match proved {
+            Ok(signature) => Ok(signature.map(|signature| Proof { signature })),
+            Err(NoProof::Refused(why)) => Err(refusal(why)),
+            Err(NoProof::Failed(error)) => Err(error),
+        }
+    }
+}
+
+impl Proves for Chain {
+    type Error = Error;
+
+    fn prove(&mut self, ask: &ProofAsk, handed: Option<&Key>) -> Result<Option<Vec<u8>>, Error> {
+        let handed = handed.map(claim);
+        let proof = member_plugin::on_user_auth_proof(
             PluginRef::new(&ask.service, &ask.plugin, &ask.interface),
             &ask.account,
             &ask.hash,
-            claim.as_ref(),
-        )
+            handed.as_ref(),
+        )?;
+        Ok(proof.map(|proof| proof.signature))
     }
 }
 

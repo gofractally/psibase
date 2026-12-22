@@ -647,6 +647,44 @@ pub fn proof_ask<R: Reads>(
     })
 }
 
+/// The one ask the hook makes beyond its reads: THE PROOF ITSELF, of the
+/// plugin of the signer's own sign-in service.
+pub trait Proves: Reads {
+    type Error;
+
+    /// The proof `ask` names, with the claim the transaction's plugin handed
+    /// back. Only `proof_for` asks it.
+    fn prove(
+        &mut self,
+        ask: &ProofAsk,
+        claim: Option<&Key>,
+    ) -> Result<Option<Vec<u8>>, Self::Error>;
+}
+
+/// Why no proof is answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoProof<E> {
+    /// Refused here: NO PROOF WAS ASKED FOR.
+    Refused(Refusal),
+    /// It was asked for, and the asking failed.
+    Failed(E),
+}
+
+/// THE PROOF of a send as `account`. THE SIGN-IN SERVICE IS ASKED ONLY AFTER
+/// the caller and the signer are settled (`proof_ask`): for a caller that is
+/// not the transaction's own plugin, and wherever nobody signs for the
+/// account, nothing is asked of it at all, so nothing is signed.
+pub fn proof_for<H: Proves>(
+    host: &mut H,
+    caller: &str,
+    account: &str,
+    hash: &[u8],
+    claim: Option<&Key>,
+) -> Result<Option<Vec<u8>>, NoProof<H::Error>> {
+    let ask = proof_ask(host, caller, account, hash).map_err(NoProof::Refused)?;
+    host.prove(&ask, claim).map_err(NoProof::Failed)
+}
+
 /// What `working(account, hash)` is asked with: 64 hex digits of
 /// sha256(service ‖ method ‖ arguments), the two names as their numbers,
 /// least significant byte first.
