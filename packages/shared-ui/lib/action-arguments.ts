@@ -184,9 +184,20 @@ const read = (
             types?: unknown;
             actions?: Record<string, { params?: unknown } | undefined>;
         };
-        const action = Object.hasOwn(published.actions ?? {}, method)
-            ? published.actions![method]
-            : undefined;
+        // A METHOD TRAVELS AS ITS NUMBER, and the text of that number is in
+        // lowercase (`publishaccount`), or `#` and digits for a name too
+        // long to be spelled in it. The schema spells the name as the
+        // service declared it (`publishAccount`). So the action is the one
+        // whose name makes the same number. (What makes no number, 0, is
+        // nobody's name.)
+        const number = psio.methodToNumber(method);
+        const name =
+            number === 0n
+                ? undefined
+                : Object.keys(published.actions ?? {}).find(
+                      (each) => psio.methodToNumber(each) === number,
+                  );
+        const action = name === undefined ? undefined : published.actions![name];
         if (!action?.params)
             return {
                 shown: false,

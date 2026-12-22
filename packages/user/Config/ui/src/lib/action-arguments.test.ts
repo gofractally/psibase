@@ -59,6 +59,31 @@ describe("an action's arguments, read with the schema its service publishes", ()
         const json = readArgumentsJson(wrapped, "set", packed);
         expect(json.shown && json.json).toBe('{"value":{"a":7,"b":9,"list":[1,2],"only":{"n":3}}}');
     });
+    // THE FAULT (seen on a chain, 2026-12-22): a transaction's `publishAccount` was shown as bytes, "the service's schema has no action
+    // "publishaccount"". A method travels as a number, whose text is lowercase; the schema spells the declared name.
+    it("an action is found by its method's NUMBER: the lowercase text of a name the schema spells with capitals, and the `#` text of a name too long to spell", () => {
+        const TYPES = '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"One","type":{"value":{"Object":{"members":[{"name":"n","type":{"value":{"Type":{"type":"U32"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"U32","type":{"value":{"Int":{"bits":32,"isSigned":false}}},"attributes":[]}],"ir_version":1}';
+        const params = '{"value":{"Type":{"type":"One"}}}';
+        const LONG = "anActionWhoseNameIsFarTooLongToBeSpelledInItsNumber";
+        const schema: PublishedSchema = { state: "published", text: `{"types":${TYPES},"actions":{"publishAccount":{"params":${params}},"${LONG}":{"params":${params}},"not-a-name":{"params":${params}}}}` };
+        const type = psio.PsszSchema.fromJson(TYPES, "ijson").type(psio.PsszSchema.meta().type<psio.IrAnyType>("AnyType").jsonToValue(params, "ijson"));
+        const packed = Array.from(type.jsonToPssz('{"n":5}', "ijson"), (b) => b.toString(16).padStart(2, "0")).join("");
+        const read = { shown: true, arguments: [{ name: "n", value: "5" }] };
+        // (As the log and a staged transaction name it: the text of the number.)
+        expect(psio.numberToMethod(psio.methodToNumber("publishAccount"))).toBe("publishaccount");
+        expect(readArguments(schema, "publishaccount", packed)).toEqual(read);
+        expect(readArguments(schema, "publishAccount", packed)).toEqual(read);
+        expect(readArgumentsJson(schema, "publishaccount", packed)).toEqual({ shown: true, json: '{"n":5}' });
+        const hashed = psio.numberToMethod(psio.methodToNumber(LONG));
+        expect(hashed).toMatch(/^#[a-z2-7]{13}$/);
+        expect(readArguments(schema, hashed, packed)).toEqual(read);
+        // (Another name is another number.)
+        expect(readArguments(schema, "publishaccounts", packed)).toEqual({ shown: false, why: 'The service\'s schema has no action "publishaccounts".' });
+        // (A text that is no method's name makes no number: it is not the action whose name in the schema makes none either.)
+        expect(psio.methodToNumber("no such!")).toBe(0n);
+        expect(psio.methodToNumber("not-a-name")).toBe(0n);
+        expect(readArguments(schema, "no such!", packed)).toEqual({ shown: false, why: 'The service\'s schema has no action "no such!".' });
+    });
     it("as JSON too they are not shown, with the same reason, where they are not read", () => {
         expect(readArgumentsJson({ state: "none" }, "transfer", TRANSFER)).toEqual({ shown: false, why: NO_SCHEMA });
         expect(readArgumentsJson(published, "noSuchAction", TRANSFER)).toEqual({ shown: false, why: 'The service\'s schema has no action "noSuchAction".' });

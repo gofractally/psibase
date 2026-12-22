@@ -73,7 +73,7 @@ settings with `signedKeep(account, keep)`.
 | `site/js/ways.js` | every decision and every sentence, with no window in it |
 | `site/js/app.js` | the page: the list, one transaction, what is kept on this device, "How this works" |
 | `site/js/data.js` | the page's eight calls (`who`, `rows`, `row`, `read`, `space`, `keep`, `level`, `improve`), answered by the supervisor, by Home and, for `read`, by the node |
-| `ui/` | the ONE BUILT FILE: `ui/src/arguments.ts` is built by Vite into `ui/dist/arguments.js` (133 kB, 44 kB compressed) and served as `/js/arguments.js`. It is the shared reader with what it reads bytes with (PSIO's TypeScript). The data layer loads it when a transaction's screen is first opened |
+| `ui/` | the ONE BUILT FILE: `ui/src/arguments.ts` is built by Vite into `ui/dist/arguments.js` (134 kB, 44 kB compressed) and served as `/js/arguments.js`. It is the shared reader with what it reads bytes with (PSIO's TypeScript). The data layer loads it when a transaction's screen is first opened |
 | `data/mock.js` | the same eight, answered from made-up rows (the preview, which needs no build) |
 | `site-settings/_csp` | Home may frame it; it frames nothing and runs only its own files |
 | `listing/` | the store's card; the package lists itself in both scripts |
