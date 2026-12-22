@@ -54,10 +54,6 @@ pub mod names;
 pub mod page;
 pub mod rt;
 pub mod settings;
-/// (The text form of an app's settings from before the record, here for the
-/// one commit that merges it: the terminal that reads it moves to
-/// [`settings`], and this module leaves the tree.)
-pub mod settings_document;
 pub mod stamp;
 pub mod store;
 pub mod table;
