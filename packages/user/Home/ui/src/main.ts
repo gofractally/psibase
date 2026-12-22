@@ -85,6 +85,7 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
+import { roleAsked } from "./role-asked";
 import { submitAsked } from "./submit-asked";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
@@ -4345,16 +4346,16 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
 // A LEGACY PAGE'S FRAME ASKS, before each call of its page: is this app used in a role just now? "role": what its
 // plugins send is the dock's to unwind. "none": no role is in use, or the app is the auth service of an account ON
 // THE STACK IN USE (the frame's reading of the chain, `roleAuth`; never the registry's rows): it acts for the person.
-// "unknown": a stack the frame has not confirmed yet; nothing is sent meanwhile.
-window.addEventListener("message", (event: MessageEvent) => {
-    const m = event.data as { type?: unknown; id?: unknown; app?: unknown } | null;
-    if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
-    const slot = frames.get(m.app)?.contentWindow;
-    if (!slot || (event.source as Window).parent !== slot) return;
-    // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
-    const word: ReturnType<typeof roleWordFor> = roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
-    (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: word.role, ...(word.role === "role" ? { as: word.as } : {}) }, event.origin);
-});
+// "unknown": a stack the frame has not confirmed yet; nothing is sent meanwhile. WHO MAY ASK is role-asked.ts.
+window.addEventListener("message", (event: MessageEvent) =>
+    roleAsked(event, {
+        supervisor: () => originOf("supervisor", here),
+        isApp,
+        slotOf: (app) => frames.get(app)?.contentWindow,
+        // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
+        word: (app) => (roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app)),
+    }),
+);
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin. WHO MAY ASK, AND WHAT IS ANSWERED BEFORE THE STACK IS READ, is

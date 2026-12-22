@@ -2394,10 +2394,11 @@ export class Supervisor implements AppInterface {
             try {
                 await this.seedFromVault(callerOrigin).catch(() => undefined);
                 // A PAGE OF AN APP THE DOCK SHOWS: is that app used in a role just now? (The dock's word, asked for
-                // each call: host/roles-submit.ts. Not under the dock: nobody is asked.)
+                // each call: host/roles-submit.ts `roleOfCall`. Not under the dock: nobody is asked. Under it, where
+                // the dock does not answer or refuses: the call does not run, and `refuse` has told the page why.)
                 const app = serviceFromOrigin(callerOrigin);
                 const refuse = (words: string) => window.parent.postMessage(buildFunctionCallResponse(id, new PluginErrorObject({ service: "host", plugin: "roles" }, words)), callerOrigin);
-                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleForCall(app, refuse) : ({ role: "none" } as const);
+                const role = await (await import("./host/roles-submit")).roleOfCall(app, underDock(), refuse);
                 if (!role) return;
                 this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
                 this.legacyTold = role.role === "role" ? { as: role.as } : undefined;

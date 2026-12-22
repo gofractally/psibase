@@ -202,6 +202,9 @@ export const sendOrHand = async (
 // THE LEGACY FRAME OF AN APP'S PAGE UNDER THE DOCK (supervisor.ts `entry`, `roleCapture`). A legacy plugin's
 // transaction is made and signed inside the plugins; so the frame asks the dock BEFORE the call whether the page's
 // app is used in a role, and in one it lets nothing be signed or pushed and hands over what the plugins added.
+// NO ANSWER IN THE WAIT IS NEVER "NO ROLE", here as for a client plugin's send: the call does not run, and fails with
+// the kind `NO_ANSWER`. A READ TOO: one answered as the person while the page is used as another account is a wrong
+// answer. A frame that no dock stands above asks nobody (`roleOfCall`), and its calls run as before.
 
 export const ROLES_ASK = "ROLES_ASK";
 export const ROLES_ASK_REPLY = "ROLES_ASK_REPLY";
@@ -228,35 +231,43 @@ export const dockDoors = (dock: string = window.location.ancestorOrigins[1]): Ro
     };
 };
 
-/** What the dock said of an app: read strictly. Anything that is not one of the three words is "none" only from a dock that did not answer. */
-export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said === "role" ? "role" : said === "none" ? "none" : "unknown");
+/** What the dock said of an app: read strictly. Anything that is not one of the four words is "unknown": nothing runs on a word this frame does not know. */
+export const roleWord = (said: unknown): "none" | "role" | "unknown" | "refused" => (said === "role" ? "role" : said === "none" ? "none" : said === "refused" ? "refused" : "unknown");
 
 /**
  * Is `app` used in a role just now? "role": what its plugins send is the dock's to unwind. "none": no role, or the
  * app is the auth service of an account on the stack (it acts for the person). "unknown": the dock has a stack it
- * has not confirmed yet, or said something else: nothing is sent. No answer in time: "none" (a dock that does not
- * know roles).
+ * has not confirmed yet, or said something else: nothing is sent.
  */
 /** What the dock answered a legacy page's frame: the word, and in a role the account its app is told (a rung of the stack). */
 export type RoleOfPage = { role: "none" | "unknown" } | { role: "role"; as: string | undefined };
+/** THE DOCK WILL NOT SAY, in its words: the page is not one it opened for the app. Nothing of the page's runs. */
+export type RoleRefused = { role: "refused"; words: string };
+/**
+ * WHAT AN ASKING CAME TO: the dock's answer, its refusal, or "silent": NO ANSWER IN THE WAIT. Neither of the last two
+ * is ever taken for "none".
+ */
+export type RoleAsked = RoleOfPage | RoleRefused | { role: "silent" };
 /** THE DECISION PART, read strictly from the dock's answer. (The account told is an account, by the tree's one rule for its name: it may begin with a digit.) */
-export const roleOfAnswer = (m: { role?: unknown; as?: unknown } | null | undefined): RoleOfPage => {
+export const roleOfAnswer = (m: { role?: unknown; as?: unknown; words?: unknown } | null | undefined): RoleOfPage | RoleRefused => {
     const word = roleWord(m?.role);
+    if (word === "refused") return { role: "refused", words: (typeof m?.words === "string" ? m.words.replace(/\s+/g, " ").trim().slice(0, 200) : "") || "Nothing was done" };
     return word === "role" ? { role: "role", as: typeof m?.as === "string" && accountNamePattern.test(m.as) ? m.as : undefined } : { role: word };
 };
-export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<RoleOfPage> =>
+/** ONE question and ONE wait: when the wait has run out the asking is over, and an answer that comes later is not heard. */
+export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<RoleAsked> =>
     new Promise((resolve) => {
         const id = `${Date.now().toString(36)}-${++asked}`;
-        const end = (said: RoleOfPage) => {
+        const end = (said: RoleAsked) => {
             stop();
             stopTimer();
             resolve(said);
         };
         const stop = doors.hear((data) => {
-            const m = data as { type?: unknown; id?: unknown; role?: unknown; as?: unknown } | null;
+            const m = data as { type?: unknown; id?: unknown; role?: unknown; as?: unknown; words?: unknown } | null;
             if (m && m.type === ROLES_ASK_REPLY && m.id === id) end(roleOfAnswer(m));
         });
-        const stopTimer = doors.timer(() => end({ role: "none" }), ROLE_ASK_MS);
+        const stopTimer = doors.timer(() => end({ role: "silent" }), ROLE_ASK_MS);
         doors.post({ type: ROLES_ASK, id, app });
     });
 
@@ -271,6 +282,8 @@ export const STILL_CONFIRMING = "The account you act as is still being confirmed
  * meanwhile, which is right: nothing runs as anybody until it is known), and only then is the call refused, in
  * words, through `refuse`: THE ANSWER GOES TO THE CALLER ITSELF. (No call is in progress yet, so nothing else knows
  * whom to answer: sent the usual way the refusal was lost and the page waited for ever. Seen 2026-12-14.)
+ * NO ANSWER IN THE WAIT, at the first asking or a later one, is not asked about again: the call is refused with the
+ * kind `NO_ANSWER`, the sentence a send fails with. THE DOCK'S REFUSAL is the call's, in the dock's words.
  * Undefined: refused.
  */
 export const roleForCall = async (app: string, refuse: (words: string) => void, doors: RoleDoors = dockDoors(), ask: typeof roleOfPage = roleOfPage): Promise<RoleOfPage | undefined> => {
@@ -279,10 +292,17 @@ export const roleForCall = async (app: string, refuse: (words: string) => void, 
         await new Promise<void>((go) => void doors.timer(go, ROLE_KNOWN.ms));
         said = await ask(app, doors);
     }
-    if (said.role !== "unknown") return said;
-    refuse(STILL_CONFIRMING);
+    if (said.role === "none" || said.role === "role") return said;
+    refuse(said.role === "silent" ? failure(NO_ANSWER, NOT_SAID) : said.role === "refused" ? said.words : STILL_CONFIRMING);
     return undefined;
 };
+/**
+ * THE ROLE A LEGACY PAGE'S CALL RUNS IN (supervisor.ts `entry`), asked for each call. ONLY THE FRAME OF AN APP'S PAGE
+ * UNDER THE DOCK ASKS (`under`: origin.ts `underDock`; `app`: the page's, never the dock's own). Any other page has
+ * no dock above it: NOBODY IS ASKED, and its call runs with no role, as ever. Undefined: refused (`roleForCall`).
+ */
+export const roleOfCall = (app: string | undefined, under: boolean, refuse: (words: string) => void, doors?: RoleDoors, ask?: typeof roleOfPage): Promise<RoleOfPage | undefined> =>
+    app && app !== DOCK_APP && under ? roleForCall(app, refuse, doors, ask) : Promise.resolve({ role: "none" });
 
 /** Hands the dock what a legacy call's plugins added, and waits for how it ended. */
 export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], as?: string, doors: RoleDoors = dockDoors()): Promise<{ sent: true } | { sent: false; message: string }> => {

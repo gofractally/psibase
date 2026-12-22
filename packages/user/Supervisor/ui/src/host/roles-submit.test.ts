@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PROPOSED, askedFor, callAnswer, ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, roleForCall, ROLE_KNOWN, STILL_CONFIRMING, type RoleOfPage, sendOrHand, submitInRole, whyNotHanded } from "./roles-submit";
+import { PROPOSED, askedFor, callAnswer, ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, roleForCall, ROLE_KNOWN, STILL_CONFIRMING, type RoleOfPage, roleOfCall, sendOrHand, submitInRole, whyNotHanded } from "./roles-submit";
 
 const doors = () => {
     const posted: any[] = [];
@@ -342,6 +342,106 @@ describe("the role a page's call runs in, once the dock knows it (roleForCall)",
         expect(await roleForCall("union-vote", (w) => refused.push(w), d.doors, d.ask)).toBeUndefined();
         expect(d.asked()).toBe(1 + ROLE_KNOWN.tries);
         expect(refused).toEqual([STILL_CONFIRMING]);
+    });
+});
+
+describe("a legacy page's call, as its frame reads the dock's answer: NO ANSWER NEVER MEANS \"NO ROLE\"", () => {
+    /** A page's call (`roleOfCall`), with the test's dock: what it runs in (`ended` and no role: it does not run), and what it was refused with. */
+    const call = (t: ReturnType<typeof doors>, at: { app: string | undefined; under: boolean } = { app: "union-vote", under: true }) => {
+        const c: { ended: boolean; role?: RoleOfPage; refused: string[] } = { ended: false, refused: [] };
+        void roleOfCall(at.app, at.under, (words) => void c.refused.push(words), t.d).then((role) => {
+            c.ended = true;
+            c.role = role;
+        });
+        return c;
+    };
+    const answer = (t: ReturnType<typeof doors>, more: object) => t.say({ type: ROLES_ASK_REPLY, id: t.posted[0].id, ...more });
+    const NO_ANSWER = "no-answer: Home did not say who you are acting as: nothing was sent";
+
+    it("NO ANSWER FROM THE DOCK IN ITS WAIT: the page's call DOES NOT RUN, a read no more than a send, and it is refused with the kind and the sentence a send fails with", async () => {
+        const t = doors();
+        const c = call(t);
+        await turn();
+        // (It waits: nothing runs and nothing is refused while the dock may still say.)
+        expect([c.ended, c.refused]).toEqual([false, []]);
+        t.timers[0].then();
+        await turn();
+        // THE FAULT THIS HOLDS: a dock that says nothing taken for "no role", and the call run, and signed, as the person.
+        expect([c.ended, c.role, c.refused]).toEqual([true, undefined, [NO_ANSWER]]);
+    });
+    it("the asker itself says that the dock did not answer, never that it said \"none\"", async () => {
+        const t = doors();
+        const p = roleOfPage("union-vote", t.d);
+        t.timers[0].then();
+        expect(await p).toEqual({ role: "silent" });
+        // (And its asking is over: it hears no more.)
+        expect(t.listening()).toBe(false);
+    });
+    it("ONE QUESTION AND ONE WAIT: a dock that does not answer is not asked again", async () => {
+        const t = doors();
+        call(t);
+        await turn();
+        t.timers[0].then();
+        await turn();
+        expect(t.posted).toHaveLength(1);
+        expect(t.timers.map((timer) => timer.ms)).toEqual([ROLE_ASK_MS]);
+    });
+    it.each([
+        ["no role", { role: "none" }],
+        ["a role", { role: "role", as: "larimerllc" }],
+    ])("A LATE ANSWER, after the wait ran out, CHANGES NOTHING (%s): the call does not run then either, and stays refused as it was", async (_what, late) => {
+        const t = doors();
+        const c = call(t);
+        await turn();
+        const id = t.posted[0].id;
+        t.timers[0].then();
+        await turn();
+        t.say({ type: ROLES_ASK_REPLY, id, ...late });
+        await turn();
+        expect([c.role, c.refused]).toEqual([undefined, [NO_ANSWER]]);
+    });
+    it("the dock answers: the call runs in what it said, with nothing refused, and the wait is stopped", async () => {
+        for (const said of [{ role: "none" }, { role: "role", as: "larimerllc" }] as const) {
+            const t = doors();
+            const c = call(t);
+            await turn();
+            answer(t, said);
+            await turn();
+            expect([c.ended, c.role, c.refused]).toEqual([true, said, []]);
+            expect(t.timers.map((timer) => timer.live)).toEqual([false]);
+        }
+    });
+    it("THE DOCK REFUSES (the page is not one it opened for the app): the call does not run, and it is refused at once in the dock's words", async () => {
+        const t = doors();
+        const c = call(t);
+        await turn();
+        answer(t, { role: "refused", words: "Nothing was done:  this page was\nnot opened by Home" });
+        await turn();
+        expect([c.ended, c.role, c.refused]).toEqual([true, undefined, ["Nothing was done: this page was not opened by Home"]]);
+        // (Read strictly: words that are not text, or none, are the frame's own; long ones are cut.)
+        expect(roleOfAnswer({ role: "refused", words: 7 })).toEqual({ role: "refused", words: "Nothing was done" });
+        expect(roleOfAnswer({ role: "refused", words: "x".repeat(300) })).toEqual({ role: "refused", words: "x".repeat(200) });
+    });
+    it("A PAGE THAT IS NOT UNDER A DOCK ASKS NOBODY: its call runs with no role, at once, as ever. That is not \"no answer\"", async () => {
+        // THE FAULT THIS HOLDS: a page at its own address held to an answer nobody is there to give: none of its calls would run.
+        for (const [app, under] of [
+            ["union-vote", false],
+            // (The dock's own page, and an origin that is no app's of this network, ask nobody either.)
+            ["home", true],
+            [undefined, true],
+        ] as const) {
+            const t = doors();
+            const c = call(t, { app, under });
+            await turn();
+            expect([c.ended, c.role, c.refused]).toEqual([true, { role: "none" }, []]);
+            expect([t.posted, t.timers]).toEqual([[], []]);
+        }
+    });
+    it("the frame of an app's page under the dock asks for the page's app", async () => {
+        const t = doors();
+        call(t);
+        await turn();
+        expect(t.posted).toMatchObject([{ type: ROLES_ASK, app: "union-vote" }]);
     });
 });
 
