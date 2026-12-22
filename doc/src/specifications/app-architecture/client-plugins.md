@@ -791,6 +791,20 @@ comparison first.
   the key from its vault or from a file, asks the node whether that key is the account's, and
   on success ends the session and starts that user's (one user per broker). Signing out and
   signing in as somebody else go the same way.
+- **A person's settings are the host's own screen too.** In a browser the dock's page shows
+  them. In a terminal the dock has no view, and the client shows them itself: no view draws
+  that screen or sees one of its keys. A view asks for it (`settings`, beside `sign_in`,
+  `sign_out` and `switch_to` in the calls a view has to its client: a notification with no
+  argument and no answer); the landing page has a key for it beside signing in and out. The
+  host brings the screen up only for the view the person is in (the one in front, with no
+  screen of the host's own over it, and not one brought up for another app's decision) and
+  only after a key the person gave that view: what a view asks of itself, on a clock or in a
+  loop, brings nothing up, so no view can keep the screen coming back or stand in the way
+  home. It is one screen however often it is asked for, and what a view asks while it is not
+  heard is dropped, not kept; and the view is told nothing: not that the screen came up, not
+  what was chosen there, not that it was left. A client from before the call refuses it as
+  any call of a view that it does not know, and tells a notification's refusal to nobody:
+  the view's key does nothing there.
 
 ### Finding the way: keys, pointing, and what is the client's
 

@@ -456,7 +456,12 @@ new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
 `file(path)`, the bytes of a file the user named (a view has no file
-system; at most 512 KiB, plain files only).
+system; at most 512 KiB, plain files only). The landing page's `t` asks
+for the settings screen with `term::client().settings()`, a notification:
+clpsi brings its screen up only for the view the person is in and only
+after a key the person gave that view (asked for by a view of itself,
+nothing comes up), as one screen however often it is asked for, and tells
+the view nothing of it.
 
 A view has no clock and may not wait in a call. Its one timer is the
 client's: `term::client().wake(ms)`, and the client says `tick` to it once,

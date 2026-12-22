@@ -10,14 +10,15 @@
 //! begins with, "1" of eleven, waits a moment for the next digit; Enter
 //! takes it at once). The apps are in one order in every run ([`ordered`]).
 //! The list scrolls with the selection; the network and who is signed in
-//! above it, and signing in as another account and signing out below it,
-//! are always on the screen.
+//! above it, and signing in as another account, the settings and signing
+//! out below it, are always on the screen.
 //!
 //! Like every view it holds no logic and talks to its own app's plugin
-//! only. Three things are the CLIENT's and it asks the client for them:
-//! which apps can be opened here (`apps`), opening one (`open`), and
-//! signing in, out or as somebody else (`sign_in`, `sign_out`,
-//! `switch_to`): a view draws no sign-in and sees no key.
+//! only. Four things are the CLIENT's and it asks the client for them:
+//! which apps can be opened here (`apps`), opening one (`open`), signing
+//! in, out or as somebody else (`sign_in`, `sign_out`, `switch_to`): a
+//! view draws no sign-in and sees no key; and the person's settings
+//! (`settings`): the client's own screen, of which a view is told nothing.
 
 use psibase_client_plugin::term::{
     self,
@@ -119,6 +120,7 @@ struct Drawn {
 }
 
 const SIGN_IN_AS_ANOTHER: &str = "s signs in as another account";
+const SETTINGS: &str = "t settings";
 const SIGN_OUT: &str = "o signs out";
 
 impl Home {
@@ -139,11 +141,16 @@ impl Home {
     /// does not fit would be cut.
     fn hint(&self, cols: u16) -> &'static str {
         match (self.signed_in(), cols) {
-            (true, 100..) => {
-                "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit"
+            (true, 106..) => {
+                "↑↓ Enter, or a number: open an app   s another account   t settings   o sign out   q quit"
             }
-            (true, 78..) => "↑↓ Enter or a number: open   s account   o sign out   q quit",
+            (true, 90..) => {
+                "↑↓ Enter or a number: open   s account   t settings   o sign out   q quit"
+            }
+            (true, 78..) => "↑↓ Enter or a number: open   s   t   o sign out   q quit",
+            // (No room for one key more: the page's own line under the list says it.)
             (true, _) => "↑↓ Enter: open   s   o sign out   q quit",
+            (false, 71..) => "↑↓ and Enter: choose   s sign in   t settings   q quit",
             (false, _) => "↑↓ and Enter: choose   s sign in   q quit",
         }
     }
@@ -266,7 +273,7 @@ impl Home {
             }
             keys_line = Some(bottom.len());
             bottom.push(Line::styled(
-                format!("  {SIGN_IN_AS_ANOTHER}   {SIGN_OUT}"),
+                format!("  {SIGN_IN_AS_ANOTHER}   {SETTINGS}   {SIGN_OUT}"),
                 dim,
             ));
         }
@@ -421,13 +428,14 @@ impl Home {
             lines.resize(list_top + height, Line::from(""));
         }
         if let Some(line) = keys_line {
+            // (Each is pressed where it is said.)
             let y = (lines.len() + line) as u16;
-            let another = SIGN_IN_AS_ANOTHER.chars().count() as u16;
-            hits.push((Rect::new(2, y, another, 1), "s".to_string()));
-            hits.push((
-                Rect::new(2 + another + 3, y, SIGN_OUT.chars().count() as u16, 1),
-                "o".to_string(),
-            ));
+            let mut x = 2;
+            for (words, key) in [(SIGN_IN_AS_ANOTHER, "s"), (SETTINGS, "t"), (SIGN_OUT, "o")] {
+                let width = words.chars().count() as u16;
+                hits.push((Rect::new(x, y, width, 1), key.to_string()));
+                x += width + 3;
+            }
         }
         lines.extend(bottom);
         Drawn {
@@ -606,6 +614,9 @@ impl ViewHandler for View {
                 }
             }
             ("s", _) => term::client().sign_in(String::new()),
+            // (The client's own screen, asked for and not waited for: a client that does not
+            // know the call says nothing back, and the key does nothing there.)
+            ("t", _) => term::client().settings(),
             ("o", _) if with(|h| h.signed_in()) => term::client().sign_out(),
             // (A press on "Create an account".)
             ("create", _) => {
@@ -772,6 +783,64 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_names_the_settings_key_where_there_is_room_for_it() {
+        // (As the test above: a hint has the region's width less 17.)
+        let said = |h: &Home, cols: u16| {
+            let hint = h.hint(cols);
+            assert!(hint.chars().count() + 17 <= cols as usize, "{cols}: {hint}");
+            hint
+        };
+        // Signed in: in words from 90 columns, the letter from 78, and below that the hint as it was.
+        let mut h = home(&ELEVEN);
+        assert_eq!(
+            [106u16, 105, 90, 89, 78, 77].map(|cols| said(&h, cols)),
+            [
+                "↑↓ Enter, or a number: open an app   s another account   t settings   o sign out   q quit",
+                "↑↓ Enter or a number: open   s account   t settings   o sign out   q quit",
+                "↑↓ Enter or a number: open   s account   t settings   o sign out   q quit",
+                "↑↓ Enter or a number: open   s   t   o sign out   q quit",
+                "↑↓ Enter or a number: open   s   t   o sign out   q quit",
+                "↑↓ Enter: open   s   o sign out   q quit"
+            ]
+        );
+        // Signed out: where there is room.
+        h.identity.as_mut().unwrap().user.clear();
+        assert_eq!(
+            [71u16, 70].map(|cols| said(&h, cols)),
+            [
+                "↑↓ and Enter: choose   s sign in   t settings   q quit",
+                "↑↓ and Enter: choose   s sign in   q quit"
+            ]
+        );
+    }
+
+    /// `t` ASKS THE CLIENT FOR ITS SETTINGS SCREEN AND WAITS FOR NOTHING: a
+    /// notification with no argument. So with a client from before the call
+    /// (which refuses it, and tells a notification's refusal to nobody) the
+    /// key does nothing: the view is done with the key at once either way.
+    #[test]
+    fn t_asks_the_client_for_its_settings_screen_and_waits_for_no_answer() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        pcp::rt::testing::reset();
+        with(|h| *h = home(&ELEVEN));
+        let key = View.key(Key {
+            code: "t".to_string(),
+            ctrl: false,
+            alt: false,
+        });
+        let done = std::pin::pin!(key).poll(&mut Context::from_waker(Waker::noop()));
+        let sent: Vec<(String, String, u64)> = pcp::rt::testing::sent()
+            .into_iter()
+            .map(|e| (e.to, e.method, e.request))
+            .collect();
+        assert_eq!(
+            (matches!(done, Poll::Ready(Ok(()))), sent),
+            (true, vec![("host".to_string(), "settings".to_string(), 0)])
+        );
+    }
+
+    #[test]
     fn every_app_of_eleven_can_be_pressed_and_the_press_opens_that_app() {
         let mut h = home(&ELEVEN);
         for place in 0..h.apps.len() {
@@ -846,7 +915,7 @@ mod tests {
                 );
                 assert!(screen.contains("Your apps"), "{screen}");
                 assert!(
-                    screen.contains("s signs in as another account   o signs out"),
+                    screen.contains("s signs in as another account   t settings   o signs out"),
                     "{rows} rows, app {}: signing out is not on the screen:\n{screen}",
                     place + 1
                 );
@@ -855,7 +924,7 @@ mod tests {
                     .iter()
                     .position(|line| line.contains(SIGN_OUT))
                     .unwrap() as u16;
-                let x = lines[y as usize].find(SIGN_OUT).unwrap() as u16;
+                let at = |words: &str| lines[y as usize].find(words).unwrap() as u16;
                 let hit = |x: u16| {
                     drawn
                         .hits
@@ -864,7 +933,12 @@ mod tests {
                         .find(|(at, _)| at.y == y && (at.x..at.x + at.width).contains(&x))
                         .map(|(_, key)| key.as_str())
                 };
-                assert_eq!((hit(2), hit(x)), (Some("s"), Some("o")), "{screen}");
+                let settings = (hit(at(SETTINGS)), hit(at(SETTINGS) + 9));
+                assert_eq!(
+                    (hit(2), settings, hit(at(SIGN_OUT))),
+                    (Some("s"), (Some("t"), Some("t")), Some("o")),
+                    "{screen}"
+                );
             }
             // At the last app the list says there is more above and nothing below.
             h.select_app(10);

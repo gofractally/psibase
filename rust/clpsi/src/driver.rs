@@ -1234,6 +1234,11 @@ pub struct Terminal {
     /// screen (with the app to open afterwards): until the terminal acts.
     pub open_request: Option<String>,
     pub sign_in_request: Option<String>,
+    /// The apps whose views asked for the client's own settings screen
+    /// (`settings`), each once however often its view asked, until the
+    /// terminal looks: it hears the view the person is in and no other,
+    /// and keeps none for later (`tui::App::settle`).
+    pub settings_asked: Vec<String>,
     /// The apps the terminal can open, and those it has opened: what a
     /// view is told when it asks (`apps`). The terminal keeps them.
     pub listed: Vec<String>,
@@ -3179,6 +3184,16 @@ impl Driver {
                     .map(|a| a.then)
                     .unwrap_or_default();
                 terminal.sign_in_request = Some(then);
+                return Ok(vec![]);
+            }
+            // The client's own settings screen. Which app's view asked is
+            // noted at its terminal, once however often it asks; whether
+            // anything comes up is the terminal's to say. Nothing is
+            // answered: the view learns nothing by asking.
+            "settings" => {
+                if !terminal.settings_asked.iter().any(|asked| asked == app) {
+                    terminal.settings_asked.push(app.to_string());
+                }
                 return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {
@@ -8496,6 +8511,59 @@ pub(crate) mod tests {
         driver.settle();
         assert!(driver.term(2).quit && driver.term(2).switch == Some(None));
         assert!(!driver.term(1).quit && driver.term(1).switch.is_none());
+    }
+
+    /// A VIEW ASKS FOR THE CLIENT'S OWN SETTINGS SCREEN (`settings`, a
+    /// notification): the terminal it is on is told which app's view
+    /// asked, ONCE however often it asks, and no other terminal is told.
+    /// A CALL THE CLIENT DOES NOT KNOW (what `settings` is to a clpsi from
+    /// before the call) is refused as any unknown call of a view: a
+    /// request is answered with the refusal, a notification with nothing,
+    /// and nothing is noted for either.
+    #[test]
+    fn a_views_call_for_the_settings_screen_is_noted_once_at_its_terminal_and_an_unknown_call_is_refused(
+    ) {
+        let (mut driver, _shop, _one, two, _home) = two_terminals("settings-asked");
+        // (Three times in one turn, as a view in a loop would.)
+        for _ in 0..3 {
+            two.will_send(HOST, 0, "settings", b"");
+        }
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        assert_eq!(
+            (
+                driver.term(1).settings_asked.clone(),
+                driver.term(2).settings_asked.clone()
+            ),
+            (Vec::<String>::new(), vec!["shop".to_string()])
+        );
+        // A call this client does not know, as a notification and as a request.
+        driver.terminal(2).settings_asked.clear();
+        two.will_send(HOST, 0, "settings_of", b"");
+        two.will_send(HOST, 31, "settings_of", b"");
+        let heard = two.got().len();
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        let refused: Vec<String> = two
+            .replies(31)
+            .iter()
+            .map(|(method, body)| {
+                let said = psio::from_pssz::<String>(body).unwrap_or_default();
+                format!("{method}: {said}")
+            })
+            .collect();
+        assert_eq!(
+            (
+                refused,
+                two.got().len() - heard,
+                driver.term(2).settings_asked.len()
+            ),
+            (
+                vec!["error: a view asks the host for nothing but its screen".to_string()],
+                2,
+                0
+            )
+        );
     }
 
     /// THE CLIENT'S OWN SCREEN ASKS AS THE DOCK'S VIEW
