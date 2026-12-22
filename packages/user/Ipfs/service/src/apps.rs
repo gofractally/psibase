@@ -5,8 +5,13 @@
 //!   folder, with a content id, served like any other. `apps` in an
 //!   account's top folder is kept for this.
 //! - THE GRANT is one row, keyed by user and app, that ONLY THE USER
-//!   writes (`grant`, `revoke`): a quota in bytes. An app stores nothing
-//!   for a user who has not granted it.
+//!   writes (`grant`, `grantFirst`, `revoke`): a quota in bytes. An app
+//!   stores nothing for a user who has not granted it. `revoke` leaves a
+//!   row that says the user ENDED it (`AppEnded`), for every app: only
+//!   the user's own `grant` gives it again. A quota of 0 is a grant too:
+//!   the app may take files out of its folder and can add nothing (a
+//!   write is refused only where it leaves the folder larger than it was
+//!   and over the quota); `revoke` ends removals as well.
 //! - A WRITE BY THE APP is the user's own transaction, built by the Files
 //!   client plugin for the app that called it, ending in `setAppPath`,
 //!   which checks the grant and the quota HERE, so the bound holds for
@@ -18,11 +23,13 @@
 //! - THE USER'S OWN EDITS (`setPath`, `unpin`, ... on `/apps/...`) are not
 //!   bound by the quota: the quota limits the app.
 //!
-//! AN APP A PERSON ADDS IN THE APP STORE is granted [`ADDED_QUOTA`] (or
-//! what its listing states, if more) by the person's own `grant` in the
-//! transaction that adds it, and loses it by their `revoke` in the one
-//! that removes it (gofractally/psibase#2624). Nothing here knows the
-//! store: both are the ordinary actions above.
+//! AN APP AN ACCOUNT ADDED IN THE APP STORE (gofractally/psibase#2624)
+//! is given [`ADDED_QUOTA`] the first time it uses the account's files,
+//! by `grantFirst` leading that write (the Files client plugin sends it
+//! only for an app the store says the account added); one whose listing
+//! states a need is given that by the account's own `grant` in the
+//! transaction that adds it; and it loses either by `revoke` in the one
+//! that removes it. Nothing here knows the store.
 //!
 //! NOT IN THE BOOK, AND FLAGGED FOR ITS OWNER (2026-12-11): A DEFAULT
 //! GRANT. The network (this service's own account, and nobody else) may
@@ -52,9 +59,10 @@ pub const MAX_DEFAULT_QUOTA: u64 = 1 << 20;
 /// What an app is given when a person ADDS it in the app store
 /// (gofractally/psibase#2624): 256 KiB of the person's files, in the
 /// app's own folder, or what its listing states it needs if that is more.
-/// The grant is the person's own `grant`, in the transaction that adds
-/// the app; the Files client plugin builds it (`app_grant_into`) and no
-/// action here reads this number.
+/// It is what `grantFirst` gives, and the least an app whose listing
+/// states a need is granted at Add ([`added_quota`]). The figure is here
+/// and nowhere else: no action takes it as an argument and no host
+/// checks it.
 pub const ADDED_QUOTA: u64 = 262_144;
 
 /// The bytes an added app is granted: the larger of [`ADDED_QUOTA`] and
@@ -104,15 +112,44 @@ pub fn grant(user: AccountNumber, app: AccountNumber, quota: u64) {
     AppEndedTable::new().erase(&(user, app));
 }
 
+/// THE FIRST GRANT of an app the account added (`grantFirst`,
+/// gofractally/psibase#2624): [`ADDED_QUOTA`], given ONLY where `user`
+/// has decided nothing about `app`: no grant row, no ended row, and no
+/// network default in force. Anywhere else it DOES NOTHING: no error, no
+/// write, no event. So it can lead every first write of an app with no
+/// question (a write that leads with it is never failed by it), and it
+/// can never change what the account decided: it cannot bring back a
+/// grant the account ended, on any device, and it cannot cut or raise a
+/// quota the account gave. The amount is this service's alone: the
+/// action has no argument for it.
+pub fn grant_first(user: AccountNumber, app: AccountNumber) {
+    if app.value == 0 {
+        fail("name the app");
+    }
+    if AppEndedTable::read()
+        .get_index_pk()
+        .get(&(user, app))
+        .is_some()
+        || quota_of(user, app).is_some()
+    {
+        return;
+    }
+    AppGrantTable::new()
+        .put(&AppGrant {
+            user,
+            app,
+            quota: ADDED_QUOTA,
+        })
+        .unwrap();
+}
+
 pub fn revoke(user: AccountNumber, app: AccountNumber) {
     AppGrantTable::new().erase(&(user, app));
-    // The network's default for this app does not come back by itself:
-    // the user ended it.
-    if AppDefaultTable::read().get_index_pk().get(&app).is_some() {
-        AppEndedTable::new().put(&AppEnded { user, app }).unwrap();
-    } else {
-        AppEndedTable::new().erase(&(user, app));
-    }
+    // ENDED, for every app: nothing comes back by itself. Not the
+    // network's default for this app, and not the first grant of an app
+    // the account added (`grant_first`): the account's own `grant` is
+    // what gives it again, and clears this row.
+    AppEndedTable::new().put(&AppEnded { user, app }).unwrap();
 }
 
 pub fn set_default(app: AccountNumber, quota: u64) {
