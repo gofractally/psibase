@@ -179,6 +179,41 @@ export interface SignedHooks {
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
 }
 
+// ---- how much of that record this device keeps: the question before a limit is lowered (Supervisor SIGNED-LOG.md, "The question before a limit is lowered") ----
+/** The person's two settings of the record on this device: for how many days a transaction is kept, and how many bytes the record may use. 0: no limit. */
+export type SignedKeep = { keepDays: number; quota: number };
+/**
+ * What a change of the settings would take away TODAY: how many transactions would be kept in their shorter form,
+ * how many only as the date they were sent, and the bytes that frees. All three can be 0.
+ */
+export type SignedRemoves = { toPruned: number; toRemembered: number; bytes: number };
+/**
+ * A page of an app that Home carries asked for settings that lower a limit (`dock-signed-keep`): the number of the
+ * supervisor's frame, its number for the question (counted apart from `SignedAsked`'s), the app, whose settings they
+ * are, the settings that hold (`was`), those asked for (`asked`), and what they would take away today (`removes`).
+ * OF WHAT THE APP WROTE THERE ARE ONLY THE TWO NUMBERS OF `asked`: every word of the question is Home's.
+ * `again`: HOME'S OWN MARK, never the frame's (carry.ts): the person said yes to this very change a moment ago, and
+ * the supervisor asks once more because more would go than Home had shown.
+ */
+export type SignedKeepAsked = { kind: "dock-signed-keep"; session: number; ask: number; app: string; account: string; was: SignedKeep; asked: SignedKeep; removes: SignedRemoves; again?: true };
+/** That question is over (`dock-signed-keep-over`: nobody answered it in the supervisor's time; or, said by Home's own carry, the page it came on is gone): it is taken down. */
+export type SignedKeepOver = { kind: "dock-signed-keep-over"; session: number; ask: number };
+
+/**
+ * WHAT HOME'S QUESTION "KEEP LESS HISTORY ON THIS DEVICE?" ASKS OF THE SUPERVISOR, each member one message of its
+ * contract. The dummy answers them from its sample.
+ */
+export interface SignedKeepHooks {
+    /** Each question that comes and each that is over, as the supervisor says them. The function returned stops it. */
+    signedKeepAsks(onEvent: (event: SignedKeepAsked | SignedKeepOver) => void): () => void;
+    /**
+     * `signed-keep-yes` (with how long the question had been in view, ms) or `signed-keep-no`, on the channel the
+     * question came on. Never rejects. `ok`: the supervisor took the answer; at a yes it then works the figures out
+     * again, and where more would go than was shown the question comes once more (`again`), with nothing changed.
+     */
+    signedKeepAnswer(of: Pick<SignedKeepAsked, "session" | "ask">, yes: boolean, shown_ms: number): Promise<SignedSaid>;
+}
+
 /**
  * The dock's way to the apps' plugins (carry.ts): a question, which only reads (`ask`); what the person does in the
  * dock's own UI (`intent`: the one call a plugin may have a transaction signed for); an event, a channel kept open
