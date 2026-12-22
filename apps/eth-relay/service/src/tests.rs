@@ -746,6 +746,345 @@ fn a_relay_is_set_up_and_moved_with_gloas_proofs_alone(chain: Chain) -> Result<(
     Ok(())
 }
 
+/// `setForks` with the list `forks`, from `sender`.
+fn set_forks(sender: AccountNumber, forks: &Value) -> Action {
+    Wrapper::pack_from(sender).setForks(forks.to_string())
+}
+/// What `setForks` refuses `forks` with, from the relay's own account.
+fn refused_forks(chain: &Chain, forks: &Value) -> String {
+    push(chain, vec![set_forks(APP, forks)], &[])
+        .error_text()
+        .unwrap_or_else(|| panic!("{forks} was taken"))
+}
+/// The Gloas fork of the second test network (epoch 282: it begins at
+/// slot 9024). It is all that network's schedule has more than the
+/// first's; the two have the same genesis and the same blocks before it.
+fn gloas_fork(f: &Value) -> Value {
+    f["gloas"]["network"]["forks"][1].clone()
+}
+/// A relay's row without its schedule: what `setForks` must leave alone.
+fn but_the_schedule(mut relay: crate::Relay) -> String {
+    relay.network.clear();
+    relay.network_hash.clear();
+    serde_json::to_string(&relay).unwrap()
+}
+/// The schedule a relay keeps.
+fn schedule(chain: &Chain) -> eth::Network {
+    serde_json::from_str(&state(chain).unwrap().network).unwrap()
+}
+
+/// A RELAY THAT WAS NOT TOLD OF A FORK IS TOLD, AND CROSSES IT. It is set
+/// up on the first test network, whose schedule has no Gloas fork, and
+/// moved under it. Left so, it stops at the fork: the proofs of the
+/// network as it goes on are of a schedule the relay does not have. The
+/// relay's own account names the fork while it is still ahead
+/// (`setForks`), and from then on the relay takes those proofs, each in
+/// the form of the forks of its slots, and refuses one made under the
+/// schedule as it was.
+///
+/// The faults this catches: the action not keeping the new schedule, or
+/// keeping it without its hash (every later proof refused); the forks
+/// that have begun rewritten; anything else of the relay's row touched;
+/// an event said though nothing a page shows changed.
+#[psibase::test_case(packages("EthRelay"))]
+fn the_relays_own_account_names_a_fork_ahead_and_the_relay_crosses_it(
+    chain: Chain,
+) -> Result<(), Error> {
+    let f = fixture();
+    let g = &f["gloas"];
+    let proof = |name: &str| &g["proofs"][name]["fact"]["fact"];
+    chain.new_account(account!("alicesmith"))?;
+
+    // SET UP WITHOUT THE FORK, and moved once: slot 9010 is final.
+    at(&chain, 9001);
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
+    at(&chain, 9014);
+    let (update, proven) = update_with(&f, "deposit_update");
+    push(&chain, vec![update], &[proven]).ok()?;
+    let before = state(&chain).unwrap();
+    assert_eq!(
+        schedule(&chain),
+        serde_json::from_value::<eth::Network>(f["network"].clone()).unwrap()
+    );
+
+    // LEFT SO (another future of this chain), the relay goes on under its
+    // schedule up to the fork, and the first proof signed across the fork,
+    // a true proof of the network as it goes on, is not this relay's.
+    let left = chain.fork();
+    at(&left, 9024);
+    let (update, proven) = update_with(&f, "completed_update");
+    push(&left, vec![update], &[proven]).ok()?;
+    at(&left, 9026);
+    let (update, proven) = update_with(g, "signed_across");
+    assert!(push(&left, vec![update], &[proven])
+        .error_text()
+        .unwrap()
+        .contains("Ethereum update network mismatch"));
+
+    // THE FORK IS NAMED ten slots before it begins. The schedule is now
+    // the second test network's, and its hash is the one that network's
+    // proofs name; nothing else of the relay is changed, and nothing is
+    // said, for no page shows the schedule.
+    ui_events(&chain);
+    push(&chain, vec![set_forks(APP, &json!([gloas_fork(&f)]))], &[]).ok()?;
+    let named = state(&chain).unwrap();
+    let kept = schedule(&chain);
+    assert_eq!(
+        kept,
+        serde_json::from_value::<eth::Network>(g["network"].clone()).unwrap()
+    );
+    assert_eq!(named.network_hash, kept.root());
+    assert_eq!(
+        named.network_hash,
+        proof("signed_across")["network"].as_str().unwrap()
+    );
+    assert_ne!(named.network_hash, before.network_hash);
+    assert_eq!(
+        but_the_schedule(named.clone()),
+        but_the_schedule(before.clone())
+    );
+    assert_eq!(ui_events(&chain), [], "a schedule set says nothing");
+
+    // A proof made under the schedule as it was (the one the relay left so
+    // took, above) is refused from here on.
+    at(&chain, 9024);
+    let (update, proven) = update_with(&f, "completed_update");
+    assert!(push(&chain, vec![update], &[proven])
+        .error_text()
+        .unwrap()
+        .contains("Ethereum update network mismatch"));
+
+    // SIGNED ACROSS THE FORK: slot 9010 is final, as the relay has it.
+    at(&chain, 9026);
+    let (update, proven) = update_with(g, "signed_across");
+    push(&chain, vec![update], &[proven]).ok()?;
+    assert_eq!(ui_events(&chain), [], "the same finality says nothing");
+
+    // FINALIZED BEFORE THE FORK, ATTESTED AFTER IT: slot 9020, block 3.
+    at(&chain, 9032);
+    let (update, proven) = update_with(g, "finalized_before");
+    push(&chain, vec![update], &[proven]).ok()?;
+    assert_eq!(
+        ui_events(&chain),
+        [
+            (None, said_header(&f, "completed")),
+            (
+                None,
+                said(g, 9020, &proof("finalized_before")["finalized_root"], 3, "")
+            )
+        ]
+    );
+
+    // AFTER THE FORK: slot 9040, in Gloas's form; the relay takes the
+    // block that slot builds on, block 5.
+    at(&chain, 9044);
+    let (update, proven) = update_with(g, "after");
+    push(&chain, vec![update], &[proven]).ok()?;
+    assert_eq!(
+        ui_events(&chain),
+        [
+            (None, said_block(&g["blocks"]["five"])),
+            (
+                None,
+                said(g, 9040, &proof("after")["finalized_root"], 4, "")
+            )
+        ]
+    );
+    // The fork has begun: the schedule is the one that was set, and it
+    // can be set no more.
+    assert_eq!(schedule(&chain), kept);
+    assert!(
+        refused_forks(&chain, &json!([gloas_fork(&f)])).contains("begun cannot be set"),
+        "the fork that has begun, said again"
+    );
+    Ok(())
+}
+
+/// WHO SETS THE SCHEDULE, AND WHAT OF IT. Only the relay's own account;
+/// only a relay that is set up; only forks that have not begun by the
+/// chain's clock, one slot before a fork's first slot being the last at
+/// which it can be set; and only a schedule the relay could have been
+/// set up with. A refusal changes nothing.
+///
+/// The faults this catches: another account setting the schedule; a fork
+/// set, changed or taken back at or after its first slot; a list that
+/// puts an epoch or a layout back, has too many forks, is no list of
+/// forks or is larger than its bound being taken.
+#[psibase::test_case(packages("EthRelay"))]
+fn only_the_relays_own_account_sets_forks_and_only_the_ones_ahead(
+    chain: Chain,
+) -> Result<(), Error> {
+    let f = fixture();
+    let gloas = gloas_fork(&f);
+    let fork = |epoch: u64, version: &str, is_gloas: bool| {
+        if is_gloas {
+            json!({"epoch": epoch, "version": version, "electra": true, "gloas": true})
+        } else {
+            json!({"epoch": epoch, "version": version, "electra": true})
+        }
+    };
+    chain.new_account(account!("alicesmith"))?;
+
+    // BEFORE THE RELAY IS SET UP there is no schedule to set.
+    at(&chain, 9001);
+    assert!(refused_forks(&chain, &json!([gloas])).contains("Ethereum relay not initialized"));
+    push(
+        &chain,
+        vec![init(&f, APP)],
+        &[f["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
+    let set_up = state(&chain).unwrap();
+    let unchanged = |chain: &Chain| {
+        let now = state(chain).unwrap();
+        assert_eq!(
+            (&now.network, &now.network_hash),
+            (&set_up.network, &set_up.network_hash)
+        );
+    };
+
+    // ANOTHER ACCOUNT is refused, whatever it sends.
+    for forks in [json!([gloas]), json!([])] {
+        assert!(
+            push(&chain, vec![set_forks(account!("alicesmith"), &forks)], &[])
+                .error_text()
+                .unwrap()
+                .contains("Ethereum relay fork schedule authority")
+        );
+    }
+    unchanged(&chain);
+
+    // WHAT IS NOT A SCHEDULE is refused: no list of forks; a fork with a
+    // member the relay does not know, or a version that is not four
+    // bytes; an epoch said twice, or put back; a layout put back; more
+    // than sixteen forks with the one that has begun.
+    for (forks, why) in [
+        (json!({"forks": [gloas]}), "Invalid Ethereum forks"),
+        (
+            json!([{"epoch": 282, "version": "07000000", "electra": true, "layout": "gloas"}]),
+            "Invalid Ethereum forks",
+        ),
+        (
+            json!([{"epoch": 282, "version": "07000000", "electra": false, "gloas": true}]),
+            "Invalid Ethereum forks",
+        ),
+        (json!([fork(282, "0700", true)]), "Expected 4 bytes"),
+        (
+            json!([fork(282, "07000000", true), fork(282, "08000000", true)]),
+            "Fork schedule order",
+        ),
+        (
+            json!([fork(290, "07000000", true), fork(282, "08000000", true)]),
+            "Fork schedule order",
+        ),
+        (
+            json!([fork(282, "07000000", true), fork(290, "08000000", false)]),
+            "Fork schedule order",
+        ),
+        (
+            Value::Array((0..16).map(|i| fork(282 + i, "07000000", true)).collect()),
+            "Fork schedule limit",
+        ),
+    ] {
+        let refusal = refused_forks(&chain, &forks);
+        assert!(refusal.contains(why), "{forks}: {refusal}");
+    }
+    unchanged(&chain);
+    // (Fifteen with the one that has begun are sixteen: taken. Then the
+    // list is taken back, and the schedule is the one of the set-up.)
+    let fifteen = Value::Array((0..15).map(|i| fork(282 + i, "07000000", true)).collect());
+    push(&chain, vec![set_forks(APP, &fifteen)], &[]).ok()?;
+    assert_eq!(schedule(&chain).forks.len(), 16);
+    push(&chain, vec![set_forks(APP, &json!([]))], &[]).ok()?;
+    unchanged(&chain);
+
+    // THE LIST HAS A BOUND: 2,048 bytes are read, one more is not.
+    let padded = |bytes: usize| {
+        let list = json!([gloas]).to_string();
+        format!("{list}{}", " ".repeat(bytes - list.len()))
+    };
+    let sized = |bytes: usize| Wrapper::pack_from(APP).setForks(padded(bytes));
+    assert!(push(&chain, vec![sized(crate::MAX_FORKS_JSON + 1)], &[])
+        .error_text()
+        .unwrap()
+        .contains("Fork schedule size limit"));
+    unchanged(&chain);
+    push(&chain, vec![sized(crate::MAX_FORKS_JSON)], &[]).ok()?;
+    assert_eq!(schedule(&chain).forks.len(), 2);
+    push(&chain, vec![set_forks(APP, &json!([]))], &[]).ok()?;
+    unchanged(&chain);
+
+    // A FORK AHEAD IS SET, CHANGED AND TAKEN BACK up to the slot before
+    // its first (9023, of epoch 281), and the fork that has begun stays
+    // byte for byte.
+    at(&chain, 9023);
+    assert!(
+        refused_forks(&chain, &json!([fork(281, "06000000", false)]))
+            .contains("begun cannot be set"),
+        "a fork of the clock's own epoch"
+    );
+    let first = schedule(&chain).forks[0].clone();
+    for ahead in [
+        json!([gloas]),
+        json!([fork(300, "07000001", true)]),
+        json!([fork(282, "06000000", false), fork(300, "07000000", true)]),
+        json!([]),
+        json!([gloas]),
+    ] {
+        push(&chain, vec![set_forks(APP, &ahead)], &[]).ok()?;
+        let kept = schedule(&chain);
+        assert_eq!(kept.forks[0], first, "{ahead}");
+        assert_eq!(
+            serde_json::to_value(&kept.forks[1..]).unwrap(),
+            ahead,
+            "{ahead}"
+        );
+        assert_eq!(state(&chain).unwrap().network_hash, kept.root(), "{ahead}");
+    }
+    let named = state(&chain).unwrap();
+
+    // AT ITS FIRST SLOT (9024) THE FORK HAS BEGUN: it is not said again,
+    // changed or put later, and a list without it does not take it back.
+    // A fork after it is still ahead.
+    at(&chain, 9024);
+    for forks in [
+        json!([gloas]),
+        json!([fork(282, "07000001", true)]),
+        json!([gloas, fork(300, "08000000", true)]),
+    ] {
+        assert!(
+            refused_forks(&chain, &forks).contains("begun cannot be set"),
+            "{forks}"
+        );
+    }
+    assert_eq!(state(&chain).unwrap().network, named.network);
+    push(&chain, vec![set_forks(APP, &json!([]))], &[]).ok()?;
+    assert_eq!(state(&chain).unwrap().network, named.network);
+    assert_eq!(state(&chain).unwrap().network_hash, named.network_hash);
+    push(
+        &chain,
+        vec![set_forks(APP, &json!([fork(300, "08000000", true)]))],
+        &[],
+    )
+    .ok()?;
+    let kept = schedule(&chain);
+    assert_eq!(
+        serde_json::to_value(&kept.forks).unwrap(),
+        json!([f["network"]["forks"][0], gloas, fork(300, "08000000", true)])
+    );
+    // (Electra's layout does not come back after Gloas has begun.)
+    assert!(
+        refused_forks(&chain, &json!([fork(300, "08000000", false)]))
+            .contains("Fork schedule order")
+    );
+    Ok(())
+}
+
 /// AN EVENT'S DATA IS BOUNDED BY ITS TYPE: each text member has its most
 /// bytes, so the largest `State` and the largest `Header` are these, and
 /// both are far below the 2,048 bytes an event's data may be

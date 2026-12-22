@@ -104,6 +104,10 @@ pub struct Shown {
 /// The most headers `shownHeaders` answers.
 pub const MAX_SHOWN_HEADERS: u32 = 100;
 
+/// The most bytes of `setForks`' list. (A schedule has at most sixteen
+/// forks, and a fork written at its longest is under 90 bytes.)
+pub const MAX_FORKS_JSON: usize = 2048;
+
 /// An execution header the relay holds as a page lists it: what
 /// [`ui::RelayUi::Header`] says, and what `shownHeaders` answers.
 #[derive(
@@ -279,7 +283,9 @@ fn say_state(c: &Relay) {
     .emit_public();
 }
 /// What of the relay's row an action can change that a page shows. (The
-/// network, the capacity and the two windows are set once, by `init`.)
+/// network's genesis root, the capacity and the two windows are set once,
+/// by `init`. `setForks` changes the forks still ahead, which no page
+/// shows and `State` does not say.)
 type Seen = (u64, String, u64, u32, bool, String);
 fn seen(c: &Relay) -> Seen {
     (
@@ -426,6 +432,47 @@ pub mod service {
         remember(&mut c, &f.execution);
         RelayTable::read_write().put(&c).unwrap();
         say_state(&c);
+    }
+    /// SETS THE FORKS STILL AHEAD. Ethereum changes its rules at set
+    /// moments (forks), and the relay takes proofs after one only if its
+    /// schedule names it. Only the relay's own account sends this.
+    ///
+    /// `forks_json`: a list of forks as `init`'s `network_json` has them
+    /// (`{"epoch", "version", "electra"}`, `"gloas": true` for a Gloas
+    /// fork), at most 2,048 bytes. Each begins after the slot of the
+    /// chain's clock. The schedule becomes: every fork that has begun by
+    /// the chain's clock, as it is; then this list. So it adds a fork,
+    /// changes one that has not begun, or (a list without it) takes one
+    /// back. A fork that has begun, the genesis root and the genesis time
+    /// are never changed: nothing here names them.
+    ///
+    /// The relay never takes a proof of a slot after the clock's, so no
+    /// proof it took was read by a fork this changes. The schedule is part
+    /// of the network's hash, which every `update` proof names: one made
+    /// under the schedule as it was is refused from here on ("network
+    /// mismatch") and is made again under the new one.
+    ///
+    /// It says no event: nothing `State` says is changed. The schedule is
+    /// read with `getState` (`network`, `network_hash`).
+    #[action]
+    fn setForks(forks_json: String) {
+        assert_eq!(
+            get_sender(),
+            Wrapper::SERVICE,
+            "Ethereum relay fork schedule authority"
+        );
+        assert!(
+            forks_json.len() <= MAX_FORKS_JSON,
+            "Fork schedule size limit"
+        );
+        let mut c = config();
+        let ahead: Vec<eth::Fork> =
+            serde_json::from_str(&forks_json).expect("Invalid Ethereum forks");
+        let network: eth::Network = serde_json::from_str(&c.network).unwrap();
+        let network = must(network.with_forks_ahead(must(network.slot(now())), ahead));
+        c.network = serde_json::to_string(&network).unwrap();
+        c.network_hash = network.root();
+        RelayTable::read_write().put(&c).unwrap();
     }
     #[action]
     fn update(fact_json: String) {
