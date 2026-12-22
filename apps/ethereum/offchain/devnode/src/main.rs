@@ -3,7 +3,7 @@
 //! that give an address ETH and coins on it; with `--evidence`, the node of
 //! the bridge's test evidence's own chain. NEVER USE IT WITH ANYTHING OF
 //! VALUE: see the library's first page.
-use eth_devnode::{give, http, node};
+use eth_devnode::{beacon, give, http, node};
 use ethbridge_fixtures::{chain::Key, vault};
 use revm::primitives::{Address, U256};
 use serde_json::json;
@@ -23,6 +23,22 @@ it with anything of value.
       the whole supply of the two test coins. Says one line of JSON when
       it listens: the port, the chain id (default 1337), the funded
       address and each coin's address.
+
+  eth-devnode serve ... --beacon <network.json>
+      With either form of serve: A TEST BEACON CHAIN around the node's
+      blocks is answered on a light client's two routes (GET
+      /eth/v1/beacon/light_client/finality_update and .../updates), on the
+      clock of the relay's network in <network.json> (genesis_root,
+      genesis_time, forks). ONE KNOWN TEST KEY signs as the whole sync
+      committee (the relay's test committee): it proves nothing of any
+      network. A block is final there 24 to 36 seconds after its date.
+      The line said then has \"beacon\": true.
+
+  eth-devnode serve ... --clock <file>
+      With either form of serve, FOR A TEST THAT MOVES THE TIME ITSELF:
+      the node's time is the seconds since 1970 that <file> says (digits),
+      read anew at every request, and not the machine's. A block is dated
+      by it, and the test beacon chain's slot is counted from it.
 
   eth-devnode serve --evidence [--port <port>]
       EVIDENCE MODE, still a TEST TOOL: the chain served is the Ethereum
@@ -138,13 +154,28 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                     vault::CHAIN_ID
                 ));
             }
+            let beacon = match option(&mut args, "--beacon")? {
+                None => None,
+                Some(file) => {
+                    let text =
+                        std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+                    let network = serde_json::from_str(&text)
+                        .map_err(|e| format!("{file} is not a relay's network: {e}"))?;
+                    Some(beacon::Beacon::new(network).map_err(|why| format!("{file}: {why}"))?)
+                }
+            };
+            let clock = match option(&mut args, "--clock")? {
+                None => http::Clock::default(),
+                Some(file) => http::Clock::of_file(&file)?,
+            };
             if !args.is_empty() {
                 return Err(format!("what is {}?\n\n{USAGE}", args[0]));
             }
-            let node = match &key {
-                Some(key) => node::Node::new(chain_id, key, http::now()),
+            let mut node = match &key {
+                Some(key) => node::Node::new(chain_id, key, clock.now()),
                 None => node::Node::of_evidence(),
             };
+            node.beacon = beacon;
             let listener = http::listen(port)
                 .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
             let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -161,9 +192,12 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 said["vault"] = json!(hex(evidence.vault));
                 said["refuser"] = json!(hex(evidence.refuser));
             }
+            if node.beacon.is_some() {
+                said["beacon"] = json!(true);
+            }
             println!("{said}");
             std::io::stdout().flush().map_err(|e| e.to_string())?;
-            http::serve(listener, Arc::new(Mutex::new(node)));
+            http::serve(listener, Arc::new(Mutex::new(node)), clock);
             Ok(())
         }
         command @ ("give-eth" | "give-coins") => {
