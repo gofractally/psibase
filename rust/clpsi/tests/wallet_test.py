@@ -3068,14 +3068,15 @@ def signed_in_elsewhere(bob, terminal, signed_out):
 
     NO CLOCK DECIDES THE ORDER HERE. The check was once a race of two
     clocks: the terminal typed its first key `wait:1500` after its opening
-    pause, which on the landing page lasts its whole 5 s, and the driver
-    signed bob in 4 s after starting it. So the key came AFTER the sign-in,
-    the terminal rightly said so at that key, and "nothing new with no key
-    pressed" was red with nothing wrong in clpsi. Now:
+    pause, which on the landing page then lasted its whole 5 s, and the
+    driver signed bob in 4 s after starting it. So the key came AFTER the
+    sign-in, the terminal rightly said so at that key, and "nothing new
+    with no key pressed" was red with nothing wrong in clpsi. Now:
 
-      1. The terminal takes a key (Down) and dumps. The driver reads the
-         terminal's output as it comes, and signs bob in when it HAS that
-         dump: the key was before the sign-in.
+      1. The terminal waits until its own screen shows a block of the
+         chain (`until:`), takes a key (Down) and dumps. The driver reads
+         the terminal's output as it comes, and signs bob in when it HAS
+         that dump: the key was before the sign-in.
       2. The terminal then waits for its own screen to show a later block
          of the chain (`until:`; the landing page shows the head block,
          which ticks with no key pressed) and dumps again. When the
@@ -3087,6 +3088,18 @@ def signed_in_elsewhere(bob, terminal, signed_out):
          NOT ON IT.
       3. The key `1`: the notice, on the whole screen. A second later
          Enter, which ends the session.
+
+    THE FIRST `until:` IS WHAT STEP 2 STANDS ON, and it stands in for no
+    pause. A signed-out terminal comes to rest within a moment of its
+    start (its opening pause ends when nothing has come to it for 150 ms),
+    and the landing page says "connecting to the network" until the event
+    of the chain's next block comes: nothing else brings it a block. A
+    key taken then is dumped with no block on the screen, and "its block
+    is a later one" has nothing to be later than. (That pause once lasted
+    its whole 5 s here, and 2 s more after the key: a signed-out terminal
+    asked the node for an app's query schema, was refused as a guest, and
+    asked again, without end. Its subscription is now failed before
+    anything is asked for it.)
 
     A round in which the order cannot be told is no verdict and is played
     again, at most twice (the terminal had already written its second dump
@@ -3120,10 +3133,14 @@ def signed_in_elsewhere(bob, terminal, signed_out):
     def played(seen):
         # The block the terminal waits for: the landing page says `block #<number>`, and the text waited for
         # is that without its last digit, so it is on the screen for ten blocks and cannot be stepped over.
-        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes 7 s after its start.
+        # It begins 12 to 21 blocks after `seen`: the terminal's first dump comes when its screen has shown a
+        # block and it has taken its key (about a block's time after its start, on no clock of this check's),
+        # and the sign-in that follows that dump has to have returned before the block waited for shows.
         tens = (seen + 21) // 10 if seen is not None else None
         waits_for = 'block_#%d' % tens if tens is not None else 'block_#'
-        other = terminal('Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
+        # (The first key waits for a block on the terminal's own screen: the page is drawn before the first
+        # block's event has come, and the block on that dump is the one the later block is compared with.)
+        other = terminal('until:block_# Down dump until:%s dump text:1 dump wait:1000 Enter' % waits_for)
         shown = Dumps(other)
         r = {'shown': shown, 'waits for': waits_for.replace('_', ' '), 'at': {}, 'sure': False, 'idle': None, 'key': None, 'last': '', 'err': ''}
         try:
@@ -3166,7 +3183,8 @@ def signed_in_elsewhere(bob, terminal, signed_out):
         # Again, from the signed-out home: the round signed bob in.
         print('  no verdict (%s): played again. %s' % (r['why not'], times(r)))
         bob.clpsi('logout')
-        seen = block_on(bob.headless('dump', size='110x24', app=None))
+        # (As before the first round: the head block is waited for on the screen, and no time.)
+        seen = block_on(bob.headless('until:block_# dump', size='110x24', app=None))
     print('  ' + times(r))
     before, idle, key, err = r['before'], r['idle'], r['key'], r['err']
 
