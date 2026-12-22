@@ -2011,8 +2011,36 @@ tests):
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back on a schedule (3 s, doubling, at most a minute)
-  after one came to nothing. A stream a plugin lets go of is cancelled at the node (`cancel`).
+  HOST holds an app's next subscription back after one came to nothing. The terminal host
+  (`clpsi`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
+  sets no timer for it: a subscription that failed is not asked for again because time
+  passed. Its call stays open until a person's moment in that app (a page of the app
+  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
+  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
+  passes nothing on, except for an app that has no page and no dock channel of its own in
+  that host (its plugin runs because another app's plugin addressed it): a moment of any
+  page there is taken for it. WHICH of the app's next subscriptions the browser host holds:
+  after one the node refused, one whose query could not be made ready, and a guest's, every
+  one, whatever it asks. After one its plugin let go of within a second of its answer, only
+  THE SAME QUERY asked again (the request as the plugin made it, content type and body,
+  compared exactly): that answer was of no use to the plugin, and the same question would
+  get the same. A DIFFERENT query is passed on at once and is no failure: a plugin that
+  keeps one subscription for all it follows opens it anew, wider, each time a view asks for
+  one more part, and lets go of the one before, answered a moment ago and of use. So that a
+  plugin which changes its query in every turn does not ask the node in every turn, the
+  eighth short-lived one in a row (`SHORT_ROW`) holds the app's next ones whatever they
+  ask; one that was kept for a second ends the row. A replacement by a query not yet let go
+  of in the row does not lengthen the wait: the same query asked again, and the first hold
+  at the bound, wait 2 s. WHILE one is held the browser host SAYS SO, for the plugin is told
+  nothing new and its page would go on saying it is live: it tells that app's pages the
+  state "not live", with the reason in words, from the hold until the subscription is passed
+  on AND answered, then "live" again; each change once. Not the dock's own channel to the
+  app's plugin (there "not live" is a host that lost the network), and not a guest's page;
+  and while the socket's own word is not "live", that word is what a page is told.
+  The terminal host does not tell a replacement from a failure yet:
+  there every subscription let go of before its answer, or within 2 s of it, delays the
+  app's next one by its schedule, whatever that asks.
+  A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything
