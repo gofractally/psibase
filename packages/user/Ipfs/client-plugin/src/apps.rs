@@ -16,8 +16,8 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, Folder, GrantRequest, Place, Usage, MAX_FILE,
-    MAX_PLACES,
+    events, tier, ApiHandler, AppEntry, AppFolder, File, Folder, GrantRequest, Place, Usage,
+    WriteIf, MAX_FILE, MAX_PLACES,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -171,6 +171,12 @@ async fn ask_user(app: &str, bytes: u64, of: u8) -> Result<Usage> {
 
 /// A file's bytes by its path in an account's files; none: not there.
 async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    Ok(file_at(account, path).await?.map(|(_, bytes)| bytes))
+}
+
+/// A file's bytes by its path in an account's files, WITH THE ID THE PATH
+/// NAMED when it was read (the bytes are checked against it); none: not there.
+async fn file_at(account: &str, path: &str) -> Result<Option<(Cid, Vec<u8>)>> {
     let Some(found) = node::resolve(account, path).await? else {
         return Ok(None);
     };
@@ -190,7 +196,7 @@ async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
             "the file store sent bytes that are not that file's",
         ));
     }
-    Ok(Some(bytes))
+    Ok(Some((cid, bytes)))
 }
 
 /// The entries of the folder at the full path `at` of an account's
@@ -316,14 +322,21 @@ const NO_GRANT: &str = "that app has no grant to store in your files";
 /// The actions of a write into `app`'s folder of the signed-in user's
 /// files, and the file's id: the file's one chunk (if the store lacks
 /// it) and `setAppPath`. Everything that decides whether the app may
-/// write is here, for `app_write` and `app_write_into` alike: the path is
-/// inside the app's folder, the file is one chunk, and THE USER'S GRANT
-/// IS THERE (read from the chain now); with none, the user is asked in
-/// the Files app's own page and the caller is told `needs-user`.
+/// write is here, for `app_write`, `app_write_if` and `app_write_into`
+/// alike: the path is inside the app's folder, the file is one chunk, and
+/// THE USER'S GRANT IS THERE (read from the chain now); with none, the
+/// user is asked in the Files app's own page and the caller is told
+/// `needs-user`.
+///
+/// `was`: none for a write that says nothing of what its writer read
+/// (`setAppPath`); otherwise what the writer read at the path, an id or
+/// nothing, and the write is the one the chain refuses where that is not
+/// what is there (`setAppPathIf`).
 async fn write_actions(
     app: &str,
     path: &str,
     bytes: Vec<u8>,
+    was: Option<Option<Cid>>,
 ) -> Result<(Cid, Vec<(String, Vec<u8>)>)> {
     let names = inside(path)?;
     let Some(last) = names.last() else {
@@ -368,11 +381,56 @@ async fn write_actions(
     }
     let app_number =
         AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
-    actions.push((
-        "setAppPath".to_string(),
-        psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
-    ));
+    actions.push(match was {
+        None => (
+            "setAppPath".to_string(),
+            psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
+        ),
+        Some(was) => (
+            "setAppPathIf".to_string(),
+            set_app_path_if_args(app_number, &names.join("/"), &cid, was.as_ref()),
+        ),
+    });
     Ok((cid, actions))
+}
+
+/// THE BYTES OF `setAppPathIf`'s ARGUMENTS as this plugin sends them: the
+/// one place they are packed. A client's host reads these very bytes
+/// before it signs the write unasked (Supervisor `host/transaction.ts`,
+/// `setAppPathIfOf`), in another language: what is packed here for one
+/// fixed example, with `was` an id and with none, is kept as a file that
+/// both sides are held to (`set-app-path-if.vectors.json` beside that
+/// reader; this crate's test `tests/apps.rs` writes or compares it).
+pub fn set_app_path_if_args(
+    app: AccountNumber,
+    path: &str,
+    id: &Cid,
+    was: Option<&Cid>,
+) -> Vec<u8> {
+    psio::to_pssz(&(
+        app,
+        path.to_string(),
+        id.to_string(),
+        was.map(|was| was.to_string()),
+    ))
+}
+
+/// Whether a failure of the transaction of a conditional write is THE
+/// CHAIN'S REFUSAL "not what the writer read": of the kind `chain`, with
+/// the service's fixed words (`core::CHANGED_SINCE_READ`, the words of no
+/// other failure) in what the host relays. Nothing is read out of the text.
+fn refused_as_changed(error: &Error) -> bool {
+    error.kind() == kind::CHAIN && error.text().contains(core::CHANGED_SINCE_READ)
+}
+
+/// The content id at the full path `at` of `user`'s files now, by one
+/// query that reads no file; none: nothing is there.
+async fn id_now(user: &str, at: &str) -> Result<Option<Cid>> {
+    Ok(node::ids(&[(user.to_string(), at.to_string())])
+        .await?
+        .first()
+        .copied()
+        .flatten())
 }
 
 /// The action that takes `path` out of `app`'s folder.
@@ -443,7 +501,7 @@ impl ApiHandler for Apps {
 
     async fn app_write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         let app = calling_app()?;
-        let (_, actions) = write_actions(&app, &path, bytes).await?;
+        let (_, actions) = write_actions(&app, &path, bytes, None).await?;
         let mut transaction = host::transaction();
         for (method, data) in actions {
             transaction.add(method, data);
@@ -453,6 +511,64 @@ impl ApiHandler for Apps {
             .await?;
         emit().apps_changed();
         Ok(())
+    }
+
+    async fn app_file(&self, path: String) -> Result<Option<File>> {
+        let app = calling_app()?;
+        let names = inside(&path)?;
+        if names.is_empty() {
+            return Err(Error::new("name a file"));
+        }
+        Ok(file_at(&user()?, &full(&app, &names))
+            .await?
+            .map(|(cid, bytes)| File {
+                id: cid.to_bytes(),
+                bytes,
+            }))
+    }
+
+    async fn app_write_if(
+        &self,
+        path: String,
+        bytes: Vec<u8>,
+        was: Option<[u8; 36]>,
+    ) -> Result<WriteIf> {
+        let app = calling_app()?;
+        let was = match was {
+            None => None,
+            Some(id) => Some(
+                Cid::from_bytes(&id)
+                    .ok_or_else(|| Error::new("what the writer read is not a content id"))?,
+            ),
+        };
+        if inside(&path)?.is_empty() {
+            return Err(Error::new("name a file"));
+        }
+        let (account, at) = place_of(&app, &user()?, &path)?;
+        let changed = |now: Option<Cid>| WriteIf::Changed(now.map(|now| now.to_bytes()));
+        // What is there already differs from what the writer read: said at once, and nothing is sent.
+        let now = id_now(&account, &at).await?;
+        if now != was {
+            return Ok(changed(now));
+        }
+        let (cid, actions) = write_actions(&app, &path, bytes, Some(was)).await?;
+        let mut transaction = host::transaction();
+        for (method, data) in actions {
+            transaction.add(method, data);
+        }
+        match transaction
+            .submit_under(format!("{app}: {PERMISSION}"))
+            .await
+        {
+            Ok(_) => {
+                emit().apps_changed();
+                Ok(WriteIf::Written(cid.to_bytes()))
+            }
+            // Somebody wrote between the read above and the transaction: the chain refused it. What is there
+            // now is read once more for the answer; whether to write again is the caller's to decide.
+            Err(error) if refused_as_changed(&error) => Ok(changed(id_now(&account, &at).await?)),
+            Err(error) => Err(error),
+        }
     }
 
     async fn app_remove(&self, path: String) -> Result<()> {
@@ -470,7 +586,7 @@ impl ApiHandler for Apps {
 
     async fn app_write_into(&self, tx: u64, path: String, bytes: Vec<u8>) -> Result<[u8; 36]> {
         let app = calling_app()?;
-        let (cid, actions) = write_actions(&app, &path, bytes).await?;
+        let (cid, actions) = write_actions(&app, &path, bytes, None).await?;
         add_under_grant(tx, actions).await?;
         Ok(cid.to_bytes())
     }

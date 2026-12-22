@@ -2,8 +2,8 @@
 
 gofractally/psibase#2438. A chain is running for this on the Rust node
 (`psinode-rs`), booted 2026-12-07 from branch `claude/apps-on-www-2438`
-(worktree `/Users/dlarimer/agents/app/apps-www`, build
-`/Users/dlarimer/agents/app/apps-www-build`). Node and every package are of
+(worktree `<checkout>`, build
+`<build>`). Node and every package are of
 that one tree.
 
 ## Open
@@ -43,20 +43,20 @@ file over 1 MiB (2 MiB go into one transaction). More fuel, from the
 treasury the boot gave `prod`:
 
 ```sh
-PSIBASE_HOST=apps.lvh.me /Users/dlarimer/agents/app/apps-www/tools/apps-demo/fuel.sh \
-    /Users/dlarimer/agents/app/apps-www-build /tmp/apps-chain <your account>
+PSIBASE_HOST=apps.lvh.me tools/apps-demo/fuel.sh \
+    <build> /tmp/apps-chain <your account>
 ```
 
 ## The node
 
-- Binary: `/Users/dlarimer/agents/app/apps-www-build/rust/rust-node-target/release/psinode-rs`
+- Binary: `<build>/rust/rust-node-target/release/psinode-rs`
 - Data: `/tmp/apps-chain`. Log: `/tmp/apps-chain/node.log`. Pid file:
   `/tmp/apps-chain/psinode.pid`.
 - Stop: `kill $(cat /tmp/apps-chain/psinode.pid)`
 - Start again (the same chain, with what is on it):
 
   ```sh
-  cd /Users/dlarimer/agents/app/apps-www-build
+  cd <build>
   PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/apps-chain/admin-enroll-password.txt) \
   nohup ./rust/rust-node-target/release/psinode-rs /tmp/apps-chain --producer prod --host apps.lvh.me \
       --listen https://127.0.0.1:8751 --listen /tmp/apps-chain/socket \
@@ -68,8 +68,8 @@ PSIBASE_HOST=apps.lvh.me /Users/dlarimer/agents/app/apps-www/tools/apps-demo/fue
 
   ```sh
   PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh \
-      /Users/dlarimer/agents/app/apps-www/tools/apps-demo/demo-chain.sh \
-      /Users/dlarimer/agents/app/apps-www-build <free port> /tmp/<new directory>
+      tools/apps-demo/demo-chain.sh \
+      <build> <free port> /tmp/<new directory>
   ```
 
   It boots DevDefault (which has the four apps), installs the sign-up
