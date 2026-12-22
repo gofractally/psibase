@@ -1,7 +1,8 @@
 // THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html; `yarn mock:welcome` writes mock-dist/welcome-mock.html, one
 // file that opens from disk). The page itself is app.ts (which view the address asks for, and who it is drawn for)
 // with its views: welcome.ts, the making form making.ts and separate.ts. Here it has the dummy hooks (hooks-dummy.ts:
-// sample data in memory, no node, no plugin). NOTHING LIVE IS WIRED: no build but the mock's has this page yet.
+// sample data in memory, no node, no plugin). NOTHING LIVE IS WIRED HERE: the real page is this same app.ts on the
+// live hooks (live.ts, new.html).
 //
 // WHAT IS THE MOCK'S OWN, and not the page's: the strip above it (it says it is sample data, and shows each state),
 // the stand-ins below, the notes at the foot, how long its network takes, and WHAT A NAME COSTS (a stand-in for the
@@ -179,6 +180,8 @@ document.body.prepend(bar);
 // THE NOTES AT THE FOOT: what the mock shows that is not so yet, and what it leaves open. Drawn by the mock only.
 // (As a network answers today the mock draws no price, no fee and no example that is sold nowhere: its notes say what
 // is left out, and why.)
+/** How the real page comes by the robots' drawings, which the mock has in its one file. */
+const ROBOTS_ARRIVE = "The real page loads the robots' drawings when it first draws one: until they are there, and if they cannot be loaded, only the ring round each is drawn.";
 const NOTES = today
     ? [
           "Open question: the app is still called “Shared accounts”, though its first page is now for every account you have.",
@@ -187,7 +190,7 @@ const NOTES = today
           "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone).",
           "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference.",
           "“A separate account” leads to Invite's own page, which makes the invitation and then the account. No fee is drawn: Invite does not tell another page its fee today, and is not yet told that the account is for you.",
-          "The picture beside the name is the one every page will draw for that account, worked out from the name alone. Choosing the picture opens its guide, with the credit for the robots' drawings. A picture of your own and an image with no rim are not sold on any network yet (issue 3075), so the guide does not speak of them here.",
+          `The picture beside the name is the one every page will draw for that account, worked out from the name alone. ${ROBOTS_ARRIVE} Choosing the picture opens its guide, with the credit for the robots' drawings. A picture of your own and an image with no rim are not sold on any network yet (issue 3075), so the guide does not speak of them here.`,
       ]
     : [
           "Open question: the app is still called “Shared accounts”, though its first page is now for every account you have.",
@@ -195,7 +198,7 @@ const NOTES = today
           "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone).",
           "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference.",
           "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you.",
-          "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn. Choosing the picture opens its guide, with the credit for the robots' drawings; the guide speaks of a picture of your own and of an image with no rim, and neither is sold on any network yet (issue 3075).",
+          `The picture beside the name is the one every page will draw for that account, worked out from the name alone. ${ROBOTS_ARRIVE} Choosing the picture opens its guide, with the credit for the robots' drawings; the guide speaks of a picture of your own and of an image with no rim, and neither is sold on any network yet (issue 3075).`,
       ];
 document.body.append(el("aside", { class: "mock-notes", id: "mock-notes" }, el("h2", {}, "Notes (mock only)"), el("ol", {}, ...NOTES.map((note) => el("li", {}, note)))));
 

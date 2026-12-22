@@ -15,6 +15,8 @@ import sharedQuery from "./queries/shared.graphql";
 
 export type Methods = {
     name_rule: { args: Record<string, never>; result: NameRule };
+    /** Why `name` cannot be a new account's name, in a sentence for the person; null: nothing of the name itself is refused. */
+    name_refusal: { args: { name: string }; result: string | null };
     /** `invited`: everybody but the person, each at a level in the service's word. */
     create: { args: CreateArgs; result: string };
     accept_invite: { args: { account: string }; result: null };

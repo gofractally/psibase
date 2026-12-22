@@ -21,6 +21,7 @@ const lib = vi.hoisted(() => {
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
+    siblingUrl: (_base: unknown, app: string, at: string) => `https://${app}.example${at}`,
     dockOrigin: () => "https://home.example",
     dock: {
         go: async (to: string) => {

@@ -3,22 +3,17 @@ import { type Plugin, defineConfig } from "vite";
 
 const appDirectory = path.resolve(__dirname);
 
-// THE MOCK: the same page with the dummy hooks (src/hooks-dummy.ts: sample
-// data in memory, no node, no plugin), built to ONE FILE that opens from
-// disk: mock-dist/new.html.
+// THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html: a page that is a mock only, the same page as new.html with
+// the dummy hooks, src/hooks-dummy.ts, and its sample data in src/welcome-mock.ts: no node, no plugin), built to ONE
+// FILE that opens from disk, mock-dist/welcome-mock.html:
 //
-//   yarn mock            (from this directory)
-//
-// AND THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html: a page that is a mock only, with its sample data in
-// src/welcome-mock.ts; nothing live has it yet), built the same way to mock-dist/welcome-mock.html:
-//
-//   yarn mock:welcome    (MOCK_PAGE names the page: one page a build)
+//   yarn mock:welcome    (from this directory; MOCK_PAGE names the page)
 //
 // A page opened from disk may not load a module script, so the build's one
 // script is put into the page itself as an ordinary script, and what the
 // page asks of a node (`data-live` lines: the person's scheme, the library)
 // is taken out. Without the first the mock follows the device's scheme.
-const PAGE = `${process.env.MOCK_PAGE ?? "new"}.html`;
+const PAGE = `${process.env.MOCK_PAGE ?? "welcome-mock"}.html`;
 const oneFile = (): Plugin => ({
     name: "new-shared-account-mock-one-file",
     enforce: "post",

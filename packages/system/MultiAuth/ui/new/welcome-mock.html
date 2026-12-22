@@ -5,13 +5,13 @@
 
     The one place where a person makes an account and sees the accounts they control, one that only they run
     included: a welcome (one line, key points, "How it works" behind a link), one action ("New account", which
-    leads to the making form), and the person's accounts with what waits in each for them. The page is
-    src/welcome.ts and its making form src/making.ts; here they have the dummy hooks and sample data
-    (src/welcome-mock.ts, which also says what each address shows). Nothing live is wired: the site's first page
-    (../site) is as it was.
+    leads to the making form), and the person's accounts with what waits in each for them. The page is src/app.ts
+    with its views (src/welcome.ts, the making form src/making.ts, src/separate.ts); here it has the dummy hooks and
+    sample data (src/welcome-mock.ts, which also says what each address shows). Nothing live is wired here: the real
+    page is new.html, the same page on the live hooks.
 
     Sizes: every control is at least 44 px high; one column, 44rem at the most. Dark, light or the device's: the
-    mock follows the device's scheme (the live page would have the person's setting, as new.html does).
+    mock follows the device's scheme (the real page has the person's setting: new.html).
 -->
 <html lang="en">
     <head>

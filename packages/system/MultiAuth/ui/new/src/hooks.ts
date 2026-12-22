@@ -134,6 +134,12 @@ export type SharedHooks = {
     onSession(handler: (session: Session) => void): () => void;
     signIn(): void;
 
+    /**
+     * WHAT THE NETWORK HAS OF ACCOUNTS' IMAGES. `paid`: a picture of one's own, and an image with no rim, can be
+     * paid for there. ABSENT where nothing says it: a page then says nothing of either (only a plain yes is a yes).
+     */
+    images?: { paid: boolean };
+
     /** MAKING A SHARED ACCOUNT. ABSENT where one cannot be made: the page then has no form. */
     making?: {
         /** The rule of a new shared account's name: now, and whenever it changes. Returns the stop. */

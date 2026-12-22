@@ -11,9 +11,10 @@ import { pqlPrepared } from "./pql-prepared.vite";
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
-// The "New shared account" page of auth-multi: a static page on its CLIENT PLUGIN, with
-// no framework and no shared UI (as packages/user/Profiles/ui). The
-// supervisor's library stays the node's own /common/common-lib.js.
+// The app's first page of auth-multi (new.html: src/main.ts, src/live.ts): a static page on its CLIENT PLUGIN,
+// with no framework and no shared UI (as packages/user/Profiles/ui). The library is part of the page's own build
+// (vite.shared.ts), and so are the robots' parts: a file of their own, named by its content, which the page fetches
+// when it first draws a robot and a browser keeps.
 //
 // THE HOOKS ARE THE BUILD'S CHOICE: `#hooks` is src/hooks-live.ts here (the
 // client plugin) and src/hooks-dummy.ts in vite.mock.config.mts. Nothing in
