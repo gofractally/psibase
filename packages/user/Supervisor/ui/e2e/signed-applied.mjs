@@ -389,6 +389,8 @@ await step("device A has Home open in another tab, as the same account; this pro
     check(who === K || (typeof who === "string" && accountNumberFromString(who) === accountNumber(K)), `Home is entered as ${who}`);
     // WHAT THE FRAME SAYS IT HAS, to the window that holds it: the page's call and the dock's actions on the leave
     // ("signed"), the notice and what was missed ("signed-elsewhere"), and the app that shows the log.
+    // (The frame says it after it is there: waited for, as the later steps wait. A frame that never says it fails the check below.)
+    await a.home.waitForFunction((from) => window.heardReady.some((r) => r.from === from), origin("supervisor"), { timeout: 30000 }).catch(() => undefined);
     const ready = (await a.home.evaluate(() => window.heardReady)).filter((r) => r.from === origin("supervisor"));
     check(ready.length > 0 && ready.every((r) => r.answers?.includes("signed") && r.answers.includes("signed-elsewhere") && r.signedReader === "activity"), `the supervisor's frame told Home's top window ${JSON.stringify(ready)}`);
     check(JSON.stringify(await missedBy(a.home)) === "[]", "Home is told of something missed before anything was sent");
