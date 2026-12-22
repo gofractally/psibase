@@ -1861,3 +1861,38 @@ describe("the market shown: the form's lines and the Positions row are of one an
         expect([now.rows.length, now.rows[0], now.row]).toEqual([2, first.rows[0], first.row]);
     });
 });
+
+describe("the balance in the margin form's head", () => {
+    it("keeps the height its line had when one of the two tokens leaves the account, so that the rows under it stay where they are; drawn for another market, or in a window that changed its size, the line begins anew", async () => {
+        // (Nothing is laid out here: the line is given two lines' height where it names two tokens, one line's where it names one.)
+        const rect = (height: number) => ({ left: 0, right: 0, top: 0, bottom: height, width: 0, height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+        const laid = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+            return rect(this.firstElementChild?.id === "l-mcoll" ? (this.querySelectorAll("#mcoll .tok").length > 1 ? 36.4 : 20.4) : 0);
+        });
+        try {
+            const both: Position = { ...position, held: { base: 1_500n, quote: 105_800n }, owes: null }, one: Position = { ...both, held: { base: 0n, quote: 105_800n } }; // prettier-ignore
+            const there = { ...market, id: 7 }, of = (account: Position) => ({ ...account, market: 7 }); // prettier-ignore
+            const kept = () => [document.querySelectorAll("#mcoll .tok").length, (document.querySelector("#l-mcoll")!.parentElement as HTMLElement).style.minHeight];
+            const screen = await mount("", LIVE, answering(null), formOf(market, both));
+            // two tokens, and the line was never taller: nothing is kept
+            expect(kept()).toEqual([2, ""]);
+            // one of them left: the line keeps the two lines' height it had
+            await screen.again(formOf(market, one));
+            expect(kept()).toEqual([1, "36.4px"]);
+            // another market, whose account holds one token: its line is as high as what it says
+            await screen.again(formOf(there, of(one)));
+            expect(kept()).toEqual([1, ""]);
+            // there too a token leaves, and the line keeps its height; the window changes its size: nothing is kept, and
+            // nothing comes back when the form is drawn again
+            await screen.again(formOf(there, of(both)));
+            await screen.again(formOf(there, of(one)));
+            expect(kept()).toEqual([1, "36.4px"]);
+            await act(async () => void window.dispatchEvent(new Event("resize")));
+            expect(kept()).toEqual([1, ""]);
+            await screen.again(formOf(there, of(one)));
+            expect(kept()).toEqual([1, ""]);
+        } finally {
+            laid.mockRestore();
+        }
+    });
+});

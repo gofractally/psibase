@@ -256,6 +256,8 @@ export function MarginForm(props: {
     const nextKey = useRef(1);
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
+    // (the head's balance line does not get lower while the form is shown: measured before the lines are, which take its height as it is)
+    const balance = useTallest(market.id);
     // (the lines give way before the form leaves the window)
     const lines = useHeldLines();
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
@@ -554,7 +556,7 @@ export function MarginForm(props: {
             <div className="mhead" id="mhead" data-standing={st}>
                 {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /></div>}
                 {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
-                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
+                <div ref={balance}><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
                     ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
@@ -754,6 +756,40 @@ function useHeldLines() {
         };
     }, [measure]);
     return lines;
+}
+
+/**
+ * A LINE THAT DOES NOT GET LOWER UNDER A PRESS (the margin account's balance in the form's head). What the account
+ * holds of the market's two tokens stands on one line where both fit beside the label and on two where they do not.
+ * When one of the two leaves the account (a transfer out, a sale) the line would lose its second line, and every row
+ * of the form under it would move up by that much under the pointer of a person about to press one of them. THE
+ * LINE KEEPS THE HEIGHT IT HAD: the tallest it was since the form was drawn for this market in this window. Another
+ * market, the form left for Spot, or a window that changes its size begins anew. Measured by the line itself with
+ * nothing kept (the kept height is taken off for the measure and put back before anything is painted), after every
+ * drawing of the form. No timer.
+ */
+function useTallest(of: MarketId) {
+    const line = useRef<HTMLDivElement>(null);
+    const kept = useRef({ of, high: 0 });
+    useLayoutEffect(() => {
+        const el = line.current;
+        if (!el) return;
+        if (kept.current.of !== of) kept.current = { of, high: 0 };
+        el.style.minHeight = "";
+        const high = el.getBoundingClientRect().height;
+        if (high >= kept.current.high) kept.current.high = high;
+        else el.style.minHeight = `${Math.round(kept.current.high * 100) / 100}px`;
+    });
+    useLayoutEffect(() => {
+        // (a window of another size lays the form out anew: what was kept was the height of another layout)
+        const anew = () => {
+            kept.current.high = 0;
+            if (line.current) line.current.style.minHeight = "";
+        };
+        window.addEventListener("resize", anew);
+        return () => window.removeEventListener("resize", anew);
+    }, []);
+    return line;
 }
 
 // ------------------------------------------------------------- positions

@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -85,7 +85,8 @@
 //     is behind Details under it, the button still in view with them open;
 //   - a press-through, pressing only what is in view: an order placed from the margin account; a refused order with
 //     the button off, and the press it offers; where no amount passes, no press that would fail (the refusal's, Max
-//     and its parts) and the press that mends it (Move) in view; collateral moved in.
+//     and its parts) and the press that mends it (Move) in view; collateral moved in;
+//   - a token leaves the margin account: the rows of the form under its head stand where they stood.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -2008,6 +2009,38 @@ for (const engine of ENGINES) {
             const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
             ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
             await other.close();
+        }
+        // ---- NO ROW OF THE FORM MOVES UNDER A PRESS WHEN A TOKEN LEAVES THE MARGIN ACCOUNT. What the account holds
+        // stands in the form's head on one line where both tokens fit beside the label, and on two where they do not
+        // (long names here, so that it is two at every width walked: the walk's premise, measured). One of the two is
+        // moved out with the Transfer dialog. The line then names one token and keeps the height it had: Buy / Sell,
+        // the row of the kinds of order, the amount and Advanced stand where they stood, and the page is not scrolled.
+        if (part("stays") && !keptOnly) {
+            const page = await fresh("margin=both&tokens=long");
+            await page.waitForSelector("#mcoll .tok");
+            const stands = () =>
+                page.evaluate(() => {
+                    const box = (s) => document.querySelector(s).getBoundingClientRect(), tenth = (v) => Math.round(v * 10) / 10; // prettier-ignore
+                    const rows = [["Buy / Sell", "#form .sides"], ["the kinds of order", "#form .types"], ["the amount", "#amount"], ["Advanced", "#adv"]].map(([name, s]) => [name, tenth(box(s).top)]);
+                    return { tokens: document.querySelectorAll("#mcoll .tok").length, line: tenth(document.querySelector("#l-mcoll").parentElement.getBoundingClientRect().height), words: tenth(box("#l-mcoll").height), rows, scrolled: Math.round(window.scrollY) };
+                });
+            await page.locator("#mmove").scrollIntoViewIfNeeded();
+            const before = await stands();
+            ok(before.tokens === 2 && before.line > before.words * 1.6, "the walk's premise: with both tokens held, the balance in the margin form's head takes two lines", before);
+            await tap(page, "#mmove");
+            await page.waitForSelector("#dlg #mv-amt");
+            await tap(page, "#mv-swap");
+            await page.waitForFunction(() => document.querySelector("#dlg #mv")?.getAttribute("data-from") === "MARGIN");
+            // (the quote token, of which the account holds a little that a purchase left over: all of it leaves)
+            await tap(page, '#mv-token [data-v="2"]');
+            await page.waitForFunction(() => document.querySelector('#mv-token [data-v="2"]')?.getAttribute("aria-pressed") === "true" && !!document.querySelector("#mv-avail"));
+            await tap(page, "#mv-max");
+            await page.waitForFunction(() => document.querySelector("#mv-amt").value !== "" && !document.querySelector("#dlg #ok").disabled);
+            await tap(page, "#dlg #ok");
+            await page.waitForFunction(() => !document.querySelector("#dlg") && document.querySelectorAll("#mcoll .tok").length === 1);
+            const after = await stands();
+            ok(after.tokens === 1 && JSON.stringify(after.rows) === JSON.stringify(before.rows) && after.scrolled === before.scrolled, "a token left the margin account, and the rows of the form under its head did not stay where they stood", { before, after });
+            await page.close();
         }
 
         if (ONLY) {
