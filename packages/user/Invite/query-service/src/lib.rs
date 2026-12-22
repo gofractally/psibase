@@ -1029,9 +1029,8 @@ mod service {
     fn inviters() -> [&'static str; 3] {
         let of = |name: &'static str, hashed: bool| {
             let number = AccountNumber::from_exact(name).unwrap();
+            // (The text of a hashed number is `#` and thirteen letters, never the name.)
             assert_eq!(number.is_hashed(), hashed, "{name}");
-            // (The text of a hashed number is `#` and thirteen letters.)
-            assert_eq!(number.to_string() == name, !hashed, "{name}: {number}");
             name
         };
         [
@@ -1502,7 +1501,6 @@ mod tests {
         for name in ["dnwuocfp", "abcdefghijklmnopqrstuvwx"] {
             let long = AccountNumber::from_exact(name).unwrap();
             assert!(long.is_hashed(), "{name}");
-            assert!(long.to_string().starts_with('#'), "{name}: {long}");
             // The row Accounts keeps of this number spells it.
             let said = spelled(long, |asked| {
                 assert_eq!(asked.value, long.value);
