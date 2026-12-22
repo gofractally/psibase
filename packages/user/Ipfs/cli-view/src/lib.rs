@@ -172,6 +172,23 @@ fn join(folder: &str, name: &str) -> String {
     format!("{}/{name}", folder.trim_end_matches('/'))
 }
 
+/// "Link": a file's or a folder's address by its name, at the Files
+/// origin. Each name of the path is written as an address has it
+/// (`ipfs_core::in_address`, the page's rule: `ui/src/lib/words.ts`): a
+/// name with `#`, `?`, `%` or a space written as it is makes an address a
+/// browser cuts or misreads. THE ACCOUNT TOO: the text of an account whose
+/// name is hashed is `#` and 13 characters (gofractally/psibase#2718), and
+/// `/@#…` is the path `/@` and a fragment.
+fn link_by_name(network: &str, account: &str, path: &str, folder: bool) -> String {
+    let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+    format!(
+        "https://ipfs.{network}/@{}{}{}",
+        ipfs_core::in_address(account),
+        ipfs_core::path_in_address(&names),
+        if folder { "/" } else { "" }
+    )
+}
+
 fn parent(path: &str) -> String {
     match path.trim_end_matches('/').rsplit_once('/') {
         Some(("", _)) | None => "/".to_string(),
@@ -1349,7 +1366,7 @@ impl ViewHandler for View {
                     let network = with(|b| b.network.clone());
                     with(|b| {
                         b.dialog = Some(Dialog::Link {
-                            link: format!("https://ipfs.{network}/@{account}{full}{}", if entry.kind == "folder" { "/" } else { "" }),
+                            link: link_by_name(&network, &account, &full, entry.kind == "folder"),
                             by_content: format!("https://ipfs.{network}/ipfs/{}", entry.handle),
                         })
                     });

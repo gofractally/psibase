@@ -20,6 +20,8 @@ namespace
       bool                       isPublic;
       std::vector<AccountNumber> readers;
       std::uint32_t              blockNum;
+      // What the node kept of the notify mark (eventMarkBits)
+      std::uint64_t mark = 0;
    };
 
    std::vector<Seen> read(const std::vector<EmittedEvent>& events)
@@ -37,9 +39,12 @@ namespace
          // The node says who emitted it and what kind it is
          CHECK(e.service == UiEmitter::service);
          CHECK(body.service == UiEmitter::service);
-         CHECK((body.type & eventKindBits) == eventKindBit(static_cast<EventKind>(e.kind)));
+         CHECK((body.type & eventRealKindBits) == eventKindBit(static_cast<EventKind>(e.kind)));
+         // Above the kinds there is the notify mark or nothing
+         CHECK((body.type & eventKindBits & ~eventRealKindBits & ~eventMarkBits) == 0);
          Seen seen{static_cast<EventKind>(e.kind), body.type & eventTypeBits,
-                   std::string(body.data.begin(), body.data.end()), false, {}, e.blockNum};
+                   std::string(body.data.begin(), body.data.end()), false, {}, e.blockNum,
+                   body.type & eventKindBits & ~eventRealKindBits};
          if (auto readers = std::get_if<EventReaders>(&event.audience))
             seen.readers = readers->accounts;
          else
@@ -106,6 +111,61 @@ TEST_CASE("takeEvents: what blocks emitted, in order, by block")
    CHECK(later[0].blockNum == later[3].blockNum);
    CHECK(later[4].blockNum == later[0].blockNum + 1);
    CHECK(later[0].blockNum > first[0].blockNum);
+}
+
+// The notify mark (gofractally/psibase#2853), from a service on a chain: the
+// node keeps it on a UI event with named readers and nowhere else. (The
+// same five events are emitted by the Rust test service, rust/test_contract,
+// and the same types are expected there.)
+TEST_CASE("the notify mark is kept only on a UI event with named readers")
+{
+   DefaultTestChain t;
+   t.addService(UiEmitter::service, "UiEmitter.wasm");
+   auto alice   = t.from(t.addAccount("alice"_a));
+   auto emitter = alice.to<UiEmitter>();
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   t.takeEvents();
+
+   REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 4).succeeded());
+   // WHAT THE SDK REFUSES BEFORE ANYTHING IS EMITTED, in the order and the
+   // words of the Rust SDK (rust/psibase/src/history_event.rs,
+   // ui_event_notify_refusal): the type, the readers, the step.
+   const std::vector<AccountNumber> tooMany(65, "alice"_a);
+   // A type that is not one bit of the low 56: a bit of the top byte (a
+   // kind's, the notify bit, a how-soon bit: step 8 with soon 4 would have
+   // been emitted as step 12)
+   for (std::uint8_t bit : {56, 57, 58, 59, 60, 63})
+      REQUIRE(emitter.notify(bit, tooMany, 16).failed("one bit of the low 56"));
+   REQUIRE(emitter.notify(3, tooMany, 16).failed("at most 64 accounts"));
+   // A step there is not
+   REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 16).failed("0 to 15"));
+   REQUIRE(emitter.notify(3, std::vector<AccountNumber>{"alice"_a}, 255).failed("0 to 15"));
+   t.startBlock();
+   auto seen = read(t.takeEvents());
+   REQUIRE(seen.size() == 5);
+   for (const auto& e : seen)
+      CHECK(e.bit == (1 << 3));
+   // On a UI event with named readers: kept, with its how-soon bits
+   CHECK(seen[0].data == "named");
+   CHECK(seen[0].kind == EventKind::ui);
+   CHECK(seen[0].readers == std::vector<AccountNumber>{"alice"_a});
+   CHECK(seen[0].mark == eventMark(4));
+   CHECK(seen[0].mark == ((std::uint64_t{1} << 58) | (std::uint64_t{4} << 60)));
+   // On a public UI event: dropped
+   CHECK(seen[1].data == "public");
+   CHECK(seen[1].isPublic);
+   CHECK(seen[1].mark == 0);
+   // The how-soon bits without the notify bit: dropped
+   CHECK(seen[2].data == "soon only");
+   CHECK(seen[2].mark == 0);
+   // The spare bit: dropped
+   CHECK(seen[3].data == "spare");
+   CHECK(seen[3].mark == 0);
+   // On a history event, named readers or not: dropped
+   CHECK(seen[4].data == "history");
+   CHECK(seen[4].kind == EventKind::history);
+   CHECK(seen[4].mark == 0);
 }
 
 // What a client that keeps copies of code and of site files (the supervisor

@@ -44,6 +44,26 @@ namespace psibase
       return blockTimeFromSeconds(time.time_since_epoch().count());
    }
 
+   // THE EARLIEST TIME THE NEXT BLOCK CAN HAVE, given the time in a block's
+   // header: the second after it. Refused (blockTimeRangeError) where 32
+   // bits of seconds hold no second after: not time + 1, whose unsigned
+   // arithmetic would wrap after the last second (2106).
+   //
+   // It is a rule of consensus, said here once: a block's time is later
+   // than its parent's, in whole seconds. The node dates a block that is
+   // given no time by it, and names it in the status row as the time of the
+   // block after the head, which is the time a query runs at. A producer
+   // dates a real next block the LATER of this and its own clock, so this
+   // is the earliest time an action sent now can land at, not always the
+   // time it lands at.
+   //
+   // Rust: psibase::earliest_next_block_time (rust/psibase/src/block.rs);
+   // both are held to doc/consensus/vectors/next-block-time.json.
+   inline BlockTime earliestNextBlockTime(BlockTime time)
+   {
+      return blockTimeFromSeconds(secondsOf(time) + 1);
+   }
+
    /// A synchronous call
    ///
    /// An Action represents a synchronous call between services.

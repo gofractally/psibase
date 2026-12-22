@@ -23,6 +23,7 @@ if(DEFINED IS_NATIVE)
     target_compile_definitions(psibase-common-tests PRIVATE
         PSIBASE_WIF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/wif-vectors.json"
         PSIBASE_ACCOUNT_NAME_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/account-names.json"
+        PSIBASE_NEXT_BLOCK_TIME_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/next-block-time.json"
         PSIBASE_BLOCK_HEADER_V2_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-header-v2.json"
         PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-sections.json"
         PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/delta-attest.json"

@@ -835,6 +835,15 @@ transpiling in a browser. The typed interface is the psio schema.
   their number (one ordered channel); an answer over HTTP by the node's reply headers
   `Psibase-Block` and `Psibase-Block-Id` (`host.read` gives them with the bytes); an applied
   transaction by the block it was applied in (`Applied.block`).
+- **An update says when its block was.** `host::Update.time` is the time of `block`: its
+  header's, in seconds since 1970 (gofractally/psibase#2659). The node sends it with a
+  block's events (`EventsOfBlock.time`), also for the events of a transaction in a block
+  that is still being built, so a plugin does not wait for the block to end to date what it
+  shows. An update with events has the time the node sent with them; one with none (the
+  block moved on) has the time of the block's own event. An answer says its block and not
+  when that was: its update has the time only if the host knows that block as the head.
+  Where the host does not know the time the update has none (`time` is an `Option`); the
+  first answer after a connect usually has none.
 - **A write's block is not a read's.** A read's block is `Psibase-Block` with its id: the
   head the answer was read at. A write's block is the block the transaction is IN: `block`
   (number and id) in the body of the push's reply, which the node answers at the level
@@ -2011,8 +2020,15 @@ tests):
 - A subscription the node refuses, or whose answer the plugin cannot read, is no longer waited
   on forever: the plugin's sync state says `failed` with the node's word, reads that waited
   for the first answer fail with the kind `refused`, the plugin asks again at once and the
-  HOST holds an app's next subscription back on a schedule (3 s, doubling, at most a minute)
-  after one came to nothing. A stream a plugin lets go of is cancelled at the node (`cancel`).
+  HOST holds an app's next subscription back after one came to nothing. The terminal host
+  (`clpsi`) passes it on by a schedule (3 s, doubling, at most a minute). The browser host
+  sets no timer for it: a subscription that failed is not asked for again because time
+  passed. Its call stays open until a person's moment in that app (a page of the app
+  connects, calls its plugin, opens a live query on it, or comes to the front) that comes
+  not sooner than the wait (2 s, doubling, at most a minute); a moment of another app's page
+  passes nothing on, except for an app that has no page and no dock channel of its own in
+  that host (its plugin runs because another app's plugin addressed it): a moment of any
+  page there is taken for it. A stream a plugin lets go of is cancelled at the node (`cancel`).
 - The vault takes both curves the chain's signature service accepts: P-256 (PEM) and secp256k1
   (PEM or WIF), keeping a secp256k1 public key's point in the form the key says; `clpsi key
   import` / `export [--pem|--wif]`. Signing in is signed through the broker like everything

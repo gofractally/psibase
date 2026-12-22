@@ -330,9 +330,13 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             return { data: reads(data as Data & { [K in Key]: NonNullable<Data[K]> }) };
         };
 
-    /** What the person does: applied, or refused in the plugin's words. Never rejects. */
+    /**
+     * What the person does: applied, or refused in the plugin's words. Never rejects. SAID TO THE SUPERVISOR AS A
+     * PRESS (`Door.intent`), which a question (`ask`) never is: on the dock's channel to an app's plugin a question
+     * only reads, and only this has a transaction signed (Supervisor DOCK-APPS.md, section 14).
+     */
     const intent = (app: string, method: string, args: object, applied: (said: unknown) => boolean = () => true): Promise<Receipt> =>
-        ask(app, method, args).then(
+        (door ? door.intent(app, method, args) : Promise.reject(new Error("no supervisor yet"))).then(
             (said): Receipt => ({ state: applied(said) ? "applied" : "refused" }),
             (why: unknown): Receipt => ({ state: "refused", refused: wordsOf(why) }),
         );

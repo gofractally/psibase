@@ -225,6 +225,20 @@ describe("the rows", () => {
         expect(plugin.made("move_to")).toEqual([{ from: "/a.txt", to: "/photos/a.txt" }]);
         expect(plugin.names("alice", "/photos")).toEqual(["a.txt"]);
     });
+    it("renames, moves and downloads a file whose name begins with # or has one in it by that name", async () => {
+        const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+        const plugin = new FakePlugin().file("alice", "/to/#lahl5g6q6hxia", bytes).file("alice", "/to/a#b", 2).folder("alice", "/to/#box");
+        const got = await download(plugin, "alice", "/to/#lahl5g6q6hxia");
+        expect(plugin.made("download_open")).toEqual([{ account: "alice", path: "/to/#lahl5g6q6hxia" }]);
+        expect(Array.from(got!.parts[0])).toEqual([1, 2, 3, 4, 5]);
+        await rename(plugin, "/to", "a#b", "#b");
+        await moveInto(plugin, "/to/#lahl5g6q6hxia", "/to/#box");
+        expect(plugin.made("move_to")).toEqual([
+            { from: "/to/a#b", to: "/to/#b" },
+            { from: "/to/#lahl5g6q6hxia", to: "/to/#box/#lahl5g6q6hxia" },
+        ]);
+        expect(plugin.names("alice", "/to/#box")).toEqual(["#lahl5g6q6hxia"]);
+    });
     it("downloads part by part and closes", async () => {
         const bytes = new Uint8Array((3 << 20) + 5).map((_, i) => i & 0xff);
         const plugin = new FakePlugin().file("bob", "/big.bin", bytes);

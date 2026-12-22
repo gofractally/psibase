@@ -1,0 +1,14 @@
+{
+  "what": "The earliest time the next block can have, given the time in a block's header: the second after it. Times are seconds since 1970 in 32 unsigned bits. next is null where no such second exists and the function refuses. Written by hand.",
+  "cases": [
+    { "time": 0, "next": 1 },
+    { "time": 1, "next": 2 },
+    { "time": 59, "next": 60 },
+    { "time": 1798761599, "next": 1798761600 },
+    { "time": 2147483647, "next": 2147483648 },
+    { "time": 2147483648, "next": 2147483649 },
+    { "time": 4294967293, "next": 4294967294 },
+    { "time": 4294967294, "next": 4294967295 },
+    { "time": 4294967295, "next": null }
+  ]
+}

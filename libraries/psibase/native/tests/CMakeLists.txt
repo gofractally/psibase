@@ -111,6 +111,8 @@ set_tests_properties(IndexBytesTests PROPERTIES TIMEOUT 60)
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+target_compile_definitions(UiEventsTests PRIVATE
+    PSIBASE_EVENTS_OF_BLOCK_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/events-of-block.json")
 add_test(NAME UiEventsTests COMMAND UiEventsTests)
 set_tests_properties(UiEventsTests PROPERTIES TIMEOUT 60)
 

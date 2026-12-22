@@ -14,7 +14,9 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <psibase/AccountNumber.hpp>
+#include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
 #include <psio/nested.hpp>
 #include <psio/reflect.hpp>
@@ -50,10 +52,98 @@ namespace psibase
    {
       return std::uint64_t{1} << (eventKindShift + static_cast<unsigned>(kind));
    }
-   /// Whether a subscription with this mask is sent an event of this type
+   /// The bits of the kinds there are. What is above them in the top byte
+   /// is not a kind (the notify mark, below).
+   inline constexpr std::uint64_t eventRealKindBits =
+       ((std::uint64_t{1} << numEventKinds) - 1) << eventKindShift;
+
+   // The notify mark (gofractally/psibase#2853).
+   //
+   // A service may say of a UI event that it is worth telling its readers
+   // of when no page of theirs is open, and how soon. It says so in the
+   // top byte of the type it writes, above the kinds; the node keeps it
+   // there for the event's subscribers and for the node's notifier.
+   //
+   //   bit 58       notify
+   //   bit 59       spare: never kept
+   //   bits 60-63   how soon, one of 16 steps (eventSoonSeconds); kept
+   //                only with bit 58
+   //
+   // THE PRIVACY RULE: the node keeps the mark ONLY on a UI event whose
+   // audience is named accounts (EventReaders). On a public event, an
+   // event for a key or a history event it is dropped, whatever the
+   // service wrote. So whatever is done with a marked event later (a
+   // wake-up of a person's device) can only ever reach accounts the
+   // service named in that event.
+   //
+   // The mark by itself tells nobody anything new: whether a reader is
+   // told, on which device and how often is the notifier's to decide,
+   // under the reader's own switch and the node's limits. The kind given
+   // to emitEvent, its check and a block's count of events are untouched
+   // by it.
+   inline constexpr std::uint64_t eventNotifyBit = std::uint64_t{1} << 58;
+   inline constexpr std::uint64_t eventSpareBit  = std::uint64_t{1} << 59;
+   inline constexpr unsigned      eventSoonShift = 60;
+   inline constexpr std::uint64_t eventSoonBits  = std::uint64_t{0xf} << eventSoonShift;
+   inline constexpr std::uint64_t eventMarkBits  = eventNotifyBit | eventSoonBits;
+   // A KIND'S BIT IS NEVER A BIT OF THE MARK. A kind's bit is
+   // 1 << (56 + kind): a third kind would be bit 58, the notify bit, and
+   // every event of it would read as marked. Whoever adds a kind moves
+   // the mark first (and its twin: rust/node/psinode-native/src/ui_events.rs).
+   static_assert((eventRealKindBits & (eventMarkBits | eventSpareBit)) == 0,
+                 "an event kind's bit is a bit of the notify mark");
+   /// The longest each how-soon step lets a notice wait, in seconds: now,
+   /// 5 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min, 15 min, 30 min, 1 h,
+   /// 2 h, 6 h, 12 h, 1 day. Step 15 has no time of its own: the notice
+   /// goes along with the next thing told to the same reader.
+   inline constexpr std::array<std::uint32_t, 16> eventSoonSeconds = {
+       0,    5,    15,   30,    60,    120,   300,   600,
+       900,  1800, 3600, 7200,  21600, 43200, 86400, 0xffffffffu};
+   inline constexpr unsigned eventSoonNow        = 0;
+   inline constexpr unsigned eventSoonNeverAlone = 15;
+   /// The mark for a how-soon step (0 to 15): what a service adds to the
+   /// event bit of a UI event it wants its readers told of.
+   ///
+   /// A STEP THERE IS NOT IS REFUSED, NOT WRAPPED (16 would read as 0,
+   /// "now", the step that interrupts most): as a constant it does not
+   /// compile, and at run time it aborts.
+   constexpr std::uint64_t eventMark(unsigned soon)
+   {
+      if (soon > 15)
+         abortMessage("a UI event's how-soon step is 0 to 15");
+      return eventNotifyBit | (std::uint64_t{soon} << eventSoonShift);
+   }
+   /// What the node keeps of the top byte a service wrote in an event's
+   /// type (the privacy rule above): the notify bit and the how-soon step,
+   /// on a UI event with named readers that has the notify bit; nothing
+   /// otherwise.
+   constexpr std::uint64_t eventKeptMark(std::uint64_t written, EventKind kind, bool namedReaders)
+   {
+      return kind == EventKind::ui && namedReaders && (written & eventNotifyBit) != 0
+                 ? written & eventMarkBits
+                 : 0;
+   }
+   /// Whether an event's type, as a subscriber is sent it, is marked.
+   constexpr bool eventIsMarked(std::uint64_t type)
+   {
+      return (type & eventNotifyBit) != 0;
+   }
+   /// The how-soon step of an event's type as a subscriber is sent it, if
+   /// the event is marked; nothing if it is not (the how-soon bits without
+   /// the notify bit are not a step). The Rust SDK's `ui_event_soon`.
+   constexpr std::optional<unsigned> eventSoon(std::uint64_t type)
+   {
+      if (!eventIsMarked(type))
+         return std::nullopt;
+      return static_cast<unsigned>((type & eventSoonBits) >> eventSoonShift);
+   }
+
+   /// Whether a subscription with this mask is sent an event of this type.
+   /// The kind is tested on the kinds there are: no mask selects by a bit
+   /// of the mark.
    constexpr bool eventMatches(std::uint64_t type, std::uint64_t mask)
    {
-      return (type & mask & eventKindBits) != 0 && (type & mask & eventTypeBits) != 0;
+      return (type & mask & eventRealKindBits) != 0 && (type & mask & eventTypeBits) != 0;
    }
 
    /// The most bytes of packed arguments an event may carry, and the most
@@ -90,7 +180,10 @@ namespace psibase
       AccountNumber service;
       /// The kind and which of the service's events this is (see above).
       /// The service sets the event bit, exactly one of the low 56; the
-      /// node writes the kind bits from the kind given to emitEvent.
+      /// node writes the kind bits from the kind given to emitEvent. Of
+      /// whatever else the service wrote in the top byte the node keeps
+      /// the notify mark alone, and only on a UI event with named readers
+      /// (eventKeptMark).
       std::uint64_t type = 0;
       /// The packed arguments of the event. The node does not look at them.
       std::vector<char> data;
@@ -159,6 +252,42 @@ namespace psibase
       psio::nested<UiEventBody> body;
       PSIO_REFLECT(UiEvent, audience,
                    attr(body, max<maxUiEventBodySize>))
+   };
+
+   /// A UI event that carries the notify mark, as the node hands it to the
+   /// node-local service x-notify once its block is irreversible
+   /// (gofractally/psibase#2856; Rust `psibase::MarkedEvent`): what was
+   /// sent, and who the readers are.
+   struct MarkedEvent
+   {
+      /// The service that emitted it (the node writes it)
+      AccountNumber service;
+      /// Its type as a subscriber is sent it: the one event bit, the UI
+      /// kind's bit, and the notify mark with its how-soon step
+      /// (eventSoon)
+      std::uint64_t type = 0;
+      /// The accounts the service named. A marked event always names its
+      /// readers: nothing done with it may reach anybody else.
+      std::vector<AccountNumber> readers;
+      /// Its data
+      std::vector<char> data;
+      PSIO_REFLECT(MarkedEvent, service, type, readers, data)
+   };
+
+   /// The marked events of one irreversible block, in the order they were
+   /// emitted: the argument of x-notify's action `marked` (Rust
+   /// `psibase::MarkedBlock`). A block with none is not handed over. Only
+   /// the Rust node hands them over (the C++ node has no outlet,
+   /// gofractally/psibase#2857); the type is here so that a service in
+   /// either language reads what it is given.
+   struct MarkedBlock
+   {
+      std::uint32_t block = 0;
+      Checksum256   id    = {};
+      /// The block's time, microseconds since the epoch
+      std::int64_t             time = 0;
+      std::vector<MarkedEvent> events;
+      PSIO_REFLECT(MarkedBlock, block, id, time, events)
    };
 
    /// The node's own event: a block became the head. It is an ordinary
@@ -267,7 +396,11 @@ namespace psibase
       std::uint32_t                          block = 0;
       std::uint32_t                          sub   = 0;
       std::vector<psio::nested<UiEventBody>> events;
-      PSIO_REFLECT(EventsOfBlock, block, sub, events)
+      /// The block's time, its header's: seconds since 1970. It is known
+      /// when the block starts, so the events of a transaction carry it
+      /// before the block is finished (gofractally/psibase#2659).
+      std::uint32_t time = 0;
+      PSIO_REFLECT(EventsOfBlock, block, sub, events, time)
    };
    /// Events were lost: the chain switched forks. What the client holds
    /// is to be read again; its subscriptions continue with the blocks
