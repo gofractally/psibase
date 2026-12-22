@@ -71,14 +71,93 @@ const read = (q: Quantity, t: TokenInfo, min = 0) => about(units(q, t.precision)
  */
 type Standing = "none" | "ok" | "under" | "near";
 const standingOf = (o: Pick<Owes, "holds" | "near"> | null | undefined): Standing => (!o ? "none" : o.near ? "near" : o.holds ? "ok" : "under");
-/** THE MARGIN LEVEL as a small bar, from 1x to 2x and over, with a mark at what is needed. `bar` false: the figure alone. Drawn only where the level is a figure. */
-export function LevelBar({ ppm, needed, standing: st, id, bar }: { ppm: number; needed: number; standing: Standing; id?: string; bar?: boolean }) {
-    const at = (v: number) => Math.max(0, Math.min(100, v / 1e4 - 100));
+/**
+ * THE MARGIN LEVEL as a small bar. WHAT IT DRAWS: empty at 1.00x and full at 2.00x and over (`LEVEL_FROM`,
+ * `LEVEL_FULL`); the coloured part is how far the level is above 1.00x; the line stands at what the market needs for a
+ * loan to be opened or collateral to be taken out (`needed`: the plugin's figure of the market, 1.25x; 0: not said).
+ * The left end is where a cover is forced: the service's cover test is the level's own with 1.00 in the 1.25's place.
+ * EACH PART SAYS WHAT IT IS when a pointer rests on it, with the person's own figure (`levelWords`: the fill and the
+ * figure, the line, the two ends). `bar` false: the figure alone. `after`: the level an order or a move would leave.
+ * Drawn only where the level is a figure.
+ */
+const LEVEL_FROM = 1_000_000, LEVEL_FULL = 2_000_000; // prettier-ignore
+const levelAt = (ppm: number) => Math.max(0, Math.min(100, (ppm - LEVEL_FROM) / ((LEVEL_FULL - LEVEL_FROM) / 100)));
+/** What each part of the bar is: two parts, a figure and its words, and how a tip joins them. The tips and the guide's labels are these, and no others. */
+type Said2 = readonly [string, string, string?];
+const levelWords = (ppm: number, needed: number, after = false): Record<"fill" | "line" | "from" | "full", Said2> => ({
+    fill: [after ? "Level after" : "Your level now", times(ppm)],
+    line: [times(needed), "needed to borrow or withdraw"],
+    from: [times(LEVEL_FROM), "forced cover"],
+    full: [times(LEVEL_FULL), "or more", " "],
+});
+const tip = ([first, second, joined = ": "]: Said2) => first + joined + second;
+export function LevelBar({ ppm, needed, standing: st, id, bar, after }: { ppm: number; needed: number; standing: Standing; id?: string; bar?: boolean; after?: boolean }) {
+    const says = levelWords(ppm, needed, after);
     return (
         <span className={"lvl " + st} id={id} data-standing={st}>
-            {bar !== false && <span className="lb" aria-hidden="true"><i style={{ width: at(ppm) + "%" }} /><u style={{ left: at(needed) + "%" }} /></span>}
-            <b>{times(ppm)}</b>
+            {bar !== false && (
+                <span className="lb" aria-hidden="true">
+                    <i style={{ width: levelAt(ppm) + "%" }} title={tip(says.fill)} />
+                    <u style={{ left: levelAt(needed) + "%" }} title={needed > 0 ? tip(says.line) : undefined} />
+                    <span data-end="from" title={tip(says.from)} /><span data-end="full" title={tip(says.full)} />
+                </span>
+            )}
+            <b title={tip(says.fill)}>{times(ppm)}</b>
         </span>
+    ); // prettier-ignore
+}
+/**
+ * THE MARGIN LEVEL ROW IS A BUTTON (a small sign beside its name says so): pressed, or Enter or Space on it, it opens
+ * the guide to its own bar, which is the one way to read the bar where nothing hovers (a finger). One guide at a time:
+ * it is the page's top sheet while it is open, and closed it leaves the keys where they were, on its row. `opens`:
+ * open as the page is drawn (the mock's `?guide=level`).
+ */
+function LevelRow({ className, ppm, needed, st, at, px, opens, children }: { className: string; ppm: number; needed: number; st: Standing; at: Two | null; px: ReturnType<typeof prices>; opens?: boolean; children: ReactNode }) {
+    const [open, setOpen] = useState(!!opens), row = useRef<HTMLButtonElement>(null), was = useRef(open); // prettier-ignore
+    // (once the sheet is gone, and not before: a row behind an open sheet takes no keys)
+    useEffect(() => {
+        if (was.current && !open) row.current?.focus();
+        was.current = open;
+    }, [open]);
+    return (
+        <>
+            <button type="button" ref={row} className={"lvrow " + className} data-level aria-haspopup="dialog" aria-expanded={open} title="How to read this" onClick={() => setOpen(true)}>{children}</button>
+            {open && <LevelGuide ppm={ppm} needed={needed} st={st} at={at} px={px} close={() => setOpen(false)} />}
+        </>
+    ); // prettier-ignore
+}
+/** The sign of a row that can be pressed for its guide: drawn, not written (the row's words are its name and its figure). */
+const GuideSign = () => <i className="q" aria-hidden="true" />;
+/**
+ * HOW TO READ THE BAR: the same bar, larger, each part labelled where it stands (the forced cover at the left end, the
+ * line within the bar, the full bar at the right end), with the person's own figures: the level now, the market's
+ * figure, and the forced-cover price as the page says it (`at`; null: no price brings a cover, and none is said).
+ * It closes by its own close, by Escape and by a press outside it. Nothing is asked for it: every figure is the row's.
+ */
+function LevelGuide({ ppm, needed, st, at, px, close }: { ppm: number; needed: number; st: Standing; at: Two | null; px: ReturnType<typeof prices>; close: () => void }) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const d = ref.current;
+        if (d && !d.open) d.showModal?.();
+    }, []);
+    const says = levelWords(ppm, needed), line = levelAt(needed); // prettier-ignore
+    return (
+        <dialog id="lguide" ref={ref} aria-labelledby="lg-title" onClose={close} onCancel={close} onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
+            <div className="lgin">
+                <header><h3 id="lg-title">How to read this</h3><button type="button" className="lgx" id="lg-close" aria-label="Close" onClick={close}>×</button></header>
+                <div className={"lgbar lvl " + st} data-standing={st}>
+                    {needed > 0 && <span className="lgline" data-part="line" style={{ left: line + "%", transform: `translateX(-${line}%)` }}><b>{says.line[0]}</b> {says.line[1]}</span>}
+                    <span className="lb" aria-hidden="true"><i style={{ width: levelAt(ppm) + "%" }} /><u style={{ left: line + "%" }} /></span>
+                    <span className="lgends"><span data-part="from"><b>{says.from[0]}</b> {says.from[1]}</span><span data-part="full"><b>{says.full[0]}</b> {says.full[1]}</span></span>
+                </div>
+                <ul className="lgkey">
+                    <li data-part="fill"><i className={"sw " + (st === "ok" ? "ok" : "warn")} /><span>{says.fill[0]}: <b>{says.fill[1]}</b></span></li>
+                    <li data-part="under"><i className="sw warn" /><span>Under the line: nothing can be taken out and no new loan is given. Only an order that pays the loan down is taken.</span></li>
+                </ul>
+                <p data-part="cover">Forced cover is checked at a slowed average price: in a fast move it can come a little before or after the bar shows.{at && <> Liq. price <b>≈ {px.text(px.ratio(at))}</b></>}</p>
+                <p data-part="counts">The level counts what buying the whole loan back would cost (the fee, the forced-cover charge, a safety margin and the price that purchase would move), so it is lower than collateral divided by the loan.</p>
+            </div>
+        </dialog>
     ); // prettier-ignore
 }
 /** How the account stands, where it is not well: marked calmly, with a shape beside the colour. */
@@ -461,7 +540,7 @@ export function MarginForm(props: {
     const lostDetails = useMemo(() => (lost?.raw ? { ...lost, text: "" } : null), [lost?.raw]); // eslint-disable-line react-hooks/exhaustive-deps
     const answered: Answered = lost ? (lostDetails ?? "") : msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg;
     const level = (ppm: number | null | undefined, holds: boolean, id: string) =>
-        features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
+        features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} after /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
     return (
         <section className="panel" id="form" data-mode="margin">
             <div className="seg modes" id="modes">
@@ -474,7 +553,7 @@ export function MarginForm(props: {
                 <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
-                    ? <div><span>Margin level</span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></div>
+                    ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
                     : st !== "ok" && <div><span>Margin level</span><span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span></div>)}
                 {owes?.at && <div><span>Liq. price</span><Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /></div>}
             </div>
@@ -661,7 +740,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.amount < 0n ? "down" : "up"}>{!pl ? "—" : <>{pl.amount < 0n ? "▼ " : "▲ "}{signed(pl.amount)} <Tok t={m.quote} m={m} /> <i>{pl.amount < 0n ? "−" : "+"}{(Math.abs(pl.ppm) / 1e4).toFixed(2)}%</i></>}</b></span>}
             </header>
             {features.margin_level && owes.level != null
-                ? <div className="plevel"><span>Margin level</span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></div>
+                ? <LevelRow className="plevel" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px}><span>Margin level<GuideSign /></span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></LevelRow>
                 : st !== "ok" && <div className="plevel"><span>Margin level</span><StandingTag st={st} needed={needed} /></div>}
             <div className="pgrid">
                 {owes.entry && <div className="stat"><small>Entry price</small><b data-entry>{px.text(px.ratio(owes.entry))}</b></div>}
@@ -915,7 +994,7 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
                 {does && (clear
                     ? <div><span>Comes back</span><b id="c-back"><Of>≈ {read(does.held_after.quote, m.quote, 2)} {qn}</Of>{does.held_after.base > 0n && <> · <Of>{px.base(does.held_after.base)} {b}</Of></>}</b></div>
                     : <div><span>Owed after</span><b id="c-owed">≈ {read(does.owes_after, t)} <Tok t={t} m={m} /></b></div>)}
-                {does && !clear && features.margin_level && does.level_after != null && <div><span>Margin level after</span><LevelBar ppm={does.level_after} needed={needed} standing={does.holds_after ? "ok" : "under"} id="c-after" /></div>}
+                {does && !clear && features.margin_level && does.level_after != null && <div><span>Margin level after</span><LevelBar ppm={does.level_after} needed={needed} standing={does.holds_after ? "ok" : "under"} id="c-after" after /></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -990,7 +1069,7 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
             <div className="sum">
                 {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} <Tok t={t} m={m} /> of your loan</b></div>}
                 {does && owed && does.owes_after > 0n && does.repays > 0n && <div><span>Owed after</span><b id="mv-owed">≈ {read(does.owes_after, owed)} <Tok t={owed} m={m} /></b></div>}
-                {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" /></div>}
+                {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" after={!!does} /></div>}
             </div>
         </Frame>
     ); // prettier-ignore

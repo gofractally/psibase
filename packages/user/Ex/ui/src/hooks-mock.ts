@@ -23,6 +23,8 @@
 //                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
 //                                                 (the button offers the take profit; where nothing is said Max
 //                                                 ends at the free part and a line names Take profit)
+//                                                 ?guide=level: where the account owes, the guide to the margin
+//                                                 level's bar is open as the page is drawn ("How to read this")
 //   ?flags=network                                the flags a network has (margin where the market's is open, nothing
 //                                                 of stage 2): the page as a network draws it, over the same figures
 //   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
