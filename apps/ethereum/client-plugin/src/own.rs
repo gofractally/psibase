@@ -877,6 +877,15 @@ impl Asking {
     /// gave it) back to the deposit's block, and the deposit's receipt
     /// there. Adds its steps to `steps`. Answers them, and how many blocks
     /// short of the deposit's they end (more than one proof walks back).
+    ///
+    /// WHAT IS PROVEN IS THE DEPOSIT, NOT THE HASH'S TIE TO IT. The steps
+    /// prove the receipt at a place of the block, and so the deposit the
+    /// row shows (the vault's event in it). That the transaction of the
+    /// hash named is the one at that place is the node's word: the
+    /// block's list of its transactions' hashes is taken as answered,
+    /// and a receipts trie is keyed by the place. A row's states before
+    /// "proof ready" are the node's word altogether. (A deposit this
+    /// wallet sent is held to what was sent: `pass`.)
     async fn walk(
         &self,
         hash: &str,

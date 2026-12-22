@@ -615,28 +615,43 @@ BOUNDS; what is not used is not paid for.
    OF THE BRIDGE'S OWN VAULT by the bridge's own rule
    (`ethbridge_core::deposit`, the function the service reads a proof
    with): nothing to bring over, in words.
-2. The bridge's query service, once: which of the deposits it has credited
-   (`credited(ids)`: one that is, by anybody's proof, is credited, and
-   nothing is proven twice), and what the relay holds that a proof of
-   finality must agree with (`relay`: its network, its period's committee
-   and the next one's, its finalized block). The headers the relay holds
-   are the relay's own plugin's live answer: no node is asked for them.
+2. The bridge's query service: which of the deposits it has credited
+   (`credited(ids)`, asked 32 at a time, which is that query's own bound:
+   one that is credited, by anybody's proof, is not proven again), and
+   what the relay holds that a proof of finality must agree with
+   (`relay`: its network, its period's committee and the next one's, its
+   finalized block). A transaction that made MORE THAN 32 deposits is
+   said to be more than a proof from an app brings over at once, and that
+   a relayer can bring them over. The headers the relay holds are the
+   relay's own plugin's live answer: no node is asked for them.
 3. Where the relay holds a block at or after the deposit's and is not
    about to go stale, the proof walks back from that block and NO BEACON
    NODE IS ASKED. Otherwise the beacon node is asked twice: its newest
    finality update (`/eth/v1/beacon/light_client/finality_update`), and
-   the updates from the period before the relay's to the one before the
-   newest finality's (`/eth/v1/beacon/light_client/updates`). The second
-   is where the keys of the committee that signed come from (a period's
-   committee is the one the period before names as the next), and they
-   are part of the proof; and where the relay is one or more
-   sync-committee periods behind (at most seven), each of those periods'
-   updates is a step that brings it through. Each is held to the network
-   and the committee THE RELAY holds, never to what the beacon node
-   names, and to everything the relay's validator checks but the
-   committee's signature (below). A finalized block before the deposit's:
-   "In Ethereum block N. Ethereum has made final up to block M", and when
-   to come back.
+   the updates from the period before the relay's through the newest
+   finality's own period (`/eth/v1/beacon/light_client/updates`). The
+   second is where the keys of the committee that signed come from (a
+   period's committee is the one the period before names as the next),
+   and they are part of the proof; and where the relay is one or more
+   sync-committee periods behind, each of those periods' updates is a
+   step that brings it through. Each is held to the network and the
+   committee THE RELAY holds, never to what the beacon node names, and to
+   everything the relay's validator checks but the committee's signature
+   (below). A finalized block before the deposit's: "In Ethereum block N.
+   Ethereum has made final up to block M", and when to come back.
+   HOW FAR BEHIND A RELAY MAY BE is the relay's own word, not a number
+   here: it takes no finality once it has gone longer without one than
+   it trusts one for (`expiresAt`, as its plugin shows it; its operator
+   sets it up anew then). From two minutes before that moment the row
+   says so and nothing is offered. A beacon node whose newest finality is
+   more than seven periods after the relay's is refused as not of now
+   (seven periods are the longest a relay can be set to trust).
+   FROM GLOAS, by the relay's schedule, a finality update names the
+   Ethereum block it builds on by its hash and nothing more of it: that
+   block's header is asked of the person's Ethereum node
+   (`eth_getBlockByHash`), held here to that hash, and carried in the
+   step. A node that does not have the block, or answers another for it,
+   is said of that node by its name.
 4. The execution headers from that block back to the deposit's, asked 16
    at a time, EACH ENCODED AND HASHED HERE and held to the hash its child
    names (a node's own `hash` member is not read). At most 128 in one
@@ -655,6 +670,23 @@ BOUNDS; what is not used is not paid for.
 
 The row then says "proof ready", and what the press sends: how many proof
 steps in how many transactions.
+
+**What a row proves, and what is the node's word.** Until a row says
+"proof ready", everything on it is as the person's Ethereum node says. A
+proof, once made, proves THE DEPOSIT THE ROW SHOWS: the vault's event
+(its number, coin, amount and account), in a receipt under a header the
+relay holds or will hold. That this deposit was made by the transaction
+whose hash was named stays the node's word: a block's receipts are keyed
+by a transaction's place, not by its hash, and no header commits to the
+hash from an app's reach. So for a deposit named by its hash the person
+reads the row (the amount, the coin, the account) before the press; and
+for a deposit THIS WALLET SENT, what was sent is kept, and a receipt that
+shows another deposit under its hash, or none, is not believed (the row
+says so, and to pick another node). A deposit is shown as "credited" only
+where its receipt was proven on this device; one that the bridge has
+credited already, as the node says which deposit it is, is "nothing to
+bring over", with the node named and "That it made it is not checked on
+this device."
 
 **A deposit's states** (`moves.deposits[].state`): 0 sent; 1 in a block
 (`block`); 2 final on Ethereum (a proof could not be made, and why); 3
@@ -707,7 +739,9 @@ the row says so.
 **What is kept, and where.** The list is ON THIS DEVICE ONLY, for the
 account, in one more persistent table of the plugin (`OwnDeposit`: the
 transaction's hash, its coin, amount and account as last read, its state,
-its block; at most 20 a network, and one that is over makes way first).
+its block; at most 20 a network, and one that is over makes way first:
+where all twenty are still on their way, one more is refused, at a move
+in before the vault is asked to sign).
 `moves.kept` says so in words, and a view shows them. A proof is not
 kept: a read makes it again. On another device the person names the
 deposit by its hash.
@@ -730,21 +764,29 @@ person may have allowed it since): nothing is claimed of that then.
 Review, then Move in, as Send is two presses). The Wallet and the Bridge
 screen list "Moving in" where the person follows a deposit
 (`components/deposits.tsx`, `hooks/use-own-deposits.ts`): each row's
-amount, state and the plugin's sentence, "Bring it over" where the proof
-is ready, "Read again", and "Take off the list" for one that is over. The
+amount, state, account and the plugin's sentence, "Bring it over" where
+the proof is ready, "Read again", and "Take off the list" for every row
+but one whose press is under way (the one rule, the terminal view's
+too). The
 Bridge screen's Move in still shows the call for a wallet of the person's
 own, and under it takes the deposit's transaction hash. Settings lists the
 beacon nodes under the Ethereum nodes (`components/beacon-nodes.tsx`).
-The page calls `deposit_read` when one of the two screens is opened or
-come back to WITH A DEPOSIT ON ITS WAY, and on "Read again"; nothing else.
+The page tells the plugin (`deposit_read`) whenever one of the two
+screens is opened or come back to, and on "Read again"; nothing else.
+WHETHER ANYTHING IS THEN READ is the plugin's to know (a deposit on its
+way: where there is none it asks nobody), and the page holds no rule
+about it.
 
 **In the terminal view.** The Deposit screen (2) lists the same rows from
-its sixth query: `h` names a deposit by its hash, `r` reads, `o` brings
-over the first whose proof is ready, `x` takes the first that is over off
-the list, `n` and `e` name the person's own Ethereum node and beacon node
-(`clpsi outside allow eth <host>` allows a host there). A terminal has no
-vault, so it sends nothing to Ethereum: it brings over what was sent
-elsewhere.
+its sixth query, each with its account and the first digits of its hash:
+`h` names a deposit by its hash (which reads), `r` reads, and NOTHING
+ELSE READS there (opening the screen does not). `o` brings over the one
+deposit whose proof is ready and `x` takes the one that can go off the
+list; where there are several, each asks WHICH, by the first digits of
+its hash, and says which it took. `n` and `e` name the person's own
+Ethereum node and beacon node (`clpsi outside allow eth <host>` allows a
+host there). A terminal has no vault, so it sends nothing to Ethereum: it
+brings over what was sent elsewhere.
 
 **What an app cannot prove today.** A block with ONE receipt longer than
 1 MiB (a client's bound on an outside host's answer): the row says so,
