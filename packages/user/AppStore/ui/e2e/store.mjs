@@ -13,7 +13,10 @@
 //        APP (a listed app with a complete listing that is on nobody's
 //             dock yet, is no game, is NOT pre-added and states no
 //             `minQuota` in its listing: its add is kept on the device
-//             and sends nothing; default contacts),
+//             and sends nothing; default forum. Not contacts or any
+//             other app of the package's pre-added list, STORE.md
+//             "Pre-added apps": such a card says "On every dock" and
+//             is not counted),
 //        NEEDS (a listed app whose listing states a `minQuota`, on
 //               nobody's dock yet; optional: with it, the one question
 //               of an add with a need is walked),
@@ -28,7 +31,7 @@
 // Beside it: packages/user/Home/ui/e2e/lib.mjs, and playwright-core.
 import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, shots, signUpAtWww, step } from "./lib.mjs";
 
-const APP = process.env.APP ?? "contacts";
+const APP = process.env.APP ?? "forum";
 const BARE = process.env.BARE ?? "";
 const NEEDS = process.env.NEEDS ?? "";
 const PHASE = process.env.PHASE ?? "first";

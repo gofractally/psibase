@@ -9,7 +9,9 @@
 //
 // The write is made by the app's own page calling its own client plugin, as the app does: APP must have a
 // method of its plugin that writes one small file through `ipfs.apps` `app_write` and one that reads it back,
-// each taking and answering the bytes as lowercase hex. Default: chat, `settings_write` / `settings_read`
+// each taking and answering the bytes as hex. What is read back is compared with what was written AS BYTES
+// (`sameBytes`): the letters' case is the writer's of the answer (psio's JSON writer says upper case), and is
+// nothing of the file's. Default: chat, `settings_write` / `settings_read`
 // (packages/user/Chat/client-plugin: the sealed seed file; at most 4096 bytes).
 //
 //   node added-app.mjs <port>
@@ -58,6 +60,18 @@ const call = (frame, method, args) =>
         },
         [method, args],
     );
+/** The bytes an answer or an argument stands for: hex in either case, or the numbers themselves; undefined: neither. */
+const bytesOf = (value) => {
+    if (typeof value === "string") return /^(?:[0-9a-fA-F]{2})*$/.test(value) ? Uint8Array.from(Buffer.from(value, "hex")) : undefined;
+    if (value instanceof Uint8Array) return value;
+    return Array.isArray(value) && value.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) ? Uint8Array.from(value) : undefined;
+};
+/** Whether two of those are the same bytes. */
+const sameBytes = (one, other) => {
+    const a = bytesOf(one);
+    const b = bytesOf(other);
+    return a !== undefined && b !== undefined && a.length === b.length && a.every((n, i) => n === b[i]);
+};
 const FIRST = "0badc0de".repeat(8);
 const SECOND = "feedface".repeat(8);
 
@@ -81,7 +95,7 @@ await step(a, `${APP}'s first write through Files, within the default: no approv
     check(!("failed" in wrote), `the write failed: ${wrote.failed}`);
     check(!approval(a), "Files asked about an added app's first write within the default");
     const read = await call(app, READ, {});
-    check(read.ok === FIRST, `the file reads back ${JSON.stringify(read).slice(0, 120)}`);
+    check(sameBytes(read.ok, FIRST), `the file reads back ${JSON.stringify(read).slice(0, 120)}`);
     await a.page.screenshot({ path: `${shots}/added-app-1-first-write.png` });
 });
 
@@ -110,7 +124,7 @@ await step(a, `after Stop the same write ASKS: Files' approval page is shown for
     const wrote = await writing;
     check("failed" in wrote, "the write went through after Stop and a no");
     const read = await call(app, READ, {});
-    check(read.ok === FIRST, `the file is not what it was before the refused write: ${JSON.stringify(read).slice(0, 120)}`);
+    check(sameBytes(read.ok, FIRST), `the file is not what it was before the refused write: ${JSON.stringify(read).slice(0, 120)}`);
     return wrote.failed;
 });
 
