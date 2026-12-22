@@ -3012,7 +3012,7 @@ mod tests {
     /// roots; forgetting every account's keys; every account's roots.
     #[test]
     fn a_key_put_aside_signs_nothing_more_and_the_other_account_is_answered_as_before() {
-        let dir = std::env::temp_dir().join(format!("clpsi-vault-aside-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-signs-{}", std::process::id()));
         let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
         let before = answered_for(&mut server, "alice", &alices);
         let bob = answered_for(&mut server, "bob", &bobs);
