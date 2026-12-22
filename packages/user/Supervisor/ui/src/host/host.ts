@@ -690,7 +690,8 @@ export class ClientHost {
     /**
      * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
      * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
-     * (`answer`), or its plugin lets go of it. Nothing of the app is followed until then: `saysHeld`.
+     * (`answer`), its plugin lets go of it, or the instance that made it is over (`instanceOver`). Nothing of the app
+     * is followed until then: `saysHeld`.
      */
     private passedOn = new Map<number, string>();
     /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
@@ -1404,6 +1405,16 @@ export class ClientHost {
      * gone, and with the count dropped below the app's next moment would pass it on: the node asked for what nobody
      * hears), and the counts of its reads and subscriptions that failed (what the one before could not read is no
      * reason to make its successor wait).
+     *
+     * AND WHAT WAS SAID OF THEM (`saysHeld`) IS OVER WITH IT:
+     *   - ITS SUBSCRIPTIONS THAT WERE PASSED ON AND ARE NOT ANSWERED (`passedOn`: a page that connects is a moment of
+     *     the app, so the connect that brings the new plugin may have passed one on a moment before). Its
+     *     subscription is dropped above, so no answer ever comes for the call: left there, the app counted as on
+     *     hold for as long as the host lived, and every page of it was told "not live" with nothing held.
+     *   - THAT ITS PAGES WERE TOLD SO (`saidHeld`). Nobody is owed the "live" that ends it: the pages that were told
+     *     are set apart (`leftBehind`, which follows this wherever it is called) or are being connected, and those
+     *     are told what holds when they are served (`serve`). Left there, the next turn of the host told the app's
+     *     pages "live": a second time to the page that connected, and to a page of an app that has no plugin (`gone`).
      */
     private instanceOver(app: string) {
         for (const [number, sub] of [...this.subs]) {
@@ -1412,6 +1423,8 @@ export class ClientHost {
             if (!sub.head) this.socket?.unsubscribe(number);
         }
         for (const [id, held] of [...this.held]) if (held.app === app) this.held.delete(id);
+        for (const [id, whose] of [...this.passedOn]) if (whose === app) this.passedOn.delete(id);
+        this.saidHeld.delete(app);
         this.failedSubs.delete(app);
         this.failedReads.delete(app);
     }
