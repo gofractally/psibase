@@ -236,7 +236,7 @@ export function Details({ market, book, stamp, margin, orders, extras, unread, f
         ...(failed !== null ? [`the last press that failed was answered: ${failed}`] : []),
         ...(margin
             ? [
-                  `Margin (stage 2, sample data): margin ${margin.maintenance_margin / 1000}; borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
+                  `Lending (stage 2, sample data): borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
                   `a stop is watched by this app, as an order's time is: while this app is open on one of your devices${extras.length ? "" : ""}`,
               ]
             : []),

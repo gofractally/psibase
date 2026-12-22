@@ -851,28 +851,35 @@ describe("the contract's shape", () => {
     });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();
-        expect(await now(d.features)).toEqual({ stage2: false, lending: false, pay_back: false });
+        expect(await now(d.features)).toEqual({ stage2: false, lending: false });
         expect([await now(d.margin_market(1)), await now(d.lending_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "SPOT"))]).toEqual([null, null, [], null]);
         expect(await now(d.order_extras)).toEqual([]);
-        expect(await now(d.margin_balances(1))).toEqual([]);
-        expect(await now(d.open_positions)).toEqual([]);
         for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
         expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { kind: "LEND" }), null))).toMatchObject({ refused: "bad kind" });
         expect((await now(d.orders(null))).every((o) => o.kind !== "LEND")).toBe(true);
     });
-    it("with stage 2 on the Margin account takes a deposit and lets go only of what may move", async () => {
-        const d = dummy({ stage2: true, show: "position" });
-        const held = async () => (await now(d.margin_balances(1))).find((b) => b.token.id === BTC)!;
-        const btc = await held();
-        expect(btc.movable).toBeGreaterThan(0n);
-        expect(btc.movable).toBeLessThan(btc.amount);
-        expect(await d.to_spot(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect(await d.withdraw_margin(1, BTC, btc.movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
-        expect((await d.to_spot(1, BTC, btc.movable / 2n)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n);
+    it("with stage 2 on and no state of the margin account asked for, lending and stops are there and nothing of margin is: its queries are empty and every way into a margin account says margin not open", async () => {
+        const d = dummy({ stage2: true });
+        expect(await now(d.features)).toEqual({ stage2: true, lending: true });
+        expect([(await now(d.lending_market(1)))?.id, (await now(d.orders(null))).some((o) => o.kind === "LEND"), (await now(d.stops(null))).length]).toEqual([1, true, 1]);
+        expect([await now(d.margin_market(1)), await now(d.positions(null)), await now(d.margin_move(1, USD, 1n, "SPOT"))]).toEqual([null, [], null]);
+        for (const r of [await d.to_margin(1, USD, 1n), await d.to_spot(1, USD, 1n), await d.withdraw_margin(1, USD, 1n), await d.deposit(USD, 1n, "MARGIN", 1, false)]) expect(r).toMatchObject({ state: "REFUSED", refused: "margin not open" });
+        expect(await now(d.quote(limit("BUY", "60000", 1_000_000n, { mode: "MARGIN" }), null))).toMatchObject({ refused: "margin not open" });
+    });
+    it("a margin account takes a deposit and lets go only of what may move", async () => {
+        // (0.1 BTC held against 4,000 USD owed: what is over 1.25 times the loan may leave, and no more)
+        const d = dummy({ margin: "long" });
+        const held = async () => readRows(await now(d.positions(1)))[0].held.base;
+        const had = await held(), movable = (await now(d.margin_move(1, BTC, 1n, "SPOT")))!.most!; // prettier-ignore
+        expect(movable).toBeGreaterThan(0n);
+        expect(movable).toBeLessThan(had);
+        expect(await d.to_spot(1, BTC, movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect(await d.withdraw_margin(1, BTC, movable + 1000n)).toMatchObject({ state: "REFUSED", refused: "would breach maintenance margin" });
+        expect((await d.to_spot(1, BTC, movable / 2n)).state).toBe("APPLIED");
+        expect(await held()).toBe(had - movable / 2n);
         expect((await d.deposit(BTC, 1_000_000n, "MARGIN", 1, false)).state).toBe("APPLIED");
-        expect((await held()).amount).toBe(btc.amount - btc.movable / 2n + 1_000_000n);
+        expect(await held()).toBe(had - movable / 2n + 1_000_000n);
     });
 });
 

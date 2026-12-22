@@ -244,15 +244,6 @@ dialog select{width:100%;min-height:46px;border-radius:8px;border:1px solid var(
 
 #ntabs{display:none}
 .modes{margin:12px 12px 0}.modes button{flex:1}
-.health{display:inline-flex;align-items:center;gap:8px}
-.health .hb{width:64px;height:8px;border-radius:4px;background:var(--chip);overflow:hidden;display:inline-block}
-.health .hb i{display:block;height:100%;background:var(--up)}
-.health.mid .hb i{background:var(--warn)} .health.low .hb i{background:var(--down)}
-.tag.risk{background:var(--down);color:#fff;font-weight:650}
-.posgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:14px 12px}
-.posgrid .stat b{font-size:15px}
-.poshead{display:flex;align-items:center;gap:10px;padding:10px 12px 0;flex-wrap:wrap}
-.poshead b{font-size:16px} .poshead .sp{flex:1}
 .close{min-height:44px;padding:0 18px;border-radius:8px;background:var(--accent);color:var(--accent-ink);font-weight:650}
 th.grp{text-align:center;border-bottom:0;padding-bottom:0}
 
@@ -297,7 +288,7 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   .lv{min-height:44px;font-size:15px} .tr{min-height:32px;font-size:14px}
   #trades,#account{max-height:none}
   #acct{min-height:260px;max-height:560px}
-  .pool,.posgrid{grid-template-columns:1fr 1fr}
+  .pool{grid-template-columns:1fr 1fr}
   #picker{left:8px;top:54px}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}

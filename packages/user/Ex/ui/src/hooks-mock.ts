@@ -13,8 +13,7 @@
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
-//   ?stage2=on                                    margin, lending and stops (dummy data)
-//   ?show=position | risk                         (with stage2) something borrowed; near its limit
+//   ?stage2=on                                    lending, stops and the pool's exit over 24 h (dummy data); no margin
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both | wide
 //                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
 //                                                 the form opens on Margin), and the state of the person's margin

@@ -936,7 +936,7 @@ describe("a market order's Total is the quote's figure of the trade, in both for
     const offer = [{ side: "SELL" as const, price: market.best_ask!, remaining: 50_000_000n }];
     const forms: [string, string, (m: typeof import("./components/margin"), f: typeof import("./components/form")) => React.ReactNode][] = [
         ["margin", "type=market&side=buy", (m) => <m.MarginForm market={market} book={offer} position={undefined} margin={side} orders={[]} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />],
-        ["spot", "", (_m, f) => <f.OrderForm market={market} book={offer} balances={[]} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />],
+        ["spot", "", (_m, f) => <f.OrderForm market={market} book={offer} balances={[]} orderCount={0} setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />],
     ]; // prettier-ignore
     /** What `amount` of the base token trades for (quote atoms): about 1.99 a token, more with the size; `moved`: the market since. */
     const tradesFor = (a: bigint, moved = 0n) => (a * (19_900n + moved + a / 50_000n)) / 1_000_000n;
@@ -1006,7 +1006,7 @@ describe("a market order's Total is the quote's figure of the trade, in both for
 });
 
 describe("the spot form, over the plugin's answers of the play to a forced cover", () => {
-    const spotIn = (market: Market) => (_m: unknown, f: typeof import("./components/form")) => <f.OrderForm market={market} book={[]} balances={[]} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />;
+    const spotIn = (market: Market) => (_m: unknown, f: typeof import("./components/form")) => <f.OrderForm market={market} book={[]} balances={[]} orderCount={0} setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />;
     /** The form with an order typed: at the market, or at a price; a purchase, or a sale. */
     const typed = async (q: Quote | null, market: Market, order: { sell?: boolean; price?: string; amount: string }) => {
         await mount("", LIVE, answering(q), spotIn(market), [market]);
@@ -1044,7 +1044,7 @@ describe("the spot form, over the plugin's answers of the play to a forced cover
         const reads = (of: bigint): Quote => ({ ...back, base: of, quote: (of * back.quote) / back.base, fee: (of * back.fee) / back.base + 1n, at_most: (of * back.at_most) / back.base + 1n });
         const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (h(reads(order.amount)), () => undefined) } as unknown as Partial<ExHooks>;
         const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
-        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} orderCount={0} setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
         await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
         await settle();
         const atoms = () => BigInt(Math.round(Number((document.querySelector("#amount") as HTMLInputElement).value) * 10 ** after.base.precision));
@@ -1067,7 +1067,7 @@ describe("the spot form, over the plugin's answers of the play to a forced cover
         const held: (() => void)[] = [];
         const plugin = { quote: (order: OrderInput) => (h: (v: Quote) => void) => (held.push(() => h(reads(order.amount))), () => undefined) } as unknown as Partial<ExHooks>;
         const balances: Balance[] = [{ token: after.quote, wallet: 0n, spot: have, in_orders: 0n, claimable: 0n }];
-        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} marginBalances={[]} orderCount={0} mode="SPOT" setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
+        await mount("", LIVE, plugin, (_m, f) => <f.OrderForm market={after} book={[]} balances={balances} orderCount={0} setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />, [after]);
         await act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click());
         const box = () => (document.querySelector("#amount") as HTMLInputElement).value;
         await press("#form .pct button:last-child");
@@ -1660,7 +1660,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         const tabs = [...document.querySelectorAll("#atabs button")].map((b) => (b.textContent ?? "").replace(/\d+$/, ""));
         expect(tabs).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
         expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market", "Transfer"], "margin"]);
-        expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]"), document.querySelector("#marginbox"), document.querySelector("#ratebox")]).toEqual([null, null, null, null, null, null]);
+        expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]")]).toEqual([null, null, null, null]);
         // THE STRIP IS THE ONE ROW IT IS IN SPOT (no margin figure, no rate in it); the two rates of borrowing now stand
         // among the Pool tab's figures, as the market's margin side says them, and nowhere on another chart tab.
         let rates: MarginMarket | null = null;

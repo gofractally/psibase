@@ -405,14 +405,7 @@ describe("the sheets: a balance that could not be read is a dash, and the button
         await rows(NO_ROWS_WORDS);
         expect([way(), avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([["WALLET", "SPOT"], ["0", false, false], "Nothing in wallet", true]);
     });
-    it("the mock-up's own sheets that rest on a balance (the transfer of the design before, a lending order's move): a dash, and off with the reason", async () => {
-        await page("stage2=on&atab=balances");
-        await until("the rows", () => there('#acct tr[data-token="2"] [data-transfer]'));
-        await press('#acct tr[data-token="2"] [data-transfer]');
-        expect([text("#dlg h3")?.startsWith("Transfer "), document.querySelector("#t-max")?.tagName]).toEqual([true, "BUTTON"]);
-        await rows(NO_ROWS_WORDS);
-        expect([document.querySelector("#t-max")?.tagName, text("#t-max")]).toEqual(["B", "—"]);
-        expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
+    it("the mock-up's own sheet that rests on a balance (a lending order's move): a dash, and off with the reason", async () => {
         await page("stage2=on&atab=lending");
         await until("the order", () => there("#acct [data-edit]"));
         await press("#acct [data-edit]");

@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -68,6 +68,9 @@
 //     finger) and a press, Enter or Space opens the guide: the same bar larger, each label where its part stands, the
 //     level now and the forced-cover price as the form says it, whole within the window in dark and in light; it
 //     closes by its own close, Escape and a press outside, the focus back on the row; one guide at a time;
+//   - "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin
+//     column only where the margin of the market shown is open, the first figure "Spot" beside it and "Available"
+//     where there is none;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -1925,6 +1928,24 @@ for (const engine of ENGINES) {
                 await page.close();
             }
         }
+        // ---- "heads": BALANCES IS HEADED BY WHAT STANDS BESIDE IT, on the sample page as with a network's flags: a Margin column
+        // only where the margin of the market shown is open (a cell in every row), the first figure headed "Spot" beside
+        // it, and "Available" where there is none.
+        if (part("heads") && !keptOnly) {
+            for (const [query, market, open] of [["margin=long", 1, true], ["margin=long&flags=network", 1, true], ["margin=long&market=2", 2, false], ["margin=long&flags=network&market=2", 2, false]]) {
+                const page = await context.newPage();
+                await page.goto(`file://${FILE}?tick=off&${query}&atab=balances${narrow ? "&tab=account" : ""}`);
+                await page.waitForSelector("#acct tr[data-token]");
+                // (what the plugin says of the market's margin has been heard, and the page drawn after it)
+                const side = await page.evaluate((id) => new Promise((done) => globalThis.exMock.margin_market(id)((v) => done(!!v?.open))), market);
+                if (open) await page.waitForSelector("#th-margin");
+                await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                const heads = await page.evaluate(() => ({ first: document.querySelector("#th-spot")?.textContent ?? null, margin: document.querySelector("#th-margin")?.textContent ?? null, cells: document.querySelectorAll("#acct td[data-margin]").length, rows: document.querySelectorAll("#acct tr[data-token]").length }));
+                const right = open ? heads.first === "Spot" && /^Margin/.test(heads.margin ?? "") && heads.rows > 0 && heads.cells === heads.rows : heads.first === "Available" && heads.margin === null && heads.cells === 0;
+                ok(side === open && right, `Balances (${query}): ${open ? "the market's margin is open and the table has no Margin column in every row, or its first figure is not headed Spot" : "the market's margin is not open and the table has a Margin column, or its first figure is not headed Available"}`, { open: side, ...heads });
+                await page.close();
+            }
+        }
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
             await context.close();
@@ -2217,7 +2238,7 @@ for (const engine of ENGINES) {
             const margin = await tall();
             await press(page, "#modes button:first-child");
             const spot = await tall();
-            ok(margin === spot && (await page.locator("#marginbox, #ratebox").count()) === 0, "the strip is not the same row in Margin as in Spot", { margin, spot });
+            ok(margin === spot, "the strip is not the same row in Margin as in Spot", { margin, spot });
             await page.close();
         }
 

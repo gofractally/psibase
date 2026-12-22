@@ -2,7 +2,7 @@
 // lending, history, and their part of the pool.
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, HistoryState, LendingMarket, MarginBalance, Market, Mode, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stage2Position, Stop, TokenInfo } from "../hooks";
+import type { Balance, Entry, HistoryState, Market, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
 import { about, amount, dayText, shortStamp, stamp, timeText, units } from "../lib/num";
 import { carried, poolSize, sharesWorth } from "../lib/pool";
@@ -12,8 +12,7 @@ import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expi
 import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
-import { RatioBar } from "./form";
-import { MarginPositions, type MarginSheet, OrderLoanRow, Rate, cancelRepays, marginOf, openPositions } from "./margin";
+import { MarginPositions, type MarginSheet, OrderLoanRow, cancelRepays, marginOf, openPositions } from "./margin";
 
 export type AccountTab = "orders" | "positions" | "balances" | "lending" | "history" | "pool";
 const MAX_ORDERS = 256;
@@ -30,12 +29,10 @@ const CoinIcon = () => <Icon d={<><circle cx="24" cy="24" r="15" /><path d="M24 
 const Empty = ({ icon, children }: { icon: ReactNode; children?: ReactNode }) => <div className="empty">{icon}{children}</div>; // prettier-ignore
 
 export function Account(props: {
-    market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; balances: Balance[]; marginBalances: MarginBalance[]; positions: Position[];
-    /** (The mock-up's design before: its positions.) */
-    before: Stage2Position[];
+    market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; balances: Balance[]; positions: Position[];
     /** Margin is open in the market shown. */
     marginOpen: boolean;
-    pending: Pending[]; mode: Mode; margin: LendingMarket | null; tab: AccountTab; setTab: (t: AccountTab) => void;
+    pending: Pending[]; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
     /** The history's newest rows as the page holds them open; null: no answer yet, or it could not be read (`unread`). */
     tail: Entry[] | null; unread: boolean; kept: HistoryState;
@@ -48,7 +45,7 @@ export function Account(props: {
     const positions = page.unread.positions !== null ? 0 : openPositions(props.positions).length;
     const tabs: [AccountTab, string][] = [
         ["orders", "Open orders"],
-        ...(features.margin || (features.stage2 && props.mode === "MARGIN") ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
+        ...(features.margin ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
         ["balances", "Balances"],
         ...(features.lending ? ([["lending", "Lending"]] as [AccountTab, string][]) : []),
         ["history", "History"],
@@ -98,7 +95,7 @@ export function Account(props: {
             <div id="acct" key={tab} className={pool ? "poolpane" : undefined}>
                 {!page.user ? <Empty icon={<UserIcon />} />
                     : tab === "orders" ? <Orders {...props} />
-                    : tab === "positions" ? (features.margin ? <MarginPositions positions={props.positions} orders={props.orders} extras={props.extras} stops={props.stops} open={props.openMargin} /> : <Positions positions={props.before} marginBalances={props.marginBalances} margin={props.margin} />)
+                    : tab === "positions" ? <MarginPositions positions={props.positions} orders={props.orders} extras={props.extras} stops={props.stops} open={props.openMargin} />
                     : tab === "balances" ? <Balances {...props} />
                     : tab === "lending" ? <Lending {...props} />
                     : tab === "history" ? <History tail={tail ?? []} known={tail !== null} unread={props.unread} kept={props.kept} orders={props.orders} seen={seen.current} back={back} setBack={setBack} pages={props.pages} />
@@ -249,45 +246,15 @@ function Orders(props: { market: Market; orders: Order[]; extras: OrderExtra[]; 
     ); // prettier-ignore
 }
 
-// -------------------------------------------------------------- positions
-function Positions(props: { positions: Stage2Position[]; marginBalances: MarginBalance[]; margin: LendingMarket | null }) {
-    const page = usePage(), pos = props.positions[0], m = pos && page.markets.find((x) => x.id === pos.market); // prettier-ignore
-    if (!pos || !m || !props.margin) return <Empty icon={<BoxIcon />}>No open position</Empty>;
-    const px = prices(m);
-    const held = (id: number) => props.marginBalances.find((x) => x.token.id === id)?.amount ?? 0n;
-    const two = (x: bigint, y: bigint) => (x > 0n || y > 0n ? <>{x > 0n && <>{px.base(x)} <Tok t={m.base} m={m} /></>}{x > 0n && y > 0n && " · "}{y > 0n && <>{px.quote(y)} <Tok t={m.quote} m={m} /></>}</> : "0");
-    const coll = units(held(m.quote.id), px.qp) + units(held(m.base.id), px.bp) * px.last;
-    const limit = 1e9 / props.margin.maintenance_margin, room = 1 - pos.ratio / limit; // prettier-ignore
-    const rate = pos.borrowed.base > 0n ? props.margin.rate.base : props.margin.rate.quote;
-    return (
-        <>
-            <div className="poshead">
-                <b><Pair m={m} /></b>
-                <span className="dim">Margin ratio</span>
-                <RatioBar ratio={pos.ratio} limit={limit} />
-                {room < 0.05 && <span className="tag risk">▲ At risk</span>}
-                <span className="sp" />
-                {page.features.pay_back && <button className="close" id="closepos" onClick={() => void page.act(page.hooks.pay_back(m.id), "Paid back")}>Pay back</button>}
-            </div>
-            <div className="posgrid">
-                <div className="stat"><small>Holding</small><b>{two(held(m.base.id), held(m.quote.id))}</b></div>
-                <div className="stat"><small>Borrowed</small><b>{two(pos.borrowed.base, pos.borrowed.quote)}</b></div>
-                <div className="stat"><small>Collateral</small><b>{about(coll, px.qp, 2)} <Tok t={m.quote} m={m} /></b></div>
-                <div className="stat"><small>Margin ratio</small><b id="posratio">{(pos.ratio / 1e4).toFixed(1)}%</b></div>
-                <div className="stat"><small>Mark</small><b>{px.text(px.last)}</b></div>
-                <div className="stat"><small>Liq. price</small><b className={room < 0.06 ? "down" : ""}>{pos.line ? px.grid(pos.line) : "—"}</b></div>
-                <div className="stat"><small>Rate now</small><b id="posrate"><Rate ppm={rate} /></b></div>
-                <div className="stat"><small>To limit {(limit / 1e4).toFixed(0)}%</small><b id="tolimit">{Math.max(0, (limit - pos.ratio) / 1e4).toFixed(1)}%</b></div>
-            </div>
-        </>
-    ); // prettier-ignore
-}
-
 // --------------------------------------------------------------- balances
-function Balances(props: { market: Market; balances: Balance[]; marginBalances: MarginBalance[]; positions: Position[]; marginOpen: boolean; openMargin: (sheet: MarginSheet) => void }) {
+function Balances(props: { market: Market; balances: Balance[]; positions: Position[]; marginOpen: boolean; openMargin: (sheet: MarginSheet) => void }) {
     const page = usePage(), { features } = page; // prettier-ignore
-    /** The Margin column: what the open market's margin account holds (the mock-up's design before: its one account). */
-    const column = features.stage2 || (!!features.margin && props.marginOpen);
+    /**
+     * THE MARGIN COLUMN: what the margin account of the market shown holds. It stands only where that market's margin is
+     * open, and the first figure is headed by what stands beside it: "Spot" beside a Margin column, "Available" where
+     * there is none.
+     */
+    const column = props.marginOpen;
     const unread = props.balances.some((b) => b.wallet === null);
     // (two tokens of this list that read alike are each written with its handle: the page's one rule, `tokensAlike`)
     const alike = tokensAlike(props.balances.map((b) => b.token), page.markets); // prettier-ignore
@@ -309,14 +276,14 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
             )}
             <table>
                 <thead>
-                    <tr><th>Token</th><th>{features.stage2 ? "Spot" : "Available"}</th>{column && <th id="th-margin">Margin{features.margin && <small><Pair m={props.market} /></small>}</th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
+                    <tr><th>Token</th><th id="th-spot">{column ? "Spot" : "Available"}</th>{column && <th id="th-margin">Margin<small><Pair m={props.market} /></small></th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>
                 <tbody>
                     {props.balances.map((b) => {
                         const t = b.token, has = b.spot > 0n; // prettier-ignore
                         const of = page.markets.find((m) => m.share_token === t.id), on = of && page.markets.find((m) => m.base.id === t.id); // prettier-ignore
                         // (the margin account is the open market's: of a token that is not one of its two there is none; an account that could not be read says no figure)
-                        const inMargin = features.margin ? (props.marginOpen && page.unread.positions === null ? marginOf(props.market, props.positions, t) : null) : (props.marginBalances.find((x) => x.token.id === t.id)?.amount ?? 0n);
+                        const inMargin = column && page.unread.positions === null ? marginOf(props.market, props.positions, t) : null;
                         const mg = inMargin ?? 0n;
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
@@ -331,7 +298,6 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
                                     {/* (to the wallet: from Spot where there is some; from the margin account of the market shown where what there is of the token is there alone) */}
                                     {(has || (features.margin && mg > 0n)) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id, ...(has ? {} : { place: "MARGIN" as const }) })}>Withdraw</button>}
                                     {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
-                                    {features.stage2 && !features.margin && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
                                     {features.margin && inMargin !== null && (has || mg > 0n) && <button className="mini" data-move={t.id} onClick={() => props.openMargin({ kind: "move", market: props.market.id, dir: has ? "in" : "out", token: t.id })}>Transfer</button>}
                                 </td>
                             </tr>

@@ -1,11 +1,10 @@
 // THE SHEETS over the page: entering and leaving the pool, a sale of pool
-// shares, a new market, an order's time, and (stage 2) the transfer of the
-// design before and a lending order's move. DEPOSIT AND WITHDRAW OPEN THE
-// PAGE'S ONE TRANSFER DIALOG (components/margin.tsx, `TransferSheet`), set
-// between the wallet and Spot.
+// shares, a new market, an order's time, and (stage 2) a lending order's
+// move. DEPOSIT AND WITHDRAW OPEN THE PAGE'S ONE TRANSFER DIALOG
+// (components/margin.tsx, `TransferSheet`), set between the wallet and Spot.
 import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
-import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, TokenInfo } from "../hooks";
+import type { Balance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
 import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
@@ -20,7 +19,7 @@ import { TransferSheet } from "./margin";
 import { Coin, Of, Pair, Tok } from "./token";
 
 /** `listed`: the person's tokens as the wallet lists them; null: the wallet has not let this app read; undefined: not said yet. */
-type Common = { close: () => void; market: Market; balances: Balance[]; listed: Balance[] | null | undefined; marginBalances: MarginBalance[]; orders: Order[]; extras: OrderExtra[] };
+type Common = { close: () => void; market: Market; balances: Balance[]; listed: Balance[] | null | undefined; orders: Order[]; extras: OrderExtra[] };
 
 export function Sheets({ sheet, marginOpen, ...common }: { sheet: Sheet | null; /** The margin of the market shown is open: its margin account is a place funds can go to and come from. */ marginOpen: boolean } & Common) {
     if (!sheet) return null;
@@ -30,7 +29,6 @@ export function Sheets({ sheet, marginOpen, ...common }: { sheet: Sheet | null; 
         const m = common.market, account = marginOpen && (sheet.token === m.base.id || sheet.token === m.quote.id) ? m.id : null; // prettier-ignore
         return <TransferSheet key={key} anchor="WALLET" market={account} out={sheet.what === "deposit"} other={sheet.place === "MARGIN" && account !== null ? "MARGIN" : "SPOT"} token={sheet.token} within={sheet.within} open={m} close={common.close} balances={common.balances} />;
     }
-    if (sheet.kind === "transfer") return <Transfer key={key} {...common} token={sheet.token} />;
     if (sheet.kind === "enter") return <EnterPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "exit") return <ExitPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "sell") return <SellShares key={key} {...common} id={sheet.market} />;
@@ -134,34 +132,8 @@ const Max = ({ id, label, atoms, token, unit, set }: { id: string; label: string
 ); // prettier-ignore
 /** The sheet's reason where the person's balances could not be read (null: they were read). */
 const useLost = () => noBalances(usePage().unread.balances);
-const Choice = <T extends string>({ id, items, value, set }: { id: string; items: [T, string][]; value: T; set: (v: T) => void }) => (
-    <div className="seg modes" id={id} style={{ marginBottom: 2 }}>
-        {items.map(([v, text]) => <button type="button" key={v} data-v={v} aria-pressed={v === value} onClick={() => set(v)}>{text}</button>)}
-    </div>
-); // prettier-ignore
 const least = (v: Quantity, tolerance: number): Quantity => (v * BigInt(1_000_000 - tolerance)) / 1_000_000n;
 const min = (a: Quantity, b: Quantity): Quantity => (a < b ? a : b);
-
-// ---------------------------------------------------------------- transfer
-function Transfer({ token, close, market, balances, marginBalances }: Common & { token: number }) {
-    const page = usePage(), { hooks } = page; // prettier-ignore
-    const [text, setText] = useState("");
-    const [dir, setDir] = useState<"in" | "out">("in");
-    const lost = useLost();
-    const row = balances.find((b) => b.token.id === token), mrow = marginBalances.find((b) => b.token.id === token); // prettier-ignore
-    const t = row?.token ?? mrow?.token ?? [market.base, market.quote].find((x) => x.id === token);
-    if (!t) return null;
-    const label = <Tok t={t} m={market} />, max = dir === "in" ? (row?.spot ?? 0n) : (mrow?.movable ?? 0n), v = parseAmount(text, t.precision); // prettier-ignore
-    const why = lost ?? (!v ? null : v > max ? (dir === "in" ? "Not enough balance" : "Over the margin limit") : null);
-    const send = () => (dir === "in" ? hooks.to_margin(market.id, token, v) : hooks.to_spot(market.id, token, v));
-    return (
-        <Frame title={<>Transfer {label}</>} ok="Transfer" done="Transferred" why={why} disabled={!v} close={close} send={send}>
-            <Choice id="t-dir" items={[["in", "Spot → Margin"], ["out", "Margin → Spot"]]} value={dir} set={setDir} />
-            <AmountField id="t-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
-            <div className="sum"><Max id="t-max" label={dir === "in" ? "Max" : "Can move"} atoms={lost ? null : max} token={t} unit={label} set={setText} /></div>
-        </Frame>
-    ); // prettier-ignore
-}
 
 // -------------------------------------------------------------- enter pool
 /** With one token or with both: what is not in the pool's proportion is converted in the pool on the way in. */

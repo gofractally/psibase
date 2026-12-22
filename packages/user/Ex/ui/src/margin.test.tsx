@@ -314,6 +314,30 @@ describe("the way into Margin, with the flags a network has (`?flags=network`: o
     });
 });
 
+describe("Balances: the Margin column and the heading of the first figure", () => {
+    /** The first figure's heading, the Margin column's (null: there is none), and whether every row has a Margin cell or none has. */
+    const heads = (doc: Document) => {
+        const rows = doc.querySelectorAll("#acct tr[data-token]").length, cells = doc.querySelectorAll("#acct td[data-margin]").length; // prettier-ignore
+        return [doc.querySelector("#th-spot")?.textContent ?? null, doc.querySelector("#th-margin")?.textContent ?? null, cells === 0 ? "none" : cells === rows ? "every row" : `${cells} of ${rows}`];
+    };
+    it("the column stands only where the margin of the market shown is open, and the first figure is headed by what stands beside it: Spot beside a Margin column, Available where there is none; the sample page and a network's flags draw the same from the same facts, and the switch of lending and stops alone draws no column", async () => {
+        const open = ["Spot", "MarginBTC/USD", "every row"], none = ["Available", null, "none"]; // prettier-ignore
+        // (market 2 of the mock-up has no margin side; without `margin=` no market has one)
+        const pages: [string, number, boolean][] = [["margin=long", 1, true], ["margin=long&flags=network", 1, true], ["margin=long&market=2", 2, false], ["margin=long&flags=network&market=2", 2, false], ["stage2=on", 1, false], ["", 1, false]];
+        for (const [query, market, isOpen] of pages) {
+            const doc = await page(query + "&atab=balances");
+            await until("the rows", () => !!doc.querySelector("#acct tr[data-token]"));
+            // (what the plugin says of the market's margin has been heard, and the page drawn after it)
+            expect((await first(mock().margin_market(market)))?.open ?? false).toBe(isOpen);
+            await until("the column", () => !isOpen || !!doc.querySelector("#th-margin"));
+            await act(async () => new Promise((r) => setTimeout(r, 30)));
+            expect([query, ...heads(doc)]).toEqual([query, ...(isOpen ? open : none)]);
+            await act(async () => root?.unmount());
+            root = null;
+        }
+    });
+});
+
 describe("the Positions tab's count", () => {
     /** What the tab says (its word, its count if it has one), and what its pane lists. */
     const tab = (doc: Document) => ({ says: outsideCount(one(doc, '#atabs [data-atab="positions"]')), count: doc.querySelector("#n-pos")?.textContent ?? null, rows: doc.querySelectorAll("#positions .pm").length, none: doc.querySelector("#nopos")?.textContent ?? null });

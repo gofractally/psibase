@@ -368,7 +368,7 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.text("#live")).includes("Live"), "not marked Live");
     ok(/Today/.test(await w.text("#strip")) && /^(▲ \+|▼ -?)\d+\.\d\d%$/.test((await w.text("#chg")).trim()), "the change since 00:00 UTC is not shown as Today");
     // stage 2 is off: none of it is on the page
-    for (const s of ["#modes", "#marginbox", '[data-atab="lending"]', '[data-atab="positions"]']) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
+    for (const s of ["#modes", '[data-atab="lending"]', '[data-atab="positions"]']) ok((await w.count(s)) === 0, `stage 2 is off but ${s} is on the page`);
     ok(!(await w.text(".types")).includes("Stop"), "stage 2 is off but Stop is offered");
     ok(!(await w.text("#mode")).includes("Rate"), "stage 2 is off but the Rate chart is offered");
     await w.targets("the first view");
@@ -870,10 +870,11 @@ async function states(context, narrow, tag) {
 
 // ----------------------------------------------------------------- stage 2
 async function stage2(context, narrow, tag) {
-    const w = await open(context, "tick=off&stage2=on&show=position", narrow);
+    const w = await open(context, "tick=off&stage2=on", narrow);
     const { page } = w;
     await w.section("order");
-    ok((await w.count("#modes button")) === 2, "stage 2 is on but Spot / Margin is not offered");
+    // (the switch alone is lending and stops: nothing of margin, which the page has only where a market's margin is open)
+    ok((await w.count("#modes")) === 0 && (await w.count('[data-atab="positions"]')) === 0, "stage 2 is on alone and Spot / Margin, or a Positions tab, is offered");
     await w.fold("closed", "Advanced");
     await w.press("#adv");
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only|Lend", "stage 2 is on but Lend is not offered");
@@ -901,41 +902,24 @@ async function stage2(context, narrow, tag) {
     await w.until("two stops", async () => (await w.count("#acct tr[data-stop]")) === 2);
     await w.press("#acct tr[data-stop]:first-of-type [data-cstop]");
     await w.until("one stop", async () => (await w.count("#acct tr[data-stop] [data-cstop]")) === 1);
-    // margin
+    // (the form is a limit order's again, as the rest of the walk found it)
     await w.section("order");
     await w.press(".types button:nth-child(1)");
-    await w.press("#modes button:nth-child(2)");
-    await w.until("the margin figures", async () => (await w.count("#r-borrow")) === 1 && (await w.count("#r-ratio")) === 1 && (await w.count("#r-line")) === 1);
-    // (the strip is the same one row in Margin as in Spot: the rate is said where it is paid, and among the Pool tab's figures)
-    ok((await w.count("#marginbox")) === 0 && (await w.count("#ratebox")) === 0, "the strip shows a margin figure or a borrow rate in Margin");
-    await w.atab("positions");
-    ok((await w.text("#acct")).includes("Borrowed") && (await w.count("#closepos")) === 1, "the position is not shown");
-    // (a rate of interest is said by the page's one word for it)
-    const rateNow = await w.text("#posrate");
-    ok(/^\d+\.\d\d% APR$/.test(rateNow), `the position's rate now is not said as an APR: "${rateNow}"`);
-    await w.targets("positions");
     await w.atab("lending");
     ok((await w.count("#acct [data-earning]")) >= 1, "lending orders are not shown");
     await w.targets("lending");
     await w.press("#acct [data-edit]");
     ok((await w.text("dialog h3")).startsWith("Edit "), "a lending order's edit does not open");
     await w.press("dialog .foot .ghost");
-    // (the design before: Deposit is the page's one Transfer dialog between the wallet and Spot; its own transfer between Spot and Margin follows)
+    // (with the switch alone no margin account is a place: Balances has no Margin column, its first figure is headed Available, and Deposit is the page's one Transfer dialog between the wallet and Spot)
     await w.atab("balances");
+    ok((await w.count("#th-margin")) === 0 && (await w.text("#th-spot")) === "Available", "with stage 2 alone Balances has a Margin column, or a first figure not headed Available");
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
     ok((await w.page.getAttribute("#mv", "data-to")) === "SPOT" && (await w.count("#mv-place")) === 0, "with stage 2 a deposit is not the Transfer dialog from the wallet to Spot alone");
     await w.targets("the deposit sheet with stage 2");
     await w.press("dialog .foot .ghost");
-    // (on a narrow page too: nothing a person can do on a wide one is missing)
-    await w.press('#acct tr[data-token="2"] [data-transfer]');
-    await w.targets("the transfer sheet");
-    await w.press('#t-dir [data-v="out"]');
-    ok((await w.text("dialog .sum")).includes("Can move"), "a transfer out of Margin does not say what can move");
-    await w.press("#t-max");
-    await w.press("#ok");
-    await w.toast("Transferred");
     await w.section("chart");
-    // (the exchange keeps no history of the rate: the chart has no Rate tab, with a margin side too)
+    // (the exchange keeps no history of the rate: the chart has no Rate tab, with lending on too)
     ok((await w.page.locator("#mode button").allInnerTexts()).join("|") === "Price|Depth|Pool" && (await w.count("#rtok")) === 0, "the chart offers a Rate tab, of a history nobody keeps");
     // THE POOL TAB WITH AN EXIT THAT WAITS: its line takes room from the charts. Less than their least is left, so they
     // are left out, and the figures, the buttons and the line's Cancel stay in view; the exit cancelled, they are back.

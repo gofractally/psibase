@@ -91,15 +91,13 @@ export function App() {
         const next = list.findIndex((p) => p.market > own.market);
         return next < 0 ? [...list, own] : [...list.slice(0, next), own, ...list.slice(next)];
     }, [own, everywhere]);
-    // (the mock-up's alone: lending, and the margin screens of the design before)
+    // (the mock-up's alone: lending; `margin` here is the market's lending side)
     const extras = useLive(`extras:${who}`, user && (stage2 || features.order_loan) ? () => hooks.order_extras : null) ?? [];
-    const marginBalances = useLive(`mbal:${who}:${id}`, user && stage2 && id !== null ? () => hooks.margin_balances(id) : null) ?? [];
-    const before = useLive(`pos:${who}`, user && stage2 && !features.margin ? () => hooks.open_positions : null) ?? [];
     const margin = useLive(`margin:${id}`, stage2 && id !== null ? () => hooks.lending_market(id) : null) ?? null;
-    // THE MARKET'S MARGIN IS OPEN: the plugin says so of the market (`MarginMarket.open`); in the mock-up's design before,
-    // the market has a lending side. Spot / Margin is offered by the form where this is so, and nowhere else.
-    const marginOpen = features.margin ? !!marginSide?.open : !!margin;
-    const mode: Mode = id !== null && marginOpen ? (modes[id] ?? (features.margin && asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
+    // THE MARKET'S MARGIN IS OPEN: the plugin says so of the market (`MarginMarket.open`). Spot / Margin is offered by
+    // the form where this is so, and nowhere else.
+    const marginOpen = !!features.margin && !!marginSide?.open;
+    const mode: Mode = id !== null && marginOpen ? (modes[id] ?? (asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
     const setMode = (m: Mode) => { if (id !== null) setModes((all) => ({ ...all, [id]: m })); }; // prettier-ignore
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
@@ -153,11 +151,11 @@ export function App() {
     // `token=<id>`, the token. It opens once the market's margin is known to be open and the person is signed in.
     const wantTransfer = useRef(asked.get("sheet") === "transfer");
     useEffect(() => {
-        if (!wantTransfer.current || id === null || !user || !features.margin || !marginOpen) return;
+        if (!wantTransfer.current || id === null || !user || !marginOpen) return;
         wantTransfer.current = false;
         const place = asked.get("place") === "wallet" ? "WALLET" : asked.get("place") === "spot" ? "SPOT" : null, token = asked.get("token"); // prettier-ignore
         setMsheet({ kind: "move", market: id, dir: asked.get("dir") === "out" ? "out" : "in", ...(place ? { place } : {}), ...(token ? { token: Number(token) } : {}) });
-    }, [id, user, features.margin, marginOpen]);
+    }, [id, user, marginOpen]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {
@@ -258,27 +256,27 @@ export function App() {
                 />
                 <Book market={market} book={book} mine={orders} onPick={pick} />
                 <Trades market={market} />
-                {features.margin && mode === "MARGIN" ? (
+                {mode === "MARGIN" ? (
                     <MarginForm
                         market={market} book={book} position={own} margin={marginSide} orders={orders} setMode={setMode}
                         picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
                     />
                 ) : (
                     <OrderForm
-                        market={market} book={book} balances={balances} marginBalances={marginBalances} orderCount={orders.length} mode={mode} setMode={setMode}
+                        market={market} book={book} balances={balances} orderCount={orders.length} setMode={setMode}
                         marginOpen={marginOpen} picked={picked} onPending={onPending} onLendPreview={setLendPreview}
                         onPlaced={(rested) => { if (rested) setAtab("orders"); }}
                     />
                 )}
                 <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} marginBalances={marginBalances} positions={positions} before={before} marginOpen={marginOpen}
-                    pending={pending} mode={mode} margin={margin} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
+                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} positions={positions} marginOpen={marginOpen}
+                    pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
                     openMargin={setMsheet}
                 />
                 <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} failed={failed} />
             </main>
-            <Sheets sheet={sheet} marginOpen={!!features.margin && marginOpen} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <Sheets sheet={sheet} marginOpen={marginOpen} close={() => setSheet(null)} market={market} balances={balances} listed={listed} orders={orders} extras={extras} />
             <MarginSheets sheet={msheet} close={() => setMsheet(null)} balances={balances} />
             {toasted}
         </PageContext.Provider>

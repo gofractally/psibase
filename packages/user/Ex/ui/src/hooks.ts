@@ -504,10 +504,8 @@ export type Settings = {
  * rest is what the plugin has no answer for yet, kept in the mock-up (the dummy hooks) and absent from the live page.
  * `margin`: the margin order form, the Positions tab and their sheets (components/margin.tsx), over the plugin's own
  * figures; offered in a market whose margin is open (`MarginMarket.open`).
- * `stage2`: the design before 2026-12-20 over dummy data (the Stop order type in Spot, the transfer sheet, the pool's
- * exit over 24 h, and without `margin` its own margin screens).
+ * `stage2`: over dummy data, the Stop order type in Spot and the pool's exit over 24 h; `lending` goes with it.
  * `lending`: the Lending tab, the Lend order kind and its tag, "Give notice".
- * `pay_back`: the "Pay back" button of a position.
  * `order_loan`: "Borrowed for this order" on a waiting margin order (without it its row says what a cancel repays).
  * `margin_stops`: the Stop tab of the margin form, the take-profit line, and "Stop / take profit" of a position.
  * `profit`: a position's profit or loss (`Owes.profit`).
@@ -516,7 +514,7 @@ export type Settings = {
  * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.
  */
 export type Features = {
-    stage2: boolean; margin?: boolean; lending?: boolean; pay_back?: boolean; order_loan?: boolean; margin_stops?: boolean;
+    stage2: boolean; margin?: boolean; lending?: boolean; order_loan?: boolean; margin_stops?: boolean;
     profit?: boolean; order_most?: boolean; margin_level?: boolean;
 }; // prettier-ignore
 
@@ -598,15 +596,12 @@ export interface MarginQueries {
 
 // =============================================================== PART 4
 // THE MOCK-UP'S OWN (the dummy hooks; on no network, and the live hooks answer nothing for them): lending, and the
-// margin screens of the design before 2026-12-20 (`Features.stage2`). Kept behind their flags.
+// pool's exit over time that goes with it (`Features.stage2`, `Features.lending`). Kept behind their flags.
 
 export type PpmPair = { base: Ppm; quote: Ppm };
-/** A market's lending side, and the margin figures of the design before. */
+/** A market's lending side. */
 export type LendingMarket = {
     id: MarketId;
-    /** Collateral over what is borrowed, x 1000 (1250 = 1.25). */
-    creation_margin: number;
-    maintenance_margin: number;
     borrowed: Pair;
     utilisation: PpmPair;
     rate: PpmPair;
@@ -619,26 +614,19 @@ export type LendingMarket = {
  * the order's `remaining` is a LOAN, taken when the order was posted; absent: none of it.
  */
 export type OrderExtra = { id: OrderId; mode: Mode; earning: boolean; interest: Quantity; notice_ends: Time | null; after_notice: { price: Price; amount: Quantity } | null; borrowed?: Quantity };
-/** (The design before.) One token in the Margin account, and what of it may leave now. */
-export type MarginBalance = { token: TokenInfo; amount: Quantity; movable: Quantity };
-/** (The design before.) */
-export type Stage2Position = { market: MarketId; borrowed: Pair; /** Borrowed over collateral. */ ratio: Ppm; line: Price | null; free: Pair };
 /** Shares on their way out of a pool that lends. */
 export type Exit = { market: MarketId; shares: Quantity; paid: Pair; ends: Time | null };
-/** (The design before.) What an order on the Margin account, or a Lend order, would add to its `Quote`. */
-export type Stage2Quote = { earning: boolean | null; borrowed: Quantity | null; ratio_after: Ppm | null; line: Price | null; refused: string | null };
+/** What a Lend order would add to its `Quote`. `earning`: where it would rest it is inside the earning threshold; null: it would not rest, or is no Lend order. */
+export type LendQuote = { earning: boolean | null };
 
 export interface Stage2Hooks {
     lending_market(id: MarketId): Live<LendingMarket | null>;
     order_extras: Live<OrderExtra[]>;
-    margin_balances(market: MarketId): Live<MarginBalance[]>;
-    open_positions: Live<Stage2Position[]>;
     exit(market: MarketId): Live<Exit | null>;
-    margin_quote(order: OrderInput, at_least: Quantity | null): Live<Stage2Quote>;
+    lend_quote(order: OrderInput): Live<LendQuote>;
     cancel_exit(market: MarketId): Promise<Receipt>;
     move_lending_order(order: OrderId, limit: RatioInput, amount: Quantity): Promise<Receipt>;
     give_notice(order: OrderId): Promise<Receipt>;
-    pay_back(market: MarketId): Promise<Receipt>;
 }
 
 export interface ExHooks extends PluginQueries, PluginIntents, PageHooks, MarginQueries, Stage2Hooks {}

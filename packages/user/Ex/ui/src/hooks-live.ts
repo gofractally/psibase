@@ -225,12 +225,9 @@ export const hooks: H.ExHooks = {
     // ---- the mock-up's alone: on no network
     lending_market: () => fixed<H.LendingMarket | null>(null),
     order_extras: fixed<H.OrderExtra[]>([]),
-    margin_balances: () => fixed<H.MarginBalance[]>([]),
-    open_positions: fixed<H.Stage2Position[]>([]),
     exit: () => fixed<H.Exit | null>(null),
-    margin_quote: () => fixed<H.Stage2Quote>({ earning: null, borrowed: null, ratio_after: null, line: null, refused: NOT_OPEN }),
+    lend_quote: () => fixed<H.LendQuote>({ earning: null }),
     cancel_exit: notOpen,
     move_lending_order: notOpen,
     give_notice: notOpen,
-    pay_back: notOpen,
 };

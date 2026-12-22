@@ -569,7 +569,7 @@ describe("an intent", () => {
 
     it("of stage 2 is refused in the service's words and asks the plugin nothing", async () => {
         const host = play();
-        expect((await hooks.pay_back(1)).refused).toBe("margin not open");
+        expect((await hooks.cancel_exit(1)).refused).toBe("margin not open");
         expect((await hooks.give_notice(1n)).state).toBe("REFUSED");
         expect(host.calls).toEqual([]);
         let features: H.Features | undefined;

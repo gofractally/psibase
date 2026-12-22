@@ -6,7 +6,7 @@
 // is off and says why itself, before any press.
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, MarginBalance, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
+import type { Balance, Level, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime, units } from "../lib/num";
 import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
@@ -154,8 +154,9 @@ export function useShown(id: string, shows: string) {
 }
 
 export function OrderForm(props: {
-    market: Market; book: Level[]; balances: Balance[]; marginBalances: MarginBalance[]; orderCount: number;
-    mode: Mode; setMode: (m: Mode) => void;
+    market: Market; book: Level[]; balances: Balance[]; orderCount: number;
+    /** (This form's orders are the exchange balance's: Margin has a form of its own, components/margin.tsx, which the switch leads to.) */
+    setMode: (m: Mode) => void;
     /**
      * THE MARKET'S MARGIN IS OPEN (the page says so from what the plugin says of the market): the form offers Spot /
      * Margin. Not open: the switch is not offered at all. No flag of the build is asked.
@@ -168,7 +169,7 @@ export function OrderForm(props: {
     onLendPreview: (price: number | null) => void;
     onPlaced: (rested: boolean) => void;
 }) {
-    const { market, book, mode } = props; // prettier-ignore
+    const { market, book } = props; // prettier-ignore
     const page = usePage(), { hooks, features, settings } = page, px = prices(market); // prettier-ignore
     const base = tokenLabel(market.base, page.markets, market), quote = tokenLabel(market.quote, page.markets, market); // prettier-ignore
     const [side, setSide] = useState<Side>("BUY");
@@ -192,7 +193,7 @@ export function OrderForm(props: {
     useShown("adv", type === "stop" ? "" : "fold");
     useShown("advbox", adv && type !== "stop" ? type : "");
     useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
-    const buy = side === "BUY", mg = mode === "MARGIN", sharesMarket = page.markets.some((m) => m.share_token === market.base.id); // prettier-ignore
+    const buy = side === "BUY", sharesMarket = page.markets.some((m) => m.share_token === market.base.id); // prettier-ignore
 
     const bestOf = (s: "BUY" | "SELL") => book.find((l) => l.side === s)?.price ?? null;
     const bestNumber = (s: "BUY" | "SELL") => { const p = bestOf(s); return p ? px.num(p) : 0; }; // prettier-ignore
@@ -236,12 +237,6 @@ export function OrderForm(props: {
         document.addEventListener("pointerdown", close);
         return () => document.removeEventListener("pointerdown", close);
     }, [info]);
-    // Margin is not for a market on pool shares; a stop is the Spot account's.
-    useEffect(() => {
-        if (mg && type === "stop") setType("limit");
-        if (mg && (sharesMarket || !features.stage2)) props.setMode("SPOT");
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [mg, sharesMarket, features.stage2, type]);
 
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
@@ -259,13 +254,14 @@ export function OrderForm(props: {
 
     const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
-    const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
+    const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode: "SPOT", side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
     const q = useLive(`q:${key(order)}:${atLeast}`, order ? () => hooks.quote(order, atLeast) : null);
     // (A reading that refuses says why, and not what the order would have done. How much there is inside the worst price,
     // where the whole of the order is not there, is the reading of the same order filled as far as it goes.)
     const part = useLive(`qp:${key(order)}`, order && q?.refused === "filled too little" ? () => hooks.quote(order, 0n) : null);
-    const mq = useLive(`mq:${key(order)}:${atLeast}`, order && features.stage2 && (mg || kind === "LEND") ? () => hooks.margin_quote(order, atLeast) : null);
+    // (a Lend order: whether it would earn where it rests)
+    const lq = useLive(`lq:${key(order)}`, order && features.stage2 && type === "limit" && kind === "LEND" ? () => hooks.lend_quote(order) : null);
 
     // A worst price typed past what one order reaches is set back to it.
     const reachText = q?.reach ? px.grid(q.reach) : null;
@@ -278,7 +274,7 @@ export function OrderForm(props: {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [type, q?.reach?.m, q?.reach?.x, worstParsed?.limit.quote, worstParsed?.limit.base, side]);
 
-    const lendPrice = features.stage2 && type === "limit" && kind === "LEND" && !mg && q?.rests_at && q.base === 0n ? px.num(q.rests_at) : null;
+    const lendPrice = features.stage2 && type === "limit" && kind === "LEND" && q?.rests_at && q.base === 0n ? px.num(q.rests_at) : null;
     useEffect(() => {
         props.onLendPreview(lendPrice);
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -324,9 +320,9 @@ export function OrderForm(props: {
     useMarketTotal(type === "market", said, { last, amount, total, bp: px.bp, qp: px.qp, write: totalField, setAmount, setTotal });
 
     // ---- what the person has
-    const held = (id: number) => (mg ? (props.marginBalances.find((b) => b.token.id === id)?.amount ?? 0n) : (props.balances.find((b) => b.token.id === id)?.spot ?? 0n));
+    const held = (id: number) => props.balances.find((b) => b.token.id === id)?.spot ?? 0n;
     const have = buy ? held(market.quote.id) : held(market.base.id);
-    const nothingHeld = mg ? !props.marginBalances.some((b) => b.amount > 0n) : !props.balances.some((b) => b.spot > 0n || b.in_orders > 0n);
+    const nothingHeld = !props.balances.some((b) => b.spot > 0n || b.in_orders > 0n);
     // THE BALANCES COULD NOT BE READ (`NO_BALANCES`, view.ts): that is not "nothing held". No figure of them is drawn,
     // no Deposit is offered as to an empty account, Max fills nothing, and the button is off and says so.
     const lost = noBalances(page.unread.balances);
@@ -340,7 +336,7 @@ export function OrderForm(props: {
      * order's market, side, type or price is another, changes nothing (`touched`).
      */
     const touched = useRef(0);
-    useEffect(() => void touched.current++, [market.id, mode, side, type, price]);
+    useEffect(() => void touched.current++, [market.id, side, type, price]);
     const fill = async (part: number) => {
         if (!page.user) return;
         const p = refPrice(), fee = type === "market" ? 1 + (2 * market.fee_ppm) / 1e6 : 1, turn = touched.current; // prettier-ignore
@@ -354,9 +350,9 @@ export function OrderForm(props: {
         };
         let most = Math.floor(a * 1e6) / 1e6;
         write(most);
-        if (mg || !limit || type === "stop") return;
+        if (!limit || type === "stop") return;
         for (let i = 0; i < 4 && most > 0; i++) {
-            const reads = await first(hooks.quote({ market: market.id, mode, side, amount: parseAmount(String(most), px.bp), limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true }, type === "market" ? 0n : null));
+            const reads = await first(hooks.quote({ market: market.id, mode: "SPOT", side, amount: parseAmount(String(most), px.bp), limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true }, type === "market" ? 0n : null));
             if (touched.current !== turn || reads.unread !== undefined || reads.at_most <= have) return;
             most = Math.max(0, Math.floor(((most * Number(have)) / Number(reads.at_most)) * 1e6 - i) / 1e6);
             write(most);
@@ -373,7 +369,7 @@ export function OrderForm(props: {
     // WHAT IS TOO SMALL. A limit order is held by the minimum of its price (one grid position). A market order (a take) is
     // held by the exchange's least ALONE: what it hands over, its fee with it, in the token it pays with. Either is said
     // with its figure while the amount is typed.
-    const taking = type === "market" && !mg;
+    const taking = type === "market";
     const underMinimum = (does: Quote) => !taking && amount > 0n && does.minimum > 0n && amount < does.minimum;
     const under = !!q && underMinimum(q);
     const tooSmall = (does: Quote): string | null => {
@@ -405,11 +401,10 @@ export function OrderForm(props: {
     const causeFolded = (does: Quote): boolean => !tooSmall(does) && (type === "market" ? does.refused === "filled too little" || does.refused === "nothing done" : does.refused === "would cross");
 
     const full = type === "limit" && props.orderCount >= MAX_ORDERS;
-    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "transfer" | "none" = "trade"; // prettier-ignore
+    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "deposit" | "none" = "trade"; // prettier-ignore
     if (!page.user) [goText, goClass, action] = ["Sign in", "n", "signin"];
     else if (lost) [goText, goClass, action] = [lost.text, "n", "none"];
-    else if (nothingHeld && !mg) [goText, goClass, action] = ["Deposit", "n", "deposit"];
-    else if (nothingHeld && mg) [goText, goClass, action] = ["Transfer " + quote, "n", "transfer"];
+    else if (nothingHeld) [goText, goClass, action] = ["Deposit", "n", "deposit"];
 
     /**
      * THE BUTTON IS OFF WHILE THE ORDER AS TYPED WOULD NOT GO, AND THE REASON IS ITS OWN WORDS (`off`): nobody presses to
@@ -428,7 +423,7 @@ export function OrderForm(props: {
     // (With the words: whether their cause is inside the fold. A market order's price is its worst price, which is.)
     const priceAsked: [string, boolean] = [noPrice, type === "market"];
     const says: [string | null, boolean] | undefined = read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
-    const scope = `${page.user}:${market.id}:${mode}:${side}:${type}:${kind}:${amount === 0n}`;
+    const scope = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount === 0n}`;
     const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
     // A READING THAT COULD NOT BE HAD: the button says so in the page's words for that kind of failure (`whyNot`), and
     // what failed the read stands under the button behind "Details" for as long as the button says it (kept between
@@ -478,7 +473,7 @@ export function OrderForm(props: {
             return null;
         }
         // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
-        const sent: OrderInput = order ?? { market: market.id, mode, side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
+        const sent: OrderInput = order ?? { market: market.id, mode: "SPOT", side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
         const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
         const fits = does.refused === "filled too little" ? (order && part) || (await first(hooks.quote(sent, 0n))) : null;
         const no = whyNot(does, fits);
@@ -487,8 +482,7 @@ export function OrderForm(props: {
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base)} ${base}` : "Order placed";
-        // (plugin.schema's `take` has no mode: on the Margin account a market order goes as a limit order at its worst price.)
-        const refused = await page.act(type === "market" && !mg ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
+        const refused = await page.act(type === "market" ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
         if (rests) props.onPending(null, pendingKey);
         if (refused) return refused;
         setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
@@ -498,7 +492,6 @@ export function OrderForm(props: {
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
         if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id, within: market.id });
-        if (action === "transfer") return page.open({ kind: "transfer", token: market.quote.id });
         // (The button is off while it has a reason: no press comes here with one.)
         if (off !== null) return;
         setMsg("");
@@ -508,7 +501,6 @@ export function OrderForm(props: {
         if (refused) setMsg(refused);
     };
 
-    const ratio = mq?.ratio_after ?? null, limitRatio = 1e6 / 1.25; // prettier-ignore
     // (balances that could not be read: under the button, behind "Details", what failed the read)
     const lostDetails = useMemo(() => (lost?.raw ? { ...lost, text: "" } : null), [lost?.raw]); // eslint-disable-line react-hooks/exhaustive-deps
     const answered: Answered = lost ? (lostDetails ?? "") : trade ? (msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg) : msg || (q && tooSmall(q)) || "";
@@ -516,8 +508,8 @@ export function OrderForm(props: {
         <section className="panel" id="form" onInputCapture={() => void touched.current++} onClickCapture={() => void touched.current++}>
             {props.marginOpen && (
                 <div className="seg modes" id="modes">
-                    <button aria-pressed={!mg} onClick={() => { props.setMode("SPOT"); setMsg(""); }}>Spot</button>
-                    <button aria-pressed={mg} disabled={sharesMarket} onClick={() => { props.setMode("MARGIN"); setMsg(""); if (kind === "LEND") setKind("STANDARD"); }}>Margin</button>
+                    <button aria-pressed={true} onClick={() => { props.setMode("SPOT"); setMsg(""); }}>Spot</button>
+                    <button aria-pressed={false} disabled={sharesMarket} onClick={() => { props.setMode("MARGIN"); setMsg(""); }}>Margin</button>
                 </div>
             )}
             <div className="sides">
@@ -527,7 +519,7 @@ export function OrderForm(props: {
             <div className="types">
                 <button aria-pressed={type === "limit"} onClick={() => { setType("limit"); setMsg(""); }}>Limit</button>
                 <button aria-pressed={type === "market"} onClick={() => { setType("market"); setMsg(""); }}>Market</button>
-                {features.stage2 && <button aria-pressed={type === "stop"} disabled={mg} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
+                {features.stage2 && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
             </div>
             {type !== "market" && (
                 <label className="fld" id="f-price">
@@ -560,7 +552,7 @@ export function OrderForm(props: {
                                         <select id="kind" aria-label="Order" value={kind} onChange={(e) => { setKind(e.target.value as OrderKind); setMsg(""); }}>
                                             <option value="STANDARD">Standard</option>
                                             <option value="POST_ONLY">Post only</option>
-                                            {features.lending && <option value="LEND" disabled={mg}>Lend</option>}
+                                            {features.lending && <option value="LEND">Lend</option>}
                                         </select>
                                         <button className="info" id="kindinfo" aria-label="About these" aria-expanded={info} onClick={() => setInfo(!info)} onBlur={() => setInfo(false)}>i</button>
                                         {info && (
@@ -602,8 +594,8 @@ export function OrderForm(props: {
                     </div>
                 </>
             )}
-            {mq && mq.earning !== null && kind === "LEND" && type === "limit" && (
-                <div id="lendchip">{mq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}</div>
+            {lq && lq.earning !== null && kind === "LEND" && type === "limit" && (
+                <div id="lendchip">{lq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}</div>
             )}
             <div className="sum">
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
@@ -621,17 +613,10 @@ export function OrderForm(props: {
                 )}
                 {type !== "stop" && <FeeLines q={q} rate={market.fee_ppm} write={charged} />}
                 {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
-                {mg && type !== "stop" && mq && (
-                    <>
-                        <div id="r-borrow"><span>Borrow</span><b id="borrow">{mq.borrowed !== null ? (buy ? px.quote(mq.borrowed, px.qp) + " " + quote : px.base(mq.borrowed, px.bp) + " " + base) : "—"}</b></div>
-                        <div id="r-ratio"><span>Margin ratio</span>{ratio !== null ? <RatioBar ratio={ratio} limit={limitRatio} /> : <b>—</b>}</div>
-                        <div id="r-line"><span>Liq. price</span><b id="line">{mq.line ? px.grid(mq.line) : "—"}</b></div>
-                    </>
-                )}
             </div>
             {/* (the button and its line: always in view, ex.css `.gobox`; what is in view ends at it, `useKeptBox`) */}
             <div className="gobox" id="gobox" ref={kept}>
-            <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : action === "transfer" ? <>Transfer <Tok t={market.quote} m={market} /></> : goText)}</button>
+            <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText)}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
             </div>
@@ -639,13 +624,3 @@ export function OrderForm(props: {
     ); // prettier-ignore
 }
 
-/** Borrowed over collateral, against the most it may be. */
-export function RatioBar({ ratio, limit }: { ratio: number; limit: number }) {
-    const room = 1 - ratio / limit, cls = room < 0.06 ? "low" : room < 0.2 ? "mid" : ""; // prettier-ignore
-    return (
-        <span className={"health " + cls} id="ratio">
-            <span className="hb"><i style={{ width: Math.min(100, (ratio / limit) * 100).toFixed(0) + "%" }} /></span>
-            <b>{(ratio / 1e4).toFixed(1)}%</b>
-        </span>
-    ); // prettier-ignore
-}

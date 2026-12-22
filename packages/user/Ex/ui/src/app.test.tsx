@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
 import { readRows } from "./lib/rows";
-import { fieldText, amount as written } from "./lib/num";
+import { fieldText, gridNumber, amount as written } from "./lib/num";
 
 // THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
 vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
@@ -75,21 +75,20 @@ describe("the page", () => {
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only"]);
         expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "History", "Pool"]);
         expect(doc.querySelector("#modes")).toBeNull();
-        expect(doc.querySelector("#marginbox")).toBeNull();
         expect((doc.querySelector("#expires") as HTMLSelectElement).value).toBe("none");
         expect((doc.querySelector("#expires") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("Until cancelled");
         expect(doc.querySelectorAll("#acct tr[data-mark]").length).toBe(4);
         // (as it opens the form has a price and no amount: its button asks for one)
         expect(doc.querySelector("#go")?.textContent).toBe("Enter an amount");
     });
-    it("the one switch on: margin, lending and stops are there; the chart has no Rate tab (the exchange keeps no history of the rate)", async () => {
+    it("the one switch on: lending and stops are there, and nothing of margin (no Spot / Margin, no Positions tab); the chart has no Rate tab (the exchange keeps no history of the rate)", async () => {
         const doc = await page("stage2=on");
         expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Pool"]);
         expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
         await fold(doc);
         expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
         expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "Lending", "History", "Pool"]);
-        expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
+        expect(doc.querySelector("#modes")).toBeNull();
         expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
     });
     it("any price typed is made a number as it is typed and answered with where it rests", async () => {
@@ -892,6 +891,27 @@ describe("the page", () => {
         expect(await closedAfter(() => type(field("worst"), ""))).toEqual(["Advanced", "Advanced · all or nothing"]);
         expect(await closedAfter(() => press("#whole"))).toEqual(["Advanced", "Advanced"]);
     });
+    it("a Lend order says under the fold whether it would earn where it rests: inside the market's earning threshold Earning, outside it Not earning at this price; an order of another kind says neither and is not asked about", async () => {
+        const doc = await page("stage2=on"), mock = mockOf(), asked = vi.spyOn(mock, "lend_quote"); // prettier-ignore
+        const { field, press } = orderForm(doc);
+        const chip = () => [doc.querySelector("#lendchip")?.textContent ?? null, doc.querySelector("#lendchip [data-earning]")?.getAttribute("data-earning") ?? null];
+        // (the threshold of the bids, as the market's lending side says it: a bid at or over it earns)
+        const edge = (await first(mock.lending_market(1)))!.edge.bid!, threshold = gridNumber(edge, 8, 4); // prettier-ignore
+        await press("#adv");
+        await type(field("amount"), "0.01");
+        // (a Standard order: nothing is said, and nothing was asked)
+        await until(() => !!doc.querySelector("#rests"));
+        expect([chip(), asked.mock.calls.length]).toEqual([[null, null], 0]);
+        await choose(doc, "kind", "LEND");
+        // at the threshold itself: it earns
+        await type(field("price"), String(threshold));
+        await until(() => chip()[1] === "true");
+        expect(chip()).toEqual(["● Earning", "true"]);
+        // well under it: it would rest, and not earn
+        await type(field("price"), String(Math.round(threshold * 0.8)));
+        await until(() => chip()[1] === "false");
+        expect(chip()).toEqual(["▲ Not earning at this price", "false"]);
+    });
     it("an order at the form's own choices goes with the fold never opened; what is set inside the fold stays set when it is closed, and the order sent carries it", async () => {
         const doc = await page("");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
@@ -1691,23 +1711,6 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#dlg #ok");
         await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
         expect([deposit.mock.calls.length, ...sheetSays(doc), field(doc, "#mv-amt").value]).toEqual([1, "Transfer", "Not enough balance", false, "99,000,000"]);
-    });
-    it("a transfer to Margin and back: over what is at the exchange, or over what may leave Margin, is said with no press", async () => {
-        const doc = await page("stage2=on"), mock = mockOf(), over = vi.spyOn(mock, "to_margin"), back = vi.spyOn(mock, "to_spot"); // prettier-ignore
-        await row(doc, 2, "[data-transfer]");
-        expect(sheetSays(doc)).toEqual(["Transfer", "", true]);
-        await type(field(doc, "#t-amt"), "25000.0001");
-        expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
-        await press(doc, '#t-dir [data-v="out"]');
-        await type(field(doc, "#t-amt"), "8000.0001");
-        expect(sheetSays(doc)).toEqual(["Transfer", "Over the margin limit", true]);
-        await press(doc, "#dlg #ok");
-        expect([over.mock.calls.length, back.mock.calls.length]).toEqual([0, 0]);
-        await type(field(doc, "#t-amt"), "8000");
-        expect(sheetSays(doc)).toEqual(["Transfer", "", false]);
-        await press(doc, "#dlg #ok");
-        await until(() => !doc.querySelector("#dlg"));
-        expect([over.mock.calls.length, back.mock.calls]).toEqual([0, [[1, 2, 80_000_000n]]]);
     });
     it("a lending order's move (stage 2): with no price, or no amount, the button is off and the line says nothing; a price that would trade now and more than there is are each said with no press; between two keys the button and its line stay as the last reading left them, and a press before the reading waits for it; where it would rest is written as every price of the page", async () => {
         const doc = await page("stage2=on&atab=lending"), mock = mockOf(), move = vi.spyOn(mock, "move_lending_order"); // prettier-ignore
