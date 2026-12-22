@@ -9,6 +9,9 @@
 //!   TypeScript.
 //! - [`live`]: a live query asked from outside any module (a page), with
 //!   its query and its answers as bytes.
+//! - [`places`]: the bytes places of what a module hands a page, found by
+//!   its schema, and the guard that none of them reaches a page as text
+//!   when the page takes byte values in kind.
 //! - `wasm` (only when built for wasm32): the same two behind a small C
 //!   interface, as `supervisor.wasm`, for a host that is not Rust.
 //!
@@ -17,6 +20,7 @@
 
 pub mod broker;
 pub mod live;
+pub mod places;
 pub mod reflect;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;

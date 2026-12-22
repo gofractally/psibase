@@ -225,7 +225,7 @@ fn each_leaf(value: &mut Value, visit: &mut impl FnMut(&mut Value) -> Result<()>
 
 /// Whether `ty` is a bytes place (psio's `hex`: a list, a bounded list or a
 /// fixed count of bytes), alone or inside optionals.
-fn holds_bytes(schema: &Schema, ty: &AnyType) -> bool {
+pub(crate) fn holds_bytes(schema: &Schema, ty: &AnyType) -> bool {
     match schema.resolve(ty).map(|ty| &ty.value) {
         Ok(AnyValue::Custom(custom)) => custom.id == "hex",
         Ok(AnyValue::Option(inner)) => holds_bytes(schema, &inner.r#type),
@@ -288,7 +288,7 @@ fn any_count(schema: &Schema) -> Schema {
 
 /// What a bytes place takes, by its own rule.
 #[derive(Clone, Copy)]
-enum Takes {
+pub(crate) enum Takes {
     Exactly(u64),
     AtMost(u64),
     AtLeast(u64),
@@ -323,7 +323,7 @@ fn not_taken(place: &str, rules: &[Takes], came: usize) -> Option<String> {
 
 /// A member's own rule for its count (`lengthBound`: `max=N`, `exact=N`,
 /// `min=N`, separated by commas).
-fn member_rules(member: &Member) -> Vec<Takes> {
+pub(crate) fn member_rules(member: &Member) -> Vec<Takes> {
     member
         .attributes
         .iter()
@@ -725,7 +725,7 @@ impl Reflect {
 
     /// What is packed in `body` as `ty` (a method's result, an event's
     /// arguments), to JSON with its byte values BESIDE it.
-    fn json_beside(&self, ty: &AnyType, body: &[u8]) -> Result<Beside> {
+    pub(crate) fn json_beside(&self, ty: &AnyType, body: &[u8]) -> Result<Beside> {
         let mut value = decode_compatible::<Pssz>(&self.schema, ty, body)
             .map_err(|e| anyhow!("{e}"))?
             .value;
