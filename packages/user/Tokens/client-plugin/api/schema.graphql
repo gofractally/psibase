@@ -25,7 +25,8 @@ type Query {
   The user's own balance (what it can spend) of each of these tokens
   (at most 100), in the order given: `units` in the token's smallest
   unit, `text` the same with the token's precision ("0" where the
-  user has no record of the token). A number that is no token's is
+  user has no record of the token), and `waiting` what waits for
+  the user to accept. A number that is no token's is
   null at its place. The list form of `balances`, for a view that
   shows given tokens (select `tokens(ids)` beside it for each one's
   name and precision). Answered again when one of them changes. Null
@@ -171,11 +172,14 @@ type Query {
   """
   FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
   person's own balance of each of these tokens (at most 100), in the
-  order given; a number that is no token's is null at its place.
-  Only for the asking app's own page, and only once the person let
-  that app read their balances: without the grant the field fails
-  with `not-granted` (the app asks with `request_read`; a query asks
-  the person nothing). It fails for the wallet's own view.
+  order given, and beside it what waits for the person to accept
+  (`waiting`: one sum, nothing of who sent it); a number that is no
+  token's is null at its place. Answered again when a balance or
+  what waits changes. Only for the asking app's own page, and only
+  once the person let that app read their balances: without the
+  grant the field fails with `not-granted` (the app asks with
+  `request_read`; a query asks the person nothing). It fails for
+  the wallet's own view.
   """
   userBalances(tokens: [Int!]!): [OneBalance]
   """
@@ -433,6 +437,22 @@ type OneBalance {
   token).
   """
   text: String!
+  """
+  WHAT WAITS FOR THE USER TO ACCEPT: the sum of what was sent to
+  the user of this token and is theirs to take now, in the token's
+  smallest unit; 0 where nothing waits. It is not in `units`: the
+  user cannot spend it before they accept it, which they do in the
+  wallet. One figure, and nothing of who sent it, in how many
+  transfers, or with what words. Not in it: a transfer the issuer
+  froze, one the user has already decided (its transaction is on
+  its way), what the user sent that waits on somebody else, and
+  what an app or an account holds for the user otherwise. Null: the
+  wallet cannot say (it holds the user's first hundred rows of what
+  is held for them, and the user has more).
+  """
+  waiting: UInt64
+  "`waiting` as decimal text."
+  waitingText: String
 }
 
 type PendingTransferConnection {

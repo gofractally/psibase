@@ -38,7 +38,7 @@ function(add_cargo_psibase_test workspace name)
     endif()
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --run-only -p ${crate-name} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+        COMMAND ${PSIBASE_CARGO_PSIBASE} test --run-only -p ${crate-name} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     set_tests_properties(rs-test-${name} PROPERTIES FIXTURES_REQUIRED cargo-psibase-${workspace}-tests
         ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
@@ -68,7 +68,7 @@ function(add_cargo_psibase_test_build workspace)
     endif()
     add_test(
         NAME rs-build-${workspace}-tests
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --no-run --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${workspace}/Cargo.toml ${packages} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+        COMMAND ${PSIBASE_CARGO_PSIBASE} test --no-run --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${workspace}/Cargo.toml ${packages} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # One build at a time in each target directory (and a first build of
     # every suite at once is long: its own time limit).

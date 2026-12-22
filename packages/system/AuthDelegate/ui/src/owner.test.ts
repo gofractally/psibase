@@ -29,7 +29,7 @@ describe("the page of the account in use", () => {
         expect(page.q("#owner")!.textContent).toBe("Owned byA@alice");
         expect(page.root.querySelectorAll("button, input").length).toBe(0);
         // (It is not the page that makes an account.)
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         expect(page.q("#create")).toBeNull();
     });
 

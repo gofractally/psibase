@@ -1,9 +1,9 @@
 # Favor
 
 A FAVOR is a non-binding accounting of good will or favors done. Two people
-keep a record of what they have done for each other, in a unit they name
-themselves, and favors should balance out. Nothing in this app is a claim on
-anybody, and no token moves.
+keep a record of what they have done for each other, in a unit they choose
+from the built-in ones, and favors should balance out. Nothing in this app
+is a claim on anybody, and no token moves.
 
 The app lives at `favor.<chain-domain>`: its services, its client plugin, its
 terminal view and its page are all on chain.
@@ -18,8 +18,10 @@ terminal view and its page are all on chain.
 
 ## The model
 
-A TIE is you and one other person in one SYMBOL (2 to 12 upper-case letters,
-such as `PSI`, `HOURS` or `USD`: a word the two agree on, tied to no token).
+A TIE is you and one other person in one UNIT. A unit is one of the built-in
+ones: the ISO 4217 currencies in circulation, gold, silver, BTC, ETH, PSI
+and the hour. It is what the two count in and is tied to no token: a tie in
+`USD` moves no dollar, and a tie in `PSI` no PSI.
 Each side says how much good will it extends: how much favor it is willing to
 show the other before any comes back. Each sets only its own.
 
@@ -36,9 +38,100 @@ from Carol to Alice puts 20.2 on Alice's side of her tie with Bob and 20 on
 Bob's side of his tie with Carol. The first person keeps nothing of their own
 favor.
 
-Amounts are exact, with eight decimal places, written as decimal text
-(`"200"`, `"0.5"`); at most 90,000,000 units each. Symbols are independent of
-each other.
+Whether somebody passes favors on toward a person is part of THEIR OWN side
+of their tie with that person, as their good will and what they keep are,
+and each side is its own account's alone to set. Whoever makes a tie sets
+only their own side; the other side is NOT YET SET: it extends nothing, keeps
+nothing and passes nothing on, until that account sets it (`set_line`).
+So NOBODY PASSES A FAVOR ON OVER A TIE THEY HAVE NOT SET THEIR OWN SIDE OF:
+if Carol extends Bob good will and Bob has said nothing toward Carol, no
+favor of Alice's goes to Carol by way of Bob, however much Carol extends.
+Bob's own acts over that tie are his to make (he can record a favor Carol
+showed him); once he sets his side toward Carol, passing on (a limit of 0 is
+enough), favors of others can go that way. An invite is the inviter's act:
+the inviter's side of the tie it makes passes favors on, the newcomer's does
+not until the newcomer sets it.
+
+Units are independent of each other: a favor is in one unit from end to
+end, and moves no tie of another.
+
+### Units and amounts
+
+A unit is a NUMBER, its code, wherever it is stored or sent: a table's key,
+an action's argument, a query's argument and answer, a sealed quote, a
+plugin's call and record. An amount is a WHOLE NUMBER of the unit's smallest
+steps (cents of `USD`, yen of `JPY`, satoshis of `BTC`, hundredths of an
+hour). Neither is ever text: no service and no plugin reads a unit or an
+amount from words. The one place where a person's typing becomes the two is
+the view they type in (see "The terminal view").
+
+| Code | Letters | Name | Places |
+| --- | --- | --- | --- |
+| 840 | `USD` | US Dollar | 2 |
+| 978 | `EUR` | Euro | 2 |
+| 392 | `JPY` | Yen | 0 |
+| 414 | `KWD` | Kuwaiti Dinar | 3 |
+| ... | | the other currencies in circulation | |
+| 959 | `XAU` | Gold (one troy ounce) | 4 |
+| 961 | `XAG` | Silver (one troy ounce) | 4 |
+| 1000 | `BTC` | Bitcoin | 8 |
+| 1001 | `ETH` | Ether | 9 |
+| 1002 | `PSI` | PSI | 4 |
+| 1003 | `HOUR` | hour | 2 |
+
+161 units in all. A currency's code is its ISO 4217 numeric code, and so are
+gold's and silver's; our own begin at 1000. A unit's PLACES say how an amount
+is written for a person (150 of `USD` is `1.50`, 150 of `JPY` is `150`) and
+nothing else: the ledger counts steps.
+
+An amount is a `u64` and at most 9,000,000,000,000,000 steps
+(`routing::MAX_AMOUNT`), in every unit. That is below 2^53, so a page's
+number holds every amount that can be given or recorded exactly. (Only what
+CAN FLOW across a tie both of whose sides extend very much can be more, at
+most twice that; psio writes such a number for a page as its digits.)
+
+### The crate of the units (`favor-core`, `core/`)
+
+The unit's type, the table and the rule for an amount a person typed are in
+ONE crate, `favor-core`, which has no dependency on the chain and whose
+tests need none. Every other crate of the package depends on it:
+
+| Crate | What it takes from `favor-core` |
+| --- | --- |
+| the service (`favor`) | `Unit`, and whether a number is a unit's code (`known`): it is built with the codes and carries no name |
+| the query service (`r-favor`) | all of the table, for `units` |
+| the client plugin | all of the table, for `units()`, and a unit's row for its sentences |
+| the plugin's interface (`favor-client-api`) | how an amount is written (`shown`), the most places a unit has, `PSI`'s code |
+| the terminal view | what a person typed as an amount, made a whole number (`typed`); the units themselves it is given by the plugin |
+
+The table is ONE file, `core/src/units_table.rs`. It is GENERATED from the
+list ISO's maintenance agency publishes, kept beside the generator as it was
+fetched:
+
+```sh
+python3 -I core/units/generate.py core/units/iso4217/list-one.xml core/src/units_table.rs
+node core/units/intl-check.mjs core/src/units_table.rs   # against a JavaScript engine's Intl
+```
+
+Of that list the funds codes (`BOV`, `CHE`, `CHW`, `CLF`, `COU`, `MXV`,
+`USN`, `UYI`, `UYW`, `XAD`) and every code that has no minor unit other than
+gold and silver (the bond units, the other metals, `XDR`, `XSU`, `XUA`, the
+test code and "no currency") are left out; the generator prints which, and
+why.
+
+ISO's places are the table's. A JavaScript engine's own (`Intl`, from CLDR)
+disagree in 19 of the 157 ISO units, and ISO IS KEPT IN EACH: 0 places where
+ISO has 2 (`AFN`, `ALL`, `COP`, `HUF`, `IDR`, `IRR`, `KPW`, `LAK`, `LBP`,
+`MGA`, `MMK`, `PKR`, `SOS`, `SYP`, `YER`), 0 where ISO has 3 (`IQD`), and
+three it does not know (`VED`, `XAU`, `XAG`). A refresh of the table must not
+"fix" them: the engine's figure is a habit of display that changes from one
+release of the engine to the next, and a unit's places are what every amount already recorded in it
+means (the reasons are written out in `core/units/generate.py`). So a page
+writes an amount with the table's places, never with the engine's default
+for the currency.
+
+`PSI` has 4 places, the token's own: 200 PSI is 2,000,000. Favor scales
+nothing to suit whoever passes it another number (see "An invite's favor").
 
 ### An invite's favor
 
@@ -46,24 +139,148 @@ When somebody accepts an invite, the invite service records a favor between
 the newcomer and the inviter in `PSI` (`invite_favor`): the fuel and the
 welcome gift the new account began with. The newcomer's history tells it as
 "Favor @inviter showed you", the inviter's as a favor they showed the
-newcomer, and the tie has room for the newcomer to return the favor. The note
-such a record carries is reserved: `pay` refuses it.
+newcomer, and the tie has room for the newcomer to return the favor. Its two
+receipts are of kinds of their own (6 for the newcomer, 7 for the inviter:
+see "A receipt's kind") and carry no note. No note is reserved: an invite's
+favor is told by its kind, and by nothing a person could write.
+
+`invite_favor` records the number it is given, in `PSI`'s smallest steps,
+which are the token's (4 places): 200 PSI is 2,000,000. Favor scales nothing.
+The scaling is the invite service's: its `favorDecimals` is the places of
+`PSI` in Favor's table of units, so it passes a token of 4 places as it is,
+scales one of fewer places up to them exactly, and makes no gift invite in a
+token of more (nothing is rounded). The chain tests that read an amount the
+real invite service passed need an `InviteService` package built with that
+("Building, testing, packaging" names them).
 
 ## The service (`favor`)
 
 | Action | Who | What |
 | --- | --- | --- |
-| `set_line(peer, symbol, limit, fee_ppm, forwarding)` | you | The good will you extend `peer`, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. |
-| `pay(payee, symbol, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
-| `settle(peer, symbol, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
+| `set_line(peer, unit, limit, fee_ppm, forwarding)` | you | Your side of your tie with `peer`: the good will you extend, what you keep of a favor you pass on to them, and whether favors between others may go by way of you. The first one between two accounts makes the tie; the other side is not yet set (limit 0, fee 0, passes nothing on). |
+| `pay(payee, unit, amount, max_total, encoded_route, reference, memo)` | you | Records a favor `payee` showed you, along the way a quote sealed. |
+| `settle(peer, unit, amount, nonce)` | you | Records that `peer` returned some of the favors you have shown them. |
 | `set_receiving(request_only)` | you | Whether a favor you showed somebody is recorded only against a request of yours. |
-| `create_request(hash, symbol, amount, expires_at, payer)` | you | A request: whoever holds its secret may record a favor you showed them, once. |
-| `revoke_request(hash)` | you | Ends a request. |
-| `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor. |
+| `create_request(hash, unit, amount, expires_at, payer)` | you | A request of yours: whoever holds its secret may record a favor you showed them, once. Refused only where YOU have a request of that name already. |
+| `revoke_request(hash)` | you | Withdraws your request of that name: its row is deleted. |
+| `invite_favor(newcomer, inviter, amount)` | the invite service | An invite's favor, in `PSI`. |
 | `rotate_key(secret)` | the account `favor` | Provisions the key quotes are sealed with. |
 
-Action, table and field names are the stored ones and are unchanged; the
-vocabulary people see is the client plugin's.
+`unit` is a unit's code (`Unit`, a `u16`) and every amount a `u64` of its
+smallest steps. A code that is no built-in unit's is refused with "That unit
+is not one of Favor's built-in units", and an amount above
+`routing::MAX_AMOUNT` with "Amount too large".
+
+Every string and list an action takes has a bound in its type, and a longer
+one is refused where the arguments are read, before the action runs: a note
+(`memo`) 256 bytes, a sealed way (`encoded_route`) 491, the key 32. A
+request's name and a reference are not strings at all: each is its bytes, of
+one length by its type. What the service's own tables hold is trusted as it
+stands.
+
+`encoded_route` is BYTES: the envelope a quote gave, 491 of them whatever the
+way is (see "Finding a way").
+
+#### A request's name
+
+A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
+`create_request` and `revoke_request` and in the sealed envelope. Its secret
+is 32 bytes of the host's randomness, which the maker's client plugin makes
+and keeps on the device; the chain never has it. Neither is text anywhere:
+the service reads no hex, and only a view writes a name or a secret as hex
+digits, for a person to read or to hand to somebody.
+
+#### Whose a request is, and how long its row lasts
+
+`Requests` is keyed by (owner, name). A request is its owner's: `pay` and a
+quote look a name up under the PAYEE, `revoke_request` under the sender, and
+`create_request` refuses a name only where the sender has it already. A name
+is public from the moment its `create_request` is on its way, so anybody can
+make a request of their own under it first; that is their row, under their
+account, and it takes nothing from the owner's: the owner's `create_request`
+still succeeds, its secret opens a quote on the owner's terms, and the other
+row opens nothing for a favor the owner showed.
+
+A request's row is DELETED when it is used (by the `pay` that records a favor
+against it) and when its owner withdraws it (`revoke_request`). No row says
+"used" or "withdrawn": what is left of a used request is the favor's entry in
+both histories. A request that RAN OUT opens nothing, and its row STAYS until
+its owner withdraws it: nothing but an action deletes a row, and no action is
+sent for somebody. Once a row is gone its owner may make a request of the
+same name again (with the same secret, which whoever was given it still
+holds); the client plugin never does, it makes a new secret each time.
+
+#### A receipt's kind
+
+`Receipts.kind` is a NUMBER: what the record is to the receipt's owner. One
+enum, `favor_core::entry::Kind`; the same number is what the query service
+and the client plugin give as an entry's `kind`.
+
+| `kind` | Meaning | Written by |
+| --- | --- | --- |
+| 1 | You recorded a favor somebody showed you. | `pay`, for the sender |
+| 2 | Somebody recorded a favor you showed them. | `pay`, for the payee |
+| 3 | A favor between two others went by way of you. | `pay`, for each in between |
+| 4 | You recorded that somebody returned a favor. | `settle`, for the sender |
+| 5 | Somebody recorded that you returned a favor. | `settle`, for the peer |
+| 6 | Your inviter's favor: what your account began with. | `invite_favor`, for the newcomer |
+| 7 | The favor you showed an account you invited. | `invite_favor`, for the inviter |
+
+A number is never given to another kind and never changed. There are these
+seven and no other: a number that is none of them is an ERROR wherever one is
+read, in words ("A record of Favor has a kind that is none of Favor's"). The
+query service fails the field, the client plugin refuses the answer; nothing
+is told as an entry of some other kind.
+
+#### The reference, and what a repeated one does
+
+`pay`'s `reference` and `settle`'s `nonce` are 16 BYTES: what makes a record
+one record. The sender's client plugin makes them from its host's randomness
+(never a counter, never the clock); a view makes none. The service keeps each
+one a sender has used (`Payments`, keyed by the sender and the 16 bytes), and
+`pay` and `settle` share them.
+
+A REPEATED REFERENCE IS REFUSED: a second `pay` or `settle` by the same
+sender under a reference it has used fails with "This payment reference has
+already been used", and nothing is recorded twice (no tie moves, no receipt
+is written). So a client that does not know whether its transaction went
+through sends the same record again under the same reference: it is recorded
+once. A reference is its sender's own: another sender's use of the same bytes
+is that sender's first.
+
+A row of `Payments` is the sender and the 16 bytes, and nothing else: that
+the reference was used. It is read again by `check_nonce`, on EVERY `pay`
+and `settle` of that sender (one lookup, the sender's row for the reference
+it is given). IT IS NEVER DELETED: a forgotten reference could be used a
+second time. The table therefore grows by one row for every favor recorded
+and every return, for as long as the chain lives. That is a known cost,
+kept as it is here; bounding it (references that run out, as quotes do)
+would be a change to what a reference promises. The network's own replay
+protection is to change (issue 2512: a sequence of the account's, or a
+hash kept for a short window, as the signer chooses); when it has, this
+table is looked at again in its light.
+
+#### A receipt's number, and what reads `Receipts`
+
+A receipt (`Receipts`, an entry of its owner's history) is numbered among
+its OWNER's own: 1, 2, 3 in the order they were recorded for that account,
+with no gap, whatever was recorded for others in between. The number comes
+from a row of the account's own (`Sequences`: the account and its next
+number), which the action that writes the receipt reads and writes. The
+receipts of one favor (the two it is between, and whoever passed it on) have
+each its owner's number: nothing pairs them by a number, and nothing needs
+to. `pay` and `settle` give back the number of the sender's own.
+
+NO ACTION READS `Receipts`: an action only ever writes a new row of it. Its
+one reader is the query service (`history`). That is what lets the table
+move to an indexer later with no action changing.
+
+The tables are keyed by the unit (`Line`: by unit and the two accounts, and
+by each account and unit). A chain that has the earlier Favor takes this one
+by a FRESH BOOT only: the tables changed in place and nothing is migrated.
+
+Action, table and field names are otherwise the stored ones; the vocabulary
+people see is the client plugin's.
 
 ## The queries (`favor+1`)
 
@@ -78,12 +295,30 @@ another service's proxy is answered as nobody.
 
 | Field | Answers |
 | --- | --- |
-| `people(first, last, before, after)` | Your ties, by symbol and then account. |
-| `tie(peer, symbol)` | One tie, or null. |
+| `units` | The built-in units: `code`, `letters`, `name`, `places`. About nobody, so answered without a sign-in. |
+| `people(first, last, before, after)` | Your ties, by the unit's code and then account. |
+| `tie(peer, unit)` | One tie, or null. |
 | `settings` | `requestOnly`, `routingReady`, `serverTime`. |
-| `history(first, last, before, after)` | What was recorded for you, oldest first. |
-| `requests(first, last, before, after)` | The requests you made, by hash. |
-| `quote(payee, symbol, amount, reference, requestSecret)` | A sealed way to record a favor. |
+| `history(first, last, before, after)` | What was recorded for you, oldest first. An entry's `id` is its number among your own (1, 2, 3, no gap): a number, as every 64-bit number here. |
+| `requests(first, last, before, after)` | Your requests that are still there (usable, or run out and not withdrawn), by name (`hash`, 32 bytes): `hash`, `unit`, `amount`, `expiresAt`, `from`. |
+| `quote(payee, unit, amount, reference, requestSecret)` | A sealed way to record a favor. `reference` is 16 bytes and `requestSecret` 32: bytes, as an entry's `kind` is a number. |
+
+A `unit` is its code and an amount a whole number in every argument and
+every answer (`tie(peer: "bob", unit: 840)`,
+`quote(payee: "carol", unit: 840, amount: 2000, ...)`); a quote's
+`encodedRoute` is a list of bytes.
+
+The answer is pssz. A host that writes it out as a GraphQL answer for a
+client plugin (`clpsi`, the Supervisor) writes every 64-bit number as a JSON
+NUMBER, whatever its size, and that one form is what Favor's plugin reads: a
+number's digits in a string are refused, as a fraction or a sign is.
+
+An account is named as people write it. A name too long for its number to
+spell (the number is then a hash of the name) is spelled by its row in
+Accounts. Every account a row of Favor names was an account when the row was
+written, and Accounts removes none, so such a row is always there; were it
+not, the field fails with "A record of Favor names an account the network
+has no name for". No answer names anybody by an empty name.
 
 Every list is a connection: 25 rows where no size is given, at most 50, with
 opaque cursors both ways. A page reads only its own rows.
@@ -98,9 +333,24 @@ so is a call while nobody is signed in.
 How names are spelled for a page: a record's members and a call's parameters
 in snake case, a connection's own members in camel case (`pageInfo`,
 `hasNextPage`), an absent optional as `null`. Arguments are an object by
-parameter name. Amounts are decimal text, times are seconds since 1970,
-account names are plain (`alice`). A refused call fails with one plain
-sentence to show.
+parameter name. A unit is its code and an amount a whole number of the unit's
+smallest steps, both JSON numbers; times are seconds since 1970, account
+names are plain (`alice`). A refused call fails with one plain sentence to
+show.
+
+`units({})` → the built-in units, by code, from the table the plugin is built
+with (no node is asked):
+
+```json
+[{"code": 840, "letters": "USD", "name": "US Dollar", "places": 2}, {"code": 1003, "letters": "HOUR", "name": "hour", "places": 2}]
+```
+
+A view writes an amount with its unit's `places` and `letters` (`shown`, which
+the interface crate hands on from `favor-core`: 150 of `USD` is `1.50`, 20000
+is `200`), and turns what
+a person typed into a code and a whole number itself, before any call: the
+plugin takes numbers only. A code that is not in the list is refused with
+"That is not one of Favor's units."
 
 `Page` is `{"first": 25, "after": null, "last": null, "before": null}`: give
 `first` (with `after` to go on) or `last` (with `before` to go back). Cursors
@@ -120,19 +370,20 @@ are only ever ones an earlier answer handed out. A connection:
 
 ```json
 {
-  "peer": "bob", "symbol": "PSI",
-  "shown_to_you": "20.2", "shown_by_you": "0",
-  "you_extend": "100", "they_extend": "100",
-  "can_flow_to_you": "79.8", "can_flow_to_them": "120.2",
+  "peer": "bob", "unit": 840,
+  "shown_to_you": 2020, "shown_by_you": 0,
+  "you_extend": 10000, "they_extend": 10000,
+  "can_flow_to_you": 7980, "can_flow_to_them": 12020,
   "your_fee_ppm": 0, "their_fee_ppm": 10000,
   "your_forwarding": true, "their_forwarding": true
 }
 ```
 
+(In `USD`, of two places: 20.20 shown to you, good will of 100 each way.)
 Of `shown_to_you` and `shown_by_you` at most one is not zero.
 `can_flow_to_them` is what "Can flow back to @bob" shows.
 
-`tie({"peer": "bob", "symbol": "PSI"})` → a `Tie`, or `null`.
+`tie({"peer": "bob", "unit": 840})` → a `Tie`, or `null`.
 
 `settings({})` →
 
@@ -163,93 +414,162 @@ draws its people first and never waits for this call.
 
 ```json
 {
-  "id": "42", "kind": "SHOWN_TO_YOU", "symbol": "PSI",
-  "peer": "carol", "amount": "20.2",
+  "id": 42, "kind": 1, "unit": 840,
+  "peer": "carol", "amount": 2000,
   "from": "", "to": "bob",
-  "received": "0", "sent": "20.2", "earned": "0",
+  "received": 2000, "sent": 2020, "earned": 0,
   "memo": "Helped me move", "time": 1796860800
 }
 ```
 
 | `kind` | Meaning | `peer` |
 | --- | --- | --- |
-| `SHOWN_TO_YOU` | You recorded a favor `peer` showed you. | who showed it |
-| `SHOWN_BY_YOU` | `peer` recorded a favor you showed them. | who recorded it |
-| `PASSED_ON` | A favor between two others went by way of you (`from`, `to`; `earned` is what you kept). | empty |
-| `RETURN_RECORDED` | You recorded that `peer` returned a favor. | who returned it |
-| `RETURNED` | `peer` recorded that you returned a favor. | who recorded it |
-| `INVITE_SHOWN_TO_YOU` | Your inviter's favor. | your inviter |
-| `INVITE_SHOWN_BY_YOU` | The favor you showed an account you invited. | the newcomer |
-| `OTHER` | A kind this plugin does not name. | as recorded |
+| 1 | You recorded a favor `peer` showed you. | who showed it |
+| 2 | `peer` recorded a favor you showed them. | who recorded it |
+| 3 | A favor between two others went by way of you (`from`, `to`; `earned` is what you kept). | empty |
+| 4 | You recorded that `peer` returned a favor. | who returned it |
+| 5 | `peer` recorded that you returned a favor. | who recorded it |
+| 6 | Your inviter's favor. | your inviter |
+| 7 | The favor you showed an account you invited. | the newcomer |
 
-`from` and `to` are empty where there is none. For `SHOWN_TO_YOU`, `amount`
-is what was put on your side, including what those who passed it on kept.
+`id` is the entry's number among YOUR OWN entries (1, 2, 3 in the order they
+were recorded for you, with no gap), a JSON number; the other person's entry
+of the same favor has their own number.
+`kind` is a number (the interface names them: `kind::SHOWN_TO_YOU` is 1); it
+is the one the service stored. `from` and `to` are empty where there is
+none. `amount` is THE FAVOR'S SIZE, the same for both whom a favor is
+about. For a favor shown to you (kinds 1 and 6) `received` is that size too
+and `sent` is what was put on your side for it: the favor and what those who
+passed it on kept (`sent - received`; a view says "… was kept on the way"
+where it is not zero). An invite's entry (6, 7) has no note.
 
 `requests({"page": Page})` → a connection of `Request`:
 
 ```json
 {
-  "hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-  "symbol": "PSI", "amount": "5", "expires_at": 1796864400,
-  "from": "", "used": false, "revoked": false,
-  "secret": "5b1f...64 hex digits"
+  "hash": <32 bytes>,
+  "unit": 840, "amount": 500, "expires_at": 1796864400,
+  "from": "",
+  "secret": <32 bytes, or null>
 }
 ```
 
-`amount` `"0"` is any amount; `from` empty is whoever holds the secret.
-`secret` is set only where this device made the request and it can still be
-used; the chain never has it.
+A request is listed while it can be used, and after it ran out (its
+`expires_at` is behind `settings`' `server_time`) until it is withdrawn. One
+that was used or withdrawn is on no list: the chain deletes it, and what is
+left of a used one is the favor's entry in `history`.
+
+`hash` is the request's name and `secret` its secret: 32 bytes each, in the
+form the host gives a page bytes, never text of the plugin's making. A view
+that shows one to a person writes it as hex digits, and reads a secret a
+person pastes into its bytes before it calls. `amount` `0` is any amount;
+`from` empty is whoever holds the secret. `secret` is set only where this
+device made the request and it has not run out by the chain's time; the
+chain never has it (see "The kept secret: when it is erased").
 
 ### Recording a favor somebody showed you
 
-`quote({"payee": "carol", "symbol": "PSI", "amount": "20", "reference": "", "request_secret": ""})` →
+`quote({"payee": "carol", "unit": 840, "amount": 2000, "request_secret": null})` →
 
 ```json
 {
-  "payee": "carol", "symbol": "PSI", "amount": "20", "fee": "0.2", "total": "20.2",
-  "expires_at": 1796860860, "reference": "7c1e...", "encoded_route": "{...opaque...}"
+  "payee": "carol", "unit": 840, "amount": 2000, "fee": 20, "total": 2020,
+  "expires_at": 1796860860, "reference": <16 bytes>, "encoded_route": <bytes>
 }
 ```
 
-`reference` is 8 to 64 letters, digits and `-`, or empty for the plugin to
-make one. `request_secret` is the secret of a request of the payee's, or
-empty. Show `amount`, `fee` and `total`, then hand the quote back as it was
+`encoded_route` is the sealed way: 491 bytes, in the form the host gives a
+page bytes. It is opaque to a view.
+
+`reference` is the plugin's: 16 bytes of its host's randomness, made when the
+quote is asked for and given with it. A view gives none and makes none.
+`request_secret` is the secret (32 bytes) of a request of the payee's, or
+null. Show `amount`, `fee` and `total`, then hand the quote back as it was
 given:
 
 `record_favor({"quote": Quote, "memo": "Helped me move"})` → `Done`:
 
 ```json
-{"text": "Recorded: a favor of 20 PSI that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": "7c1e..."}
+{"text": "Recorded: a favor of 20.00 USD that @carol showed you.", "block": 0, "transaction": "a3f1...", "reference": <16 bytes>}
 ```
 
-A quote is good for about a minute. `memo` is at most 256 bytes.
+A quote is good for about a minute. `memo` is at most 256 bytes; no note is
+reserved. Handing the same quote back a second time records nothing more: the
+service refuses a reference its sender has used, and the plugin says "This
+was recorded already: the same record is not made twice."
 
 ### The other commands
 
-Each is one transaction and answers `Done` (as above; `reference` is empty
+Each is one transaction and answers `Done` (as above; `reference` is null
 except for `record_return`).
 
-- `extend({"peer": "bob", "symbol": "PSI", "amount": "100", "fee_ppm": 0, "forwarding": true})`:
-  sets the good will you extend `bob`. `"0"` ends it; what stands on record
-  stays. `fee_ppm` is at most 1000000.
-- `record_return({"peer": "bob", "symbol": "PSI", "amount": "5", "reference": ""})`:
+- `extend({"peer": "bob", "unit": 840, "amount": 10000, "fee_ppm": 0, "forwarding": true})`:
+  sets your side of your tie with `bob`: the good will you extend (`0` ends
+  it; what stands on record stays), what you keep (`fee_ppm`, at most
+  1000000) and whether favors between others may go by way of you toward
+  `bob`. Their side is theirs: on a tie you make it is not yet set, and
+  `their_forwarding` is false until they set it.
+- `reference()` → 16 bytes of the host's randomness: a reference for ONE
+  thing a person means to record. A view asks for one when the person
+  begins a return, and hands it back with every try of that return.
+- `record_return({"peer": "bob", "unit": 840, "amount": 500, "reference": <16 bytes>})`:
   records that `bob` returned `amount` of the favors you have shown them (at
-  most the tie's `shown_by_you`). The same reference records once.
+  most the tie's `shown_by_you`), under a reference the plugin gave
+  (`reference()`). The same reference records once: a second try is
+  refused, and nothing is recorded twice.
 - `set_receiving({"request_only": true})`.
-- `revoke_request({"hash": "9f86..."})`.
-- `create_request({"symbol": "PSI", "amount": "5", "valid_seconds": 3600, "from": ""})`
-  → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret,
-  keeps it on this device and puts only its hash on chain:
+- `revoke_request({"hash": <32 bytes>})`: withdraws your request of this
+  name, one that can still be used or one that ran out. The chain deletes
+  it. One that is not there any more (used, or withdrawn already) is refused
+  with "You have no such request: it may have been used or withdrawn
+  already."
+- `create_request({"unit": 840, "amount": 500, "valid_seconds": 3600, "from": ""})`
+  → `Made`. `valid_seconds` is at most 30 days. The plugin makes the secret
+  (32 bytes of the host's randomness), keeps it on this device and puts only
+  its hash, the request's name, on chain:
 
 ```json
 {
-  "done": {"text": "Request made.", "block": 0, "transaction": "a3f1...", "reference": ""},
-  "hash": "9f86...", "secret": "5b1f...", "expires_at": 1796864400
+  "done": {"text": "Request made.", "block": 0, "transaction": "a3f1...", "reference": null},
+  "hash": <32 bytes>, "secret": <32 bytes>, "expires_at": 1796864400
 }
 ```
 
 The `text` of a `Done` is a sentence to show; the examples above show its
 kind, not its exact words.
+
+#### The kept secret: when it is erased
+
+The plugin keeps a request's secret on the device (the host's table
+`RequestSecret`: the name, the secret, and the request's expiry, which is
+the chain time the action was given). It is kept BEFORE the transaction is
+sent, since a request whose secret was lost could be used by nobody, and the
+person may take their time signing. So a kept secret whose request the chain
+does not list may be on its way; and a request that is gone from the list
+was used or withdrawn, which the list cannot tell apart from that. The
+secret is therefore erased by two things only:
+
+- this account's own `revoke_request` of it, when that is applied;
+- a chain answer's own time being past the kept expiry, whether or not the
+  chain lists the request: after that time it can be neither made nor used.
+  `requests` asks for `settings`' `serverTime` in the same query as the
+  list, and looks at every kept secret, not only the listed ones.
+
+NEVER THE DEVICE'S CLOCK, and never that the request is not listed. A used
+request's secret opens nothing and stays on the device until its expiry.
+
+When `create_request`'s transaction FAILS, the secret is erased only where
+the failure says nothing was applied: the chain refused (`chain`), the
+person declined (`declined`), nobody is signed in (`not-signed-in`), the
+account's key was replaced (`key-replaced`), or there is no fuel
+(`out-of-fuel`): the kinds whose own meaning says so. After any other
+failure (`unknown-outcome`: no reply came; `instance-ended`; `host`;
+`plugin`; a kind this plugin does not know) the transaction is taken as one
+that may have applied all the same: the secret STAYS and the failure is
+passed on as it is. If the request is there after all, the next `requests`
+gives it with its secret; if it never appears, the secret goes when the
+chain's time is past its expiry. (Keeping a secret too long costs nothing;
+erasing the secret of a request that was made cannot be undone.)
 
 ### Signing in and events
 
@@ -274,7 +594,32 @@ file. It is a view of the client plugin and nothing else.
 
 Lists are read 25 rows at a time.
 
+The Requests screen lists the requests that are still there, each "open" or
+"ran out" by the chain's time. A used or withdrawn request is not listed
+(the chain deletes it; a used one's trace is the favor in History), and `v`
+withdraws whichever is chosen, open or run out.
+
+An amount is shown by ONE RULE (`shown` of `favor-core`, which every
+sentence of the plugin and every row of the view calls): at least two
+decimal places where the unit has two or more, all of the unit's places
+where it has fewer, and beyond that no trailing zeros (`3.50 HOUR`,
+`200.00 PSI`, `1.2345 PSI`, `0.001 BTC`, `7 JPY`); exact, never rounded.
+The unit's letters and places come from the plugin's list of units, which
+the view reads once. A form's fields are THE ONE PLACE WHERE TYPED WORDS BECOME A
+UNIT AND AN AMOUNT: the unit by its letters (`USD`, in either case), the
+amount as digits with at most the unit's places after a point (`1.5` of
+`USD` is 150 steps; `JPY` takes no point). It is exact: no floating-point
+number is made and nothing is rounded (`typed` of `favor-core`: the rule is
+there, and the view calls it).
+What is not a unit, or not an amount of it, is said before anything is
+asked of the plugin.
+
 ## The page
+
+> THE PAGE IS NOT BROUGHT OVER TO UNITS YET. `ui/` is still written against
+> the earlier plugin interface (a symbol and decimal text), which this
+> plugin no longer has: it does not work against this plugin until its own
+> change, which follows. What is said below is the page as it was.
 
 `ui/` is the web view: a React page that is a view of the client plugin and
 nothing else (`clientPlugin()` of the host's library). It asks no service,
@@ -334,21 +679,27 @@ is walked in a browser on a chain: `demo/e2e/favor-walk.mjs <port>`.
 A way is looked for only in a signed-in query. The search goes backwards from
 the payee and finds the cheapest simple path of at most seven ties that has
 room, with the parts kept along it rounded exactly. It does not split a favor.
-Neighbours are read lazily from the account-and-symbol indexes; a search
+Neighbours are read lazily from the account-and-unit indexes; a search
 looks at no more than 20,000 directed ties and 50,000 work labels and
 otherwise answers that no way was found.
 
-A quote holds the whole way in a sealed envelope: seven fixed-size encrypted
-slots (unused ones are random padding), a fresh 192-bit nonce and an outer
-HMAC over all of it. Each used slot names a tie, an amount and the tie's
-revision, under XChaCha20-Poly1305 with a key derived from the service's
-secret, the record's context, the account and the position.
+A quote holds the whole way in a sealed envelope: 491 bytes of one fixed
+layout (`service/src/crypto.rs`), whatever the way is. First what it says of
+the favor, 99 bytes of numbers and bytes at fixed places (the two accounts,
+the unit's code, the amount and the total in the unit's steps, when it runs
+out, a request's name, the 16 bytes of the reference); then a fresh 192-bit
+nonce, seven fixed-size encrypted slots (unused
+ones are random padding) and an outer HMAC over all of it. Each used slot
+names a tie, an amount and the tie's revision, under XChaCha20-Poly1305 with
+a key derived from the service's secret, the record's context, the account
+and the position. Bytes that are not exactly such an envelope are refused.
 
 `pay` carries the envelope and the summary the person approved. It
 authenticates the envelope, walks at most seven rows, checks room, parts
 kept, revisions, the receiving setting and the request, and changes every tie
 in one transaction. It never searches. A used `(payer, reference)` records
-once. Changing a tie's settings ends the quotes that used it.
+once: the second is refused (see "The reference, and what a repeated one
+does"). Changing a tie's settings ends the quotes that used it.
 
 The key is 32 random bytes in the service's protected state, provisioned by
 the account `favor`; it is in no wasm, page, query answer or log. Rotating it
@@ -358,6 +709,8 @@ state are inside the trust boundary: this is not privacy from validators.
 Queries answer only about the caller's own ties and history. Somebody who
 passed a favor on sees the two people next to them, the amounts and what they
 kept, and never the note. There is no public graph.
+
+Nobody passes a favor on over a tie they have not set their own side of.
 
 A quote to somebody who takes favors openly does tell the signed-in asker
 that a way exists and what it takes. With `request_only`, a quote needs a
@@ -411,10 +764,9 @@ Tests:
 # the services on a chain (psitest): actions, queries, paging, invites, the plugin's queries
 PSIBASE_DATADIR=/path/to/share/psibase CARGO_PSIBASE_PSITEST=/path/to/psitest \
   bash packages/user/Favor/test/contract.sh
-# the same, also reading rows written by an earlier build's services:
-#   FAVOR_TEST_OLD_DIR=/dir/with/old/favor.wasm+r-favor.wasm  (skipped, and says so, without it)
 
 # native
+cargo test -p favor-core
 cargo test -p favor --lib
 cargo test -p r-favor -p favor-client-plugin -p favor-client-api
 cargo test -p favor-cli-view
@@ -423,8 +775,35 @@ cargo test -p favor-cli-view
 (On a Mac, where the workspace's default target is wasm, add
 `--target aarch64-apple-darwin` to the native ones.)
 
+### The tests that read what the real invite service passed
+
+Seven chain tests of `service/src/invite_tests.rs` read an amount the REAL
+invite service passed or printed. They expect the token's own number (200 PSI
+is 2,000,000; the preview says `200.0000`, a host's invite `0.0000`), which is
+what the invite service passes since its `favorDecimals` became the 4 places
+of `PSI`. They take `InviteService` from the tools folder's packages
+(`PSIBASE_DATADIR`), so that package has to be one built from a tree with that
+change: with an older one, six read an amount 10,000 times too large and the
+seventh `0.00000000`.
+
+- `a_gift_invite_creates_a_funded_account_and_records_the_favor`
+- `an_inviter_uses_its_own_invite_at_once`
+- `an_inviter_makes_and_uses_an_invite_in_one_transaction`
+- `after_an_invite_both_are_told_the_favor_and_good_will_flows_back`
+- `a_chain_booted_from_prod_default_signs_up_by_invite`
+- `a_chain_booted_from_priv_default_signs_up_by_invite`
+- `a_host_invite_creates_a_funded_account_and_records_no_favor`
+
+Nothing in Favor scales to suit Invite, and nothing here is skipped.
+
+The other twelve tests with the real invite service read no such amount and
+pass, and so does every test of an invite's favor that sends what the invite
+service would send (`contract_tests.rs`: the line it makes, that it is in
+`PSI`, who may send it, the newcomer's good will after it).
+
 `test/live.py` and `test/seed_demo.py` are from before the queries moved to
-pql: they ask for fields that are gone and have not been brought over.
+pql and before units: they ask for fields that are gone, send symbols and
+decimal text, and have not been brought over.
 
 ## What changed from the earlier Favor
 
@@ -437,9 +816,18 @@ request-only receiving, sealed quotes.
   chains); it is one client plugin on the current model, and both old ones
   are gone.
 - New: a terminal view.
-- New: an invite's favor is told to both people in favor words, and its note
-  is reserved.
+- New: an invite's favor is told to both people in favor words, by kinds of
+  its own.
+- Nothing that is bytes or a number is text any more: a request's name and
+  its secret are 32 bytes, a reference is 16 bytes of the host's randomness,
+  a receipt's kind is a number. No note is reserved.
 - New: lists page both ways with cursors, each page reading only its rows.
+- Units are built in and typed: a tie was in a SYMBOL the two made up (2 to
+  12 letters) and an amount was decimal text with eight places; a unit is now
+  one of the built-in ones, by its code, and an amount a whole number of its
+  smallest steps, in every table, action, query, quote and plugin call. A
+  sealed quote was JSON text; it is bytes of one fixed layout. There is no
+  migration: a chain that has the earlier Favor boots fresh.
 - The site moved from `sites` to Files.
 - Request secrets are made and kept by the plugin (per device), not the page.
 - The package no longer depends on Sites, Permissions or WebCrypto.
