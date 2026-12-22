@@ -1535,6 +1535,87 @@ fn the_intents_move_funds_and_a_take_without_a_mode_is_spot() {
     assert_eq!(row(&host, "alice", QUOTE), 4_000_000);
 }
 
+/// OUT OF A MARGIN ACCOUNT TO THE PERSON'S OWN BALANCE is ONE transaction of two movements: the exchange
+/// moves the amount from the margin account to the exchange balance (the margin rule is judged there), then
+/// the person's own withdrawal takes it home. The wallet asks them about that withdrawal, as it does for any,
+/// and the amount is in their own balance at once. A No to the wallet's question sends NOTHING: the amount is
+/// still in the margin account, not left in the exchange balance.
+#[test]
+fn margin_to_the_persons_own_balance_is_one_transaction_and_a_no_moves_nothing() {
+    let mut host = world(ALL);
+    let places = |host: &Host| {
+        let ledger = &host.chain.model.ledger;
+        (
+            ledger.balance(&Address::wallet("alice"), QUOTE),
+            ledger.balance(&Address::spot("alice"), QUOTE),
+            row(host, "alice", QUOTE),
+        )
+    };
+    assert_eq!(
+        moved(&mut host, "to_margin", QUOTE, 7_000_000).state,
+        state::APPLIED
+    );
+    let (own, at_ex, in_margin) = places(&host);
+    assert_eq!(in_margin, 7_000_000);
+    let sent = host.applied.len();
+
+    let receipt = moved(&mut host, "withdraw_margin", QUOTE, 2_000_000);
+    assert_eq!(receipt.state, state::APPLIED, "{:?}", receipt.refused);
+    let after = (own + 2_000_000, at_ex, 5_000_000);
+    assert_eq!(
+        places(&host),
+        after,
+        "in the person's own balance at once, and the exchange balance as it was"
+    );
+    assert_eq!(
+        host.applied[sent..],
+        [vec![
+            Step::Ex(
+                "toSpot".into(),
+                psio::to_pssz(&(1u32, QUOTE, 2_000_000u64))
+            ),
+            Step::Pay {
+                token: QUOTE,
+                from: Address::spot("alice"),
+                to: Address::wallet("alice"),
+                amount: 2_000_000,
+                memo: "withdraw".into()
+            }
+        ]],
+        "one transaction: the move, then the person's own withdrawal"
+    );
+
+    // The wallet's question waits for the person: the call ends as the wallet said it, and nothing is sent.
+    host.wallet.approve = false;
+    let body = || psio::to_pssz(&(1u32, QUOTE, 1_000_000u64));
+    let ended = host.view("withdraw_margin", body());
+    assert!(
+        ended
+            .as_ref()
+            .is_err_and(|e| e.starts_with("needs-user: tokens ")),
+        "the wallet's own failure, as it said it: {ended:?}"
+    );
+    assert_eq!(
+        (host.applied.len(), host.open_transactions(), places(&host)),
+        (sent + 1, 0, after),
+        "nothing is sent while the person has not decided"
+    );
+    // The person says no: heard as a refusal, and NOTHING has moved.
+    let id = host.wallet.waiting()[0].clone();
+    host.wallet.decide(&id, false);
+    let receipt: Receipt = psio::from_pssz(&host.view("withdraw_margin", body()).unwrap()).unwrap();
+    assert_eq!(
+        (receipt.state.as_str(), receipt.refused.as_deref()),
+        (state::REFUSED, Some("declined")),
+        "the person's no"
+    );
+    assert_eq!(
+        (host.applied.len(), host.open_transactions(), places(&host)),
+        (sent + 1, 0, after),
+        "a No moves nothing: the amount is still in the margin account"
+    );
+}
+
 /// THE HISTORY: a margin trade is a FILL that says its mode and what it
 /// borrowed; a margin order that borrowed at its posting and did not trade
 /// is a line of its own; a payment says what was paid back and the
@@ -1690,31 +1771,36 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         "{lines:?}"
     );
 
-    // Out of the margin account to the person's own balance: a line that says where to.
+    // Out of the margin account to the person's own balance: ONE press, and the two movements it is made
+    // of each leave their line: out of the margin account to the exchange balance, and the withdrawal home.
     assert_eq!(
         moved(&mut host, "withdraw_margin", QUOTE, 1_000_000).state,
         state::APPLIED
     );
     host.block();
     let lines = shown.now(&mut host);
-    assert_eq!(
-        (
-            &lines[0]["what"],
-            &lines[0]["to"],
-            &lines[0]["incoming"],
-            n(&lines[0]["token"]),
-            n(&lines[0]["amount"])
-        ),
-        (
-            &json!("MOVE"),
-            &json!("WALLET"),
-            &json!(false),
-            QUOTE as u64,
-            1_000_000
-        ),
-        "{lines:?}"
+    let top: Vec<(&Value, &Value, &Value, u64, u64)> = lines[..2]
+        .iter()
+        .map(|l| {
+            (
+                &l["what"],
+                &l["to"],
+                &l["incoming"],
+                n(&l["token"]),
+                n(&l["amount"]),
+            )
+        })
+        .collect();
+    let (moved_out, withdrawn) = (json!("MOVE"), json!("WITHDRAW"));
+    let (spot, out) = (json!("SPOT"), json!(false));
+    assert!(
+        top.contains(&(&moved_out, &spot, &out, QUOTE as u64, 1_000_000)),
+        "a line of the move to the exchange balance: {lines:?}"
     );
-    assert_eq!(lines.len(), 6, "one line an action: {lines:?}");
+    assert!(
+        top.contains(&(&withdrawn, &Value::Null, &out, QUOTE as u64, 1_000_000)),
+        "a line of the withdrawal: {lines:?}"
+    );
     assert_eq!(
         moved(&mut host, "to_spot", QUOTE, 2_000_000).state,
         state::APPLIED

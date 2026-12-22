@@ -446,9 +446,10 @@ describe("the margin side, as the plugin says it", () => {
         const lines = heard("history-margin", hooks.history(null, null, null, 50, null)) as H.Entry[];
         expect(lines).toEqual(said(data("history-margin").history));
         expect(lines.map((e) => [e.what, e.mode, e.to, e.loan_token, e.borrowed, e.repaid, e.interest].join(" "))).toEqual((data("history-margin").history as Record<string, unknown>[]).map((e) => [e.what, e.mode, e.to, e.loanToken, e.borrowed, e.repaid, e.interest].join(" ")));
-        expect(lines.map((e) => e.what)).toEqual(["MOVE", "MOVE", "PAYOUT", "BORROW", "BORROW", "FILL", "MOVE"]);
-        expect(lines.filter((e) => e.what === "MOVE").map((e) => [e.to, e.incoming])).toEqual([["WALLET", false], ["SPOT", false], ["MARGIN", true]]); // prettier-ignore
-        expect([typeof lines[2].repaid, lines[2].amount, lines[2].loan_token, typeof lines[5].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
+        // (Out of Margin to the wallet is two lines of one press: the move to the exchange balance and the withdrawal home.)
+        expect(lines.map((e) => e.what)).toEqual(["MOVE", "WITHDRAW", "MOVE", "PAYOUT", "BORROW", "BORROW", "FILL", "MOVE"]);
+        expect(lines.filter((e) => e.what === "MOVE").map((e) => [e.to, e.incoming])).toEqual([["SPOT", false], ["SPOT", false], ["MARGIN", true]]); // prettier-ignore
+        expect([typeof lines[3].repaid, lines[3].amount, lines[3].loan_token, typeof lines[6].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
     });
 
     it("WHAT A QUOTE'S FEE HOLDS, in every quote the plugin played: all the trade is charged, the surcharge a part of it (hooks.ts says so, and the forms' fee line and You pay stand on it); what the order takes is the trade, that fee and what waits, and nothing beside", () => {

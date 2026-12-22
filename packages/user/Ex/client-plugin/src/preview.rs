@@ -822,12 +822,9 @@ pub fn margin_move(
             token,
             amount,
         }),
-        ("MARGIN", "SPOT") => Some(Action::ToSpot {
-            market: id,
-            token,
-            amount,
-        }),
-        ("MARGIN", "WALLET") => Some(Action::WithdrawMargin {
+        // (To the wallet: the exchange's part of it is the same move; the rest is the person's own
+        // transfer out of the exchange balance, which the wallet makes.)
+        ("MARGIN", "SPOT" | "WALLET") => Some(Action::ToSpot {
             market: id,
             token,
             amount,

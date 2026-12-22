@@ -1400,7 +1400,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (amount > movableOf(token)) return "would breach maintenance margin";
             add(margin, token, -amount);
             add(wallet, token, amount);
-            log("MOVE", { market, token, amount, incoming: false, mode: "MARGIN", to: "WALLET" });
+            // (as the plugin sends it: the move to the exchange balance, then the withdrawal home, in one transaction)
+            log("MOVE", { market, token, amount, incoming: false, mode: "MARGIN", to: "SPOT" });
+            log("WITHDRAW", { token, amount, incoming: false });
         }, "BALANCES", "POSITIONS", "HISTORY"), // prettier-ignore
 
         // ------------------------------------------------------- the page's own

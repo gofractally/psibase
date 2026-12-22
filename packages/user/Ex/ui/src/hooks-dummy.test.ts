@@ -53,12 +53,13 @@ describe("the mock-up's margin account", () => {
         }
     });
 
-    it("a move into margin, back to the exchange balance and out to the wallet each leave the history line the plugin leaves: a MOVE that says where to", async () => {
+    it("a move into margin and back to the exchange balance each leave the history line the plugin leaves, a MOVE that says where to; out to the wallet leaves two, the move to the exchange balance and the withdrawal", async () => {
         const d = dummy({ margin: "empty" });
         expect([(await d.to_margin(1, 2, 5_000n)).state, (await d.to_spot(1, 2, 3_000n)).state, (await d.withdraw_margin(1, 2, 1_000n)).state]).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
-        const rows = rowsOf(await now(d.history(null, ["MOVE"], null, 3, null)));
+        const rows = rowsOf(await now(d.history(null, ["MOVE", "WITHDRAW"], null, 4, null)));
         expect(rows.map((e) => [e.what, e.to, e.mode, e.market, e.token, e.amount, e.incoming])).toEqual([
-            ["MOVE", "WALLET", "MARGIN", 1, 2, 1_000n, false],
+            ["WITHDRAW", null, null, null, 2, 1_000n, false],
+            ["MOVE", "SPOT", "MARGIN", 1, 2, 1_000n, false],
             ["MOVE", "SPOT", "MARGIN", 1, 2, 3_000n, false],
             ["MOVE", "MARGIN", "MARGIN", 1, 2, 5_000n, true],
         ]);

@@ -3236,8 +3236,32 @@ impl ApiHandler for Ex {
         margin_move("toSpot", market, token, amount).await
     }
 
+    /// ONE transaction: the exchange's own move out of the margin account into
+    /// the exchange balance (`toSpot`: what a loan needs cannot leave), then
+    /// the person's own transfer out of that balance into their own, which
+    /// the wallet's plugin adds (a withdrawal: the person approves it in the
+    /// wallet's view). It is in the person's balance when it is applied:
+    /// nothing waits to be accepted. Declined, or refused: nothing has moved.
     async fn withdraw_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
-        margin_move("withdrawMargin", market, token, amount).await
+        own_view_only()?;
+        let user = signed_in()?;
+        let own = wallet::Address {
+            trustee: user.clone(),
+            beneficiary: user.clone(),
+            ..wallet::Address::default()
+        };
+        through_wallet(vec![
+            Step::Act(("toSpot", psio::to_pssz(&(market, token, amount)))),
+            Step::Pay {
+                token,
+                amount,
+                from: spot_address(&user),
+                to: own,
+                memo: "withdraw",
+                standing: false,
+            },
+        ])
+        .await
     }
 }
 

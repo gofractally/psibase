@@ -1486,26 +1486,30 @@ describe("the entries to the transfer, and the word collateral", () => {
 });
 
 describe("the history's lines of a margin account, in the terminal's words", () => {
-    /** The plugin's own lines of the margin play, newest first: a withdrawal from margin, a move back, a cancel that paid the loan, two loans at posting, a margin sale, the move in. */
+    /** The plugin's own lines of the margin play, newest first: out of margin to the wallet (two lines: the move to the exchange balance and the withdrawal), a move back, a cancel that paid the loan, two loans at posting, a margin sale, the move in. */
     const lines = said<Entry[]>("history-margin", "history");
 
     it("each line's word, whether it names its order, and what stands under it: what it borrowed, repaid, and the interest in that; a figure of 0 has no line and nothing is said twice", async () => {
         const { marginLine, loanLines } = await import("./view");
         expect(lines.map((e) => [e.what, e.to, marginLine(e), loanLines(e)])).toEqual([
-            ["MOVE", "WALLET", { word: "Moved to wallet", order: false }, []],
+            ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
+            // (a withdrawal is no line of the margin account: it is worded as any withdrawal)
+            ["WITHDRAW", null, null, []],
             ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
             // (a cancel that paid her nothing and paid the loan: the line's amount is what was paid back, so only the interest stands under it)
-            ["PAYOUT", null, { word: "Repaid from order", order: true }, [["of which interest", lines[2].interest]]],
+            ["PAYOUT", null, { word: "Repaid from order", order: true }, [["of which interest", lines[3].interest]]],
             ["BORROW", null, { word: "Borrowed for order", order: true }, []],
             ["BORROW", null, { word: "Borrowed for order", order: true }, []],
             // (a trade of the margin account is worded as a trade; what it borrowed stands under it)
-            ["FILL", null, null, [["Borrowed", lines[5].borrowed]]],
+            ["FILL", null, null, [["Borrowed", lines[6].borrowed]]],
             ["MOVE", "MARGIN", { word: "Moved to margin", order: false }, []],
         ]);
-        expect([lines[2].amount, lines[2].repaid! > 0n, lines[2].interest! > 0n, lines[5].borrowed! > 0n, lines[3].borrowed! > 0n]).toEqual([0n, true, true, true, true]);
+        expect([lines[3].amount, lines[3].repaid! > 0n, lines[3].interest! > 0n, lines[6].borrowed! > 0n, lines[4].borrowed! > 0n]).toEqual([0n, true, true, true, true]);
+        // (a move the exchange itself paid into the wallet, which the page does not send: the service's own line of it)
+        expect(marginLine({ ...lines[0], to: "WALLET" })).toEqual({ word: "Moved to wallet", order: false });
         // (what the play has no line of: several orders' cancel that paid the loan alone; a loan that names no order; a
         // payment that also paid her something keeps the payout's words and says what was paid back under it)
-        const payout = lines[2], loan = lines[3]; // prettier-ignore
+        const payout = lines[3], loan = lines[4]; // prettier-ignore
         expect([marginLine({ ...payout, order: null }), marginLine({ ...loan, order: null }), marginLine({ ...payout, amount: 5n })]).toEqual([{ word: "Repaid from cancelled orders", order: false }, { word: "Borrowed", order: false }, null]);
         expect(loanLines({ ...payout, amount: 5n })).toEqual([["Repaid", payout.repaid], ["of which interest", payout.interest]]);
         // (a line that is not the margin account's has nothing under it, whatever figures it carries)
@@ -1533,17 +1537,19 @@ describe("the history's lines of a margin account, in the terminal's words", () 
         const rows = [...document.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", cells(r)[1], cells(r)[3]]);
         const of = (atoms: bigint | null, t: typeof base) => `${amount(atoms!, t.precision)} ${t.id === base.id ? "BTC" : "USD"}`;
         expect(rows.filter((r) => r[0] !== "FILL")).toEqual([
-            ["MOVE", "Moved to wallet", of(lines[0].amount, quote)],
-            ["MOVE", "Moved to spot", of(lines[1].amount, quote)],
-            ["PAYOUT", "Repaid from order #3", of(lines[2].repaid, base)],
-            ["under", "of which interest", of(lines[2].interest, base)],
-            ["BORROW", "Borrowed for order #3", of(lines[3].amount, base)],
-            ["BORROW", "Borrowed for order #1", of(lines[4].amount, base)],
-            ["under", "Borrowed", of(lines[5].borrowed, base)],
-            ["MOVE", "Moved to margin", of(lines[6].amount, quote)],
+            ["MOVE", "Moved to spot", of(lines[0].amount, quote)],
+            // (a withdrawal names no market: its token stands by its own name)
+            ["WITHDRAW", "Withdraw", `${amount(lines[1].amount, quote.precision)} US Dollar`],
+            ["MOVE", "Moved to spot", of(lines[2].amount, quote)],
+            ["PAYOUT", "Repaid from order #3", of(lines[3].repaid, base)],
+            ["under", "of which interest", of(lines[3].interest, base)],
+            ["BORROW", "Borrowed for order #3", of(lines[4].amount, base)],
+            ["BORROW", "Borrowed for order #1", of(lines[5].amount, base)],
+            ["under", "Borrowed", of(lines[6].borrowed, base)],
+            ["MOVE", "Moved to margin", of(lines[7].amount, quote)],
         ]);
         // (the margin sale is a trade as any, and its loan's line stands right under it)
-        expect(rows.map((r) => r[0] + ":" + r[1]).slice(5, 8)).toEqual(["BORROW:Borrowed for order #1", "FILL:Sold", "under:Borrowed"]);
+        expect(rows.map((r) => r[0] + ":" + r[1]).slice(6, 9)).toEqual(["BORROW:Borrowed for order #1", "FILL:Sold", "under:Borrowed"]);
     });
 
     it("a forced cover, as the plugin says it: what the exchange sold is the line's amount, its price the cover's own; under it what that paid back of the loan, in the loan's token, and the charge, in the token it is counted in", async () => {

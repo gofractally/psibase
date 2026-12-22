@@ -228,10 +228,14 @@ interface! {
         /// back first.
         fn to_margin(market: u32, token: u32, amount: u64) -> Receipt;
         /// Out of the margin account into the exchange balance
-        /// (`ex.toSpot`), and straight into the person's own balance
-        /// (`ex.withdrawMargin`). What a loan needs as collateral cannot
-        /// leave.
+        /// (`ex.toSpot`). What a loan needs as collateral cannot leave.
         fn to_spot(market: u32, token: u32, amount: u64) -> Receipt;
+        /// Out of the margin account into the person's own balance, in ONE
+        /// transaction: `ex.toSpot`, then the person's own transfer out of
+        /// the exchange balance, which the wallet's plugin adds and the
+        /// person approves in the wallet's view, as a withdrawal. It is in
+        /// their balance when it is applied; declined or refused, nothing
+        /// has moved.
         fn withdraw_margin(market: u32, token: u32, amount: u64) -> Receipt;
     }
 }

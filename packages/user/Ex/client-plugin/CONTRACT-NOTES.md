@@ -1451,6 +1451,18 @@ now and the forced-cover price. How the service files a loan is in
   no market: refused `no market`); `to_margin`, `to_spot`,
   `withdraw_margin`. A refused receipt says `kind` where the service's
   text is one of `Refusal`'s.
+- OUT OF MARGIN TO THE PERSON'S OWN BALANCE (`withdraw_margin`) IS ONE
+  TRANSACTION OF TWO MOVEMENTS: `ex.toSpot` (the margin rule is judged
+  there), then the person's own transfer out of the exchange balance,
+  which the wallet's plugin adds after its ONE question, the one a
+  withdrawal asks. It is in their balance when it is applied. A No to
+  the wallet's question drops the transaction: nothing is sent, and
+  the amount is still in the margin account. The plugin does not send
+  `ex.withdrawMargin`: what `ex` itself pays into a person's own
+  balance waits in the wallet until they accept it (met on a node,
+  `ui/e2e/ex-walk-margin.mjs`). The quote of that move (`marginMove`
+  MARGIN to WALLET) is `toSpot`'s. The history has the two movements'
+  lines: a MOVE to SPOT and a WITHDRAW.
 - A REFUSAL IS A KIND AND FIGURES, worded by the page (`api::refusal`,
   `Refusal`). The kind is found from the service's own text
   (`preview::kind_of`: the model's `margin::text`, the grid's and the
@@ -1823,9 +1835,12 @@ ACTIONS the plugin sends, each only when a person pressed:
 
 - `take(market, mode, side, amount, worst price, at least)` and
   `placeLimit(order)`: as today, with `mode` 1 for a margin order.
-- `toMargin`, `toSpot`, `withdrawMargin`: each with the three arguments
+- `toMargin`, `toSpot`: each with the three arguments
   `(market: u32, token: u32, amount: u64)`. A deposit to a margin
-  account is the deposit's steps and `toMargin` in one transaction.
+  account is the deposit's steps and `toMargin` in one transaction;
+  out of a margin account to the person's own balance is `toSpot` and
+  the person's own transfer home in one transaction (18.1).
+  `withdrawMargin` is not sent.
 
 REFUSALS. The page is given a kind where the refusal's text ENDS with
 one of the model's texts, so the service must refuse in these words:
@@ -2050,6 +2065,12 @@ file compared back after each.
   `the_intents_move_funds_and_a_take_without_a_mode_is_spot` (a margin
   deposit moving the wrong way; `to_spot` and `withdraw_margin`
   sending each other's action; the wallet's margin rows not kept);
+  `margin_to_the_persons_own_balance_is_one_transaction_and_a_no_moves_nothing`
+  (the exchange's own payment sent instead of the move; the move sent
+  on its own before the wallet is asked; the withdrawal put before the
+  move; either one unit short of the other; a transaction sent with
+  what it holds after a No, or while the question waits; a waiting
+  question answered as a No; a No answered as applied);
   `a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line`
   (borrowed and repaid swapped at the read; a loan's or a move's line
   read as a payout; every line read as a margin line; the interest
