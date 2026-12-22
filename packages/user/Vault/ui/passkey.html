@@ -30,7 +30,6 @@
             <p class="who" id="who"></p>
             <div class="spinner" id="busy" aria-hidden="true" hidden></div>
             <p id="lede"></p>
-            <p class="notice" id="notice" role="alert" hidden></p>
             <details id="why" hidden>
                 <summary>Details</summary>
                 <p id="why-text"></p>
@@ -79,8 +78,11 @@
                     <label for="fb-name">Username</label>
                     <input id="fb-name" name="username" type="text" autocomplete="username" spellcheck="false" />
                     <label for="fb-input">Password</label>
-                    <input id="fb-input" name="password" type="password" autocomplete="current-password" spellcheck="false" />
-                    <button class="primary" type="submit">Continue</button>
+                    <input id="fb-input" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="fb-why" />
+                    <!-- Off, with the reason beside it, while the field does not hold the password
+                         (src/passkey/fallback.ts `passwordForm`). -->
+                    <p class="small" id="fb-why" role="status" hidden></p>
+                    <button class="primary" id="fb-go" type="submit" aria-disabled="true">Continue</button>
                 </form>
                 <details>
                     <summary>I never saved a password</summary>

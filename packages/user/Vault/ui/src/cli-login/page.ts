@@ -143,33 +143,28 @@ let asking = "";
 let passwordWasUsed = false;
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf, looksLikePassword } = await import("../passkey/fallback");
+    const { secretWithoutPrf, passwordForm, whyNotPassword } = await import("../passkey/fallback");
     return secretWithoutPrf(evidence, {
         keep: () => Promise.reject(new Error("This page does not make passkeys.")),
         ask: () =>
             new Promise<string>((resolve, reject) => {
                 passwordWasUsed = true;
-                const form = $<HTMLFormElement>("pw-form");
                 const input = $<HTMLInputElement>("pw-input");
-                const lede = $("pw-lede");
                 $<HTMLInputElement>("pw-name").value = asking;
                 input.value = "";
-                lede.textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
-                lede.classList.remove("notice");
-                form.onsubmit = (e) => {
-                    e.preventDefault();
-                    const text = input.value;
-                    if (!looksLikePassword(text)) {
-                        lede.textContent = `That is not the password this site made for ${asking}. Check the entry for ${asking} in your password manager.`;
-                        lede.classList.add("notice");
-                        input.focus();
-                        input.select();
-                        return;
-                    }
-                    input.value = "";
-                    working("Preparing the key", "Sealing it on this device.");
-                    resolve(text);
-                };
+                $("pw-lede").textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
+                // The button is off, and why is said beside it, while the
+                // field does not hold the password (fallback.ts
+                // `passwordForm`).
+                passwordForm(
+                    { form: $<HTMLFormElement>("pw-form"), field: input, go: $("pw-go"), why: $("pw-why") },
+                    (text) => whyNotPassword(text, asking, asking),
+                    (text) => {
+                        input.value = "";
+                        working("Preparing the key", "Sealing it on this device.");
+                        resolve(text);
+                    },
+                );
                 $("pw-cancel").onclick = () => reject(new Cancelled());
                 show("password");
                 input.focus();

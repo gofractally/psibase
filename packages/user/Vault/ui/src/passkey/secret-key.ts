@@ -49,11 +49,28 @@ export const WORDS = {
     title: "Use a secret key instead",
     lede: (host: string) => `This key is the account: anyone who has it can use the account. Only ${host} ever asks for it. If any other site asks, do not give it.`,
     label: "Secret key",
+    /** What a key looks like: a line above the field, where nothing a browser draws under a field covers it. */
+    hint: "52 characters, starts with K or L",
     go: "Continue",
     back: "Use a passkey instead",
     /** An example of what is typed, never a description (a password manager reads descriptions). */
-    example: "KwdM AjGm erYa …",
+    example: "KwdMAjGmerYanjeui5SH…",
 } as const;
+
+/**
+ * WHY THE BUTTON IS OFF, IN WORDS, for each reason what is typed is not a secret key (`NotAKey`). `typed`: how many
+ * characters of a key are typed; `whole`: how many a key has. Nothing for nothing typed: the label and the line
+ * above the field say what goes there.
+ */
+export const REASON: Record<NotAKey, (typed: number, whole: number) => string> = {
+    empty: () => "",
+    "test-network": () => "This key is for a test network. It cannot be used here.",
+    start: () => "A secret key starts with K or L.",
+    "too-short": (typed, whole) => `Too short: ${typed} of ${whole} characters.`,
+    "too-long": (typed, whole) => `Too long: ${typed} characters, and a secret key has ${whole}.`,
+    check: () => "There is a typo: the check does not match.",
+    "not-a-key": () => "This is not a secret key.",
+};
 
 /** A secret key holds 32 bytes: a network's seed. */
 export const SECRET_KEY_BYTES = 32;
@@ -109,6 +126,21 @@ export const secretKeyOf = (text: string): Uint8Array | undefined => {
 };
 
 /**
+ * WHAT IS TYPED, AS THE FORM SHOWS IT: whether it is a key (the button is on), and if it is not, why (`why`, and
+ * `words`: what is said beside the dead button; a count of characters where the key is not whole yet). Nothing of
+ * the key is given.
+ */
+export const typedSoFar = (text: string): { key: true } | { key: false; why: NotAKey; words: string } => {
+    const typed = asTyped(text);
+    const read = readSecretKey(typed);
+    if ("seed" in read) {
+        read.seed.fill(0);
+        return { key: true };
+    }
+    return { key: false, why: read.why, words: REASON[read.why](typed.length, typed[0] === "5" ? OLDER_LENGTH : LENGTH) };
+};
+
+/**
  * THIS NETWORK'S SEED AS A SECRET KEY IS WRITTEN: 52 characters that start with K or L, the text `secretKeyOf` reads
  * back to the same 32 bytes. `seed`: a network's seed (account-keys.ts), never a root and never W. What a passkey's
  * password is (fallback.ts), and what a person's secret key is shown as.
@@ -150,8 +182,13 @@ export type Maker = { createElement(tag: string): HTMLElement };
  * and plain text, not `type="password"`: a password field is what makes a browser offer to save what was typed
  * and lay its list of saved passwords over it, and this key must be in no such list.
  *
- * The button is enabled only while the field holds exactly a key. `onKey` is given the 32 bytes, once, and the
- * field is emptied as they are read.
+ * WHAT A KEY LOOKS LIKE is one line above the field (`WORDS.hint`). What is typed is put right as it is typed
+ * (`asTyped`): nobody is asked to take a space out.
+ *
+ * THE BUTTON IS ON ONLY WHILE THE FIELD HOLDS EXACTLY A KEY, AND WHY IT IS OFF IS SAID BESIDE IT, as it is typed
+ * (`typedSoFar`): how many characters there are of how many, a typo, a key for a test network. Nothing is refused
+ * after a press. A key that is not whole yet is said quietly; what more typing cannot put right is said as a
+ * fault (`notice`). `onKey` is given the 32 bytes, once, and the field is emptied as they are read.
  */
 export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
     if (!place.own) return undefined;
@@ -161,8 +198,18 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
     const label = page.createElement("label") as HTMLLabelElement;
     label.textContent = WORDS.label;
     label.htmlFor = "sk-field";
+    const hint = page.createElement("p");
+    hint.id = "sk-hint";
+    hint.className = "small";
+    hint.textContent = WORDS.hint;
     const field = quietField(page.createElement("input") as HTMLInputElement, { example: WORDS.example, id: "sk-field" });
     field.setAttribute("inputmode", "text");
+    field.setAttribute("aria-describedby", "sk-hint sk-why");
+    const why = page.createElement("p");
+    why.id = "sk-why";
+    why.className = "small";
+    why.setAttribute("role", "status");
+    why.hidden = true;
     const go = page.createElement("button") as HTMLButtonElement;
     go.type = "submit";
     go.id = "sk-go";
@@ -174,12 +221,18 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
     back.id = "sk-back";
     back.textContent = WORDS.back;
     let given = false;
+    const say = (words: string, fault: boolean) => {
+        why.textContent = words;
+        why.className = fault ? "small notice" : "small";
+        why.hidden = !words;
+    };
     field.addEventListener("input", () => {
         const typed = asTyped(field.value);
         if (typed !== field.value) field.value = typed;
-        const held = secretKeyOf(typed);
-        held?.fill(0);
-        go.disabled = given || !held;
+        const so = typedSoFar(typed);
+        go.disabled = given || !so.key;
+        if (so.key) say("", false);
+        else say(so.words, so.why !== "too-short");
     });
     form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -196,7 +249,7 @@ export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (se
         field.value = "";
         onBack();
     });
-    form.append(label, field, go, back);
+    form.append(label, hint, field, why, go, back);
     return form;
 };
 

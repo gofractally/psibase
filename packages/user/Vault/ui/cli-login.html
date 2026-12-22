@@ -69,8 +69,9 @@
                     <label for="pw-name">Username</label>
                     <input id="pw-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />
                     <label for="pw-input">Password</label>
-                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" />
-                    <button class="primary" type="submit">Continue</button>
+                    <input id="pw-input" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="pw-why" />
+                    <p class="small" id="pw-why" role="status" hidden></p>
+                    <button class="primary" id="pw-go" type="submit" aria-disabled="true">Continue</button>
                 </form>
                 <button id="pw-cancel" type="button">Cancel</button>
             </div>

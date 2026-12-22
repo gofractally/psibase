@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { accountNumber, activeSecret, bytesToHex, hexToBytes, ownerSecret, publicKeyHex } from "./account-keys";
 import { toB64Url } from "./labels";
 import { type PrfResult, type Unlocked, readPasskey, unlockWith } from "./passkey";
-import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, readSecretKey, secretKeyForm, secretKeyOf, standInId } from "./secret-key";
+import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, readSecretKey, secretKeyForm, secretKeyOf, standInId, typedSoFar } from "./secret-key";
 
 type Made = { chainId: string; account: string; seed: string; secretKey: string; standInId: string; root: string; guest: Record<string, { publicKey: string }>; owner: Record<string, { publicKey: string }>; active: Record<string, { publicKey: string }> };
 const VECTORS = JSON.parse(readFileSync(new URL("../../../vectors/derivation-v3.json", import.meta.url), "utf8")) as {
@@ -204,6 +204,32 @@ describe("what is typed", () => {
     });
 });
 
+/** One text the vectors say is refused for `reason`, by what the vectors say it is. */
+const refused = (what: string) => (VECTORS as unknown as { refused: { typed: string; reason: string; what: string }[] }).refused.find((r) => r.what.startsWith(what))!.typed;
+
+describe("what is said of what is typed so far", () => {
+    it("is nothing but that it is a key, for a key: nothing of the key is given", () => {
+        for (const typed of [KEY, PASTED, VECTORS.secretKeys[3].typed]) expect(typedSoFar(typed)).toEqual({ key: true });
+    });
+
+    it("counts the characters of a key that is not whole yet, of 52, and of 51 where it starts as the older form does", () => {
+        expect(typedSoFar(KEY.slice(0, 31))).toEqual({ key: false, why: "too-short", words: "Too short: 31 of 52 characters." });
+        // (What is no character of a key is not counted: it is not taken.)
+        expect(typedSoFar(` ${KEY.slice(0, 4)} ${KEY.slice(4, 8)}\n`)).toEqual({ key: false, why: "too-short", words: "Too short: 8 of 52 characters." });
+        expect(typedSoFar(VECTORS.secretKeys[3].typed.slice(0, 50))).toEqual({ key: false, why: "too-short", words: "Too short: 50 of 51 characters." });
+    });
+
+    it("says each other reason in its own words", () => {
+        expect(typedSoFar("")).toEqual({ key: false, why: "empty", words: "" });
+        expect(typedSoFar(KEY + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 53 characters, and a secret key has 52." });
+        expect(typedSoFar(VECTORS.secretKeys[3].typed + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 52 characters, and a secret key has 51." });
+        expect(typedSoFar(refused("a typo: one character is another"))).toEqual({ key: false, why: "check", words: "There is a typo: the check does not match." });
+        expect(typedSoFar(refused("a first character that no secret key starts with"))).toEqual({ key: false, why: "start", words: "A secret key starts with K or L." });
+        expect(typedSoFar(refused("a test network's key (52"))).toEqual({ key: false, why: "test-network", words: "This key is for a test network. It cannot be used here." });
+        expect(typedSoFar(refused("zero as the key number"))).toEqual({ key: false, why: "not-a-key", words: "This is not a secret key." });
+    });
+});
+
 // ------------------------------------------------------------------ the form
 
 type Fake = {
@@ -214,6 +240,7 @@ type Fake = {
     value: string;
     disabled: boolean;
     textContent: string;
+    hidden?: boolean;
     type?: string;
     id?: string;
     className?: string;
@@ -254,11 +281,14 @@ const drawn = (onKey: (secret: Uint8Array) => void = () => undefined, onBack: ()
     const form = secretKeyForm({ own: true }, page, onKey, onBack) as unknown as Fake;
     const field = made.find((el) => el.tag === "input")!;
     const [go, back] = made.filter((el) => el.tag === "button");
+    const [hint, why] = made.filter((el) => el.tag === "p");
     const type = (text: string) => {
         field.value = text;
         field.fire("input");
     };
-    return { made, form, field, go, back, type };
+    /** What is beside the button: its words where it is shown, and whether it is said as a fault. */
+    const said = () => (why.hidden ? undefined : { words: why.textContent, fault: why.className === "small notice" });
+    return { made, form, field, go, back, hint, why, type, said };
 };
 
 describe("the form the key is typed in", () => {
@@ -269,11 +299,45 @@ describe("the form the key is typed in", () => {
     });
 
     it("is one field, one primary button and the way back, on the vault's own page", () => {
-        const { made, form, field, go, back } = drawn();
+        const { made, form, field, go, back, hint, why } = drawn();
         expect(made.filter((el) => el.tag === "input").length).toBe(1);
-        expect(form.children).toEqual([made.find((el) => el.tag === "label"), field, go, back]);
+        expect(form.children).toEqual([made.find((el) => el.tag === "label"), hint, field, why, go, back]);
         expect(made.filter((el) => el.className === "primary")).toEqual([go]);
         expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", WORDS.go, "button", WORDS.back]);
+    });
+
+    it("says what a key looks like in one line above the field, and nothing beside the button while nothing is typed", () => {
+        const { field, hint, why, said } = drawn();
+        expect([hint.textContent, hint.className]).toEqual(["52 characters, starts with K or L", "small"]);
+        expect(said()).toBeUndefined();
+        expect(why.textContent).toBe("");
+        // (Both lines are the field's, for someone who hears the page; the one beside the button is said as it changes.)
+        expect(field.attributes["aria-describedby"]).toBe(`${hint.id} ${why.id}`);
+        expect([hint.id, why.id, why.attributes.role]).toEqual(["sk-hint", "sk-why", "status"]);
+    });
+
+    it("SAYS BESIDE THE DEAD BUTTON WHY IT IS OFF, AS IT IS TYPED: a count while the key is not whole, a fault for what more typing cannot put right", () => {
+        const { go, type, said } = drawn();
+        type(KEY.slice(0, 31));
+        expect([go.disabled, said()]).toEqual([true, { words: "Too short: 31 of 52 characters.", fault: false }]);
+        type(KEY.slice(0, 51));
+        expect([go.disabled, said()]).toEqual([true, { words: "Too short: 51 of 52 characters.", fault: false }]);
+        // (A key: the button is on and nothing is beside it.)
+        type(PASTED);
+        expect([go.disabled, said()]).toEqual([false, undefined]);
+        type(KEY + "3");
+        expect([go.disabled, said()]).toEqual([true, { words: "Too long: 53 characters, and a secret key has 52.", fault: true }]);
+        type(refused("a typo: two characters changed places"));
+        expect([go.disabled, said()]).toEqual([true, { words: "There is a typo: the check does not match.", fault: true }]);
+        type("x");
+        expect([go.disabled, said()]).toEqual([true, { words: "A secret key starts with K or L.", fault: true }]);
+        type(refused("a test network's key, not yet whole"));
+        expect([go.disabled, said()]).toEqual([true, { words: "This key is for a test network. It cannot be used here.", fault: true }]);
+        type(refused("the group's order as the key number"));
+        expect([go.disabled, said()]).toEqual([true, { words: "This is not a secret key.", fault: true }]);
+        // (Emptied again: nothing is said.)
+        type("  ");
+        expect([go.disabled, said()]).toEqual([true, undefined]);
     });
 
     it("has a field a browser and a password manager leave alone: text, no name, an example, nothing completed", () => {
