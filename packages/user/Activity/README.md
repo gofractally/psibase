@@ -8,20 +8,27 @@ It has no service and no plugin. The log is the supervisor's, kept in the
 browser (`packages/user/Supervisor/ui/src/host/signed-rows.ts`), and the
 supervisor hands it only to an app the person gave leave
 (`host/signed-reader.ts`). This page asks for it with the page library's
-`clientPlugin().signedLog(account, query)`.
+`clientPlugin().signedLog(account, query)`, for how much of it this
+device holds with `signedSpace(account)`, and for a change of the two
+settings with `signedKeep(account, keep)`.
 
 ## What is true today
 
 - Every row is **the network's word**. Nothing on the page is proven: a
   proof that a block holds the transaction is not built yet, and the page
   says so wherever it repeats an answer.
-- **Nobody can switch it on yet.** Home asks the person the first time
-  Activity is opened, and has the switch under Settings, Apps; both are
-  Home's own change, which has not landed
-  (`packages/user/Supervisor/SIGNED-LOG.md`, "For Home"). Until then the
-  page shows "Home does not pass the log to apps yet." For the same
-  reason the package is in **no default set**: it is made, indexed and
-  installed by name.
+- **Home asks first.** The first time Activity is opened Home asks the
+  person whether it may read what they sent, and Home's settings have the
+  switch (`packages/user/Supervisor/SIGNED-LOG.md`, "For Home"). Under a
+  Home or a supervisor without that, the page shows "Home does not pass
+  the log to apps yet." The package is in **no default set**: it is made,
+  indexed and installed by name.
+- **Under Home, three things do not arrive yet.** Home passes a reading
+  on, but not the request for one row's bytes, for the space, or for a
+  change of the settings (`SIGNED-LOG.md`, "Carry"; Home's to mend). Until
+  it does, a transaction's screen has no "The bytes that were sent", the
+  line "kept on this device" under the list is left out, and its screen
+  says the settings could not be reached.
 - The rows are of **this browser only**. Another browser or a phone keeps
   its own, and the command-line client keeps none.
 - A transaction an app sent **in the background** (no page asked for it;
@@ -29,6 +36,23 @@ supervisor hands it only to an app the person gave leave
   list and on its own screen, with the words the app gave for it.
 - The four figures count **the rows that are loaded** (50 at a time), not
   the whole log.
+- **"Kept on this device"** (the line under the list; seen on made-up
+  rows only, for the reason above) says how much space
+  the records use, how many are whole, pruned, or a hash and a date only,
+  and has the two settings: for how long a transaction is kept and how
+  much space the records may use. A change that lowers neither is taken
+  at once. One that **lowers a limit is put to the person by Home**, which
+  shows what would be removed. Home's question is Home's own change and
+  has not landed: once Home passes the request on, and until it draws
+  the question, a lowering waits five minutes and is then refused, and
+  the page says the records are kept as they were.
+- A row says **what of it is kept**: the whole transaction, a pruned form
+  (each large part as its size and its SHA-256), or what it names only.
+- **In a browser tab** the screen says "your history may be lost" and how
+  to keep it. It says so only where Home's greeting says the network runs
+  in a tab (`level: "web"`), and Home does not say yet: until it does,
+  nothing is shown. The button "Ways to keep it" is there only where the
+  page library has `dock.improve`, which is Home's to add as well.
 - Not run on a chain yet. What was run is below.
 
 ## The files
@@ -37,9 +61,9 @@ supervisor hands it only to an app the person gave leave
 |---|---|
 | `site/index.html` | the document: three scripts, no inline script or style |
 | `site/js/ways.js` | every decision and every sentence, with no window in it |
-| `site/js/app.js` | the page: the list, one transaction, "How this works" |
-| `site/js/data.js` | the two calls, answered by the supervisor |
-| `data/mock.js` | the same two calls, answered from made-up rows (the preview) |
+| `site/js/app.js` | the page: the list, one transaction, what is kept on this device, "How this works" |
+| `site/js/data.js` | the page's seven calls (`who`, `rows`, `row`, `space`, `keep`, `level`, `improve`), answered by the supervisor and by Home |
+| `data/mock.js` | the same seven, answered from made-up rows (the preview) |
 | `site-settings/_csp` | Home may frame it; it frames nothing and runs only its own files |
 | `listing/` | the store's card; the package lists itself in both scripts |
 
@@ -51,9 +75,15 @@ are not this page's words. `tests/site.test.cjs` holds that.
 
     tools/preview.sh <folder>      # writes the page with made-up rows
     # serve <folder>; add ?state=empty | leave | ask | away | hostile
+    #                              | installed | nolevel | nokeep
 
 `ask` shows what the page says while Home has its question up. `hostile`
 shows one row whose every word is markup: it must read as the text it is.
+With no state the preview is a browser tab: the warning is shown, and a
+lowered limit is answered "yes" after a moment. `installed` is the
+installed app (everything is kept, no warning, no limit on space),
+`nolevel` a Home that does not say how it runs (nothing is said of it),
+and `nokeep` a person who answers "no" to a lowered limit.
 
 ## Tests
 
@@ -80,3 +110,12 @@ A reading is put to the person by Home once, the first time. After a
 "no" the page offers "Ask me again", and only the reading that button
 starts is marked `ask: true`. The first reading, "Read again" and coming
 back to the page are not.
+
+## The one press that changes what is kept
+
+`signedKeep` is asked from one place: the press on "Save" under the two
+settings, with what the two lists show at that moment. Opening the
+screen, choosing in a list and reading the space change nothing. The
+lists offer no more space than the supervisor says it allows here
+(`ceiling`), and a setting already in force that is not one of the
+page's choices is shown as what it is. `tests/ways.test.cjs` holds each.

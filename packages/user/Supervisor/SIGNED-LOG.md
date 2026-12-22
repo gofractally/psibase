@@ -218,7 +218,12 @@ ONLY the dock's top page, and tells only it).
 
 **Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
 `CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
-such call and asks nothing.
+such call and asks nothing. Of a page's `signed` Home passes on the account and `before`,
+`limit`, `at`, `name` and `ask`. IT DOES NOT YET PASS `whole`, `space` OR `keep`: under Home
+each of the three reaches the frame as a plain reading. So a page in Home is handed one row
+without its bytes, and its request for the space or for a change of the settings is answered
+with rows, which the page library refuses as "unavailable" (an answer with no space in it).
+Nothing is changed by such a request. Home's to mend.
 
 **The question.** When a page Home carries reads and the app has no line, the frame sends on
 THAT PAGE's channel:
@@ -369,9 +374,11 @@ No page of an app and no plugin can reach that object.
 - Fuel per transaction in a row (a row is additive: it has room).
 - HOME'S SHEET FOR A LOWERED LIMIT (`dock-signed-keep`, answered with `signed-keep-yes` or
   `signed-keep-no`) is Home's to draw. Until it does, a lowering asked from a page in Home
-  waits five minutes and is refused, and nothing changes. Raising a limit, and reading the
-  space, need nothing of Home but that it carries `signed`.
-- ACTIVITY'S SCREEN for the space and the two settings: the next step.
+  waits five minutes and is refused, and nothing changes.
+- HOME'S CARRY DOES NOT PASS `whole`, `space` OR `keep` ON ("For Home", "Carry"). Until it
+  does, a page in Home reads no space, changes no setting (raised or lowered) and is handed
+  no row's bytes. Activity's screen for the space and the two settings is built
+  (`packages/user/Activity/README.md`) and has been seen only on made-up rows.
 - HOME DOES NOT YET TELL THE FRAME WHAT ITS WINDOW IS (a tab, the installed app, a node of
   the person's own): `tellLevel` is there and nothing calls it, so "everything is kept" is
   what `navigator.storage.persisted()` answers until Home's word is taken (the next step,

@@ -143,6 +143,107 @@
         ];
     };
 
+    /**
+     * HOW MUCH OF A TRANSACTION THIS DEVICE HOLDS, in the page's words, from the supervisor's `holds`: "whole", the
+     * bytes that were sent; "pruned", what it names and its small parts, a large part as its size and hash; "names",
+     * what it names and nothing else. "": a supervisor that does not say.
+     */
+    const keptOf = (row) => (row.holds === "whole" ? "the whole transaction" : row.holds === "pruned" ? "pruned: each large part as its size and hash" : row.holds === "names" ? "what it names only" : "");
+
+    /**
+     * AN ACTION'S LARGE PART: on the one row asked for, an action whose arguments are too large to be handed as they
+     * are comes with their SHA-256 (`hash`). Where the row is held whole they are in the bytes that were sent; where
+     * it is pruned this device no longer has them. Answers the words before the hash, and the hash; null: no such part.
+     */
+    const largeOf = (row, action) => {
+        if (!action || typeof action.hash !== "string" || !action.hash) return null;
+        return { words: row.holds === "whole" ? "A large part, in the bytes below. Its SHA-256:" : "A large part, not kept on this device. Its SHA-256:", hash: action.hash };
+    };
+
+    /** A size in bytes for a person: "812 bytes", "12.4 KiB", "3.0 MiB", "1.25 GiB". Cut, never rounded up to the next unit's 1,024. */
+    const sizeOf = (bytes) => {
+        const n = Math.max(0, Math.trunc(Number(bytes) || 0));
+        if (n < 1024) return `${n} ${n === 1 ? "byte" : "bytes"}`;
+        const cut = (value, places) => (Math.floor(value * 10 ** places) / 10 ** places).toFixed(places);
+        if (n < 1024 ** 2) return `${cut(n / 1024, 1)} KiB`;
+        if (n < 1024 ** 3) return `${cut(n / 1024 ** 2, 1)} MiB`;
+        return `${cut(n / 1024 ** 3, 2)} GiB`;
+    };
+
+    /** How long a transaction is kept, and how much space the records may use: what the person can choose. 0: no limit. */
+    const KEEP_CHOICES = [[30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Always"]];
+    const QUOTA_CHOICES = [[64 * 1024 ** 2, "64 MiB"], [256 * 1024 ** 2, "256 MiB"], [1024 ** 3, "1 GiB"], [0, "No limit"]];
+    /** A limit as it ranks: 0, no limit, is the highest (as the supervisor ranks it). */
+    const rank = (limit) => (limit === 0 ? Infinity : limit);
+    /** The choices with the one in force among them: a setting that is none of the list's is shown as what it is, never as its neighbour. */
+    const withInForce = (choices, value, name) => (choices.some(([v]) => v === value) ? choices : choices.concat([[value, name(value)]]).sort((a, b) => rank(a[0]) - rank(b[0])));
+    const keepChoices = (days) => withInForce(KEEP_CHOICES, days, (d) => `${count(d)} ${d === 1 ? "day" : "days"}`);
+    /** `ceiling`: the most the space may be set to here (0: no such bound). A choice above it is not offered: it would be refused. */
+    const quotaChoices = (quota, ceiling) => withInForce(QUOTA_CHOICES.filter(([v]) => !(ceiling > 0) || rank(v) <= ceiling), quota, (q) => (q === 0 ? "No limit" : sizeOf(q)));
+
+    /** How the dock says it runs, from its hello: "web" (a browser tab), "installed", "light", "full" (a node of the person's own). Anything else, or a dock that does not say: undefined, and nothing is guessed. */
+    const LEVELS = ["web", "installed", "light", "full"];
+    const levelOf = (hello) => (hello && LEVELS.includes(hello.level) ? hello.level : undefined);
+
+    /**
+     * IN A BROWSER TAB, HISTORY MAY BE LOST (the owner's rule, issue 3069): the installed app and a full node are
+     * what this is made for. Home says it once, for every app; this page says it of its own records, on the screen
+     * of what it keeps. ONLY the dock's word "web" warns: a dock that does not say how it runs warns of nothing.
+     * Answers the warning, or null.
+     */
+    const warningOf = (level) => (level === "web" ? { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" } : null);
+
+    /**
+     * WHAT THIS DEVICE HOLDS (issue 3069), as the supervisor counts it (the page library's `SignedLogSpace`):
+     *   bytes       all that is counted; `rowBytes`, of it, the records': what `quota` is held against
+     *   whole, pruned, remembered   how many transactions are held at each depth: all the bytes; the pruned form;
+     *               only half of the id and the date, which neither age nor the quota removes
+     *   oldest      when the oldest record was sent (ms); 0: there is none
+     *   keepDays, quota   the two settings that hold (0: no limit)
+     *   kept        true: everything is kept here; false: this storage may be cleared; ABSENT: nobody said, which
+     *               is NOT "may be cleared", and nothing is said of it
+     * `level`: how the dock says it runs (`levelOf`). Answers the one line under the list, the figure, the bar's
+     * share of the space allowed (0 to 1; null with no limit) and the screen's lines.
+     */
+    const spaceOf = (space, now, level) => {
+        // (Said by the warning already where the dock says this is a browser tab.)
+        const storage = space.kept === true ? "kept by this device" : space.kept === false && level !== "web" ? "this browser may clear it when it is short of space" : "";
+        return {
+            line: `${sizeOf(space.bytes)} kept on this device`,
+            used: sizeOf(space.bytes),
+            share: space.quota ? Math.min(1, space.rowBytes / space.quota) : null,
+            lines: [
+                ["Whole", count(space.whole)],
+                ["Pruned", count(space.pruned)],
+                ["Hash and date only", count(space.remembered)],
+                ["Oldest", space.oldest ? timeOf(space.oldest, now) : "none"],
+            ].concat(storage ? [["Storage", storage]] : []),
+        };
+    };
+
+    /**
+     * A CHANGE OF THE TWO SETTINGS, before it is asked for. `lowers`: it lowers a limit (0, no limit, is the
+     * highest), and Home puts that to the person first, with what it would remove; the supervisor decides the same
+     * way (Supervisor/ui/src/host/signed-keep.ts `lowers`). A change that lowers neither is taken at once.
+     */
+    const changeOf = (space, keepDays, quota) => {
+        if (keepDays === space.keepDays && quota === space.quota) return { same: true, lowers: false, sentence: "" };
+        const lowers = rank(keepDays) < rank(space.keepDays) || rank(quota) < rank(space.quota);
+        return { same: false, lowers, sentence: lowers ? "Home asks you first, and shows what would be removed." : "Nothing is removed by this." };
+    };
+
+    /**
+     * Why the space was not read or the settings were not changed, in the one sentence the page shows. A change the supervisor
+     * refused comes with its own sentence (the person said no; no answer; asked a minute ago; a question is
+     * already open; more space than may be set here): that sentence is shown as it is.
+     */
+    const keepRefusal = (code, message) => {
+        if (code === "refused") return { sentence: clip(message, 160) || "The settings were not changed." };
+        if (code === "no-leave") return { sentence: "Activity has not been given leave to read what you sent." };
+        if (code === "another-account") return { sentence: "Sign in to Home to change this." };
+        return { sentence: "The settings could not be reached just now." };
+    };
+
     /** What each "i" says: one sentence, and the part of "How this works" it links to. */
     const TIPS = {
         head: { text: "Each transaction is written here before it leaves this browser.", to: "how-kept" },
@@ -150,12 +251,17 @@
         notIn: { text: "The network said these were refused, failed or expired. That is its word too.", to: "how-word" },
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
+        space: { text: "What is removed for age or space leaves half of its id and its date.", to: "how-space" },
     };
 
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = {
+        where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip,
+        keptOf, largeOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
+        TIPS, ASKING, WAITED_MS, KEEP_CHOICES, QUOTA_CHOICES,
+    };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

@@ -1,5 +1,5 @@
 // THE PAGE. It draws what js/data.js answers (in the preview: data/mock.js) with the words js/ways.js decides.
-// Three views in one page, by what follows `#`: the list, one transaction, and "How this works".
+// Four views in one page, by what follows `#`: the list, one transaction, what this device keeps, and "How this works".
 // Everything that comes from the log is put on the page as text, never as markup.
 (function () {
     const ways = window.ActivityWays;
@@ -11,6 +11,11 @@
     let shown = null; // what is shown in place of the list: { sentence, more?, detail?, leave? }
     let loading = false;
     let asking = false; // Home has its question up, and the reading waits on the person
+    let space = null; // what this device holds and the two settings (js/data.js `space`); null: not read
+    let spaceWhy = ""; // why it was not read, in a sentence
+    let level; // how the dock says it runs (js/data.js `level`): "web" is a browser tab; undefined: it does not say
+    let change = null; // a change of the settings that is being asked for: { keepDays, quota, asking }
+    let changeSaid = ""; // why the last one was not taken, in a sentence
 
     const el = (tag, props, kids) => {
         const node = document.createElement(tag);
@@ -24,6 +29,8 @@
         for (const kid of [].concat(kids || [])) if (kid) node.append(kid);
         return node;
     };
+    /** Other words in a node that is there already: as text, in place of what it held. */
+    const reword = (node, text) => node.replaceChildren(document.createTextNode(text));
     const MARKS = { ok: "✓", wait: "…", no: "×", alert: "!" };
     const mark = (kind) => (kind ? el("span", { class: `mark ${kind}`, "aria-hidden": "true", text: MARKS[kind] }) : null);
 
@@ -79,6 +86,20 @@
             said.detail ? el("details", {}, [el("summary", { text: "Details" }), el("p", { class: "mono", text: said.detail })]) : null,
         ]);
 
+    /**
+     * IN A BROWSER TAB this device's records may be lost, and the way out is the dock's own sheet of the ways to use
+     * the network. Home says it once for every app; here it is said of what THIS page keeps, on that screen only.
+     */
+    const warning = () => {
+        const said = ways.warningOf(level);
+        if (!said) return null;
+        return el("div", { class: "warn", role: "note" }, [
+            mark("alert"),
+            el("p", {}, [el("b", { text: said.sentence }), el("span", { text: ` ${said.more}` })]),
+            data && data.improve ? el("button", { class: "btn", type: "button", text: said.press, onclick: () => data.improve() }) : null,
+        ]);
+    };
+
     const listView = () => {
         const now = Date.now();
         if (asking) return sayView(ways.ASKING);
@@ -103,10 +124,101 @@
                 more ? el("button", { class: "btn", type: "button", text: loading ? "Reading…" : "Earlier", disabled: loading, onclick: () => load(true) }) : el("span", { class: "s", text: "That is all of it." }),
                 el("button", { class: "btn quiet", type: "button", text: "Read again", disabled: loading, onclick: () => load(false) }),
             ]),
+            space ? el("p", { class: "s kept" }, [el("a", { href: "#/storage", text: ways.spaceOf(space, now, level).line }), tip("space")]) : null,
+        ]);
+    };
+
+    /**
+     * WHAT THIS DEVICE HOLDS, AND THE PERSON'S TWO SETTINGS: how long a transaction is kept, and how much space the
+     * records may use. A change is asked of the supervisor only from the press on "Save" (js/data.js `keep`). One
+     * that lowers a limit is put to the person by Home first, and the screen says so before the press.
+     */
+    const storageView = () => {
+        const now = Date.now();
+        if (asking) return sayView(ways.ASKING);
+        if (shown) return sayView(shown);
+        const back = el("a", { class: "back", href: "#/", text: "‹ Activity" });
+        const head = el("div", { class: "hh" }, [el("h1", { text: "Kept on this device" }), tip("space")]);
+        if (!space) return el("section", { class: "one" }, [back, head, warning(), el("p", { class: "s", text: spaceWhy || "Reading…" })]);
+        const said = ways.spaceOf(space, now, level);
+        const picked = change || space;
+        const pick = (id, label, choices, value) => {
+            const select = el("select", { id, class: "pick", disabled: Boolean(change) }, choices.map(([v, name]) => el("option", { value: String(v), text: name, selected: v === value })));
+            return { select, row: el("div", { class: "kv" }, [el("dt", {}, [el("label", { for: id, text: label })]), el("dd", {}, [select])]) };
+        };
+        const keep = pick("keep-for", "Keep for", ways.keepChoices(space.keepDays), picked.keepDays);
+        const quota = pick("use-at-most", "Use at most", ways.quotaChoices(space.quota, space.ceiling), picked.quota);
+        const note = el("p", { class: "s", role: "status", text: change ? (change.asking ? "Home is asking you." : "Saving…") : changeSaid });
+        const chosen = () => ({ keepDays: Number(keep.select.value), quota: Number(quota.select.value) });
+        const save = el("button", {
+            class: "btn",
+            type: "button",
+            text: "Save",
+            disabled: true,
+            onclick: () => {
+                const next = chosen();
+                if (change || ways.changeOf(space, next.keepDays, next.quota).same) return;
+                change = { keepDays: next.keepDays, quota: next.quota, asking: false };
+                changeSaid = "";
+                draw();
+                const waits = () => {
+                    if (change) change.asking = true;
+                    draw();
+                };
+                data.keep(next, { asking: waits }).then(
+                    (now2) => {
+                        space = now2;
+                        change = null;
+                        draw();
+                        // (What was removed is not in the list any more.)
+                        load(false);
+                    },
+                    (error) => {
+                        change = null;
+                        changeSaid = (error && error.shown && error.shown.sentence) || "The settings were not changed.";
+                        draw();
+                    },
+                );
+            },
+        });
+        const weigh = () => {
+            const next = chosen();
+            const weighed = ways.changeOf(space, next.keepDays, next.quota);
+            save.disabled = weighed.same;
+            changeSaid = "";
+            reword(note, weighed.sentence);
+        };
+        keep.select.addEventListener("change", weigh);
+        quota.select.addEventListener("change", weigh);
+        return el("section", { class: "one" }, [
+            back,
+            head,
+            warning(),
+            el("p", { class: "used", text: said.used }),
+            // (The browser's own measure: this page writes no style, and a bar's length would be one.)
+            said.share === null ? null : el("meter", { class: "bar", min: "0", max: "1", value: said.share.toFixed(4), "aria-label": `${Math.round(said.share * 100)} percent of the space allowed`, text: said.used }),
+            el("dl", { class: "card" }, said.lines.map(([label, value]) => pair(label, value))),
+            el("h2", { text: "How long, and how much" }),
+            el("dl", { class: "card" }, [keep.row, quota.row]),
+            el("div", { class: "foot" }, [note, save]),
         ]);
     };
 
     const pair = (label, value, mono) => (value === undefined || value === null || value === "" ? null : el("div", { class: "kv" }, [el("dt", { text: label }), el("dd", { class: mono ? "mono" : "", text: String(value) })]));
+
+    /** One action of a row: what it calls, who sent it, and its large part where it has one (`ways.largeOf`). */
+    const actionLine = (row, a, i) => {
+        const large = ways.largeOf(row, a);
+        return el("div", { class: "li flat" }, [
+            el("span", { class: "t", text: String(i + 1) }),
+            el("span", { class: "what" }, [
+                el("span", { class: "w", text: `${a.service} · ${a.method}` }),
+                el("span", { class: "s", text: `sent as ${a.sender} · ${ways.count(a.size)} bytes of arguments` }),
+                large ? el("span", { class: "s large" }, [el("span", { text: `${large.words} ` }), el("span", { class: "mono wrap", text: large.hash })]) : null,
+            ]),
+            el("span", {}),
+        ]);
+    };
 
     const rowView = (at, name) => {
         const now = Date.now();
@@ -132,9 +244,10 @@
                     pair("Id", row.id || "could not be read", true),
                     row.unread ? pair("Why not", row.unread) : null,
                     pair("Size", `${ways.count(row.size)} bytes · ${row.claims} claim${row.claims === 1 ? "" : "s"} · ${row.proofs} signature${row.proofs === 1 ? "" : "s"}`),
+                    pair("Kept here", ways.keptOf(row)),
                 ].concat(ways.signedWith(row).map(([label, value]) => pair(label, value, true)))),
                 el("h2", { text: row.actionCount === 1 ? "The action" : `The ${ways.count(row.actionCount)} actions` }),
-                el("div", { class: "list" }, row.actions.map((a, i) => el("div", { class: "li flat" }, [el("span", { class: "t", text: String(i + 1) }), el("span", { class: "what" }, [el("span", { class: "w", text: `${a.service} · ${a.method}` }), el("span", { class: "s", text: `sent as ${a.sender} · ${ways.count(a.size)} bytes of arguments` })]), el("span", {})]))),
+                el("div", { class: "list" }, row.actions.map((a, i) => actionLine(row, a, i))),
                 row.actionCount > row.actions.length ? el("p", { class: "s", text: `and ${ways.count(row.actionCount - row.actions.length)} more, not listed.` }) : null,
                 el("h2", { text: "What the network answered" }),
                 row.answer && row.answer.status
@@ -164,6 +277,7 @@
         ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked in this browser, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
         ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. A transaction of up to 1 MiB is kept whole. Of a larger one the large parts are kept as their size and hash."]],
+        ["how-space", "What is kept, and for how long", ["You choose how long a transaction is kept and how much space the records may use. Both are settings of this browser, for your account.", "When the space is used up, the oldest whole transactions are pruned first: each large part is kept as its size and hash. Then the oldest are removed.", "Whatever is removed leaves the first half of its id and its date. That is enough to tell a transaction you sent from one you did not, and it is never removed for age or space.", "Raising a limit is taken at once. Before a limit is lowered, Home asks you and shows what would be removed.", "In a browser tab the browser may clear all of it when it is short of space. The installed app and a full node keep it."]],
         ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
     ];
     const howView = (at) => {
@@ -179,7 +293,7 @@
     const draw = () => {
         closeTips();
         const parts = location.hash.replace(/^#\/?/, "").split("/");
-        const view = parts[0] === "tx" && parts[2] ? rowView(Number(parts[1]), parts[2]) : parts[0] === "how" ? howView(parts[1]) : listView();
+        const view = parts[0] === "tx" && parts[2] ? rowView(Number(parts[1]), parts[2]) : parts[0] === "how" ? howView(parts[1]) : parts[0] === "storage" ? storageView() : listView();
         app.replaceChildren(view);
         app.setAttribute("aria-busy", String(loading && !rows.length && !shown));
     };
@@ -207,6 +321,7 @@
                 rows = earlier ? ways.earlier(rows, said.rows) : said.rows;
                 more = said.more;
                 shown = null;
+                if (!earlier) readSpace();
             },
             (error) => {
                 // (Earlier rows that could not be read leave what is shown as it is.)
@@ -219,11 +334,29 @@
         });
     };
 
+    /** What this device holds, read after the rows and never before them (it is under the same leave). Not read: the line is left out, and its screen says why. */
+    const readSpace = () =>
+        data.space().then(
+            (said) => {
+                space = said;
+                spaceWhy = "";
+                draw();
+            },
+            (error) => {
+                spaceWhy = (error && error.shown && error.shown.sentence) || "What this device holds could not be read just now.";
+                draw();
+            },
+        );
+
     const start = () => {
         if (data || !window.ActivityData) return;
         data = window.ActivityData;
         data.who().then((account) => {
             who = account;
+            draw();
+        }, () => undefined);
+        data.level().then((said) => {
+            level = said;
             draw();
         }, () => undefined);
         load(false);
