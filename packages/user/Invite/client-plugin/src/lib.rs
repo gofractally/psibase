@@ -169,6 +169,29 @@ pub mod words {
             .map_err(|_| format!("{what} is too large."))
     }
 
+    /// An invite's favor as a person reads it: `units` smallest steps (the
+    /// query's `favorUnits`, digits) of the unit of Favor's whose letters
+    /// are `letters` (the query's `favorSymbol`). WRITTEN BY FAVOR'S ONE
+    /// RULE, [`favor_core::written`], and by nothing of this app's own:
+    /// 2000000 of `PSI` is `200.00`, 12345 is `1.2345`, nothing is `0.00`.
+    /// So it reads here as it does in Favor.
+    ///
+    /// No unit is named here. Which unit an invite's favor is in is said
+    /// in one place, the invite service's query (its `FAVOR_UNIT`), which
+    /// gives that unit's letters; the row is found by them in favor-core's
+    /// table, where no letters are two units'. Why not, otherwise: the
+    /// letters are no unit's, or the steps are no number.
+    pub fn favor(units: &str, letters: &str) -> Result<String, String> {
+        let row = favor_core::UNITS
+            .iter()
+            .find(|row| row.letters == letters)
+            .ok_or("the invite service's answer: a favor in a unit that is none of Favor's")?;
+        let steps = units
+            .parse::<u64>()
+            .map_err(|_| "the invite service's answer: a favor that is not a number")?;
+        Ok(favor_core::written(row, steps))
+    }
+
     /// A label as it is kept: one line, without spaces around it; why not, otherwise.
     pub fn whom(text: &str) -> Result<String, String> {
         let text = text.trim();
@@ -333,7 +356,10 @@ impl ApiHandler for Plugin {
             fuel: String,
             gift: String,
             label: String,
-            favor: String,
+            /// The favor: the whole number of its unit's smallest steps,
+            /// and the unit's letters. (The query's decimal of it, `favor`,
+            /// is not asked for: `words::favor` writes what a person reads.)
+            favor_units: String,
             favor_symbol: String,
             state: String,
             account: String,
@@ -346,7 +372,7 @@ impl ApiHandler for Plugin {
             gift_invites: Vec<Row>,
         }
         let rows = ask::<Data>(format!(
-            "query {{ giftInvites(inviter: \"{user}\") {{ id address fuel gift label favor favorSymbol state account expires reclaimable }} }}"
+            "query {{ giftInvites(inviter: \"{user}\") {{ id address fuel gift label favorUnits favorSymbol state account expires reclaimable }} }}"
         ))
         .await?
         .gift_invites;
@@ -396,7 +422,7 @@ impl ApiHandler for Plugin {
                 fuel: plain_decimal(&row.fuel),
                 gift: plain_decimal(&row.gift),
                 label: row.label,
-                favor: plain_decimal(&row.favor),
+                favor: words::favor(&row.favor_units, &row.favor_symbol).map_err(Error::new)?,
                 favor_symbol: row.favor_symbol,
                 state: row.state,
                 expires: row.expires,
@@ -623,7 +649,9 @@ impl Plugin {
     }
 }
 
-/// A decimal of the service's ("100.0000") as a person reads it ("100").
+/// A decimal of the service's ("100.0000") as a person reads it ("100"):
+/// an amount of the TOKEN (the fuel, the gift, the cost, the deposit). A
+/// favor is not written by this: `words::favor`.
 fn plain_decimal(decimal: &str) -> String {
     match decimal.split_once('.') {
         Some((whole, part)) => {

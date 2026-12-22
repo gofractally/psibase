@@ -1,0 +1,53 @@
+# What is the signed-in account's own: what the bridge holds for it of each
+# coin, its deposits and its withdrawals, each with its coin, and what the
+# vault keeps for the addresses its paid withdrawals went to, as an
+# Ethereum node last said (the Bridge screen). `user` says whose the answer
+# is: an answer that names another account is shown to nobody.
+{
+    user
+    mine {
+        held {
+            coin {
+                token
+                name
+                label
+                contract
+                places
+                said
+            }
+            amount
+        }
+        deposits {
+            id
+            coin {
+                label
+                places
+            }
+            amount
+            credited
+        }
+        withdrawals {
+            id
+            coin {
+                label
+                places
+            }
+            address
+            amount
+            fee
+            status
+            batch
+            canCancel
+            pending
+        }
+        kept {
+            coin {
+                token
+                label
+                places
+            }
+            address
+            amount
+        }
+    }
+}

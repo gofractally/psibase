@@ -738,7 +738,8 @@ impl Root<'_> {
     /// The user's own balance (what it can spend) of each of these tokens
     /// (at most 100), in the order given: `units` in the token's smallest
     /// unit, `text` the same with the token's precision ("0" where the
-    /// user has no record of the token). A number that is no token's is
+    /// user has no record of the token), and `waiting` what waits for
+    /// the user to accept. A number that is no token's is
     /// null at its place. The list form of `balances`, for a view that
     /// shows given tokens (select `tokens(ids)` beside it for each one's
     /// name and precision). Answered again when one of them changes. Null
@@ -1025,11 +1026,14 @@ impl Root<'_> {
 
     /// FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
     /// person's own balance of each of these tokens (at most 100), in the
-    /// order given; a number that is no token's is null at its place.
-    /// Only for the asking app's own page, and only once the person let
-    /// that app read their balances: without the grant the field fails
-    /// with `not-granted` (the app asks with `request_read`; a query asks
-    /// the person nothing). It fails for the wallet's own view.
+    /// order given, and beside it what waits for the person to accept
+    /// (`waiting`: one sum, nothing of who sent it); a number that is no
+    /// token's is null at its place. Answered again when a balance or
+    /// what waits changes. Only for the asking app's own page, and only
+    /// once the person let that app read their balances: without the
+    /// grant the field fails with `not-granted` (the app asks with
+    /// `request_read`; a query asks the person nothing). It fails for
+    /// the wallet's own view.
     fn user_balances(
         &self,
         tokens: Vec<u32>,

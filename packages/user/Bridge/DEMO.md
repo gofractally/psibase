@@ -38,11 +38,11 @@ locked behind 2.00 of wrapped token 3 on B, which carol holds.
 ## 1. Run the whole thing again
 
 ```
-cd /Users/dlarimer/agents/app/bridge
+cd <checkout>
 A=https://brga.lvh.me:8831 B=https://brgb.lvh.me:8833 \
 DIR_A=/tmp/bridge/chains/a DIR_B=/tmp/bridge/chains/b \
-BUILD=/Users/dlarimer/agents/app/bridge-build \
-CARRY=/Users/dlarimer/agents/app/bridge-build/carrier-target/aarch64-apple-darwin/release/carry \
+BUILD=<build> \
+CARRY=<build>/carrier-target/aarch64-apple-darwin/release/carry \
 packages/user/Bridge/live/demo.sh
 ```
 
@@ -72,7 +72,7 @@ What you will see, step by step:
 Paste this once in a terminal; the commands after it use it.
 
 ```
-BUILD=/Users/dlarimer/agents/app/bridge-build
+BUILD=<build>
 PAIR=/tmp/bridge/chains
 ID_A=00000002d1d89a6c44c8a95745d71474f5241666bc48e6a0b3701836548d0de2
 ID_B=00000002353017e637e18e29a5e3393a02034c270d5d982a768fff56b222de40
@@ -170,8 +170,8 @@ The terminal client and the two plugins come from this tree's build
 were before the last two merges.
 
 ```
-CL=/Users/dlarimer/agents/app/bridge-build/clpsi-target/release/clpsi
-SRC=/Users/dlarimer/agents/app/bridge/packages/user
+CL=<build>/clpsi-target/release/clpsi
+SRC=<checkout>/packages/user
 export CLPSI_HOME=/tmp/bridge/try/clpsi-home CLPSI_PASSPHRASE=bridge-trial
 C() { "$CL" -a https://brgb.lvh.me:8833 --ca $HOME/.psibase-dev-ca-lvh --dev "bridge=$SRC/Bridge/client-plugin/dist" --dev "relay=$SRC/Relay/client-plugin/dist" "$@"; }
 C whoami          # carol on https://brgb.lvh.me:8833 (already signed in; `C login carol` if not)
@@ -232,11 +232,11 @@ The 1.00 for `nosuchacct` can be received for one day from when it was
 sent (the demo's run on 2026-12-08). After that:
 
 ```
-cd /Users/dlarimer/agents/app/bridge
+cd <checkout>
 A=https://brga.lvh.me:8831 B=https://brgb.lvh.me:8833 \
 DIR_A=/tmp/bridge/chains/a DIR_B=/tmp/bridge/chains/b \
-BUILD=/Users/dlarimer/agents/app/bridge-build \
-CARRY=/Users/dlarimer/agents/app/bridge-build/carrier-target/aarch64-apple-darwin/release/carry \
+BUILD=<build> \
+CARRY=<build>/carrier-target/aarch64-apple-darwin/release/carry \
 TAKE_BACK="3 2" packages/user/Bridge/live/demo.sh
 ```
 
@@ -255,7 +255,7 @@ Nothing else belongs to the demo. To boot a new pair, into an empty
 directory:
 
 ```
-packages/user/Bridge/live/two-chains.sh /Users/dlarimer/agents/app/bridge-build <new directory>
+packages/user/Bridge/live/two-chains.sh <build> <new directory>
 ```
 
 and then run `demo.sh` once with `ENDORSE=1` before the line of section 1

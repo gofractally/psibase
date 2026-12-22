@@ -163,7 +163,7 @@ const FLOWS = [
     { id: "s5-passkey-address-swapped", start: "a", state: 5, choice: "log in by typing the name; on the way to the vault's passkey page the address is swapped for one that differs in a flag (its way back names another app)", end: "the vault's page uses no passkey for the swapped address and says why; nobody is signed in to either app", max: 3, why: "E S, and the vault's page, which rests", passkey: 0, presses: 1, asked: 0 },
     { id: "f4-sign-in-pages-not-framed", start: "the wallet's own page, which frames the supervisor's sign-in, switching and prompt pages as any app's page could", state: 4, choice: "none", end: "none of them is shown in a frame; the frames an app's page needs (the host frame) still are", max: 0, why: "nothing loads in the tab", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logged-out-is-not-re-entered-by-an-address", start: "the sign-in page's address that switches an app to an account, written by anyone (the app itself can)", state: "3: the visitor logged out of the wallet", choice: "none is made: the visitor is asked", end: "the accounts to choose from; the wallet has no session", max: 1, why: "the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
-    { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's own page, calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:accounts activeApp.login(<another account the wallet was entered as>)", end: "the wallet is still entered as the account it was; the call is refused", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
+    { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's own page, calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:login api.login(<another account the wallet was entered as>)", end: "the wallet is still entered as the account it was; the call is refused", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-relogin-address-chooses-nothing", start: "the sign-in page's address with `relogin=<another of this browser's accounts>`, written by anyone", state: 4, choice: "none", end: "the wallet is still entered as the account it was; no passkey was asked for", max: 4, why: "S L R A at most: the sign-in page goes on as for any visit", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-not-logged-out-by-an-address", needs: "outside", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none; then \"Log out\" on the question", end: "the sign-in page asks \"Log out of <the wallet>?\" and the wallet is still the account's; on the press, nobody is signed in to the wallet", max: 2, why: "the other site's page, then the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-not-logged-out-by-a-return-mark", needs: "outside", start: "the sign-in page's address as the vault's page writes it when it gave nothing (`vg=1&vg_error=...`), reached from another site: this tab was not on its way anywhere", state: 4, choice: "none", end: "the wallet is still the account's, each time", max: 10, why: "the other site's page and the sign-in page, which goes on as for any visit (S L R A), twice", passkey: 0, presses: 0, asked: 0 },
@@ -3049,7 +3049,7 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     const said = await p.page.evaluate(async (name) => {
         const { getSupervisor } = await import("/common/common-lib.js");
         try {
-            await getSupervisor().functionCall({ service: "host", plugin: "accounts", intf: "activeApp", method: "login", params: [name] });
+            await getSupervisor().functionCall({ service: "host", plugin: "login", intf: "api", method: "login", params: [name] });
             return "done";
         } catch (e) {
             return `refused: ${e?.message ?? e}`;
@@ -3061,7 +3061,7 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     r.passkey = passkeyAsked(p);
     r.presses = p.presses;
     const after = await sessionAt(p, wallet);
-    expect(r, said.startsWith("refused"), `the wallet's page asked host:accounts activeApp.login("${other}") and was answered: ${said}`);
+    expect(r, said.startsWith("refused"), `the wallet's page asked host:login api.login("${other}") and was answered: ${said}`);
     expect(r, after === now, `the wallet was ${now}'s and, by its own page's call alone, is ${after ?? "nobody"}'s`);
 });
 

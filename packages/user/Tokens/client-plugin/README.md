@@ -343,7 +343,7 @@ and the compile of `issued_by_user`: no second app calls it end to end yet).
 
 ### A payment another app asks for (`request_payment`)
 
-The flow of `.claude/skills/psibase-app/SKILL.md`, "Asking another app for something", for a
+The flow of `.agents/skills/psibase-app/references/asking-another-app.md`, "Asking another app for something", for a
 movement of the user's tokens. The plugin does not know which host it runs under: what
 differs between a terminal and a browser is in the views and the hosts.
 

@@ -530,6 +530,17 @@ to the top, is made anew (each names the new one below it), and the
 account's row is set. A reader of any block sees the tree before or the
 tree after. `setPath("/", id)` sets the row itself.
 
+- **A write that is refused when the path changed since it was read**
+  (gofractally/psibase#3098): `setPathIf(path, id, was)` is `setPath`
+  that takes what its writer read at the path (`was`: a content id in
+  text, or none where nothing was there) and sets the path only if what
+  is there now is exactly that; with none it creates, and is refused
+  where something is there. A refusal is an abort in fixed words
+  (`ipfs_core::CHANGED_SINCE_READ`: the words of no other failure), and
+  nothing is changed. What is compared is the entry of the folder the
+  write reads to change it (for `/`, the account's row): nothing more is
+  read. `setAppPathIf(app, path, id, was)` is the same for an app's
+  folder (README.md, "An app's folder").
 - **A service that holds a file's bytes in its own action** stores them
   with one call (gofractally/psibase#2592): `put(path, bytes, tier)` is
   `putChunks` of one chunk and `setPath` of its id, and answers that id

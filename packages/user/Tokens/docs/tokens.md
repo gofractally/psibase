@@ -7854,7 +7854,8 @@ called by the landing page's plugin.
 
 `request_read() -> String`
 
-An app asks the user to let it read their balances and which tokens they accepted or rejected.
+An app asks the user to let it read their balances, what waits for them to accept, and which
+tokens they accepted or rejected.
 
 This is the "read grant": one grant for a user and an app, decided once in the wallet's own view
 and kept on this device. Once the user has decided, the answer is `granted` or `refused`, and
@@ -7870,7 +7871,7 @@ forward, and the host delivers the call again when the user has decided.
 - Refused when: not another app's plugin; not signed in; the caller is not the app the user is in:
   `A payment is taken by the app the user is in, from the account its page showed`; not yet
   decided: `needs-user: tokens <id>: Wallet needs your OK: @<app> wants to read, on this device:
-  your balances; which tokens you have accepted or rejected.`
+  your balances; what waits for you to accept; which tokens you have accepted or rejected.`
 - See also: `decide`, `readers`, `balances_of_user`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2825`;
@@ -7968,7 +7969,8 @@ One of the user's balances, by its token, for an app with the read grant.
 
 `units` is the amount in the smallest unit; `text` the same as decimal text. From the tables where
 the token is there; otherwise one read of the node by the record's key. Where the user has no
-record of the token the answer is 0.
+record of the token the answer is 0. `waiting` is what waits for the user to accept of the token
+(see `OneBalance`), from the wallet's tables alone.
 
 - Arguments: `token` the number of the token whose balance of the signed-in user is asked.
 - Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:174`).
@@ -10958,7 +10960,8 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:930`
 #### `read` (client plugin constants)
 
 The answers about the *read grant*: the user's permission for one app to read, on this
-device, their balances and which tokens they have accepted or rejected.
+device, their balances, what waits for them to accept, and which tokens they have accepted or
+rejected.
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -11064,9 +11067,18 @@ Used by: `balance_of_user(token)` returns it.
 |---|---|---|
 | `units` | u64 | The amount in the token's smallest unit |
 | `text` | text | The same as decimal text |
+| `waiting` | u64 or none | What waits for the user to accept: the sum of what was sent to the user of this token and is theirs to take now; 0 where nothing waits. None: the wallet cannot say (it does not hold all that is held for the user) |
+| `waiting_text` | text or none | `waiting` as decimal text |
 
 Where the user has no balance of the token, `units` is 0 and `text` is `"0"`, without the
 token's decimal places.
+
+`waiting` is one figure and says nothing of who sent it, in how many transfers, or with what
+words (gofractally/psibase#3034). It is not part of `units`: the user cannot spend it before
+they accept it, in the wallet. Not in it: a transfer the token's issuer froze, one the user has
+already decided (its transaction is on its way), what the user sent that waits on somebody
+else, and what an app or an account holds for the user otherwise. The live query's
+`userBalances(tokens)` and the wallet's own `balancesOf(tokens)` answer the same type.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1057`; filled at
 `packages/user/Tokens/client-plugin/src/plugin.rs:4560`

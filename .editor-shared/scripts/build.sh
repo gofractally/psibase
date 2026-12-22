@@ -3,7 +3,12 @@
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
+# Share cache entries across worktrees, except crates that embed their own path
+export CCACHE_BASEDIR="$PROJECT_ROOT"
+export CCACHE_NOHASHDIR=1
 export RUSTC_WRAPPER=sccache
+export SCCACHE_BASEDIRS="$PROJECT_ROOT"
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 
 if [ -n "${IN_NIX_SHELL:-}" ] || [ -n "${NIX_CC:-}" ]; then
   # shellcheck source=../../nix/linker-env.sh

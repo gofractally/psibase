@@ -50,7 +50,7 @@ export interface ChoiceFields {
  */
 export const PRODUCER_STARTS_WITH = 500_000_000n;
 export const OPENING_MOST = 498_000_000n;
-/** The most an invitation can give, in whole tokens (Invite, `favorMax`: 9e15 at 8 decimal places). */
+/** The most an invitation can give that the page allows, in whole tokens; under Invite's `favorMax` (9e15 at 4 decimal places). */
 export const GIFT_MOST = 90_000_000n;
 
 export interface Choices {

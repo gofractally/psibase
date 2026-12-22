@@ -10,6 +10,12 @@
 // hand-off). Its home is a new directory under /tmp (a short path: a UNIX socket's is at most 104 bytes on macOS),
 // NEVER ~/.clpsi; what it makes for a passphrase is kept in a file there, NEVER in a keychain.
 //
+// THE HOME GOES WITH THE WALK, HOWEVER THE WALK ENDS: passed (the last step removes it and says so), a step that
+// failed (the library ends the process there), or told to end by whoever runs it, at a limit of theirs (SIGINT,
+// SIGTERM, SIGHUP: the process then ends by its own exit, status 128 and the signal's number, so that what it started
+// is ended and the home removed; a process that is KILLED outright can do neither). KEEP_TERMINAL_HOME=1 leaves the
+// home to be looked at, and the walk says where it is. Checked without a chain: ./production-walk-terminal.selftest.mjs.
+//
 // THE TERMINAL AND THE BROWSER MAY BE ON TWO MACHINES. The browser hands the key to a port on its own machine
 // (127.0.0.1) where the terminal listens. CLPSI_SIGNIN_PORT, when set, is passed to clpsi and fixes that port;
 // with that port forwarded from the browser's machine to the terminal's, the walk holds with clpsi on one and the
@@ -28,6 +34,12 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     const { step, check, frameOf, root, HOME, T } = lib;
     if (!tools?.clpsi || !fs.existsSync(tools.clpsi)) throw new Error(`the hand-off names no terminal client (tools.clpsi = ${JSON.stringify(tools?.clpsi)})`);
     const home = fs.mkdtempSync("/tmp/pw-");
+    const keep = process.env.KEEP_TERMINAL_HOME === "1";
+    /** The terminal's home is removed: the directory this walk made, a directory of its own right under /tmp, and nothing else (not a link, not another path). */
+    const removeHome = () => {
+        if (keep || path.dirname(home) !== "/tmp" || !path.basename(home).startsWith("pw-")) return;
+        if (fs.lstatSync(home, { throwIfNoEntry: false })?.isDirectory()) fs.rmSync(home, { recursive: true, force: true });
+    };
     check(!home.startsWith(os.homedir()), "the terminal's home is under the person's own");
     const env = {
         PATH: process.env.PATH,
@@ -50,11 +62,16 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     const words = (text) => text.replace(/\s+/g, " ").trim();
     let signIn;
     const state = { home, env, node, person, other };
-    // However the walk ends, the terminal's own processes end with it (a step that fails ends the walk there).
+    // However the walk ends, the terminal's own processes end with it (a step that fails ends the walk there), AND
+    // THEN ITS HOME IS REMOVED: the processes first, which keep their sockets and files in it.
     process.on("exit", () => {
         signIn?.child.kill();
         for (const which of ["broker", "vault"]) try { execFileSync(tools.clpsi, [...node, which, "stop"], { env, timeout: 15000, stdio: "ignore" }); } catch {}
+        removeHome();
+        if (keep) console.log(`the terminal's home is left (KEEP_TERMINAL_HOME=1): ${home}`);
     });
+    // (Told to end by whoever runs the walk: the process ends by its own exit, and the lines above are run.)
+    for (const [signal, status] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]]) process.once(signal, () => process.exit(status)); // prettier-ignore
     await plant?.(state);
 
     let screen = "";
@@ -224,10 +241,12 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
         return `transaction ${receipt.transaction.slice(0, 16)}…; ${otherName} is held ${before} -> ${now.held}`;
     });
 
-    await step(person, "the terminal's processes are ended, and its home is left for whoever wants to look", async () => {
+    await step(person, "the terminal's processes are ended, and its home is removed", async () => {
         await clpsi(["broker", "stop"]);
         await clpsi(["vault", "stop"]);
-        return home;
+        removeHome();
+        check(keep || !fs.existsSync(home), `the terminal's home is still there: ${home}`);
+        return keep ? `${home} is left (KEEP_TERMINAL_HOME=1)` : `${home} is gone`;
     });
     return state;
 };

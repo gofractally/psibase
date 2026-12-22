@@ -1,0 +1,115 @@
+import { type FormEvent, useId, useState } from "react";
+
+import { useSession } from "@/hooks/use-session";
+import { bridgeUnits } from "@/lib/coin-amount";
+import { type EthCall, approveCall, depositCall, refusalOf } from "@/lib/plugin";
+import { percentText } from "@/lib/words";
+
+import { type BridgeCoin, CallToSend } from "./ui";
+
+/**
+ * Move in: a coin of the bridge's, an amount, and the calls the plugin
+ * says deposit it for the signed-in account, for the person to send from
+ * an Ethereum wallet of their own: ETH goes with the vault's deposit
+ * itself; another coin is first allowed to the vault (the coin's own
+ * `approve`), then deposited. THE PAGE SENDS NOTHING TO ETHEREUM AND
+ * PROVES NOTHING.
+ */
+export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; feeBps: number; coins: readonly BridgeCoin[]; onClose: () => void }) => {
+    const { plugin } = useSession();
+    const id = useId();
+    const [token, setToken] = useState(coins[0]?.token);
+    const coin = coins.find((one) => one.token === token) ?? coins[0];
+    const [amount, setAmount] = useState("");
+    const [said, setSaid] = useState<{ calls?: { step: string; call: EthCall }[]; refusal?: string; busy?: boolean }>({});
+    const ask = (event: FormEvent) => {
+        event.preventDefault();
+        if (!coin) return;
+        const typed = bridgeUnits(amount, coin.places);
+        if (typed.units === undefined) return setSaid({ refusal: typed.refusal });
+        setSaid({ busy: true });
+        const units = typed.units;
+        const deposit = () => depositCall(plugin, account, coin.token, units);
+        (coin.contract.length === 0
+            ? deposit().then((call) => [{ step: "", call }])
+            : approveCall(plugin, account, coin.token, units).then((allow) =>
+                  deposit().then((call) => [
+                      { step: "1. Allow the vault", call: allow },
+                      { step: "2. Deposit", call },
+                  ]),
+              )
+        ).then(
+            (calls) => setSaid({ calls }),
+            (error) => setSaid({ refusal: refusalOf(error) }),
+        );
+    };
+    return (
+        <form className="sheet" onSubmit={ask} aria-labelledby={`${id}-title`} data-testid="move-in">
+            <h3 id={`${id}-title`}>Move in</h3>
+            <label htmlFor={`${id}-coin`}>Token</label>
+            <select
+                id={`${id}-coin`}
+                value={coin?.token}
+                onChange={(event) => {
+                    // (Another coin: what was shown is not its call any more.)
+                    setToken(Number(event.target.value));
+                    setSaid({});
+                }}
+                data-testid="in-coin"
+            >
+                {coins.map((one) => (
+                    <option key={one.token} value={one.token}>
+                        {one.label}
+                    </option>
+                ))}
+            </select>
+            <label htmlFor={`${id}-amount`}>Amount</label>
+            <input
+                id={`${id}-amount`}
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0.00"
+                value={amount}
+                onChange={(event) => {
+                    // (Another amount: what was shown is not its call any more.)
+                    setAmount(event.target.value);
+                    setSaid({});
+                }}
+                data-testid="in-amount"
+            />
+            <div className="kv">
+                <span>You get</span>
+                <b data-testid="in-get">
+                    {coin?.label}, one for one, less {percentText(feeBps)}
+                </b>
+            </div>
+            {said.refusal && (
+                <p className="note bad" role="alert" data-testid="in-refused">
+                    {said.refusal}
+                </p>
+            )}
+            {said.calls && (
+                <>
+                    {said.calls.map(({ step, call }) => (
+                        <div key={step} data-testid="in-call">
+                            {step && <h4 data-testid="in-step">{step}</h4>}
+                            <CallToSend call={call} />
+                        </div>
+                    ))}
+                    <p className="quiet" data-testid="in-next">
+                        Nothing was sent. Send {said.calls.length > 1 ? "these, in this order," : "this"} from an Ethereum wallet of your own; the deposit shows here once its proof is published on this
+                        network.
+                    </p>
+                </>
+            )}
+            <div className="bar">
+                <button type="submit" className="b" disabled={said.busy} data-testid="in-ask">
+                    Show what to send
+                </button>
+                <button type="button" className="b q" onClick={onClose}>
+                    Close
+                </button>
+            </div>
+        </form>
+    );
+};

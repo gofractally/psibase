@@ -43,3 +43,5 @@ export { type AppNotice, type Badge, type BadgeChannel, type BadgeFollower, type
 export { accountName, accountNumber } from "./account-number";
 // A token's coin: the generated picture of a token that has none of its own and the ring round one that has, from its issuer and name; the recipe's lists and its count (coin.ts).
 export { type Coin, type CoinColour, type CoinCount, type CoinOptions, type CoinRecipe, COIN_BANDS, COIN_BLANKS, COIN_CENTRES, COIN_EDGES, COIN_FIELDS, COIN_FOLDS, COIN_INKS, COIN_KINDS, COIN_LARGE_FROM, COIN_MARKS, COIN_METALS, COIN_POSES, COIN_RECIPE, coinLooks, tokenCoin } from "./coin";
+// Whether what a press lands on has stood still: a page that asks a person to decide takes a press on a button only when its buttons have stood where they are for a time (standing.ts).
+export { type Standing, type StandingButton, type StandingParts, type StandingWindow, STANDING_MS, standing, standingParts } from "./standing";
