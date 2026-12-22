@@ -166,11 +166,12 @@ export const stackVerdict = (own: Read<string | undefined>, rungs: readonly Read
 
 /**
  * WHERE A CLIENT PLUGIN'S TRANSACTION GOES. `told`: the plugin that made it was told a role account (so what it
- * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: it did
- * not answer).
+ * packed names that account). `dock`: what the dock answered when asked whether a role is in use (undefined: NOBODY
+ * WAS ASKED, because no dock stands above this frame's page: roles-submit.ts `askedFor`). A dock that was asked and
+ * did not answer is not asked of here: nothing is sent, whatever the plugin was told (roles-submit.ts `sendOrHand`).
  *   "sign"     no role anywhere: signed with the person's key, as ever
  *   "dock"     the dock unwinds it through the role's auth service (`wrap`); nothing is signed here
- *   "nothing"  the two disagree, or the dock did not answer for a plugin that was told a role: NOTHING is sent.
+ *   "nothing"  the two disagree, or nobody was asked for a plugin that was told a role: NOTHING is sent.
  *              What a plugin made as a role never reaches the vault with the person's key as if it were the role's.
  */
 export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | "dock" | "nothing" => (told ? (dock === true ? "dock" : "nothing") : dock === true ? "nothing" : "sign");
