@@ -8,15 +8,21 @@ const appDirectory = path.resolve(__dirname);
 //
 //   yarn mock        (from this directory)
 //
+// AND THE MOCK OF HOW A PERSON IS DRAWN (image-mock.html: a page that is a mock only, with its sample data in
+// src/image-sample.ts; nothing live has it yet), built the same way to mock-dist/image-mock.html:
+//
+//   yarn mock:image  (MOCK_PAGE names the page: one page a build)
+//
 // A page opened from disk may not load a module script, so the build's one script is put into the page itself as an
 // ordinary script, and what the page asks of a node (`data-live` lines: the person's scheme, the library) is taken
 // out. Without the first the mock follows the device's scheme.
+const PAGE = `${process.env.MOCK_PAGE ?? "index"}.html`;
 const oneFile = (): Plugin => ({
     name: "profiles-mock-one-file",
     enforce: "post",
     generateBundle(_options, bundle) {
-        const page = bundle["index.html"];
-        if (!page || page.type !== "asset") throw new Error("the mock has no index.html");
+        const page = bundle[PAGE];
+        if (!page || page.type !== "asset") throw new Error(`the mock has no ${PAGE}`);
         let html = String(page.source).replace(/^.*data-live.*\r?\n/gm, "");
         for (const [name, chunk] of Object.entries(bundle)) {
             if (chunk.type !== "chunk") continue;
@@ -46,6 +52,6 @@ export default defineConfig({
         minify: false,
         sourcemap: false,
         modulePreload: false,
-        rollupOptions: { input: { main: path.resolve(appDirectory, "index.html") } },
+        rollupOptions: { input: { main: path.resolve(appDirectory, PAGE) } },
     },
 });
