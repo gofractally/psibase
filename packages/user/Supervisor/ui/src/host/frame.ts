@@ -80,7 +80,7 @@ import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
 import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
 import { type AskEnd, asksPerson, signedAsks } from "./signed-ask";
-import { type DockSignedAnswer, type DockSignedRequest, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
+import { type DockLevel, type DockSignedAnswer, type DockSignedRequest, dockLevel, dockSignedMessage, dockSigneds, isDockLevel, isDockSignedRequest } from "./signed-dock";
 import { keepAsks, keepSigned } from "./signed-keep";
 import { type SignedAnswer, type SignedPassed, readSigned, signedWhose, spaceSigned } from "./signed-reader";
 import { idbOutside } from "./outside-store";
@@ -986,6 +986,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         };
         post(await dockSignedActions.answer({ origin: event.origin, source: from, data: event.data }, post));
     };
+    /**
+     * The dock says how its window runs (./signed-dock.ts `dockLevel`): what the log goes by for "everything is
+     * kept", held in this window's memory and written nowhere (./signed-rows.ts `tellLevel`). Nobody is answered.
+     */
+    const dockLevelSaid = (event: MessageEvent<DockLevel>) => dockLevel(dockTop(), event, (level) => void import("./signed-rows").then((rows) => rows.tellLevel(level)));
 
     const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {
         const from = event.source as Window | null;
@@ -1140,8 +1145,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     return {
         // (A message is one of the page library's requests, or one of the dock's three on the list of outside
-        // hosts, or one of its four on the background switches, or one of its five on who may read the log of what
-        // was sent, or nothing: an action that is none of them is dropped, on every channel.)
+        // hosts, or one of its four on the background switches, or one of its seven on the log of what was sent
+        // (five on who may read it, two that answer a question about its settings), or its word on how its window
+        // runs, or nothing: an action that is none of them is dropped, on every channel.)
         handle: (event: MessageEvent) =>
             void (isClientPluginRequest(event.data)
                 ? handle(event)
@@ -1149,7 +1155,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                   ? dockOutsideList(event)
                   : isDockBackgroundRequest(event.data)
                     ? dockBackground(event)
-                    : isDockSignedRequest(event.data) && dockSignedLeave(event)),
+                    : isDockSignedRequest(event.data)
+                      ? dockSignedLeave(event)
+                      : isDockLevel(event.data) && dockLevelSaid(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

@@ -594,9 +594,13 @@ export const pwa = {
         if (firefox && persisted === false) rows.push(row("persist", "Keep what is stored here", "Asks the browser not to clear this device's copy by itself", { id: "pwa-persist" }));
         return rows.length ? [...rows, el("div", { class: "rule" })] : [];
     },
-    /** `fn` is called when a row of this file's would now read differently. */
+    /** `fn` is called when a row of this file's would now read differently, and when the level may be another. */
     onChange(fn: () => void) {
         listeners.add(fn);
+    },
+    /** How this device reaches the network now: web (a tab), installed, or the desktop app in a mode (pwa-core.ts `levelOf`). */
+    get level(): Level {
+        return level();
     },
     /**
      * Whether the sheet "Improve your experience" is open. It is a dialog over everything: a question of the dock's

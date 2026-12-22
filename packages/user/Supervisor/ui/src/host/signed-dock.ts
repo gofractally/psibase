@@ -33,6 +33,8 @@
 //                  `not-asked`: no such question is up on that channel for who is signed in. A sheet closed with
 //                  nothing pressed is a `signed-keep-no`.
 //   refused                                              → { id, ok: false, why }, and nothing changed.
+//   level          { level }                             on `dock`, WITH NO ID: nobody is answered. How the dock's
+//                  window runs, which the log goes by for "everything is kept" (`dockLevel`, below).
 //
 // WHAT THE SUPERVISOR CHECKS ITSELF:
 //   - WHO SENT IT (`not-the-dock`): the origin is the dock's (in this frame's scheme and port) AND the window is
@@ -123,6 +125,28 @@ const channelApp = (channel: string): string | undefined => {
 /** THE DOCK'S TOP PAGE, by the browser's word: the origin is the dock's AND the window is this frame's parent AND that parent is the top window. */
 export const isDockTop = (deps: Pick<DockSignedDeps, "mine" | "frame">, origin: string, source: unknown): boolean =>
     !!source && source === deps.frame.parent && deps.frame.parent === deps.frame.top && serviceFromOrigin(origin, deps.mine) === DOCK_APP;
+
+/**
+ * THE DOCK SAYS HOW ITS WINDOW RUNS: `{ type, channel: "dock", action: "level", level }`, WITH NO ID AND NO ANSWER.
+ * `level` is "web" (a tab of a browser), "installed" (the installed app), "light" or "full" (a node of the
+ * person's own). The dock says it when this frame is up and at every change of it. It is what "everything is kept"
+ * goes by, beside the browser's own word (./signed-rows.ts `keptHere`), and it is held in this window's memory
+ * only (`tellLevel`): a level is a window's, so it is written nowhere another window would read it.
+ */
+export type DockLevel = { type: typeof CLIENT_PLUGIN_REQUEST; channel: typeof DOCK_CHANNEL; action: "level"; level?: unknown };
+/** That message, by its shape. Who said it is checked where it is taken (`dockLevel`), and which word it is where it is kept (`tellLevel`). */
+export const isDockLevel = (data: unknown): data is DockLevel => {
+    const m = data as { type?: unknown; channel?: unknown; action?: unknown } | null;
+    return !!m && m.type === CLIENT_PLUGIN_REQUEST && m.channel === DOCK_CHANNEL && m.action === "level";
+};
+/**
+ * The word is taken ONLY FROM THE DOCK'S TOP PAGE (`isDockTop`, as the seven below are): a page of an app, or a
+ * window that is not this frame's parent, can neither make this window keep everything nor take that back. `tell`
+ * is handed the word as it came; from anybody else nothing is told, and nobody is answered.
+ */
+export const dockLevel = (deps: Pick<DockSignedDeps, "mine" | "frame">, event: { data: DockLevel; origin: string; source: unknown }, tell: (level: unknown) => void): void => {
+    if (isDockTop(deps, event.origin, event.source)) tell(event.data.level);
+};
 
 /**
  * The dock's seven actions for one frame. `answer` answers a message, checked in this order: who sent it, on which

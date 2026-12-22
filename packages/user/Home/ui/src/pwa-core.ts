@@ -389,6 +389,17 @@ export const IMPROVE = "Improve your experience";
  * somebody signed in: one quiet item at the top centre of the bar on a wide window (`bar`), the first row of the
  * network's panel on a narrow one (`row`). In the installed app and in the desktop app there is none.
  */
+/**
+ * WHOEVER NEEDS THE LEVEL IS TOLD IT (the supervisor's frame, through carry.ts `levelIs`): now, and whenever what the
+ * page says of itself may have changed (`onChange`), with the level as it then is. Whoever is told sorts out what is
+ * no change.
+ */
+export const levelTold = (page: { readonly level: Level; onChange(fn: () => void): void }, tell: (level: Level) => void): void => {
+    const say = () => tell(page.level);
+    say();
+    page.onChange(say);
+};
+
 export const improveAt = (at: { level: Level; width: "narrow" | "wide"; who: string | null }): "bar" | "row" | undefined =>
     at.level !== "web" || !at.who ? undefined : at.width === "narrow" ? "row" : "bar";
 

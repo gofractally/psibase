@@ -99,6 +99,7 @@ import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHos
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
+import { levelTold } from "./pwa-core";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
@@ -5122,6 +5123,10 @@ const start = (account_: string | null) => {
     // THE DOCK'S HOOKS ask through this one supervisor. (What a plugin tells of by itself - the account paid, its
     // balance moved, it added or removed an app, its contacts changed - comes with what is watched: hooks-live.ts.)
     hooks.connect(carry);
+    // THE SUPERVISOR'S FRAME IS TOLD HOW THIS WINDOW RUNS (a tab, the installed app, a node of the person's own): when
+    // it is up, and at every change (pwa-core.ts `levelTold`, carry.ts `levelIs`). Its record of what was sent goes by
+    // it for whether everything is kept here.
+    levelTold(pwa, carry.levelIs);
     // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
     if (rolePath.length) {
         const as = who;

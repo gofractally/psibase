@@ -1,12 +1,13 @@
 // UNIT TESTS, WITH FAULTS PLANTED: which tests does each fault turn red, and is there a fault for every test? The
-// engine of signed-keep.faults.mjs and improve.faults.mjs, which hand in their faults and the tests each is held against.
+// engine of the lists beside it (*.faults.mjs), which hand in their faults and the tests each is held against.
 //
 //   node src/<one of them> [a part's name] [a word of a fault's name]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. THE FILES IN `src` ARE NEVER CHANGED, and none is copied: the tests are run where they are, once for each
 // fault, with the fault put into the one file as it is loaded for that run (a configuration of this run's own, written
-// to a scratch folder inside this package, takes the package's own and adds that one step). The text a fault changes
+// to a scratch folder inside this package, takes the package's own and adds that one step). A part may be ANOTHER
+// PACKAGE's (`pkg`): its tests are run there, with that package's configuration, the same way. The text a fault changes
 // must stand in its file exactly once: looked at here, in the file itself, before the run. The scratch folder is
 // removed when the run ends, however it ends.
 //
@@ -25,7 +26,8 @@ const pkg = path.resolve(here, "..");
  * faults, each `[what it is, the file, the text that stands once in it, what takes its place]`. `held`: where the
  * part's faults are a piece's and its test file holds more than that piece, the tests of the file that ARE the
  * piece's, by their names (the others are run, and a fault may turn them red, but a fault is not asked for each of
- * them here). `scratchName`: the scratch folder's name begins with it.
+ * them here). `pkg`: the package the part's tests and files are in, from this one (none: this one).
+ * `scratchName`: the scratch folder's name begins with it.
  */
 export function unitFaultRun({ sets: SETS, scratchName }) {
     const [only, word] = process.argv.slice(2);
@@ -41,17 +43,25 @@ export function unitFaultRun({ sets: SETS, scratchName }) {
     };
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (clean(), process.exit(130)));
 
-    /** This run's own configuration of the tests: the package's, and the fault put into its file as that file is loaded. */
-    const config = path.join(scratch, "vitest.config.mts");
-    writeFileSync(
-        config,
+    /** The package a part is of. */
+    const pkgOf = (set) => (set.pkg ? path.resolve(pkg, set.pkg) : pkg);
+    /** This run's own configuration of a package's tests: the package's, and the fault put into its file as that file is loaded. */
+    const configs = new Map();
+    const configOf = (of) => {
+        if (configs.has(of)) return configs.get(of);
+        const config = path.join(scratch, `vitest-${configs.size}.config.mts`);
+        configs.set(of, config);
+        writeFileSync(config, configText(of));
+        return config;
+    };
+    const configText = (of) =>
         `import { defineConfig, mergeConfig } from "vitest/config";
-    import base from ${JSON.stringify(path.join(pkg, "vitest.config.mts"))};
+    import base from ${JSON.stringify(path.join(of, "vitest.config.mts"))};
     const fault: { file: string; find: string; put: string } | null = JSON.parse(process.env.HOME_PLANTED_FAULT ?? "null");
     export default mergeConfig(
         base,
         defineConfig({
-            root: ${JSON.stringify(pkg)},
+            root: ${JSON.stringify(of)},
             plugins: fault
                 ? [
                       {
@@ -67,13 +77,12 @@ export function unitFaultRun({ sets: SETS, scratchName }) {
                 : [],
         }),
     );
-    `,
-    );
+    `;
     /** The tests of a part, run once: with `fault` planted, or as they are. Each test by its whole name: all, and those that are not green. */
     const run = (set, fault, n) => {
         const report = path.join(scratch, `report-${set.name}-${n}.json`);
-        const ran = spawnSync("yarn", ["vitest", "run", "--config", config, "--maxWorkers=2", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`, ...set.tests], {
-            cwd: pkg,
+        const ran = spawnSync("yarn", ["vitest", "run", "--config", configOf(pkgOf(set)), "--maxWorkers=2", "--minWorkers=1", "--reporter=json", `--outputFile=${report}`, ...set.tests], {
+            cwd: pkgOf(set),
             encoding: "utf8",
             timeout: 300_000,
             maxBuffer: 64 * 1024 * 1024,
@@ -109,11 +118,11 @@ export function unitFaultRun({ sets: SETS, scratchName }) {
             if (set.held && !left.length) throw new Error(`${set.name}: no test of ${set.tests.join(", ")} has a name that this part holds`);
             const chosen = set.faults.filter(([what]) => !word || what.includes(word));
             chosen.forEach(([what, file, find, put], at) => {
-                const text = readFileSync(path.join(pkg, file), "utf8");
+                const text = readFileSync(path.join(pkgOf(set), file), "utf8");
                 const times = text.split(find).length - 1;
                 if (times !== 1) throw new Error(`"${what}": the text to change is in ${file} ${times} times, not once:\n${find}`);
                 if (find === put) throw new Error(`"${what}": the fault changes nothing`);
-                const { failed, broken } = run(set, { file: path.join(pkg, file), find, put }, at + 1);
+                const { failed, broken } = run(set, { file: path.join(pkgOf(set), file), find, put }, at + 1);
                 if (broken !== undefined) throw new Error(`"${what}": with this fault a file of the tests does not load:\n${broken}`);
                 planted++;
                 if (!failed.length) holes++;

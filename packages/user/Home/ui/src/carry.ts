@@ -50,6 +50,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // settings), each held to the page library's own shape before it goes. Where a change lowers a limit the frame tells
 // the dock, on that page's channel, that the person is to be asked first (`dock-signed-keep`) and that nobody answered
 // in its time (`dock-signed-keep-over`); the dock answers on the same channel (`signed-keep-yes`, `signed-keep-no`).
+// AND THE FRAME IS TOLD HOW THE DOCK'S WINDOW RUNS (`Carrier.levelIs`): what "everything is kept" goes by there.
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -107,6 +108,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedKeep, SignedKeepAsked, SignedKeepOver, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { Level } from "./pwa-core";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedKeepAskedOf, signedKeepOverOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 // (The page library's own word on what a request to the supervisor's frame is: the one checker of a `signed` and its
@@ -418,6 +420,15 @@ export interface Carrier {
      * is named, and answered here where it is not.
      */
     frameUp(answers: unknown): void;
+    /**
+     * HOW THE DOCK'S WINDOW RUNS (pwa-core.ts `Level`: a tab of a browser, the installed app, a node of the person's
+     * own), SAID TO THE SUPERVISOR'S FRAME on the dock's own channel: `{ action: "level", level }`, WITH NO ID, AND
+     * NOBODY ANSWERS (Supervisor SIGNED-LOG.md, "For Home"). The frame keeps it in its window's memory, and it is what
+     * its record of what was sent goes by for "everything is kept". The dock's page says the level here whenever it
+     * may have changed; the frame is told WHEN IT IS UP, AND AGAIN AT EVERY CHANGE, and not otherwise: a level that is
+     * the one it was told is not said again. A frame that does not know the word drops it.
+     */
+    levelIs(level: Level): void;
 }
 
 /**
@@ -647,6 +658,15 @@ export const carrier = (deps: {
     };
     /** What the frame said it answers when it came up (`frameUp`); undefined: it has not come up yet. */
     let frameAnswers: readonly string[] | undefined;
+    /** How the dock's window runs, as its page last said it (`levelIs`); and what the frame was told. */
+    let levelNow: Level | undefined;
+    let levelSaid: Level | undefined;
+    /** Tells the frame the level, where it is up and was not told this one. */
+    const sayLevel = () => {
+        if (!frameAnswers || levelNow === levelSaid) return;
+        levelSaid = levelNow;
+        deps.post({ type: REQUEST, channel: OWN, action: "level", level: levelNow });
+    };
     /** What of the dock's own waits for the frame's hello: each is told what it named. */
     const awaitsHello: ((answers: readonly string[]) => void)[] = [];
     /** `then` is told whether the frame's hello names `call`: at once where the frame has come up, else when it does. NOTHING OF THE DOCK'S OWN ABOUT THE RECORD IS SENT BEFORE. */
@@ -1075,6 +1095,11 @@ export const carrier = (deps: {
         frameUp(answers) {
             const names = (frameAnswers = Array.isArray(answers) ? answers.filter((one): one is string => typeof one === "string") : []);
             for (const told of awaitsHello.splice(0)) told(names);
+            sayLevel();
+        },
+        levelIs(level) {
+            levelNow = level;
+            sayLevel();
         },
         outside(app, action, line) {
             return new Promise((resolve) => {
