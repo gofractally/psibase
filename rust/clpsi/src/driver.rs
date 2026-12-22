@@ -2734,6 +2734,12 @@ impl Driver {
         now_ms() + self.ahead_ms
     }
 
+    /// For a test: this driver's clock is `ms` further on.
+    #[cfg(test)]
+    pub(crate) fn time_passes(&mut self, ms: u64) {
+        self.ahead_ms += ms;
+    }
+
     /// Tells the broker the time, and fails what is late. Time a person
     /// spends on a question is not a module's: the broker is told how
     /// long a question was open since it was last told (also while the
