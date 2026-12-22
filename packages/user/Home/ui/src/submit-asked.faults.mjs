@@ -3,25 +3,41 @@
 //
 //   node src/submit-asked.faults.mjs        (from packages/user/Home/ui; Node 22, offline)
 //
-// THE FIRST FAULT IS THE DOCK AS IT WAS: an app that has no frame under the dock is answered nothing, and the frame
-// waits its three seconds before it signs.
+// THE FIRST FAULTS ARE THE DOCK AS IT WAS: an app that has no frame under the dock is answered nothing (the frame waits
+// its three seconds, and then signs as the person what a plugin made with no role told); then answered only while
+// nothing is held and no role is in use.
 import { plant } from "./test/planted.mjs";
 
-const AT_ONCE = "if (parent === at.page && at.held() === null && !at.inRole()) back({ role: false });";
 const BACK = "source.postMessage({ type: ROLES_SUBMIT_REPLY, id, ...more }, event.origin);";
 const HEARD = "if (!m || m.type !== ROLES_SUBMIT || typeof m.id !== \"string\" || event.origin !== at.supervisor() || !event.source) return undefined;";
-const WHOSE = "if (parent !== at.page && parent !== slot) return undefined;";
-const NO_ROLE = "if (!at.inRole()) {\n        back({ role: false });";
+const WHOSE = "if (parent !== at.page && (!slot || parent !== slot)) return undefined;";
+const REFUSE = "const refuse = (words: string) => back({ role: true, done: true, ok: false, words });";
+const HELD = "if (held) {\n        refuse(held);\n        return undefined;\n    }";
+const NO_ROLE = "if (acting === null) {\n        back({ role: false });\n        return undefined;\n    }";
+const NO_FRAME = "if (!slot) {\n        refuse(notAsYourself(acting));\n        return undefined;\n    }";
 
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
 const FAULTS = [
-    ["an app that has no frame is answered nothing (the dock as it was: the frame waits three seconds)", AT_ONCE, ""],
-    ["an app that has no frame is answered after the call that heard it, not in it", AT_ONCE, AT_ONCE.replace("back({ role: false });", "setTimeout(() => back({ role: false }), 0);")],
-    ["an app that has no frame is answered that a role is in use", AT_ONCE, AT_ONCE.replace("role: false", "role: true")],
-    ["an app that has no frame is answered at once while a role is in use", AT_ONCE, AT_ONCE.replace(" && !at.inRole()", "")],
-    ["an app that has no frame is answered at once while a send is held", AT_ONCE, AT_ONCE.replace(" && at.held() === null", "")],
-    ["any window of the supervisor's origin is answered for an app that has no frame", AT_ONCE, AT_ONCE.replace("parent === at.page && ", "")],
+    // ---- the dock as it was ----
+    ["an app that has no frame is answered nothing (the dock as it first was: the frame waits three seconds)", WHOSE, "if (!slot || (parent !== at.page && parent !== slot)) return undefined;"],
+    ["WHILE A SEND IS HELD an app that has no frame is answered nothing (the dock as it was: signed as the person after three seconds)", HELD, "if (held) {\n        if (slot) refuse(held);\n        return undefined;\n    }"],
+    ["WHILE A ROLE IS IN USE an app that has no frame is answered nothing (the dock as it was)", NO_FRAME, "if (!slot) return undefined;"],
+    // ---- an app that has no frame ----
+    ["while a send is held an app that has no frame is answered \"no role\": signed as the person at once", HELD, "if (held) {\n        if (slot) refuse(held);\n        else back({ role: false });\n        return undefined;\n    }"],
+    ["while a send is held AND a role is in use, an app that has no frame is refused in the role's words, not the hold's", HELD, "if (held && (slot || at.acting() === null)) {\n        refuse(held);\n        return undefined;\n    }"],
+    ["while a role is in use an app that has no frame is answered \"no role\"", NO_FRAME, "if (!slot) {\n        back({ role: false });\n        return undefined;\n    }"],
+    ["while a role is in use the question of an app that has no frame is handed on to the stack", NO_FRAME, ""],
+    ["while a role is in use an app that has no frame is refused without words", NO_FRAME, NO_FRAME.replace("refuse(notAsYourself(acting))", 'refuse("")')],
+    ["the refusal while a role is in use does not name the account acted as", "you are acting as ${name}, and", "you are acting as another account, and"],
+    ["any window of the supervisor's origin is answered for an app that has no frame", WHOSE, "if (slot && parent !== at.page && parent !== slot) return undefined;"],
     ["a name that is no app's is answered for", "if (!at.isApp(m.app)) return undefined;", ""],
+    // ---- a refusal ----
+    ["a refusal is answered after the call that heard it, not in it", REFUSE, "const refuse = (words: string) => void setTimeout(() => back({ role: true, done: true, ok: false, words }), 0);"],
+    ["a refusal is not said to be the end: the frame waits for one", REFUSE, REFUSE.replace("done: true, ", "")],
+    ["a refusal is answered as sent", REFUSE, REFUSE.replace("ok: false, words", 'ok: true, result: "sent", words')],
+    ["a refusal says that no role is in use", REFUSE, REFUSE.replace("role: true", "role: false")],
+    ["a refusal has lost its words", REFUSE, REFUSE.replace("ok: false, words }", 'ok: false, words: "" }')],
+    // ---- the answer, and who is heard ----
     ["the answer is posted at any origin", BACK, BACK.replace("event.origin", '"*"')],
     ["the answer has no number of the question", BACK, BACK.replace("id, ...more", 'id: "", ...more')],
     ["the answer is sent as the question, not as its reply", BACK, BACK.replace("type: ROLES_SUBMIT_REPLY", "type: ROLES_SUBMIT")],
@@ -29,14 +45,15 @@ const FAULTS = [
     ["a message with no window to answer is heard", HEARD, HEARD.replace(" || !event.source", "")],
     ["a question without its number is heard", HEARD, HEARD.replace(' || typeof m.id !== "string"', "")],
     ["any message of the supervisor's is taken for the question", HEARD, HEARD.replace(" || m.type !== ROLES_SUBMIT", "")],
-    ["for an app that has a frame any window of the supervisor's origin is answered", WHOSE, ""],
+    // ---- an app that has a frame, and no role ----
+    ["for an app that has a frame any window of the supervisor's origin is answered", WHOSE, "if (!slot && parent !== at.page) return undefined;"],
     ["the frame of an app's page is not heard for its own app", WHOSE, "if (parent !== at.page) return undefined;"],
-    ["the dock's own frame is not heard for an app that has a frame", WHOSE, "if (parent !== slot) return undefined;"],
+    ["the dock's own frame is not heard for an app that has a frame", WHOSE, `${WHOSE}\n    if (slot && parent !== slot) return undefined;`],
     ["a send that is held is not refused: the stack is asked", "if (held) {", "if (held && false) {"],
-    ["a send that is held is refused without the hold's words", "ok: false, words: held });", 'ok: false, words: "" });'],
-    ["a send that is held is answered as sent", "done: true, ok: false, words: held", "done: true, ok: true, words: held"],
-    ["with no role in use an app that has a frame is answered nothing", NO_ROLE, "if (!at.inRole()) {"],
-    ["with a role in use an app that has a frame is answered no role", NO_ROLE, NO_ROLE.replace("if (!at.inRole()) {", "if (at.inRole() || !at.inRole()) {")],
+    ["with no role in use nobody is answered", NO_ROLE, "if (acting === null) return undefined;"],
+    ["with no role in use the answer comes after the call that heard it, not in it", NO_ROLE, NO_ROLE.replace("back({ role: false });", "setTimeout(() => back({ role: false }), 0);")],
+    ["with no role in use the answer is that one is", NO_ROLE, NO_ROLE.replace("role: false", "role: true")],
+    ["with a role in use an app that has a frame is answered no role", NO_ROLE, NO_ROLE.replace("if (acting === null) {", "if (acting === null || slot) {")],
     ["the question handed on has lost its actions", "actions: m.actions, back };", "back };"],
     ["the question handed on names no app", "return { id, app, user: m.user,", 'return { id, app: "", user: m.user,'],
     ["the question handed on has lost the account the plugin was told", "as: m.as, actions:", "actions:"],

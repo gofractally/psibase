@@ -10,11 +10,15 @@
 //   - the frame of the page of an app the dock shows (its parent is that app's slot), for that app.
 // Anybody else is answered nothing.
 //
-// AN APP THAT HAS NO FRAME UNDER THE DOCK, asked for by the dock's own frame while no role is in use and nothing holds
-// a send: "no role", AT ONCE. It is what the frame concludes by itself when nobody answers (it signs as the person), and
-// with the answer it does not wait its three seconds first. While a role is in use, or a send is held, such an app is
-// answered nothing, as before: what the frame then does is its own (nothing that a plugin made as a role is signed
-// with the person's key).
+// AN APP THAT HAS NO FRAME UNDER THE DOCK, asked for by the dock's own frame, IS ALWAYS ANSWERED, AT ONCE. The frame
+// takes no answer for "no role" after its three seconds, and then signs as the person what a plugin made with no role
+// told: so the dock never leaves it without one.
+//   - nothing holds a send, no role in use: "no role". What the frame concludes by itself, without its wait.
+//   - A SEND IS HELD (a role that was left with its notice not acknowledged, or a role not confirmed yet): refused in
+//     the hold's words, exactly as an app that has a frame is. Nothing is signed, at once or after any wait.
+//   - A ROLE IS IN USE: refused, in words that name the account acted as (`notAsYourself`). What the dock's own page
+//     sends for an app without a frame is not unwound through a role, and it is not signed as the person while the
+//     person acts as somebody else.
 
 export const ROLES_SUBMIT = "ROLES_SUBMIT";
 export const ROLES_SUBMIT_REPLY = "ROLES_SUBMIT_REPLY";
@@ -33,18 +37,21 @@ export type SubmitAt = {
     slotOf(app: string): unknown;
     /** The words a send is held with, whatever the stack says (roles-core.ts `sendHold`); null: nothing holds it. */
     held(): string | null;
-    /** A role is in use: somebody is signed in, and has entered one. */
-    inRole(): boolean;
+    /** The account acted as, as the dock names it to the person (somebody is signed in, and has entered a role); null: no role is in use. */
+    acting(): string | null;
 };
 
 /** The question, where the stack is to answer it: what was asked, as it came, and the way to answer. */
 export type SubmitQuestion = { id: string; app: string; user?: unknown; as?: unknown; actions?: unknown; back(more: object): void };
 
+/** What a send of the dock's own page, for an app that has no frame, is refused with while a role is in use. */
+export const notAsYourself = (name: string): string => `Nothing was sent: you are acting as ${name}, and this can only be done as yourself`;
+
 /**
  * `ROLES_SUBMIT`, heard. Undefined: nothing more is to be done (it is not that question; it is not from a window that
  * may ask it, and nothing was answered; or it was answered here: a send that is held is refused in the hold's words,
- * and with no role in use the answer is "no role"). Else the question of an app that has a frame, while a role is in
- * use: the stack answers it.
+ * with no role in use the answer is "no role", and for an app that has no frame a role in use is a refusal). Else the
+ * question of an app that has a frame, while a role is in use: the stack answers it.
  */
 export const submitAsked = (event: Heard, at: SubmitAt): SubmitQuestion | undefined => {
     const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; as?: unknown; actions?: unknown } | null;
@@ -52,27 +59,31 @@ export const submitAsked = (event: Heard, at: SubmitAt): SubmitQuestion | undefi
     const source = event.source as { parent?: unknown; postMessage(message: unknown, origin: string): void };
     const id = m.id;
     const back = (more: object) => source.postMessage({ type: ROLES_SUBMIT_REPLY, id, ...more }, event.origin);
+    /** Refused, in words: the frame signs nothing, and ends the call of whoever sent with them. */
+    const refuse = (words: string) => back({ role: true, done: true, ok: false, words });
     if (!at.isApp(m.app)) return undefined;
     const app = m.app;
     const slot = at.slotOf(app);
     const parent = source.parent;
-    if (!slot) {
-        // (Only the dock's own frame asks for an app that has no frame: no page of that app is there to have one.)
-        if (parent === at.page && at.held() === null && !at.inRole()) back({ role: false });
-        return undefined;
-    }
     // (From the dock's own supervisor frame, a frame of this page's; or from the frame of the page of an app the dock
-    // shows, whose parent is that app's slot, as the browser has it.)
-    if (parent !== at.page && parent !== slot) return undefined;
+    // shows, whose parent is that app's slot, as the browser has it. Only the dock's own frame asks for an app that
+    // has no frame: no page of that app is there to have one.)
+    if (parent !== at.page && (!slot || parent !== slot)) return undefined;
     // (A role left unasked whose notice is not acknowledged, or a stack the frame has not confirmed yet: nothing is
     // sent meanwhile. Asked BEFORE the stack is: the stack of a role that was left is already empty.)
     const held = at.held();
     if (held) {
-        back({ role: true, done: true, ok: false, words: held });
+        refuse(held);
         return undefined;
     }
-    if (!at.inRole()) {
+    const acting = at.acting();
+    if (acting === null) {
         back({ role: false });
+        return undefined;
+    }
+    // (No frame under the dock: the dock's own page sent it, and that is not unwound through a role.)
+    if (!slot) {
+        refuse(notAsYourself(acting));
         return undefined;
     }
     return { id, app, user: m.user, as: m.as, actions: m.actions, back };

@@ -4351,8 +4351,8 @@ window.addEventListener("message", (event: MessageEvent) => {
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin. WHO MAY ASK, AND WHAT IS ANSWERED BEFORE THE STACK IS READ, is
 // submit-asked.ts (a send that is held; no role in use; and the dock's own frame asking for an app that has no frame
-// under the dock, which is answered at once): from there on only the question of an app that has a frame, while a
-// role is in use.
+// under the dock, which is always answered at once, and refused while a role is in use): from there on only the
+// question of an app that has a frame, while a role is in use.
 window.addEventListener("message", (event: MessageEvent) => {
     const m = submitAsked(event, {
         supervisor: () => originOf("supervisor", here),
@@ -4360,7 +4360,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         isApp,
         slotOf: (app) => frames.get(app)?.contentWindow,
         held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
-        inRole: () => !!who && rolePath.length > 0,
+        acting: () => (who && rolePath.length ? roles.nameOf(rolePath[rolePath.length - 1].account) : null),
     });
     // (Somebody is signed in wherever a role is in use: the stack is theirs.)
     if (!m || !who) return;
