@@ -1,39 +1,49 @@
-// THE APP'S FIRST PAGE, where no account is named in the address: a welcome to shared accounts, and the place where
-// a person sees their shared accounts and goes on to each. (With an account in the address the page is that
-// account's own, People and Waiting: ../../site. This is not that page and changes nothing of it.)
+// THE APP'S FIRST PAGE, where no account is named in the address: THE ONE PLACE WHERE A PERSON MAKES AN ACCOUNT AND
+// SEES THE ACCOUNTS THEY CONTROL, one that only they run included. (With an account in the address the page is that
+// account's own: ../../site. This is not that page and changes nothing of it.)
 //
 // A view of its hooks and of nothing else, as page.ts is: `mount` draws what the two watches hand it (the person's
-// shared accounts, and the shared accounts they are invited to: hooks.ts) and tells the hooks an answer to an
-// invitation. WHAT IS DRAWN FOR EACH ANSWER IS welcome-core.ts'S TO SAY; every sentence is welcome-words.ts's.
+// accounts, and the accounts they are invited to: hooks.ts) and what the page was asked to make (`Makings`:
+// making.ts), and tells the hooks an answer to an invitation. WHAT IS DRAWN FOR EACH ANSWER IS welcome-core.ts'S TO
+// SAY; every sentence is welcome-words.ts's.
 //
-// THE SCREEN, one primary action on it ("New shared account", which leads to the making form):
-//   in none      THE WELCOME, WHOLE: the one line, the key points (an icon and a title each, and an "i" that opens
-//                at the most two sentences), the action, and the link to the write-up
-//   in some      the invitations to the person (Accept, Decline), then THEIR SHARED ACCOUNTS, one row each: the
-//                account, its "N of M", and what waits there for this person as counts; the row leads to the
-//                account's own page. Then the action, and the welcome as A SLIM STRIP: the line, an "i" that opens
+// THE SCREEN, one primary action on it ("New account", which leads to the making form: making.ts):
+//   none yet     THE WELCOME, WHOLE: the title and the one line, the key points (an icon and a title each, and an
+//                "i" that opens at the most two sentences), the action, and the link to the write-up
+//   some         the invitations to the person (Accept, Decline), then "YOUR ACCOUNTS" with the action in its
+//                heading's line (in the window however long the list is), one row each: the account, who runs it
+//                ("Only you"; "2 of 3"), and what waits there for this person as counts; the row leads to the
+//                account's own page. Then the welcome as A SLIM STRIP: the title and the line, an "i" that opens
 //                the key points, the link
 //   invited only the invitations, then the welcome whole
 //   not known    the list's place is held (loading), or says "Not available" with Refresh (it could not be read:
-//                never drawn as "in none"); the welcome is the slim strip
+//                never drawn as "none"); the welcome is the slim strip
+//
+// AN ACCOUNT THAT IS BEING MADE is a row at once, first in the list, with a bar that moves along its bottom edge:
+// the row leads nowhere until the account is made, and nothing else on the page waits for it (another can be started
+// meanwhile; each row has its own bar). ONE THE NETWORK REFUSED says so in its own place, with why, and with what
+// the person can do: Edit (the making form, filled in as it was asked for) and Remove. It is never drawn as made.
 //
 // THIS PAGE TAKES NO APPROVAL AND SENDS NOTHING BUT AN ANSWER TO AN INVITATION: one press, one answer, and not again
 // while it is on its way. Refresh opens the two watches anew; nothing is read on a clock.
 //
-// THE WRITE-UP ("How shared accounts work") is `guide`: the long text, in sections, with the way back and the same
-// one action at its end.
+// THE WRITE-UP ("How it works") is `guide`: the long text, in sections, with the way back and the same one action
+// at its end.
 import { type Group, type Invite, type SharedHooks, why } from "./hooks";
-import { CHECK, type Child, PEOPLE, avatar, el, handle, icon } from "./page";
-import { type Known, LOADING, type Page, type Row, after, pageOf, waitsOf, welcomeOf } from "./welcome-core";
-import { GUIDE, GUIDE_TITLE, LINE, POINTS } from "./welcome-words";
+import type { Makings } from "./making";
+import { CHECK, type Child, avatar, el, handle, icon } from "./page";
+import { type Known, LOADING, type Page, type Row, type Runs, after, pageOf, runsWords, waitsOf, welcomeOf } from "./welcome-core";
+import { GUIDE, GUIDE_TITLE, LINE, MORE, PERSON, POINTS, TITLE } from "./welcome-words";
 
-/** What the page watches and may answer: the two of hooks.ts that list the person's shared accounts. */
-export type WelcomeHooks = Required<Pick<SharedHooks, "watchShared" | "invites">>;
+/** What the page watches and may answer: who is signed in, and the two of hooks.ts that list the person's accounts. */
+export type WelcomeHooks = Required<Pick<SharedHooks, "session" | "watchShared" | "invites">>;
 
 /** Where the page's links lead. */
 export type Ways = {
-    /** The making form ("New shared account"). */
+    /** The making form ("New account"). */
     making: string;
+    /** The making form, filled in with the refused one of this name. */
+    edit(name: string): string;
     /** The write-up. */
     guide: string;
     /** An account's own page, at one of its tabs. */
@@ -44,10 +54,16 @@ const CHEVRON = "M9 5l7 7-7 7-1.4-1.4 5.6-5.6-5.6-5.6L9 5Z";
 
 export type Mounted = { stop(): void };
 
-const action = (to: string) => el("a", { class: "button primary wide", id: "new", href: to }, "New shared account");
-const rule = (needed: number, of: number) => el("span", { class: "chip count", "data-needed": String(needed), "data-of": String(of) }, icon(CHECK, "tick"), `${needed} of ${of}`, el("span", { class: "sr" }, " must approve"));
+/** The one action. `wide`: it is the last thing of a card; else it stands in the heading's line, in the window however long the list is. */
+const action = (to: string, wide = true) => el("a", { class: `button primary${wide ? " wide" : ""}`, id: "new", href: to }, "New account");
+/** Who runs an account: one person as that person, several as "N of M". */
+const runs = (by: Runs) => {
+    const words = runsWords(by);
+    if (!words) return el("span", { class: "no-rule" });
+    return el("span", { class: "chip count", "data-runs": by.by }, icon(by.by === "some" ? CHECK : PERSON, "tick"), words, by.by === "some" ? el("span", { class: "sr" }, " must approve") : null);
+};
 
-export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mounted => {
+export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, makings: Makings): Mounted => {
     let shared: Known<Group[]> = LOADING;
     let invites: Known<Invite[]> = LOADING;
     /** Why an answer to an invitation was not taken, by account; and the ones on their way. */
@@ -83,8 +99,8 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mount
         );
     const guideLink = () => el("a", { class: "guide-link", id: "guide-link", href: ways.guide }, GUIDE_TITLE, icon(CHEVRON, "chevron"));
 
-    const whole = () => el("section", { class: "card welcome", id: "welcome" }, el("div", { class: "hero" }, icon(PEOPLE, "big")), el("h1", {}, "Shared accounts"), el("p", { class: "lead" }, LINE), points(), action(ways.making), guideLink());
-    const slim = () => el("section", { class: "strip", id: "welcome" }, icon(PEOPLE, "strip-icon"), el("p", { class: "lead" }, LINE), info("points", "shared accounts"), open.has("points") ? points() : null, guideLink());
+    const whole = () => el("section", { class: "card welcome", id: "welcome" }, el("div", { class: "hero" }, icon(MORE, "big")), el("h1", {}, TITLE), el("p", { class: "lead" }, LINE), points(), action(ways.making), guideLink());
+    const slim = () => el("section", { class: "strip", id: "welcome" }, icon(MORE, "strip-icon"), el("p", { class: "lead" }, el("strong", {}, TITLE), el("span", {}, LINE)), info("points", TITLE), open.has("points") ? points() : null, guideLink());
 
     const answer = (account: string, accept: boolean) => {
         if (answering.has(account)) return;
@@ -104,7 +120,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mount
         );
     };
 
-    /** The shared accounts the person is invited to. Each: the account, its N of M, who invited, who is in it, [Accept] and Decline. */
+    /** The accounts the person is invited to. Each: the account, its N of M, who invited, who is in it, [Accept] and Decline. */
     const invitations = (list: Invite[]) =>
         el(
             "section",
@@ -122,7 +138,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mount
                         el(
                             "div",
                             { class: "who" },
-                            el("div", { class: "line" }, handle(invite.account), invite.approvers ? rule(invite.needed, invite.approvers) : null),
+                            el("div", { class: "line" }, handle(invite.account), invite.approvers > 1 ? runs({ by: "some", needed: invite.needed, of: invite.approvers }) : null),
                             el("small", {}, "Invited by ", handle(invite.by)),
                             invite.people.length ? el("span", { class: "faces" }, ...invite.people.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person)))) : null,
                         ),
@@ -140,39 +156,59 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mount
             }),
         );
 
-    /** One of the person's shared accounts: the account, its N of M, what waits there for them; it leads to the account's page. */
+    /** One of the person's accounts: the account, who runs it, what waits there for them; made, it leads to the account's page. */
     const accountRow = (row: Row) => {
-        const cells: Child[] = [
-            avatar(row.account, "large"),
-            el("span", { class: "name" }, handle(row.account)),
-            row.of ? rule(row.needed, row.of) : el("span", { class: "no-rule" }),
-            row.making ? el("small", { class: "waits state" }, "Creating…") : el("span", { class: "waits" }, ...waitsOf(row).map((one) => el("span", { class: "wait", "data-wait": one.kind }, one.words))),
-        ];
+        const start: Child[] = [avatar(row.account, "large"), el("span", { class: "name" }, handle(row.account))];
+        if (row.state === "refused")
+            return el(
+                "li",
+                {},
+                el(
+                    "div",
+                    { class: "account-row refused", "data-account": row.account, "data-state": "refused" },
+                    ...start,
+                    el("span", { class: "chip count not" }, "Not created"),
+                    row.why ? el("p", { class: "why", role: "alert" }, row.why) : null,
+                    el("div", { class: "fix" }, el("a", { class: "button small", href: ways.edit(row.account), "aria-label": `Edit @${row.account}` }, "Edit"), button("Remove", () => makings.remove(row.account), "small quiet", `Remove @${row.account}`)),
+                ),
+            );
+        if (row.state === "making")
+            return el(
+                "li",
+                { class: "has-bar" },
+                el("div", { class: "account-row making two", "data-account": row.account, "data-state": "making" }, ...start, runs(row.runs), el("small", { class: "waits state" }, "Creating…")),
+                // (How long the network takes is not known: the bar says that it is on its way, not how far.)
+                el("span", { class: "progress", role: "progressbar", "aria-label": `Creating @${row.account}` }),
+            );
+        const waits = waitsOf(row);
         return el(
             "li",
             {},
-            row.making
-                ? el("div", { class: "account-row pending", "data-account": row.account, "data-pending": "true" }, ...cells)
-                : el("a", { class: "account-row", href: ways.account(row.account, row.tab), "data-account": row.account, "data-tab": row.tab }, ...cells, icon(CHEVRON, "chevron")),
+            el(
+                "a",
+                // ("two": the row has a second line where the window is narrow.)
+                { class: `account-row${waits.length ? " two" : ""}`, href: ways.account(row.account, row.tab), "data-account": row.account, "data-state": "made", "data-tab": row.tab },
+                ...start,
+                runs(row.runs),
+                el("span", { class: "waits" }, ...waits.map((one) => el("span", { class: "wait", "data-wait": one.kind }, one.words))),
+                icon(CHEVRON, "chevron"),
+            ),
         );
     };
 
-    /** The place of the person's shared accounts: the rows, or that they are not known yet, or that they could not be read. */
+    /** The place of the person's accounts: the rows, and where the list is not known, that it is not known yet or could not be read. */
     const list = (page: Exclude<Page, { at: "none" }>) =>
         el(
             "section",
             { class: "shared", id: "list", "aria-labelledby": "list-title" },
-            el("div", { class: "line" }, el("h2", { id: "list-title", class: "grow" }, "Your shared accounts"), page.at === "some" && !page.live ? el("small", { class: "state", id: "not-live" }, "Not live") : null),
-            page.at === "some"
-                ? el("ul", { class: "accounts", id: "accounts" }, ...page.rows.map(accountRow))
-                : page.at === "unread"
-                  ? el("div", { class: "group unread", id: "unread", role: "status" }, el("span", { class: "grow" }, "Not available"), button("Refresh", watch, "small"))
-                  : el("div", { class: "group skeleton", id: "loading", "aria-busy": "true", "aria-label": "Loading" }, ...[0, 1].map(() => el("div", { class: "bone" }, el("span", { class: "avatar large" }), el("span", { class: "bar" })))),
-            action(ways.making),
+            el("div", { class: "line head" }, el("h2", { id: "list-title", class: "grow" }, "Your accounts"), page.at === "some" && !page.live ? el("small", { class: "state", id: "not-live" }, "Not live") : null, action(ways.making, false)),
+            page.rows.length ? el("ul", { class: "accounts", id: "accounts" }, ...page.rows.map(accountRow)) : null,
+            page.at === "unread" ? el("div", { class: "group unread", id: "unread", role: "status" }, el("span", { class: "grow" }, "Not available"), button("Refresh", watch, "small")) : null,
+            page.at === "loading" ? el("div", { class: "group skeleton", id: "loading", "aria-busy": "true", "aria-label": "Loading" }, ...[0, 1].map(() => el("div", { class: "bone" }, el("span", { class: "avatar large" }), el("span", { class: "bar" })))) : null,
         );
 
     const draw = () => {
-        const page = pageOf(shared, invites);
+        const page = pageOf(shared, invites, makings.list(), hooks.session().user);
         const size = welcomeOf(page);
         root.dataset.at = page.at;
         root.dataset.welcome = size;
@@ -202,8 +238,14 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways): Mount
             }),
         ];
     }
+    const stopMakings = makings.watch(draw);
     watch();
-    return { stop: () => stops.forEach((end) => end()) };
+    return {
+        stop: () => {
+            stops.forEach((end) => end());
+            stopMakings();
+        },
+    };
 };
 
 /** THE WRITE-UP: the long text, in sections; the way back first, the page's one action last. */
@@ -211,7 +253,7 @@ export const guide = (ways: { back: string; making: string }): HTMLElement =>
     el(
         "article",
         { class: "guide", id: "guide" },
-        el("a", { class: "back", id: "back", href: ways.back }, "‹ Shared accounts"),
+        el("a", { class: "back", id: "back", href: ways.back }, "‹ Your accounts"),
         el("h1", {}, GUIDE_TITLE),
         ...GUIDE.map((section) =>
             el(

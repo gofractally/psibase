@@ -1,0 +1,394 @@
+// THE MAKING FORM of the app's first page ("New account"), and what the page keeps of the accounts it was asked to
+// make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else, as page.ts is.
+//
+// THE FORM, one primary action on it ("Create account"):
+//   the name first, and under it what a name must have that typing cannot give it, and WHAT THE NAME COSTS
+//   THE PLAIN CASE, an account of the person's own, needs nothing more: a quiet "Add people" is all there is besides
+//   ONCE SOMEBODY IS ADDED there are the People (the person first; each other with a remove) and "Approvals needed
+//   N of M". With the last of them removed both are folded away again: it is the plain case as before.
+//
+// WHAT THE NAME COSTS is what the hooks say for the name as it stands (`making.watchQuote`), asked anew at each key:
+// the figure, with its thousands commas, and the token by its coin and its name. The form holds no rule of prices.
+//
+// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed (`cleanName`,
+// `cleanPerson` of page.ts, by the facts of the rule the hooks answer).
+//
+// "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SHOWN (`offOf`), each
+// in its own place: what the name lacks, at the marks under it; that it costs more than the person has, at the
+// price, with what they have; anything else in a line over the button. What the page cannot know (a name somebody
+// else has) is the network's to refuse: the account's row on the list then says so.
+//
+// AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
+// waits for nothing, and another account can be started while that one is on its way.
+import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
+import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, marksOf } from "./page";
+import { type Making, answered, isMaking, removed, started } from "./welcome-core";
+import { PERSON } from "./welcome-words";
+
+// ---------------------------------------------------------------- what the page was asked to make
+
+/**
+ * The accounts the page was asked to make and the network has not answered for, or refused: kept for as long as
+ * the page is up, whichever of its views is drawn.
+ */
+export type Makings = {
+    /** In the order asked; a refused one keeps its place. */
+    list(): Making[];
+    /**
+     * ONE PRESS, ONE TRANSACTION: `draft` is asked of the network once, and is on its way from now. `replaces`:
+     * the refused one it is sent again in place of. A name that is on its way already is not asked for again.
+     */
+    start(draft: Draft, replaces?: string): void;
+    /** The person takes a refused one off the list. */
+    remove(name: string): void;
+    /** Told at each change. Returns the stop. */
+    watch(onChange: () => void): () => void;
+};
+
+export const makingsOf = (create: (draft: Draft) => Promise<void>): Makings => {
+    let list: Making[] = [];
+    const watchers = new Set<() => void>();
+    const set = (next: Making[]) => {
+        list = next;
+        for (const tell of [...watchers]) tell();
+    };
+    return {
+        list: () => list,
+        start: (draft, replaces = "") => {
+            if (isMaking(list, draft.name)) return;
+            set(started(list, draft, replaces));
+            create(draft).then(
+                () => set(answered(list, draft.name, null)),
+                (e) => set(answered(list, draft.name, why(e))),
+            );
+        },
+        remove: (name) => set(removed(list, name)),
+        watch: (onChange) => {
+            watchers.add(onChange);
+            return () => void watchers.delete(onChange);
+        },
+    };
+};
+
+// ---------------------------------------------------------------- an amount, as it is written
+
+/** An amount's figure: thousands commas, and no zeros after the last digit that says something. */
+export const figure = ({ units, precision }: Amount): string => {
+    const digits = String(Math.abs(Math.trunc(units))).padStart(precision + 1, "0");
+    const whole = digits.slice(0, digits.length - precision).replace(/\B(?=(\d{3})+$)/g, ",");
+    const part = digits.slice(digits.length - precision).replace(/0+$/, "");
+    return `${units < 0 ? "-" : ""}${whole}${part ? `.${part}` : ""}`;
+};
+
+/** An amount as it is said: its figure and the token's name. */
+export const said = (amount: Amount): string => `${figure(amount)} ${amount.token.name}`;
+
+/** Whether the person is KNOWN to have less than `cost`. Where either is not known, they are not. */
+export const lacks = (cost: Amount | null, has: Amount | null): boolean => {
+    if (!cost || !has) return false;
+    const precision = Math.max(cost.precision, has.precision);
+    const at = (amount: Amount) => amount.units * 10 ** (precision - amount.precision);
+    return at(has) < at(cost);
+};
+
+// ---------------------------------------------------------------- whether it can be sent
+
+/** What is asked for, as the form stands. `adding`: what is typed in "add a person" and not added. */
+export type Asked = { name: string; people: string[]; adding: string; needed: number };
+/** What the page knows: the person's accounts, the names on their way, what the name costs and what the person has. */
+export type Knows = { yours: string[]; making: string[]; cost: Amount | null; has: Amount | null };
+/**
+ * Why "Create account" is off. "name": the marks under the name say it. "price": the price says it, with what the
+ * person has. The others have a line of their own (`words`).
+ */
+export type Off = { why: "name" | "price" } | { why: "yours" | "making" | "taken" | "typed"; words: string };
+
+/** Why the press would be refused, as far as the page knows; null: it can be pressed. */
+export const offOf = (rule: NameRule, asked: Asked, knows: Knows): Off | null => {
+    const { name } = asked;
+    if (!fits(rule, name)) return { why: "name" };
+    if (knows.yours.includes(name)) return { why: "yours", words: `You already have @${name}.` };
+    if (knows.making.includes(name)) return { why: "making", words: `@${name} is being created.` };
+    // (Somebody who is added is an account: a new one cannot have that name.)
+    if (asked.people.includes(name)) return { why: "taken", words: `@${name} is taken.` };
+    if (lacks(knows.cost, knows.has)) return { why: "price" };
+    // (Typed and not added: the account would be made without them.)
+    if (asked.adding) return { why: "typed", words: `@${asked.adding} is not added yet.` };
+    return null;
+};
+
+// ---------------------------------------------------------------- the form
+
+/** What the form watches and asks: who is signed in, the making, and the person's accounts (a name they have is not asked for). */
+export type MakingHooks = Required<Pick<SharedHooks, "session" | "making" | "watchShared">>;
+
+type Form = Asked & { open: boolean; chosen: boolean };
+
+export type Mounted = { stop(): void };
+
+/**
+ * `to.list`: the way back. `to.leave`: called once the account is asked for. `edit`: the refused one the form opens
+ * with, filled in as it was asked for (none of that name: an empty form).
+ */
+export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Makings, to: { list: string; leave(): void }, edit = ""): Mounted => {
+    const me = hooks.session().user;
+    let rule: NameRule | null = null;
+    let unread = false;
+    let yours: string[] = [];
+    let elsewhere: string[] = [];
+    let has: Amount | null = null;
+    /** The last answer of what a name costs, and the name it is for. */
+    let quote: { name: string; total: Amount } | null = null;
+    let stopQuote = () => {};
+    let stopRule = () => {};
+
+    const again = makings.list().find((one) => one.refused !== null && one.draft.name === edit)?.draft;
+    let at: Form = again
+        ? { name: again.name, people: [me, ...again.people.filter((person) => person !== me)], adding: "", open: false, needed: again.needed, chosen: true }
+        : { name: "", people: [me], adding: "", open: false, needed: 1, chosen: false };
+
+    const card = el("div", { id: "card" });
+    root.replaceChildren(el("a", { class: "back", id: "back", href: to.list }, "‹ Your accounts"), card);
+
+    const button = (words: Child | Child[], id: string, press: () => void, kind: string, disabled = false, label?: string) => {
+        const made = el("button", { class: kind, id: id || undefined, type: "button", disabled, "aria-label": label }, ...(Array.isArray(words) ? words : [words]));
+        made.addEventListener("click", press);
+        return made;
+    };
+    /** `made` in the place of what has its id, the person's place on the page kept. */
+    const swap = (made: HTMLElement) => {
+        const old = card.querySelector<HTMLElement>(`#${made.id}`);
+        if (!old) return;
+        const focused = old.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        old.replaceWith(made);
+        if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
+    };
+
+    /** What the name as it stands costs: null until that is answered for this name. */
+    const cost = () => (quote && quote.name === at.name ? quote.total : null);
+    const off = (now: NameRule) => offOf(now, at, { yours, making: [...makings.list().filter((one) => one.refused === null).map((one) => one.draft.name), ...elsewhere], cost: cost(), has });
+
+    /** The name is asked its price, anew: the answer for a name no longer typed is not taken. */
+    const ask = () => {
+        stopQuote();
+        stopQuote = () => {};
+        const name = at.name;
+        if (!name || !hooks.making.watchQuote) return;
+        let open = true;
+        const stop = hooks.making.watchQuote(name, (item) => {
+            if (!open || !item.data) return;
+            quote = { name, total: item.data.total };
+            refresh();
+        });
+        stopQuote = () => {
+            open = false;
+            stop();
+        };
+    };
+
+    const create = () => {
+        if (!rule || off(rule)) return;
+        makings.start({ name: at.name, people: [...at.people], needed: at.needed }, again ? edit : "");
+        to.leave();
+    };
+
+    const setPeople = (people: string[]) => {
+        // (With the last of them removed it is the plain case again: nothing of people is left open.)
+        at = { ...at, people, adding: "", open: people.length > 1, needed: at.chosen ? clampNeeded(at.needed, people.length) : majority(people.length), chosen: at.chosen && people.length > 1 };
+        draw();
+        card.querySelector<HTMLElement>(people.length > 1 ? "#add-person" : "#add-people")?.focus();
+    };
+    const addPerson = () => {
+        if (!rule) return;
+        const name = cleanPerson(rule, at.adding);
+        if (name && !at.people.includes(name)) return setPeople([...at.people, name]);
+        // (Nobody is held twice: what was typed is cleared, and the field stays.)
+        at = { ...at, adding: "" };
+        draw();
+        card.querySelector<HTMLElement>("#add-person")?.focus();
+    };
+    const step = (by: number) => {
+        at = { ...at, needed: clampNeeded(at.needed + by, at.people.length), chosen: true };
+        draw();
+    };
+
+    /** Under the name: what it must have that typing cannot give it, and what it costs. */
+    const facts = (now: NameRule) => {
+        const total = at.name ? quote?.total : undefined;
+        const short = lacks(cost(), has);
+        return el(
+            "div",
+            { class: "name-facts", id: "name-facts" },
+            el("ul", { class: "marks", id: "name-marks" }, ...marksOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
+            total
+                ? el(
+                      "div",
+                      // (Not yet answered for the name as it stands: the last figure stays, marked, and nothing flashes.)
+                      { class: `price${short ? " short" : ""}`, id: "price", "data-short": String(short), "aria-busy": String(!cost()) },
+                      el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), total.token.coin ? el("img", { class: "coin", src: total.token.coin, alt: "" }) : null, el("span", { id: "price-figure" }, figure(total)), ` ${total.token.name}`),
+                      short && has ? el("small", { class: "bad", id: "funds" }, `You have ${said(has)}`) : null,
+                  )
+                : null,
+        );
+    };
+
+    /** The reason, where it has a line of its own, and the one primary action. */
+    const foot = (now: NameRule) => {
+        const reason = off(now);
+        const described = !reason ? undefined : reason.why === "name" ? "name-marks" : reason.why === "price" ? "funds" : "why-off";
+        return el(
+            "div",
+            { class: "foot", id: "foot" },
+            reason && "words" in reason ? el("p", { class: "why-off", id: "why-off", "data-why": reason.why, role: "status" }, reason.words) : null,
+            el("button", { class: "primary wide", id: "create", type: "submit", disabled: !!reason, "aria-describedby": described }, "Create account"),
+        );
+    };
+
+    /** What follows from what is typed, drawn in place: nothing is taken from under the person's typing. */
+    function refresh() {
+        if (!rule || !card.querySelector("#new-account")) return;
+        swap(facts(rule));
+        swap(foot(rule));
+    }
+
+    const form = (now: NameRule) => {
+        const shared = at.people.length > 1;
+        const input = el("input", {
+            id: "name",
+            type: "text",
+            name: "account-name",
+            autocomplete: "off",
+            autocapitalize: "none",
+            spellcheck: "false",
+            enterkeyhint: "done",
+            placeholder: "name",
+            "aria-label": "Account name",
+            "aria-describedby": "name-facts",
+        });
+        input.value = at.name;
+        const adding = el("input", { id: "add-person", type: "text", name: "person", autocomplete: "off", autocapitalize: "none", spellcheck: "false", enterkeyhint: "done", placeholder: "add a person", "aria-label": "Add a person" });
+        adding.value = at.adding;
+        const add = button("Add", "add", addPerson, "in-field", !at.adding);
+        const made = el(
+            "form",
+            { class: "card", id: "new-account", novalidate: true, "data-shared": String(shared) },
+            el("div", { class: "hero" }, icon(shared ? PEOPLE : PERSON, "big")),
+            el("h1", {}, "New account"),
+            el("label", { class: "name-field", for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            facts(now),
+            shared
+                ? el(
+                      "div",
+                      { class: "people", id: "people", role: "group", "aria-labelledby": "people-title" },
+                      el("h2", { id: "people-title" }, "People"),
+                      ...at.people.map((person) =>
+                          el(
+                              "div",
+                              { class: "person", "data-person": person },
+                              avatar(person, "large"),
+                              el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
+                              // (Whoever makes it is in it: theirs is the one row with no remove.)
+                              person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),
+                          ),
+                      ),
+                  )
+                : null,
+            shared || at.open
+                ? el("div", { class: "name-field add-field" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding, add)
+                : button(
+                      [icon(PEOPLE, "tick"), "Add people"],
+                      "add-people",
+                      () => {
+                          at = { ...at, open: true };
+                          draw();
+                          card.querySelector<HTMLElement>("#add-person")?.focus();
+                      },
+                      "quiet add-people",
+                  ),
+            shared
+                ? el(
+                      "div",
+                      { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
+                      el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
+                      el(
+                          "span",
+                          { class: "stepper" },
+                          button("−", "fewer", () => step(-1), "icon-only", at.needed <= 1, "Fewer approvals"),
+                          el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
+                          button("+", "more", () => step(1), "icon-only", at.needed >= at.people.length, "More approvals"),
+                      ),
+                  )
+                : null,
+            foot(now),
+        );
+        input.addEventListener("input", () => {
+            const name = cleanName(now, input.value);
+            if (input.value !== name) input.value = name;
+            at = { ...at, name };
+            ask();
+            refresh();
+        });
+        adding.addEventListener("input", () => {
+            const name = cleanPerson(now, adding.value);
+            if (adding.value !== name) adding.value = name;
+            at = { ...at, adding: name };
+            add.disabled = !name;
+            refresh();
+        });
+        // (Enter in "add a person" adds the person; it is not the form's press.)
+        adding.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            addPerson();
+        });
+        made.addEventListener("submit", (event) => {
+            event.preventDefault();
+            create();
+        });
+        return made;
+    };
+
+    const draw = () => {
+        const waiting = () => el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON, "big")));
+        // (The rule of a name could not be read: that is said, never drawn as a form that takes any name.)
+        const notRead = () => el("section", { class: "card", id: "unread-rule" }, el("div", { class: "hero" }, icon(PERSON, "big")), el("h1", {}, "New account"), el("div", { class: "unread", role: "status" }, el("span", { class: "grow" }, "Not available"), button("Refresh", "refresh", watchRule, "small")));
+        const focused = card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        card.replaceChildren(rule ? form(rule) : unread ? notRead() : waiting());
+        if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
+    };
+
+    function watchRule() {
+        stopRule();
+        unread = false;
+        stopRule = hooks.making.watchRule((item) => {
+            if (item.data) rule = item.data;
+            unread = !item.data && !rule;
+            draw();
+        });
+        draw();
+    }
+
+    const stops = [
+        hooks.watchShared((item) => {
+            // (An answer that could not be read leaves the last one that could.)
+            if (!item.data) return;
+            yours = item.data.filter((group) => !group.pending).map((group) => group.account);
+            elsewhere = item.data.filter((group) => group.pending).map((group) => group.account);
+            refresh();
+        }),
+        hooks.making.watchFunds?.((item) => {
+            if (item.data) has = item.data;
+            refresh();
+        }),
+        makings.watch(refresh),
+    ];
+    ask();
+    watchRule();
+    return {
+        stop: () => {
+            stops.forEach((end) => end?.());
+            stopRule();
+            stopQuote();
+        },
+    };
+};

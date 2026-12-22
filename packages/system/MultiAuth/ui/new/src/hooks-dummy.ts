@@ -13,7 +13,11 @@
 // alone; the others are invited and are in it once they accept (`accepts`,
 // or the person's own `invites.accept`). It needs what was asked only as far
 // as those who are in it allow.
-import type { Draft, Group, Live, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
+//
+// A NAME'S PRICE AND WHAT THE PERSON HAS are whatever whoever makes the dummy
+// gives it (`quote`, `funds`): it holds no rule of prices of its own. Nothing
+// is taken from what the person has when an account is made.
+import type { Amount, Draft, Group, Live, NameQuote, NameRule, Invite, Session, SharedHooks, Waiting } from "./hooks";
 
 // (As the plugin's `name_rule()` says it, client-plugin/src/lib.rs: a name has 24 characters at the most.)
 export const SAMPLE_RULE: NameRule = {
@@ -59,6 +63,10 @@ export type DummyOptions = {
     canReview?: boolean;
     /** The account's page is not opened: why, as the dock would say it. */
     reviewFails?: string;
+    /** What a name costs. None: the hooks have no `making.watchQuote` (names have no price). */
+    quote?: (name: string) => NameQuote;
+    /** What the person has to pay for a name with. None: the hooks have no `making.watchFunds`. */
+    funds?: Amount;
 };
 
 export type Dummy = SharedHooks & {
@@ -77,6 +85,8 @@ export type Dummy = SharedHooks & {
     accepts(account: string, person: string): void;
     /** `person` approves what waits as `id`, on the account's own page: every watcher is answered again. */
     approves(id: number, person: string): void;
+    /** The person comes to have `amount`: every watcher of what they have is answered again. */
+    has(amount: Amount): void;
     /** How many watches are open. */
     watching(): number;
 };
@@ -102,6 +112,9 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const heard = new Set<(session: Session) => void>();
     const ruleWatchers = new Set<(item: Live<NameRule>) => void>();
     const sharedWatchers = new Set<(item: Live<Group[]>) => void>();
+    const quoteWatchers = new Set<(item: Live<NameQuote>) => void>();
+    const fundsWatchers = new Set<(item: Live<Amount>) => void>();
+    let funds = options.funds;
     const calls: string[] = [];
     let followed = true;
 
@@ -224,7 +237,11 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             one.approvals += 1;
             tell();
         },
-        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size,
+        has: (amount) => {
+            funds = amount;
+            for (const watcher of [...fundsWatchers]) watcher({ pending: false, followed: true, data: funds });
+        },
+        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size + quoteWatchers.size + fundsWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -240,6 +257,25 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           if (session.user) onItem({ pending: false, followed: true, data: rule });
                           return () => void ruleWatchers.delete(onItem);
                       },
+                      // (Answered at once, as a plugin that holds the rule answers it: the figure is there at each key.)
+                      ...(options.quote
+                          ? {
+                                watchQuote: (name: string, onItem: (item: Live<NameQuote>) => void) => {
+                                    quoteWatchers.add(onItem);
+                                    onItem({ pending: false, followed: true, data: options.quote!(name) });
+                                    return () => void quoteWatchers.delete(onItem);
+                                },
+                            }
+                          : {}),
+                      ...(options.funds
+                          ? {
+                                watchFunds: (onItem: (item: Live<Amount>) => void) => {
+                                    fundsWatchers.add(onItem);
+                                    onItem({ pending: false, followed: true, data: funds });
+                                    return () => void fundsWatchers.delete(onItem);
+                                },
+                            }
+                          : {}),
                       create: (draft: Draft) => {
                           calls.push(`create ${draft.name} [${draft.people.join(" ")}] ${draft.needed}`);
                           return send({ kind: "create", draft: { ...draft, people: [...draft.people] } });

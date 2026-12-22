@@ -1,60 +1,93 @@
 // THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html; `yarn mock:welcome` writes mock-dist/welcome-mock.html, one
-// file that opens from disk). The page itself is welcome.ts, with the dummy hooks (hooks-dummy.ts: sample data in
-// memory, no node, no plugin). NOTHING LIVE IS WIRED: no build but the mock's has this page yet.
+// file that opens from disk). The page itself is welcome.ts and its making form making.ts, with the dummy hooks
+// (hooks-dummy.ts: sample data in memory, no node, no plugin). NOTHING LIVE IS WIRED: no build but the mock's has
+// this page yet.
 //
 // WHAT IS THE MOCK'S OWN, and not the page's: the strip above it (it says it is sample data, and shows each state),
-// the stand-ins below, and the notes for the owner at the foot.
+// the stand-ins below, the notes at the foot, how long its network takes, and WHAT A NAME COSTS (a stand-in for the
+// rule, name-price-stand-in.ts, handed to the page through its hooks as the rule will be).
 //
-// THE STATES (`?show=<state>` in the address, as the "New shared account" page's mock has them: hooks-mock.ts):
-//   none      in no shared account, invited to none: the welcome is the page (this, where none is asked for)
-//   some      in three, nothing waiting for the person
-//   waiting   in three, with an invitation, proposals to approve and one to send
-//   unread    the list could not be read: "Not available", Refresh (the press reads it: the same as `waiting`)
+// THE STATES (`?show=<state>` in the address):
+//   none      no account here yet, invited to none: the welcome is the page (this, where none is asked for)
+//   own       two accounts that only the person runs (one of each kind underneath: nothing drawn says which)
+//   mixed     those two among three the person runs with others, with an invitation, proposals to approve and one
+//             to send
+//   making    the two, and one that is being made: here the network never answers, so it stays so (and so does any
+//             made here)
+//   refused   the two, and one the network refused (its name is somebody else's)
+//   unread    the list could not be read: "Not available", Refresh (the press reads it: the same as `mixed`)
 //   loading   the list has not answered yet (here it never does)
+// EXCEPT IN `making`, AN ACCOUNT MADE HERE TAKES 2.5 SECONDS, and is then made, or refused as a network would
+// refuse it (a name that is taken, somebody added who is no account).
 //
 // WHERE THE PAGE'S LINKS LEAD HERE (the fragment of the address):
 //   (none)                 the page
-//   #how                   the write-up, "How shared accounts work" (the page's own second view: welcome.ts `guide`)
-//   #new                   THE MAKING FORM AS IT IS TODAY (page.ts, the page served as /new.html), on the same
-//                          sample data: an account made there is in the list when the person comes back
+//   #how                   the write-up, "How it works" (the page's own second view: welcome.ts `guide`)
+//   #new                   the making form (making.ts). `&name=<typed>` in the address: the form opens with that
+//                          typed into the name, as a person would type it (so that a name the person can pay, and
+//                          one they cannot, each have an address)
+//                          `&has=<psi>` in the address: what the person has, where it is not the sample's 1,000
+//                          psi (so that a name that fits, and costs more than they have, has an address too)
+//   #new/<name>            the making form, filled in with the refused one of that name (Edit)
 //   #/<account>/<tab>      a stand-in for the account's own page (the site's first page with an account in its
-//                          address, People and Waiting): it is not part of this mock
-import { type Group, type Invite, type Live, type SharedHooks } from "./hooks";
-import { type SampleGroup, makeDummy } from "./hooks-dummy";
-import { el, mount as mountForm } from "./page";
-import { type Mounted, type Ways, type WelcomeHooks, guide, mount as mountWelcome } from "./welcome";
+//                          address): it is not part of this mock
+import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/coin";
 
-const SHOW = { none: "In none yet", some: "In some, nothing waiting", waiting: "In some, with things waiting", unread: "Could not be read", loading: "Still loading" } as const;
+import type { Draft, Group, Invite, Live, Token } from "./hooks";
+import { type SampleGroup, makeDummy } from "./hooks-dummy";
+import { type Mounted, figure, makingsOf, mountMaking } from "./making";
+import { standInQuote } from "./name-price-stand-in";
+import { el } from "./page";
+import { type Ways, type WelcomeHooks, guide, mount as mountWelcome } from "./welcome";
+
+const SHOW = { none: "None yet", own: "Two of your own", mixed: "Your own and shared", making: "One being made", refused: "One refused", unread: "Could not be read", loading: "Still loading" } as const;
 type Show = keyof typeof SHOW;
 const ME = "alice1";
 const PEOPLE = [ME, "bob2", "carol3", "dave4", "erin5"];
+/** How long the mock's network takes to answer for an account that is being made. */
+const TAKES = 2500;
 
-const asked = new URLSearchParams(window.location.search).get("show") as Show | null;
+const address = new URLSearchParams(window.location.search);
+const asked = address.get("show") as Show | null;
 const show: Show = asked && asked in SHOW ? asked : "none";
 
+// THE TOKEN A NAME IS PAID IN, as the page is handed it: its name and its coin (the generated coin of a token that
+// has no picture of its own, as every page draws it). And what the person has of it.
+const PSI: Token = { name: "psi", coin: `data:image/svg+xml,${encodeURIComponent(tokenCoin("psi", "psi").svg)}` };
+const PAID = { token: PSI, precision: 4 };
+const given = address.has("has") ? Number(address.get("has")) : NaN;
+const HAS = { units: Math.round((Number.isFinite(given) && given >= 0 ? given : 1000) * 10 ** PAID.precision), precision: PAID.precision, token: PSI };
+
 // (In the order a network hands them over, which is by the account's number: not the alphabet's.)
-const TEAM: SampleGroup = { account: "team7", people: [ME, "bob2", "carol3"], needed: 2, approvers: 3 };
-const GARDEN: SampleGroup = { account: "garden2", people: [ME, "dave4"], needed: 2, approvers: 2 };
-const CLUB: SampleGroup = { account: "book-club9", people: [ME, "bob2", "carol3", "dave4", "erin5"], needed: 3, approvers: 5 };
-const QUIET = [TEAM, GARDEN, CLUB];
-const BUSY: SampleGroup[] = [
+// TWO THAT ONLY THE PERSON RUNS, one of each kind underneath. The page draws nothing of the kind.
+const SAVINGS: SampleGroup = { account: "savings2", kind: "one-owner", people: [ME], needed: 1, approvers: 1 };
+const SHOP: SampleGroup = { account: "shop4", kind: "shared", people: [ME], needed: 1, approvers: 1 };
+const OWN = [SAVINGS, SHOP];
+const MIXED: SampleGroup[] = [
+    SAVINGS,
     // Two that wait for the person's approval.
-    { ...TEAM, waiting: [{ id: 7, proposer: "bob2", reason: "Pay the hosting bill", approvals: 1, needed: 2 }, { id: 9, proposer: "carol3", reason: "", approvals: 1, needed: 2 }] },
+    { account: "team7", kind: "shared", people: [ME, "bob2", "carol3"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob2", reason: "Pay the hosting bill", approvals: 1, needed: 2 }, { id: 9, proposer: "carol3", reason: "", approvals: 1, needed: 2 }] },
+    SHOP,
     // One that has its approvals and is the person's to send.
-    { ...GARDEN, waiting: [{ id: 12, proposer: "dave4", reason: "", approvals: 2, needed: 2, approved: ["dave4", ME] }] },
+    { account: "garden2", kind: "shared", people: [ME, "dave4"], needed: 2, approvers: 2, waiting: [{ id: 12, proposer: "dave4", reason: "", approvals: 2, needed: 2, approved: ["dave4", ME] }] },
     // One the person proposed: it waits for the others, and is not counted.
-    { ...CLUB, waiting: [{ id: 15, proposer: ME, reason: "", approvals: 1, needed: 3 }] },
+    { account: "book-club9", kind: "shared", people: [ME, "bob2", "carol3", "dave4", "erin5"], needed: 3, approvers: 5, waiting: [{ id: 15, proposer: ME, reason: "", approvals: 1, needed: 3 }] },
     // One the person is invited to.
-    { account: "bakery5", people: ["bob2", "dave4"], invited: [ME], needed: 2, approvers: 2, wanted: 2 },
+    { account: "bakery5", kind: "shared", people: ["bob2", "dave4"], invited: [ME], needed: 2, approvers: 2, wanted: 2 },
 ];
+/** What the person is making as `making` opens, and what was refused as `refused` opens (the name is somebody else's). */
+const BEING_MADE: Draft = { name: "trip-fund8", people: [ME], needed: 1 };
+const REFUSED: Draft = { name: "cafe-club6", people: [ME], needed: 1 };
 
 const dummy = makeDummy({
     user: ME,
-    accounts: [...PEOPLE, ...BUSY.map((group) => group.account)],
-    groups: show === "none" ? [] : show === "some" ? QUIET : BUSY,
+    accounts: [...PEOPLE, ...MIXED.map((group) => group.account), REFUSED.name],
+    groups: show === "none" ? [] : show === "mixed" || show === "unread" || show === "loading" ? MIXED : OWN,
+    quote: (name) => standInQuote(name, PAID),
+    funds: HAS,
 });
-const { watchShared, invites } = dummy;
-if (!watchShared || !invites) throw new Error("the dummy lists no shared accounts");
+const { watchShared, invites, making } = dummy;
+if (!watchShared || !invites || !making) throw new Error("the dummy lists no accounts, or makes none");
 
 // WHAT THE PAGE WATCHES, per state. `unread`: the first time the page opens its watches they cannot be read, and
 // when it opens them anew (Refresh) they can. `loading`: nothing answers.
@@ -71,22 +104,37 @@ const answered =
     };
 const shared = answered<Group[]>(watchShared);
 const hooks: WelcomeHooks = {
+    session: dummy.session,
     watchShared: (onItem) => {
         opened++;
         return shared(onItem);
     },
     invites: { ...invites, watch: answered<Invite[]>(invites.watch) },
 };
-const WAYS: Ways = { making: "#new", guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
-/** The making form's hooks: the form alone. (The lists are this page's now; and the dummy's "switch" would make the mock somebody else.) */
-const formHooks: SharedHooks = { session: dummy.session, onSession: dummy.onSession, signIn: dummy.signIn, making: dummy.making };
+
+// HOW THE MOCK'S NETWORK ANSWERS FOR AN ACCOUNT THAT IS BEING MADE: after `TAKES`, as the dummy answers (made, or
+// refused in the network's words). In `making`, never. What a state opens with is answered at once.
+let opening = true;
+const create = (draft: Draft): Promise<void> => {
+    if (show === "making") return new Promise(() => {});
+    if (opening) return making.create(draft);
+    return new Promise((done, refused) => window.setTimeout(() => making.create(draft).then(done, refused), TAKES));
+};
+const makings = makingsOf(create);
+if (show === "making") makings.start(BEING_MADE);
+if (show === "refused") makings.start(REFUSED);
+opening = false;
+
+const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
+/** The first page itself, from any of its views. */
+const LIST = "#";
 
 // ---------------------------------------------------------------- the mock's own
 
 const bar = document.createElement("nav");
 bar.className = "mock-bar";
 bar.setAttribute("aria-label", "Mock states");
-bar.append(`Mock with sample data. You are ${ME}. Accounts there are: ${PEOPLE.join(", ")}.`);
+bar.append(`Mock with sample data. You are ${ME} and have ${figure(HAS)} ${PSI.name}. Accounts there are: ${PEOPLE.join(", ")}.`);
 for (const [name, words] of Object.entries(SHOW)) {
     const to = document.createElement("a");
     to.textContent = words;
@@ -96,24 +144,26 @@ for (const [name, words] of Object.entries(SHOW)) {
 }
 document.body.prepend(bar);
 
-// NOTES FOR THE OWNER: two questions this page raises and does not answer. Drawn by the mock only.
+// THE NOTES AT THE FOOT: what the mock shows that is not so yet, and what it leaves open. Drawn by the mock only.
 document.body.append(
     el(
         "aside",
         { class: "mock-notes", id: "mock-notes" },
-        el("h2", {}, "Notes for the owner (mock only)"),
+        el("h2", {}, "Notes (mock only)"),
         el(
             "ol",
             {},
-            el("li", {}, "After “Create shared account”, is this the page a person lands on? Issue 3026 asks where Create ends."),
-            el("li", {}, "If owned accounts stay a separate way, where are they seen and managed? This page does not answer that."),
+            el("li", {}, "Open: the app is named “Shared accounts”, and its first page is now for every account."),
+            el("li", {}, "The price is a stand-in for the rule (issue 2784, draft PR 2785): the proposed opening prices by length, plus up to 100% for likely letters by a simple measure of the mock's own. Nobody is charged them today: no market for names exists on any chain yet, and on the main branch a name of 8 letters and more is still made for free."),
+            el("li", {}, "“Sent at your own press” (the write-up, “An account of your own”) is not on the main branch yet: draft PR 2626; draft PR 3056 is the same for a shared account whose one member alone satisfies it."),
+            el("li", {}, "Not built yet: that adding a second person turns an account with one owner into a shared account, and back at one. In the sample data savings2 is the one kind and shop4 the other, and nothing drawn says which."),
         ),
     ),
 );
 
 const page = document.getElementById("page")!;
-const TAB = { people: "People", waiting: "Waiting" } as const;
-const standIn = (words: string) => el("div", { class: "mock-note", id: "mock-note" }, words, el("a", { id: "back", href: "#" }, "‹ Shared accounts"));
+let typed = address.get("name");
+const standIn = (words: string) => el("div", { class: "mock-note", id: "mock-note" }, words, el("a", { id: "back", href: LIST }, "‹ Your accounts"));
 let shown: Mounted | undefined;
 const route = () => {
     shown?.stop();
@@ -122,22 +172,28 @@ const route = () => {
     delete page.dataset.welcome;
     const at = window.location.hash;
     const account = /^#\/([a-z0-9-]+)\/(people|waiting)$/.exec(at);
+    const form = /^#new(?:\/([a-z0-9-]+))?$/.exec(at);
     window.scrollTo(0, 0);
     if (at === "#how") {
         document.body.dataset.view = "guide";
-        page.replaceChildren(guide({ back: "#", making: WAYS.making }));
-    } else if (at === "#new") {
+        page.replaceChildren(guide({ back: LIST, making: WAYS.making }));
+    } else if (form) {
         document.body.dataset.view = "form";
-        const form = el("div", { id: "form" });
-        page.replaceChildren(standIn("Mock: the making form as it is today."), form);
-        shown = mountForm(form, formHooks);
+        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = "") }, form[1]);
+        // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
+        const name = page.querySelector<HTMLInputElement>("#name");
+        if (typed && name && !form[1]) {
+            name.value = typed;
+            name.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        typed = null;
     } else if (account) {
         document.body.dataset.view = "account";
-        page.replaceChildren(standIn(`Mock: here the page of @${account[1]} opens at ${TAB[account[2] as keyof typeof TAB]}, as it is today. It is not part of this mock.`));
+        page.replaceChildren(standIn(`Mock: here the page of @${account[1]} opens${account[2] === "waiting" ? ", at what waits" : ""}, as it is today. It is not part of this mock.`));
     } else {
         document.body.dataset.view = "welcome";
         opened = 0;
-        shown = mountWelcome(page, hooks, WAYS);
+        shown = mountWelcome(page, hooks, WAYS, makings);
     }
 };
 window.addEventListener("hashchange", route);

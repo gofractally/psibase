@@ -1,0 +1,212 @@
+// The app's first page with the dummy hooks, drawn in happy-dom: the welcome, "Your accounts" and its rows (made,
+// being made, refused), and that nothing drawn says what an account is underneath (welcome.ts).
+import { beforeEach, describe, expect, it } from "vitest";
+
+import type { Group, Live } from "./hooks";
+import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
+import { makingsOf } from "./making";
+import { type Ways, type WelcomeHooks, mount } from "./welcome";
+
+const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
+};
+const ME = "alice1";
+const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
+const alone = (account: string, kind?: Group["kind"]): SampleGroup => ({ account, kind, people: [ME], needed: 1, approvers: 1 });
+const TEAM: SampleGroup = { account: "team7", kind: "shared", people: [ME, "bob2", "carol3"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob2", reason: "", approvals: 1, needed: 2 }] };
+
+const open = async (options: DummyOptions = {}, wrap: (hooks: WelcomeHooks) => WelcomeHooks = (hooks) => hooks) => {
+    const root = document.createElement("main");
+    document.body.replaceChildren(root);
+    const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3"], ...options });
+    if (!hooks.making || !hooks.watchShared || !hooks.invites) throw new Error("the dummy lists no accounts, or makes none");
+    const makings = makingsOf(hooks.making.create);
+    const mounted = mount(root, wrap(hooks as typeof hooks & WelcomeHooks), WAYS, makings);
+    await settle();
+    const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
+    const row = (account: string) => q(`#accounts [data-account="${account}"]`);
+    const rows = () => [...root.querySelectorAll<HTMLElement>("#accounts [data-account]")].map((one) => `${one.dataset.account} ${one.dataset.state}`);
+    return { root, hooks, makings, mounted, q, row, rows };
+};
+
+beforeEach(() => document.body.replaceChildren());
+
+describe("with no account yet", () => {
+    it("the welcome is the page: the plain case first, one action, and no list", async () => {
+        const page = await open();
+        expect.soft(page.root.dataset.at).toBe("none");
+        expect.soft(page.q("#list")).toBeNull();
+        expect.soft(page.q("#welcome h1")!.textContent).toBe("More accounts");
+        expect.soft([...page.root.querySelectorAll<HTMLElement>("[data-point]")].map((point) => point.dataset.point)).toEqual(["own", "others", "act", "fuel"]);
+        expect.soft([...page.root.querySelectorAll(".primary")].map((one) => [one.textContent, one.getAttribute("href")])).toEqual([["New account", "#new"]]);
+    });
+
+    it("an “i” opens its own sentences, and closes them", async () => {
+        const page = await open();
+        expect.soft(page.q(".more")).toBeNull();
+        page.q("#info-own")!.click();
+        expect.soft([...page.root.querySelectorAll(".more")].map((one) => one.id)).toEqual(["more-own"]);
+        expect.soft(page.q("#more-own")!.textContent).toBe("A second name with its own tokens and apps. Only you run it.");
+        page.q("#info-own")!.click();
+        expect.soft(page.q(".more")).toBeNull();
+    });
+});
+
+describe("your accounts", () => {
+    it("an account only the person runs reads “Only you”: no number of approvals, no word of approving, nobody's face", async () => {
+        const page = await open({ groups: [alone("savings2")] });
+        expect.soft(page.q("#list-title")!.textContent).toBe("Your accounts");
+        const row = page.row("savings2")!;
+        expect.soft(row.textContent).toBe("S@savings2Only you");
+        expect.soft(row.querySelector("[data-runs]")!.getAttribute("data-runs")).toBe("you");
+        expect.soft(row.querySelectorAll("[data-face], .faces, .wait").length).toBe(0);
+        expect.soft(row.getAttribute("href")).toBe("#/savings2/people");
+    });
+
+    it("one run with others reads N of M, and what waits for this person's own press", async () => {
+        const page = await open({ groups: [TEAM] });
+        const row = page.row("team7")!;
+        expect.soft(row.querySelector("[data-runs]")!.textContent).toBe("2 of 3 must approve");
+        expect.soft([...row.querySelectorAll(".wait")].map((one) => one.textContent)).toEqual(["1 to approve"]);
+        expect.soft(row.getAttribute("href")).toBe("#/team7/waiting");
+    });
+
+    it("are in the order handed over, the person's own among the others", async () => {
+        const page = await open({ groups: [alone("savings2"), TEAM, alone("shop4")] });
+        expect.soft(page.rows()).toEqual(["savings2 made", "team7 made", "shop4 made"]);
+    });
+
+    it("draw the same whichever kind an account is underneath: nothing on the page says which", async () => {
+        const drawn = async (...kinds: Group["kind"][]) => (await open({ groups: [alone("savings2", kinds[0]), TEAM, alone("shop4", kinds[1])] })).root.innerHTML;
+        const one = await drawn("one-owner", "shared");
+        expect.soft(await drawn("shared", "one-owner")).toBe(one);
+        expect.soft(await drawn("shared", "shared")).toBe(one);
+        expect.soft(await drawn("one-owner", "one-owner")).toBe(one);
+        expect.soft(await drawn(undefined, undefined)).toBe(one);
+        // (And what is drawn is the account one person runs, twice: so the comparison is of something.)
+        expect.soft((one.match(/Only you/g) ?? []).length).toBe(2);
+    });
+});
+
+describe("an invitation", () => {
+    it("says N of M where several run the account, and no number where one person does", async () => {
+        const page = await open({
+            groups: [
+                { account: "bakery5", people: ["bob2", "carol3"], invited: [ME], needed: 2, approvers: 2 },
+                { account: "solo-shop3", people: ["bob2"], invited: [ME], needed: 1, approvers: 1 },
+            ],
+        });
+        const invite = (account: string) => page.q(`[data-invite="${account}"]`)!;
+        expect.soft(invite("bakery5").querySelector("[data-runs]")!.textContent).toBe("2 of 2 must approve");
+        expect.soft(invite("solo-shop3").querySelector("[data-runs]")).toBeNull();
+        expect.soft(invite("solo-shop3").textContent).not.toMatch(/\d of \d|approve/i);
+        expect.soft(invite("solo-shop3").querySelector("small")!.textContent).toBe("Invited by @bob2");
+        // (Invited, and with no account yet: the welcome is whole, and there is no list.)
+        expect.soft([page.q("#list"), page.q("#welcome")!.className]).toEqual([null, "card welcome"]);
+    });
+});
+
+describe("an account that is being made", () => {
+    it("is a row at once, first in the list, with its own bar, and leads nowhere until it is made; New account stays", async () => {
+        const page = await open({ hold: true, groups: [alone("savings2")] });
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        expect.soft(page.rows()).toEqual(["trip-fund8 making", "savings2 made"]);
+        const row = page.row("trip-fund8")!;
+        expect.soft(row.tagName).toBe("DIV");
+        expect.soft(row.querySelector("[data-runs]")!.textContent).toBe("Only you");
+        expect.soft(row.closest("li")!.querySelector('[role="progressbar"]')!.getAttribute("aria-label")).toBe("Creating @trip-fund8");
+        expect.soft(page.q("#new")!.getAttribute("href")).toBe("#new");
+        // A second, while the first is on its way: each row has its own bar.
+        page.makings.start({ name: "our-team12", people: [ME, "bob2", "carol3"], needed: 2 });
+        expect.soft(page.rows()).toEqual(["trip-fund8 making", "our-team12 making", "savings2 made"]);
+        expect.soft(page.row("our-team12")!.querySelector("[data-runs]")!.textContent).toBe("You · 2 invited");
+        expect.soft(page.root.querySelectorAll('#accounts [role="progressbar"]').length).toBe(2);
+        // The network has the first: it is a row that leads to the account, and has no bar; the second is as it was.
+        page.hooks.confirm();
+        await settle();
+        expect.soft(page.rows()).toEqual(["our-team12 making", "savings2 made", "trip-fund8 made"]);
+        expect.soft([page.row("trip-fund8")!.tagName, page.row("trip-fund8")!.getAttribute("href")]).toEqual(["A", "#/trip-fund8/people"]);
+        expect.soft([...page.root.querySelectorAll('#accounts [role="progressbar"]')].map((bar) => bar.getAttribute("aria-label"))).toEqual(["Creating @our-team12"]);
+        expect.soft(page.root.querySelectorAll(".primary").length).toBe(1);
+    });
+
+    it("is the page's row where no account was there before: the welcome gives way to the list", async () => {
+        const page = await open({ hold: true });
+        expect.soft(page.root.dataset.at).toBe("none");
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        expect.soft(page.root.dataset.at).toBe("some");
+        expect.soft(page.rows()).toEqual(["trip-fund8 making"]);
+        expect.soft(page.q("#welcome")!.className).toBe("strip");
+    });
+});
+
+describe("an account the network refused", () => {
+    it("says so in its own place, with why and with what the person can do, and is never drawn as made", async () => {
+        const page = await open({ hold: true, groups: [alone("savings2")] });
+        page.makings.start({ name: "cafe-club6", people: [ME], needed: 1 });
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        page.hooks.refuse("chain: The name cafe-club6 is already taken. Choose another.");
+        await settle();
+        expect.soft(page.rows()).toEqual(["cafe-club6 refused", "trip-fund8 making", "savings2 made"]);
+        const row = page.row("cafe-club6")!;
+        expect.soft(row.tagName).toBe("DIV");
+        expect.soft(row.querySelector(".chip")!.textContent).toBe("Not created");
+        expect.soft(row.querySelector(".why")!.textContent).toBe("The name cafe-club6 is already taken. Choose another.");
+        expect.soft(row.closest("li")!.querySelector('[role="progressbar"]')).toBeNull();
+        expect.soft(row.querySelector("[data-runs]")).toBeNull();
+        expect.soft([...row.querySelectorAll(".fix > *")].map((one) => [one.tagName, one.textContent, one.getAttribute("href")])).toEqual([
+            ["A", "Edit", "#new/cafe-club6"],
+            ["BUTTON", "Remove", null],
+        ]);
+        // Remove takes it off the list, and nothing else.
+        row.querySelector<HTMLButtonElement>(".fix button")!.click();
+        expect.soft(page.rows()).toEqual(["trip-fund8 making", "savings2 made"]);
+    });
+});
+
+describe("where the list could not be read", () => {
+    /** Hooks whose list cannot be read the first time it is opened, and can from then on. */
+    const failing = (hooks: WelcomeHooks): WelcomeHooks => {
+        let opened = 0;
+        return {
+            ...hooks,
+            watchShared: (onItem: (item: Live<Group[]>) => void) => {
+                if (opened++) return hooks.watchShared(onItem);
+                onItem({ pending: false, followed: false, error: "The network did not answer." });
+                return () => {};
+            },
+        };
+    };
+
+    it("says Not available, with Refresh, and is never drawn as none; Refresh reads it", async () => {
+        const page = await open({ groups: [alone("savings2")] }, failing);
+        expect.soft(page.root.dataset.at).toBe("unread");
+        expect.soft(page.q("#unread")!.textContent).toBe("Not availableRefresh");
+        expect.soft(page.q("#welcome")!.className).toBe("strip");
+        expect.soft(page.q("#accounts")).toBeNull();
+        page.q<HTMLButtonElement>("#unread button")!.click();
+        await settle();
+        expect.soft(page.rows()).toEqual(["savings2 made"]);
+        expect.soft(page.q("#unread")).toBeNull();
+    });
+
+    it("an account that is being made is a row all the same", async () => {
+        const page = await open({ hold: true }, failing);
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        expect.soft(page.root.dataset.at).toBe("unread");
+        expect.soft(page.rows()).toEqual(["trip-fund8 making"]);
+        expect.soft(page.q("#unread")).not.toBeNull();
+    });
+});
+
+describe("the page's watches", () => {
+    it("are closed when it is taken away, and what it was asked to make no longer draws it", async () => {
+        const page = await open({ hold: true });
+        expect.soft(page.hooks.watching()).toBe(2);
+        page.mounted.stop();
+        expect.soft(page.hooks.watching()).toBe(0);
+        const before = page.root.innerHTML;
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        expect.soft(page.root.innerHTML).toBe(before);
+    });
+});

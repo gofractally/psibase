@@ -1,8 +1,23 @@
-// THE WORDS of the app's first page: the one line, the key points (each a title and what its "i" opens: two short
-// sentences at the most), and the write-up the page links to ("How shared accounts work"). welcome.ts draws them and
-// writes no sentence of its own.
+// THE WORDS of the app's first page: its title and its one line, the key points (each a title and what its "i"
+// opens: two short sentences at the most), and the write-up the page links to ("How it works"). welcome.ts draws
+// them and writes no sentence of its own.
 //
-// EVERY STATEMENT HERE IS OF WHAT IS BUILT, and names where (paths from packages/):
+// EVERY STATEMENT HERE IS OF WHAT IS BUILT, and names where (paths from packages/). WHERE ONE IS NOT ON THE MAIN
+// BRANCH YET, THE LINE SAYS SO, and which sentence leans on it:
+//   an account made with nobody added, which     system/AuthDelegate/service-rs/src/lib.rs (the one-owner service's
+//   only its maker runs                          own `newAccount`), on the main branch today
+//   an account made with people added            system/MultiAuth/service/src/lib.rs (the shared-account service's
+//                                                `newAccount`)
+//   what an account of one person sends goes     NOT ON THE MAIN BRANCH YET: draft PR 2626 (the owned account's
+//   out at that person's own press               direct send); draft PR 3056 is the same for a shared account whose
+//                                                one member alone satisfies it. ONE SENTENCE LEANS ON IT: the second
+//                                                of the write-up's "An account of your own"
+//   people are added later on the account's      the shared-account service (`inviteMembers`, `setRecord`) and
+//   page                                         system/AuthSig/ui/site/main.js (People), for a shared account.
+//                                                THAT A SECOND PERSON TURNS AN ACCOUNT WITH ONE OWNER INTO A SHARED
+//                                                ACCOUNT, AND THE LAST BUT ONE LEAVING TURNS IT BACK, IS NOT BUILT:
+//                                                no sentence says more of it than "Add people later on the account's
+//                                                page", and none says what an account is underneath
 //   several people, a number of approvals        system/MultiAuth/service/src/lib.rs (the record; `newAccount`)
 //   invited, in it once they accept              the same (`newAccount`, `inviteMembers`, `acceptInvite`)
 //   View, Propose, Approve                       the same (the levels); system/AuthSig/ui/site/main.js (People)
@@ -20,35 +35,48 @@
 //   32 people, 32 open proposals                 the service (`MAX_MEMBERS`, `MAX_OPEN`)
 // A statement that stops being so is taken out here, not softened.
 //
-// Words: a person reads "shared account", "people", "approve", "proposal", "fuel". What a thing is made of is not
-// said here.
+// WHAT A NAME COSTS is not a statement of this file: the making form shows the figure its hooks hand it.
+//
+// Words: a person reads "account", "only you", "people", "approve", "proposal", "fuel". What a thing is made of is
+// not said here.
 
-/** What a shared account is, in one line. */
-export const LINE = "One account, run by several people together.";
+/** The welcome's title, and what these accounts are, in one line. */
+export const TITLE = "More accounts";
+export const LINE = "Yours alone, or run with others.";
 
-/** A drawing of a point: one path, 24 by 24. */
+/** A drawing: one path, 24 by 24. */
+export const PERSON = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.3 0-8 1.7-8 4.5V21h16v-2.5c0-2.8-4.7-4.5-8-4.5Z";
+/** A person and a plus: one more account. */
+export const MORE = "M15 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-2.7 0-8 1.4-8 4v2h16v-2c0-2.6-5.3-4-8-4ZM6 10V7H4v3H1v2h3v3h2v-3h3v-2H6Z";
 const TWO_OF_THREE =
     "M4.5 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm0 1.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8Z";
-const HOURGLASS = "M6 2h12v2h-1v3.5L13.5 12l3.5 4.5V20h1v2H6v-2h1v-3.5l3.5-4.5L7 7.5V4H6V2Zm3 2v3l3 3.8 3-3.8V4H9Z";
 const SWITCH = "M4 7h12.2l-2.6-2.6L15 3l5 5-5 5-1.4-1.4L16.2 9H4V7Zm16 8H7.8l2.6-2.6L9 11l-5 5 5 5 1.4-1.4L7.8 17H20v-2Z";
 const DROP = "M12 2.5c-3 4-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-3-7-6-11Z";
 
 export type Point = { id: string; drawing: string; title: string; more: string };
 
+/** THE PLAIN CASE FIRST: an account of the person's own. */
 export const POINTS: Point[] = [
-    { id: "number", drawing: TWO_OF_THREE, title: "You set how many approve", more: "Each shared account has its own number, such as 2 of 3. Its people can change it later, by approval." },
-    { id: "proposal", drawing: HOURGLASS, title: "One proposes, the others approve", more: "What one person does as the account waits as a proposal. It is sent once enough have approved." },
+    { id: "own", drawing: PERSON, title: "An account of your own", more: "A second name with its own tokens and apps. Only you run it." },
+    { id: "others", drawing: TWO_OF_THREE, title: "Or run it with others", more: "Add people and set how many must approve, such as 2 of 3." },
     { id: "act", drawing: SWITCH, title: "Act as the account in any app", more: "Choose it in your account menu in Home. Every app then shows the account, not you." },
-    { id: "fuel", drawing: DROP, title: "It pays for what it sends", more: "A send uses the account's own fuel. Proposing and approving use yours." },
+    { id: "fuel", drawing: DROP, title: "It pays for what it sends", more: "A send uses the account's own fuel, not yours." },
 ];
 
 /** A part of a section: a paragraph, or terms each with what it means. */
 export type Part = string | { terms: [term: string, means: string][] };
 export type Section = { id: string; title: string; parts: Part[] };
 
-export const GUIDE_TITLE = "How shared accounts work";
+export const GUIDE_TITLE = "How it works";
 
 export const GUIDE: Section[] = [
+    {
+        id: "own",
+        title: "An account of your own",
+        parts: [
+            "Besides the account you sign in with, you can make more. One you make without adding anybody is yours alone: what you do as it is sent at your own press, with nobody else to approve. Add people later on the account's page.",
+        ],
+    },
     {
         id: "what",
         title: "What a shared account is",

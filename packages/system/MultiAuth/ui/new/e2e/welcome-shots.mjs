@@ -1,14 +1,22 @@
 // welcome-shots.mjs: PICTURES OF THE MOCK OF THE APP'S FIRST PAGE (mock-dist/welcome-mock.html, built by
 // `yarn mock:welcome`), opened from disk in a headless browser: no node, no network. Each state at a desk's width,
 // dark, and at a phone's, light:
-//   none, none with an "i" open, some, waiting, waiting with the strip's "i" open, unread, loading, the write-up
+//   none, none with an "i" open, the making form (empty, with a name, with people, with a name the person has, with
+//   a name they cannot pay and one they can, and one that fits and that they cannot pay), an account made, two of
+//   the person's own, own and shared with things waiting (and with the strip's "i" open), one being made (and two),
+//   one refused, unread, loading, the write-up
 // and for each it says the smallest control it found (a RED under 44 px), whether anything is wider than the
-// window, and how many primary actions there are (a RED over one). It also presses what a person would: Refresh
-// (the list is read), a row (the account's page is asked for, at what waits), Accept (the account is among the
-// person's), the action (the making form), the write-up's link and its way back.
+// window, and how many primary actions there are (a RED over one).
+//
+// IT PRESSES WHAT A PERSON WOULD, AND ONLY WHAT IS IN THE WINDOW WHEN IT IS PRESSED (a RED where it is not): New
+// account, the name typed key by key (the price changes with it), Create account, and then the list at once with
+// the row being made, a second New account while the first is on its way, the row made; Add people and a person
+// removed again; Edit and Remove of a refused one; a row, Accept, Refresh, the write-up's link and its way back.
+// (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
+// It waits for what the page shows and on no clock.
 //
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
-//       [ENGINE=chromium|webkit] node e2e/welcome-shots.mjs
+//       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
 // It ends "all held" or "<n> failed".
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +24,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const mock = path.join(here, "../mock-dist/welcome-mock.html");
+const mock = process.env.MOCK ?? path.join(here, "../mock-dist/welcome-mock.html");
 const shots = process.env.SHOTS;
 if (!shots || !fs.existsSync(mock)) {
     console.error(`not started: ${shots ? "the mock is not built (yarn mock:welcome)" : "SHOTS is not set"} (see the top of this file)`);
@@ -43,10 +51,10 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const shot = async (name) => {
         const file = path.join(shots, `welcome-${name}-${width}-${scheme}${engine === "webkit" ? "-webkit" : ""}.png`);
         await page.screenshot({ path: file, fullPage: true });
-        // Every control of the page in sight is 44 by 44 at the least, and nothing is wider than the window.
+        // Every control of the page in sight is 44 by 44 at the least (a field: its box), and nothing is wider than the window.
         const small = await page.evaluate(() =>
             [...document.querySelectorAll("#page button, #page a, #page input, #page summary")]
-                .map((c) => ({ id: c.id || c.className || c.tagName, box: (c.closest(".name-field") ?? c).getBoundingClientRect() }))
+                .map((c) => ({ id: c.id || c.className || c.tagName, box: (c.tagName === "INPUT" ? (c.closest(".name-field") ?? c) : c).getBoundingClientRect() }))
                 .filter((c) => c.box.width && (c.box.width < 43.5 || c.box.height < 43.5 || c.box.right > window.innerWidth + 0.5))
                 .map((c) => `${c.id} ${Math.round(c.box.width)}x${Math.round(c.box.height)}`),
         );
@@ -56,78 +64,213 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         if (!ok) failed++;
         console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", wide ? "wider than the window" : "", primary > 1 ? `${primary} primary actions` : "");
     };
-    const open = async (show, fragment = "") => {
+    const open = async (show, rest = "") => {
         // (A fragment alone does not load the page anew: a blank page first.)
         await page.goto("about:blank");
-        await page.goto(`${pathToFileURL(mock).href}?show=${show}${fragment}`);
+        await page.goto(`${pathToFileURL(mock).href}?show=${show}${rest}`);
     };
-    const accounts = () => page.locator("#accounts [data-account]").evaluateAll((rows) => rows.map((row) => row.dataset.account));
+    /** Whether all of it is in the window as it stands: what a person can see without scrolling. */
+    const inView = (selector) =>
+        page.locator(selector).evaluate((node) => {
+            const box = node.getBoundingClientRect();
+            return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight && box.right <= window.innerWidth;
+        });
+    /** A press of what a person sees: a RED where it is not in the window when it is pressed. */
+    const press = async (selector, what) => {
+        if (!(await inView(selector))) held(false, `${what} is in the window when it is pressed`);
+        await page.locator(selector).click();
+    };
+    /** The same, for what stands under the list: a person reading down scrolls to it. */
+    const pressBelow = async (selector, what) => {
+        await page.locator(selector).scrollIntoViewIfNeeded();
+        await press(selector, what);
+    };
+    /** Typed key by key into the name, as a person types: what the price says after each key. */
+    const typeName = async (typed) => {
+        await press("#name", "the name");
+        const figures = [];
+        for (const key of typed) {
+            await page.keyboard.type(key);
+            figures.push(await page.locator("#price-figure").textContent());
+        }
+        return figures;
+    };
+    const hash = () => page.evaluate(() => window.location.hash);
+    const rows = () => page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account} ${row.dataset.state}`));
+    const runs = (account) => page.locator(`#accounts [data-account="${account}"] [data-runs]`).textContent();
+    const bars = () => page.locator('#accounts [role="progressbar"]').evaluateAll((all) => all.map((bar) => bar.getAttribute("aria-label")));
 
-    // In none: the welcome is the page. An "i" opens its two sentences, and closes them.
+    // NONE YET: the welcome is the page. An "i" opens its two sentences, and closes them.
     await open("none");
     await page.waitForSelector('#page[data-at="none"] #welcome.welcome');
-    held((await page.locator("#list, #invites").count()) === 0, "in none, no list is drawn");
+    held((await page.locator("#list, #invites").count()) === 0, "with no account yet, no list is drawn");
+    held((await page.locator("#welcome h1").textContent()) === "More accounts", "the welcome starts from more accounts, not from shared ones");
     await shot("none");
-    await page.locator("#info-proposal").click();
-    await page.waitForSelector("#more-proposal");
+    await press("#info-own", 'the "i" of the first point');
+    await page.waitForSelector("#more-own");
     held((await page.locator(".more").count()) === 1, 'one "i" opens its own sentences and no other');
     await shot("none-info");
-    await page.locator("#info-proposal").click();
+    await press("#info-own", 'the "i" of the first point');
     held((await page.locator(".more").count()) === 0, 'the "i" closes them again');
 
-    // In some, nothing waiting: the rows in the order handed over, each to the account's people.
-    await open("some");
-    await page.waitForSelector('#page[data-at="some"] #accounts');
-    held((await accounts()).join() === "team7,garden2,book-club9", `the accounts are in the order handed over: ${await accounts()}`);
-    held((await page.locator(".wait").count()) === 0, "nothing waits");
-    held((await page.locator('[data-account="team7"]').getAttribute("href")) === "#/team7/people", "a row with nothing waiting leads to the account's people");
-    await shot("some");
+    // NEW ACCOUNT, THE PLAIN CASE: a name and nothing more. The price changes with each key.
+    await press("#new", "New account");
+    await page.waitForSelector("#new-account #name");
+    held((await page.locator("#people, #needed, #add-person").count()) === 0 && (await page.locator("#add-people").count()) === 1, "the plain case has the name and a quiet Add people: nothing of people or approvals");
+    held(await page.locator("#create").isDisabled(), "Create account is off with no name");
+    held(!/\d of \d|approv/i.test(await page.locator("#new-account").innerText()), "nothing of the plain case reads as several people's");
+    await shot("form");
+    const figures = await typeName("Rent Fund 9");
+    held((await page.locator("#name").inputValue()) === "rent-fund-9", `what is typed is made a name as it is typed: ${await page.locator("#name").inputValue()}`);
+    held(new Set(figures).size > 4 && figures[0] !== figures.at(-1), `the price changes as the name is typed: ${figures.join(" | ")}`);
+    held(/^[\d,]+(\.\d+)?$/.test(figures[0]) && figures[0].includes(","), `a large figure has its thousands commas: ${figures[0]}`);
+    held((await page.locator("#price .cost").innerText()).endsWith("psi") && (await page.locator("#price img.coin").count()) === 1, "the token is its coin and its name");
+    held(await page.locator("#create").isEnabled(), "Create account is on with a name that fits and can be paid");
+    await shot("form-named");
 
-    // In some, with things waiting: an invitation, counts, and the strip's "i".
-    await open("waiting");
-    await page.waitForSelector('[data-invite="bakery5"]');
-    const waits = await page.locator("#accounts [data-account]").evaluateAll((rows) => rows.map((row) => `${row.dataset.account}: ${[...row.querySelectorAll(".wait")].map((one) => one.textContent).join(", ")}`));
-    held(waits.join("; ") === "team7: 2 to approve; garden2: 1 to send; book-club9: ", `what waits for the person, by account: ${waits.join("; ")}`);
-    await shot("waiting");
-    await page.locator("#info-points").click();
-    await page.waitForSelector("#welcome.strip .points");
-    await shot("waiting-info");
-    await page.locator('[data-account="team7"]').click();
+    // CREATE ACCOUNT: back on the list at once, the row being made; then made.
+    await press("#create", "Create account");
+    await page.waitForSelector('#accounts div[data-account="rent-fund-9"][data-state="making"]');
+    held((await hash()) === "" && (await page.locator("#new-account").count()) === 0, "after Create account the person is on the list");
+    held((await bars()).join() === "Creating @rent-fund-9", "the row that is being made has its bar");
+    held(await inView('#accounts [data-account="rent-fund-9"]'), "the row that is being made is in the window");
+    await page.waitForSelector('#accounts a[data-account="rent-fund-9"][data-state="made"]');
+    held((await runs("rent-fund-9")) === "Only you" && (await bars()).length === 0, "made, it reads Only you, leads to the account, and has no bar");
+    await shot("made");
+
+    // TWO OF THE PERSON'S OWN: "Only you", and nothing of approvals or of people.
+    await open("own");
+    await page.waitForSelector('#page[data-at="some"] #accounts');
+    held((await rows()).join() === "savings2 made,shop4 made", `the person's own accounts: ${await rows()}`);
+    held((await runs("savings2")) === "Only you" && (await runs("shop4")) === "Only you", "each reads Only you");
+    held(!/\d of \d|approv/i.test(await page.locator("#list").innerText()) && (await page.locator("#list .face, #list .wait").count()) === 0, "no number of approvals, no word of approving, nobody's face");
+    await shot("own");
+    await press('#accounts [data-account="savings2"]', "the row of savings2");
     await page.waitForSelector("#mock-note");
-    held((await page.evaluate(() => window.location.hash)) === "#/team7/waiting", "a row with something waiting leads to the account's page, at what waits");
-    await page.locator("#back").click();
+    held((await hash()) === "#/savings2/people", "a row leads to the account's own page");
+    await press("#back", "the way back");
+    await page.waitForSelector("#accounts");
+
+    // ADD PEOPLE: only then the People and the approvals needed; folded away again with the last of them removed.
+    await press("#new", "New account");
+    await page.waitForSelector("#new-account #name");
+    await typeName("Our Team 12");
+    await press("#add-people", "Add people");
+    await page.waitForSelector("#add-person");
+    await page.keyboard.type("Bob2");
+    held((await page.locator("#add-person").inputValue()) === "bob2", "a person's name is made a name as it is typed");
+    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "@bob2 is not added yet.", "Create account is off while somebody is typed and not added, and says so");
+    await press("#add", "Add");
+    await page.waitForSelector("#people");
+    held((await page.locator("[data-person]").evaluateAll((all) => all.map((one) => one.dataset.person))).join() === "alice1,bob2" && (await page.locator("#needed-count").textContent()) === "2 of 2", "with somebody added there are the People and the approvals needed");
+    await shot("form-people");
+    await press('[data-person="bob2"] button', "the remove of bob2");
+    await page.waitForSelector("#add-people");
+    held((await page.locator("#people, #needed, #add-person").count()) === 0, "with the last of them removed, both are folded away again");
+
+    // A NAME THE PERSON HAS: off, with the reason.
+    await page.locator("#name").fill("savings2");
+    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You already have @savings2.", "Create account is off for a name the person has, and says so");
+    await shot("form-yours");
+
+    // WHAT A NAME COSTS, by address: one the person cannot pay (what they have is said at the price), and one they can.
+    await open("own", "&name=shop#new");
+    await page.waitForSelector('#price[data-short="true"]');
+    held((await page.locator("#funds").textContent()) === "You have 1,000 psi" && (await page.locator("#create").isDisabled()), `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    await shot("form-price-short");
+    await open("own", "&name=weekend-trip#new");
+    await page.waitForSelector('#price[data-short="false"]');
+    held((await page.locator("#funds").count()) === 0 && (await page.locator("#create").isEnabled()), `a name the person can pay: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    await shot("form-price");
+    // And a name that fits, which the person cannot pay (here they have 1 psi): the price alone puts the press off.
+    await open("own", "&has=1&name=weekend-trip#new");
+    await page.waitForSelector('#price[data-short="true"]');
+    held(
+        (await page.locator('#name-marks [data-met="false"]').count()) === 0 && (await page.locator("#funds").textContent()) === "You have 1 psi" && (await page.locator("#create").isDisabled()) && (await page.locator("#why-off").count()) === 0,
+        "a name that fits and costs more than the person has: Create account is off, and what they have is said at the price",
+    );
+    await shot("form-price-alone");
+
+    // OWN AND SHARED, WITH THINGS WAITING: an invitation, counts, and the strip's "i".
+    await open("mixed");
     await page.waitForSelector('[data-invite="bakery5"]');
-    await page.locator('[data-invite="bakery5"] button.accept').click();
+    held((await rows()).join() === "savings2 made,team7 made,shop4 made,garden2 made,book-club9 made", `the accounts are in the order handed over: ${await rows()}`);
+    const said = await page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account}: ${row.querySelector("[data-runs]").dataset.runs} ${[...row.querySelectorAll(".wait")].map((one) => one.textContent).join(", ")}`.trim()));
+    held(said.join("; ") === "savings2: you; team7: some 2 to approve; shop4: you; garden2: some 1 to send; book-club9: some", `who runs each, and what waits for the person: ${said.join("; ")}`);
+    held(await inView("#new"), "New account is in the window, however long the list is");
+    await shot("mixed");
+    await press('#accounts [data-account="team7"]', "the row of team7");
+    await page.waitForSelector("#mock-note");
+    held((await hash()) === "#/team7/waiting", "a row with something waiting leads to the account's page, at what waits");
+    await press("#back", "the way back");
+    await page.waitForSelector('[data-invite="bakery5"]');
+    await press('[data-invite="bakery5"] button.accept', "Accept");
     await page.waitForSelector('#accounts [data-account="bakery5"]');
     held((await page.locator("#invites").count()) === 0, "accepted, the invitation is gone and the account is among the person's");
+    await pressBelow("#info-points", 'the strip\'s "i"');
+    await page.waitForSelector("#welcome.strip .points");
+    await shot("mixed-info");
 
-    // It could not be read: "Not available", never "in none"; Refresh reads it.
+    // ONE BEING MADE (here the network never answers): its bar; and a second one started meanwhile.
+    await open("making");
+    await page.waitForSelector('#accounts div[data-account="trip-fund8"][data-state="making"]');
+    held((await rows()).join() === "trip-fund8 making,savings2 made,shop4 made", `the one being made is first: ${await rows()}`);
+    held((await bars()).join() === "Creating @trip-fund8" && (await runs("trip-fund8")) === "Only you", "it has its bar and says who will run it");
+    held((await page.locator('#accounts a[data-account="trip-fund8"]').count()) === 0, "it leads nowhere until it is made");
+    await shot("making");
+    await press("#new", "New account, while one is being made");
+    await page.waitForSelector("#new-account #name");
+    await typeName("Gift Box 3");
+    await press("#create", "Create account");
+    await page.waitForSelector('#accounts div[data-account="gift-box-3"][data-state="making"]');
+    held((await rows()).join() === "trip-fund8 making,gift-box-3 making,savings2 made,shop4 made", `two are being made at once: ${await rows()}`);
+    held((await bars()).join() === "Creating @trip-fund8,Creating @gift-box-3", "each row has its own bar");
+    await shot("making-two");
+
+    // ONE REFUSED: it says so in its own place, with why; Edit and Remove.
+    await open("refused");
+    await page.waitForSelector('#accounts div[data-account="cafe-club6"][data-state="refused"]');
+    held((await page.locator('[data-account="cafe-club6"] .chip').textContent()) === "Not created" && (await page.locator('[data-account="cafe-club6"] .why').textContent()) === "The name cafe-club6 is already taken. Choose another.", "it says that it was not created, and why");
+    held((await page.locator('#accounts a[data-account="cafe-club6"]').count()) === 0 && (await bars()).length === 0, "it is not drawn as made, nor as being made");
+    await shot("refused");
+    await press('[data-account="cafe-club6"] .fix a', "Edit");
+    await page.waitForSelector("#new-account #name");
+    held((await page.locator("#name").inputValue()) === "cafe-club6", "Edit opens the form as it was asked for");
+    await page.locator("#name").fill("cafe-club7");
+    await press("#create", "Create account");
+    await page.waitForSelector('#accounts div[data-account="cafe-club7"][data-state="making"]');
+    held((await page.locator('[data-account="cafe-club6"]').count()) === 0, "sent again under another name, it takes the refused one's place");
+    await page.waitForSelector('#accounts a[data-account="cafe-club7"][data-state="made"]');
+    await open("refused");
+    await page.waitForSelector('#accounts div[data-account="cafe-club6"][data-state="refused"]');
+    await press('[data-account="cafe-club6"] .fix button', "Remove");
+    await page.waitForSelector('[data-account="cafe-club6"]', { state: "detached" });
+    held((await rows()).join() === "savings2 made,shop4 made", "Remove takes the refused one off the list, and nothing else");
+
+    // It could not be read: "Not available", never "none"; Refresh reads it.
     await open("unread");
     await page.waitForSelector("#unread");
-    held((await page.locator("#welcome.welcome, #accounts").count()) === 0 && (await page.locator("#welcome.strip").count()) === 1, "unread is not drawn as in none, nor as a list");
+    held((await page.locator("#welcome.welcome, #accounts").count()) === 0 && (await page.locator("#welcome.strip").count()) === 1, "unread is not drawn as none, nor as a list");
     await shot("unread");
-    await page.locator("#unread button").click();
+    await press("#unread button", "Refresh");
     await page.waitForSelector("#accounts");
-    held((await accounts()).length === 3, "Refresh reads the list");
+    held((await rows()).length === 5, "Refresh reads the list");
 
     // Not answered yet.
     await open("loading");
     await page.waitForSelector("#loading");
-    held((await page.locator("#welcome.welcome, #accounts, #unread").count()) === 0, "loading is not drawn as in none, as a list, or as unread");
+    held((await page.locator("#welcome.welcome, #accounts, #unread").count()) === 0, "loading is not drawn as none, as a list, or as unread");
     await shot("loading");
 
-    // The action leads to the making form; the link to the write-up, which has the way back.
+    // The write-up, and its way back.
     await open("none");
-    await page.locator("#new").click();
-    await page.waitForSelector("#new-shared #name");
-    await page.locator("#back").click();
     await page.waitForSelector("#welcome.welcome");
-    await page.locator("#guide-link").click();
+    await pressBelow("#guide-link", "the write-up's link");
     await page.waitForSelector("#guide");
+    held((await page.locator("#guide h2").first().textContent()) === "An account of your own", "the write-up starts with an account of the person's own");
     await shot("how");
-    await page.locator("#back").click();
+    await press("#back", "the way back");
     await page.waitForSelector("#welcome.welcome");
-    held(true, "the action opens the making form, the link the write-up, and each has its way back");
 
     if (errors.length || asked.length) {
         failed++;

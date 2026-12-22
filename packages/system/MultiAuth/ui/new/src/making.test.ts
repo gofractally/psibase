@@ -1,0 +1,393 @@
+// The making form of the app's first page ("New account") with the dummy hooks, drawn in happy-dom: what it shows,
+// what it asks of its hooks when a person types and presses, and what the page keeps of the accounts it was asked to
+// make (making.ts).
+import { beforeEach, describe, expect, it } from "vitest";
+
+import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
+import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
+import { type MakingHooks, type Makings, figure, lacks, makingsOf, mountMaking, said } from "./making";
+
+const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
+};
+const ME = "alice1";
+const PSI: Token = { name: "psi", coin: "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E" };
+const psi = (amount: number, precision = 4): Amount => ({ units: Math.round(amount * 10 ** precision), precision, token: PSI });
+/** A price of the test's own, by the name's length: 9 and more 1 psi, each character fewer ten times that. */
+const priced = (name: string): NameQuote => ({ total: psi(10 ** Math.max(0, 9 - name.length)) });
+const SAVINGS: SampleGroup = { account: "savings22", people: [ME], needed: 1, approvers: 1 };
+
+const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string } = {}) => {
+    const root = document.createElement("main");
+    document.body.replaceChildren(root);
+    const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3", "dave4"], ...options });
+    if (!hooks.making || !hooks.watchShared) throw new Error("the dummy makes no account, or lists none");
+    const makings = shared.makings ?? makingsOf(hooks.making.create);
+    const left = { times: 0 };
+    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++ }, shared.edit);
+    await settle();
+    const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
+    const type = (selector: string, typed: string) => {
+        const input = q<HTMLInputElement>(selector)!;
+        input.value = typed;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const press = async (selector: string) => {
+        q(selector)!.click();
+        await settle();
+    };
+    const submit = async () => {
+        q<HTMLFormElement>("#new-account")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await settle();
+    };
+    const add = async (person: string) => {
+        if (!q("#add-person")) await press("#add-people");
+        type("#add-person", person);
+        await press("#add");
+    };
+    const people = () => [...root.querySelectorAll<HTMLElement>("[data-person]")].map((row) => row.dataset.person);
+    const create = () => q<HTMLButtonElement>("#create")!;
+    const asked = () => makings.list().map((one) => `${one.draft.name}${one.refused === null ? "" : `: ${one.refused}`}`);
+    return { root, hooks, makings, mounted, left, q, type, press, submit, add, people, create, asked };
+};
+
+beforeEach(() => document.body.replaceChildren());
+
+describe("the plain case, an account of the person's own", () => {
+    it("is a name and nothing of people: Create account is on with a name that fits", async () => {
+        const page = await open();
+        expect.soft(page.q("#people")).toBeNull();
+        expect.soft(page.q("#needed")).toBeNull();
+        expect.soft(page.q("#add-person")).toBeNull();
+        expect.soft(page.q("#add-people")!.textContent).toBe("Add people");
+        expect.soft(page.create().textContent).toBe("Create account");
+        expect.soft(page.create().disabled).toBe(true);
+        page.type("#name", "ourteam12");
+        expect.soft(page.create().disabled).toBe(false);
+        // (Nothing of it reads as several people's: no number of approvals, no word of approving.)
+        expect.soft(page.root.textContent).not.toMatch(/\d of \d|approv/i);
+        expect.soft(page.root.querySelectorAll(".primary").length).toBe(1);
+    });
+
+    it("asks the hooks once, for the person alone, and leaves for the list at once: before the network answers", async () => {
+        const page = await open({ hold: true });
+        page.type("#name", "ourteam12");
+        await page.submit();
+        expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
+        expect.soft(page.left.times).toBe(1);
+        expect.soft(page.asked()).toEqual(["ourteam12"]);
+        page.hooks.confirm();
+        await settle();
+        expect.soft(page.asked()).toEqual([]);
+        expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
+    });
+
+    it("does not leave, and asks nothing, while Create account is off", async () => {
+        const page = await open();
+        page.type("#name", "team");
+        await page.submit();
+        expect.soft(page.hooks.calls).toEqual([]);
+        expect.soft(page.left.times).toBe(0);
+    });
+
+    it("lets another be started while one is on its way; only the name that is on its way is not asked for again", async () => {
+        const first = await open({ hold: true });
+        first.type("#name", "ourteam12");
+        await first.submit();
+        const again = await open({ hold: true }, { makings: first.makings });
+        again.type("#name", "gift-box-3");
+        expect.soft(again.create().disabled).toBe(false);
+        expect.soft(again.q("#why-off")).toBeNull();
+        again.type("#name", "ourteam12");
+        expect.soft(again.create().disabled).toBe(true);
+        expect.soft(again.q("#why-off")!.textContent).toBe("@ourteam12 is being created.");
+        again.type("#name", "gift-box-3");
+        await again.submit();
+        expect.soft(again.asked()).toEqual(["ourteam12", "gift-box-3"]);
+        expect.soft(again.left.times).toBe(1);
+    });
+});
+
+describe("what is typed", () => {
+    it("is made a name as it is typed, the account's and a person's: nothing is the person's to fix", async () => {
+        const page = await open();
+        page.type("#name", "Our Team 12!");
+        expect.soft(page.q<HTMLInputElement>("#name")!.value).toBe("our-team-12");
+        await page.press("#add-people");
+        page.type("#add-person", "@BOB2");
+        expect.soft(page.q<HTMLInputElement>("#add-person")!.value).toBe("bob2");
+    });
+});
+
+describe("why Create account is off", () => {
+    it("is said by the marks under the name where the name lacks something", async () => {
+        const page = await open();
+        page.type("#name", "team");
+        expect.soft(page.create().disabled).toBe(true);
+        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("false");
+        expect.soft(page.create().getAttribute("aria-describedby")).toBe("name-marks");
+        expect.soft(page.q("#why-off")).toBeNull();
+        page.type("#name", "ourteam12");
+        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("true");
+        expect.soft(page.create().disabled).toBe(false);
+        expect.soft(page.create().getAttribute("aria-describedby")).toBeNull();
+    });
+
+    it("is said in a line where the person has an account of that name already", async () => {
+        const page = await open({ groups: [SAVINGS] });
+        page.type("#name", "savings22");
+        expect.soft(page.create().disabled).toBe(true);
+        expect.soft(page.q("#why-off")!.textContent).toBe("You already have @savings22.");
+        expect.soft(page.create().getAttribute("aria-describedby")).toBe("why-off");
+        page.type("#name", "savings23");
+        expect.soft(page.create().disabled).toBe(false);
+        expect.soft(page.q("#why-off")).toBeNull();
+    });
+
+    it("is said in a line where the name is that of somebody added", async () => {
+        const page = await open();
+        page.type("#name", "carol-three");
+        await page.add("carol-three");
+        expect.soft(page.create().disabled).toBe(true);
+        expect.soft(page.q("#why-off")!.textContent).toBe("@carol-three is taken.");
+    });
+
+    it("is said in a line where somebody is typed and not added: the account is not made without them", async () => {
+        const page = await open();
+        page.type("#name", "ourteam12");
+        await page.press("#add-people");
+        page.type("#add-person", "bob2");
+        expect.soft(page.create().disabled).toBe(true);
+        expect.soft(page.q("#why-off")!.textContent).toBe("@bob2 is not added yet.");
+        await page.press("#add");
+        expect.soft(page.people()).toEqual([ME, "bob2"]);
+        expect.soft(page.create().disabled).toBe(false);
+        expect.soft(page.q("#why-off")).toBeNull();
+    });
+});
+
+describe("what a name costs", () => {
+    it("is shown at the name and changes with each key: the figure with its commas, the token by its coin and its name", async () => {
+        const page = await open({ quote: priced });
+        expect.soft(page.q("#price")).toBeNull();
+        const figures: (string | null | undefined)[] = [];
+        for (const typed of ["o", "ou", "our", "ourteam", "ourteam1", "ourteam12"]) {
+            page.type("#name", typed);
+            figures.push(page.q("#price-figure")?.textContent);
+        }
+        expect.soft(figures).toEqual(["100,000,000", "10,000,000", "1,000,000", "100", "10", "1"]);
+        expect.soft(page.q("#price .cost")!.textContent).toBe("Price 1 psi");
+        expect.soft(page.q<HTMLImageElement>("#price img.coin")!.getAttribute("src")).toBe(PSI.coin);
+        // (Cleared, there is no name to price.)
+        page.type("#name", "");
+        expect.soft(page.q("#price")).toBeNull();
+    });
+
+    it("puts Create account off where it is more than the person has, and says what they have at the price", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        page.type("#name", "ourteam1");
+        expect.soft(page.q("#price-figure")!.textContent).toBe("10");
+        expect.soft(page.q("#price")!.dataset.short).toBe("true");
+        expect.soft(page.q("#funds")!.textContent).toBe("You have 5 psi");
+        expect.soft(page.create().disabled).toBe(true);
+        expect.soft(page.create().getAttribute("aria-describedby")).toBe("funds");
+        expect.soft(page.q("#why-off")).toBeNull();
+        // A longer name, which they can pay.
+        page.type("#name", "ourteam12");
+        expect.soft(page.q("#price")!.dataset.short).toBe("false");
+        expect.soft(page.q("#funds")).toBeNull();
+        expect.soft(page.create().disabled).toBe(false);
+        // And the short one again, once they have enough: as what they have changes.
+        page.type("#name", "ourteam1");
+        expect.soft(page.create().disabled).toBe(true);
+        page.hooks.has(psi(10));
+        expect.soft(page.q("#funds")).toBeNull();
+        expect.soft(page.create().disabled).toBe(false);
+    });
+
+    it("says what the person has also for a name that is too short to be made", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        page.type("#name", "team");
+        expect.soft(page.q("#price-figure")!.textContent).toBe("100,000");
+        expect.soft(page.q("#funds")!.textContent).toBe("You have 5 psi");
+        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("false");
+        expect.soft(page.create().disabled).toBe(true);
+    });
+
+    it("puts nothing off where what the person has is not known, and shows no price where names have none", async () => {
+        const unknown = await open({ quote: priced });
+        unknown.type("#name", "ourteam1");
+        expect.soft(unknown.q("#price-figure")!.textContent).toBe("10");
+        expect.soft(unknown.q("#price")!.dataset.short).toBe("false");
+        expect.soft(unknown.create().disabled).toBe(false);
+        const free = await open();
+        free.type("#name", "ourteam1");
+        expect.soft(free.q("#price")).toBeNull();
+        expect.soft(free.create().disabled).toBe(false);
+    });
+
+    it("keeps the last figure, marked, until the name as it stands is answered for, and takes no answer for a name no longer typed", async () => {
+        // (Hooks that answer when the test says: as a plugin that asks the network.)
+        const asked: { name: string; answer: (item: Live<NameQuote>) => void }[] = [];
+        const page = await open();
+        const hooks = { ...page.hooks, making: { ...page.hooks.making!, watchQuote: (name: string, answer: (item: Live<NameQuote>) => void) => (asked.push({ name, answer }), () => {}) } };
+        page.mounted.stop();
+        mountMaking(page.root, hooks as typeof hooks & MakingHooks, page.makings, { list: "#", leave: () => {} });
+        await settle();
+        const answer = (name: string) => asked.filter((one) => one.name === name).forEach((one) => one.answer({ pending: false, followed: true, data: priced(name) }));
+        page.type("#name", "ourteam1");
+        expect.soft(page.q("#price")).toBeNull();
+        answer("ourteam1");
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.getAttribute("aria-busy")]).toEqual(["10", "false"]);
+        page.type("#name", "ourteam12");
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.getAttribute("aria-busy")]).toEqual(["10", "true"]);
+        // (A late answer for the name that was typed before changes nothing.)
+        asked[0].answer({ pending: false, followed: true, data: { total: psi(777) } });
+        expect.soft(page.q("#price-figure")!.textContent).toBe("10");
+        answer("ourteam12");
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.getAttribute("aria-busy")]).toEqual(["1", "false"]);
+    });
+
+    it("is written with its thousands commas, and no zeros after the last digit that says something", () => {
+        expect.soft([psi(1_000_000), psi(138_950), psi(2_683), psi(373), psi(51.8), psi(7.2), psi(1), psi(0.05), psi(1_234_567.8901), psi(999), psi(1_000)].map(figure)).toEqual(["1,000,000", "138,950", "2,683", "373", "51.8", "7.2", "1", "0.05", "1,234,567.8901", "999", "1,000"]);
+        expect.soft(figure({ units: 1234567, precision: 0, token: PSI })).toBe("1,234,567");
+        expect.soft(figure({ units: 1005, precision: 1, token: PSI })).toBe("100.5");
+        expect.soft(said(psi(2_683.5))).toBe("2,683.5 psi");
+    });
+
+    it("is more than the person has only where both are known, whatever digits each is said to", () => {
+        expect.soft(lacks(psi(10), psi(5))).toBe(true);
+        expect.soft(lacks(psi(5), psi(5))).toBe(false);
+        expect.soft(lacks(psi(5), psi(10))).toBe(false);
+        expect.soft(lacks(psi(10, 1), psi(9.9999, 4))).toBe(true);
+        expect.soft(lacks(psi(10, 4), psi(10, 1))).toBe(false);
+        expect.soft([lacks(null, psi(5)), lacks(psi(10), null)]).toEqual([false, false]);
+    });
+});
+
+describe("the people", () => {
+    it("are folded away until somebody is added, there with the approvals needed once somebody is, and folded away again with the last of them removed", async () => {
+        const page = await open();
+        page.type("#name", "ourteam12");
+        await page.press("#add-people");
+        // (The field to add somebody, and nothing else of people yet.)
+        expect.soft(page.q("#add-person")).not.toBeNull();
+        expect.soft([page.q("#people"), page.q("#needed"), page.q("#add-people")]).toEqual([null, null, null]);
+        await page.add("bob2");
+        expect.soft(page.people()).toEqual([ME, "bob2"]);
+        expect.soft(page.q('[data-person="alice1"]')!.textContent).toContain("You");
+        expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
+        await page.add("carol3");
+        expect.soft(page.people()).toEqual([ME, "bob2", "carol3"]);
+        expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 3");
+        // Whoever makes it is in it: theirs is the one row with no remove.
+        expect.soft(page.q('[data-person="alice1"] button')).toBeNull();
+        await page.press('[data-person="carol3"] button');
+        expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
+        await page.press('[data-person="bob2"] button');
+        expect.soft([page.q("#people"), page.q("#needed"), page.q("#add-person")]).toEqual([null, null, null]);
+        expect.soft(page.q("#add-people")).not.toBeNull();
+        expect.soft(page.create().disabled).toBe(false);
+        await page.submit();
+        expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
+    });
+
+    it("are asked for as they stand, with the number chosen, kept between 1 and the people there are", async () => {
+        const page = await open();
+        page.type("#name", "ourteam12");
+        await page.add("bob2");
+        await page.add("carol3");
+        await page.add("Bob2");
+        expect.soft(page.people()).toEqual([ME, "bob2", "carol3"]);
+        await page.press("#more");
+        expect.soft(page.q("#needed-count")!.textContent).toBe("3 of 3");
+        expect.soft(page.q<HTMLButtonElement>("#more")!.disabled).toBe(true);
+        await page.submit();
+        expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1 bob2 carol3] 3"]);
+    });
+
+    it("are added on Enter in their own field, and that is not the form's press", async () => {
+        const page = await open();
+        page.type("#name", "ourteam12");
+        await page.press("#add-people");
+        page.type("#add-person", "bob2");
+        page.q("#add-person")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        await settle();
+        expect.soft(page.people()).toEqual([ME, "bob2"]);
+        expect.soft(page.hooks.calls).toEqual([]);
+    });
+});
+
+describe("what the page keeps of the accounts it was asked to make", () => {
+    it("is the refused one, where it was, with the network's words and not the kind they travel with; the person takes it off", async () => {
+        const page = await open({ accounts: [ME, "cafe-club6"] });
+        const told: number[] = [];
+        page.makings.watch(() => told.push(page.makings.list().length));
+        page.makings.start({ name: "cafe-club6", people: [ME], needed: 1 });
+        expect.soft(page.asked()).toEqual(["cafe-club6"]);
+        await settle();
+        expect.soft(page.asked()).toEqual(["cafe-club6: The name cafe-club6 is already taken. Choose another."]);
+        page.makings.remove("cafe-club6");
+        expect.soft(page.asked()).toEqual([]);
+        // (Its watchers are told at each change: asked, refused, taken off.)
+        expect.soft(told).toEqual([1, 1, 0]);
+    });
+
+    it("is not asked of the network twice for a name that is on its way", async () => {
+        const page = await open({ hold: true });
+        page.makings.start({ name: "ourteam12", people: [ME], needed: 1 });
+        page.makings.start({ name: "ourteam12", people: [ME, "bob2"], needed: 2 });
+        expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
+        expect.soft(page.asked()).toEqual(["ourteam12"]);
+    });
+
+    it("opens a refused one in the form as it was asked for; sent again, changed, it takes the refused one's place", async () => {
+        const first = await open({ hold: true });
+        first.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        first.makings.start({ name: "cafe-club6", people: [ME, "bob2"], needed: 2 });
+        first.makings.start({ name: "gift-box-3", people: [ME], needed: 1 });
+        // (The network has the first, and refuses the second.)
+        first.hooks.confirm();
+        first.hooks.refuse("chain: The name cafe-club6 is already taken. Choose another.");
+        await settle();
+        expect.soft(first.asked()).toEqual(["cafe-club6: The name cafe-club6 is already taken. Choose another.", "gift-box-3"]);
+        const page = await open({}, { makings: first.makings, edit: "cafe-club6" });
+        expect.soft(page.q<HTMLInputElement>("#name")!.value).toBe("cafe-club6");
+        expect.soft(page.people()).toEqual([ME, "bob2"]);
+        expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
+        page.type("#name", "cafe-club7");
+        await page.submit();
+        expect.soft(page.asked()).toEqual(["cafe-club7", "gift-box-3"]);
+        expect.soft(page.left.times).toBe(1);
+    });
+});
+
+describe("the form's watches", () => {
+    it("are one of what a name costs however much is typed, and all closed when the form is taken away", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        for (const typed of ["o", "ou", "our", "ourteam12"]) page.type("#name", typed);
+        // (The rule of a name, the person's accounts, what they have, and what the name as it stands costs.)
+        expect.soft(page.hooks.watching()).toBe(4);
+        page.mounted.stop();
+        expect.soft(page.hooks.watching()).toBe(0);
+    });
+
+    it("say that the rule of a name could not be read, with Refresh: never a form that takes any name", async () => {
+        const page = await open();
+        let reads = 0;
+        const rule = (onItem: (item: Live<NameRule>) => void) => {
+            if (reads++) return page.hooks.making!.watchRule(onItem);
+            onItem({ pending: false, followed: false, error: "The network did not answer." });
+            return () => {};
+        };
+        const hooks = { ...page.hooks, making: { ...page.hooks.making!, watchRule: rule } };
+        page.mounted.stop();
+        mountMaking(page.root, hooks as typeof hooks & MakingHooks, page.makings, { list: "#", leave: () => {} });
+        await settle();
+        expect.soft(page.q("#name")).toBeNull();
+        expect.soft(page.q("#unread-rule")!.textContent).toContain("Not available");
+        await page.press("#refresh");
+        expect.soft(page.q("#name")).not.toBeNull();
+        expect.soft(page.q("#unread-rule")).toBeNull();
+    });
+});
