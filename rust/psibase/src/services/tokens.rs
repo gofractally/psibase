@@ -1168,6 +1168,54 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// What the token is, in its issuer's words: three short texts a
+    /// wallet shows beside the token's unique name. `display_name` is at
+    /// most 32 bytes, `description` at most 60 characters (240 bytes),
+    /// `rim` (the words on its coin's rim) at most 16 bytes; each is one
+    /// line (no control character, no line separator). The three are
+    /// given together; an empty one is none. None is unique and none
+    /// is the token's identity. Issuer only. The words the token has
+    /// already change nothing.
+    #[action]
+    fn describe(token_id: u32, display_name: String, description: String, rim: String) {
+        unimplemented!()
+    }
+
+    /// Sets the sender's mark, or puts another in its place: `handle` is
+    /// the 36 bytes of the content id of an image file in the content
+    /// store, under `setIcon`'s rule (the file is in the store and is at
+    /// most 32,768 stored bytes). A wallet shows it as the back of the
+    /// coins of the tokens the sender issues. Any account, for itself.
+    #[action]
+    fn setMark(handle: PackageHandle) {
+        unimplemented!()
+    }
+
+    /// Takes the sender's mark away. Refused where it has none.
+    #[action]
+    fn removeMark() {
+        unimplemented!()
+    }
+
+    /// The sender's name for a kind of account it keeps ("Trading
+    /// balance" for kind 16): `kind` is 16 to 255, `name` at most 24
+    /// bytes, one line; empty takes the name away. A wallet shows it as
+    /// text under the sender's account name. Any account, for the kinds
+    /// of account it keeps.
+    #[action]
+    fn nameKind(kind: u8, name: String) {
+        unimplemented!()
+    }
+
+    /// The two tokens a token stands for (a pool's share): `a` and `b`
+    /// are tokens that exist, neither is `token_id`, and they differ.
+    /// `setHalves(token_id, 0, 0)` takes the halves away. It is the
+    /// issuer's word: the service does not hold it true. Issuer only.
+    #[action]
+    fn setHalves(token_id: u32, a: u32, b: u32) {
+        unimplemented!()
+    }
+
     /// The issuer names its token, once and for good: `name` is unique
     /// for the issuer. The token is called `issuer.name`.
     #[action]

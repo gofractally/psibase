@@ -216,7 +216,7 @@ export const isReadAsk = (ask: Requested): boolean => ask.what === "balances";
  * hold the app to that.
  */
 export const READ_SCOPE =
-    "your balances; which tokens you have accepted or rejected";
+    "your balances; what waits for you to accept; which tokens you have accepted or rejected";
 
 /** What the page says once the user has decided about a read grant. */
 export function readDecidedWords(ask: Requested, allowed: boolean): Words {
