@@ -18,14 +18,14 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable-tsan",
+        "<home>/psibase-foundation-psitri/build-storage-durable-tsan",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Debug",
         "-DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang",
         "-DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/psitri-6cff821fdf34",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=/Users/dlarimer/psibase-foundation-psitri/.caches/psitri-sources/ucc-cd2e2e305363",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=<home>/psibase-foundation-psitri/.caches/psitri-sources/psitri-6cff821fdf34",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=<home>/psibase-foundation-psitri/.caches/psitri-sources/ucc-cd2e2e305363",
         "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer",
         "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer",
         "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
@@ -38,7 +38,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable-tsan",
+        "<home>/psibase-foundation-psitri/build-storage-durable-tsan",
         "--parallel",
         "4"
       ],
@@ -50,7 +50,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable-tsan",
+        "<home>/psibase-foundation-psitri/build-storage-durable-tsan",
         "--verbose",
         "--output-on-failure"
       ],
@@ -62,7 +62,7 @@
       "argv": [
         "nm",
         "-C",
-        "/Users/dlarimer/psibase-foundation-psitri/build-storage-durable-tsan/storage_contract"
+        "<home>/psibase-foundation-psitri/build-storage-durable-tsan/storage_contract"
       ],
       "exit_code": 0,
       "seconds": 0.027994874981231987

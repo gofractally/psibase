@@ -92,17 +92,23 @@ set(PSIBASE_RUST_NODE_BUILD_COMMAND
         -p psinode -p psinode-replay -p psitest --features psinode/crash-points)
 
 if(PSIBASE_TESTER STREQUAL "rust")
-    set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+    set(PSIBASE_TESTER_EXECUTABLE "" CACHE FILEPATH "Prebuilt psitest-rs (otherwise built from source)")
     set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${CMAKE_CURRENT_BINARY_DIR}/share/psibase)
-    # Cargo is asked every time (it alone knows every input) and leaves the
-    # program as it is when nothing changed, so nothing made with it is made
-    # again.
-    add_custom_target(psibase-tester
-        COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
-        BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
-        COMMENT "Building psitest-rs (the Rust node workspace)"
-        VERBATIM
-    )
+    if(PSIBASE_TESTER_EXECUTABLE)
+        if(NOT EXISTS "${PSIBASE_TESTER_EXECUTABLE}" OR IS_DIRECTORY "${PSIBASE_TESTER_EXECUTABLE}")
+            message(FATAL_ERROR "Missing prebuilt tester: ${PSIBASE_TESTER_EXECUTABLE}")
+        endif()
+        add_custom_target(psibase-tester DEPENDS "${PSIBASE_TESTER_EXECUTABLE}")
+    else()
+        set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+        # Let Cargo track its inputs, leaving the executable unchanged on a no-op build.
+        add_custom_target(psibase-tester
+            COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
+            BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
+            COMMENT "Building psitest-rs (the Rust node workspace)"
+            VERBATIM
+        )
+    endif()
     install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester)
 else()
     set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitest)
@@ -111,6 +117,26 @@ else()
     add_dependencies(psibase-tester psitest)
 endif()
 message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
+
+# The Rust tests also need the selected packager's path.
+set(PSIBASE_CARGO_PSIBASE "" CACHE FILEPATH "Prebuilt cargo-psibase (otherwise built from source)")
+if(PSIBASE_CARGO_PSIBASE)
+    if(NOT EXISTS "${PSIBASE_CARGO_PSIBASE}" OR IS_DIRECTORY "${PSIBASE_CARGO_PSIBASE}")
+        message(FATAL_ERROR "Missing prebuilt packager: ${PSIBASE_CARGO_PSIBASE}")
+    endif()
+    add_custom_target(cargo-psibase DEPENDS "${PSIBASE_CARGO_PSIBASE}")
+else()
+    set(PSIBASE_CARGO_PSIBASE ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    ExternalProject_Add(
+        cargo-psibase
+        SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
+        CONFIGURE_COMMAND   ""
+        BUILD_COMMAND       cargo build -r --bin cargo-psibase --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+        BUILD_BYPRODUCTS    ${PSIBASE_CARGO_PSIBASE}
+        BUILD_ALWAYS        1
+        INSTALL_COMMAND     ""
+    )
+endif()
 
 add_subdirectory(native)
 add_subdirectory(rust)
@@ -291,7 +317,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
+        CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
@@ -526,6 +552,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
+            -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
@@ -609,17 +636,6 @@ add_manpage(psibase)
 add_manpage(psibase-create-snapshot)
 add_manpage(psibase-load-snapshot)
 
-# Cargo psibase
-ExternalProject_Add(
-    cargo-psibase
-    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --bin cargo-psibase --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
-    BUILD_BYPRODUCTS    ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-
 include(web-apps.cmake)
 
 # Static (not built) resource dependencies
@@ -667,7 +683,7 @@ ExternalProject_Add(VerifyP384Signer
     # Built by `cargo psibase module`, as a service is built: the module is
     # published, and it is then the same file whatever directory or machine
     # builds it (with the same compiler), with no path of this machine in it.
-    BUILD_COMMAND       ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
+    BUILD_COMMAND       ${PSIBASE_CARGO_PSIBASE} --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SOURCE}/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer/wasm32-unknown-unknown/release/verify_p384_signer.wasm ${VERIFY_P384_SIGNER_WASM}
     # And with the tools: the `psibase` program uses a P-384 key FILE through
@@ -824,11 +840,13 @@ add_rs_component_workspace(packages/:Plugins
     host-types
     login-prompt
     host-auth
+    host-login
     host-crypto
     host-vault
     web-crypto
     transact
     transact-admin
+    transact-query-auth
     workshop
     config
     producers
@@ -893,6 +911,7 @@ psibase_package(
     SERVICE transact
         SITE ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
@@ -1030,6 +1049,7 @@ psibase_package(
         DATA ${Plugins_OUTPUT_FILE_host_prompt} /prompt.wasm
         DATA ${Plugins_OUTPUT_FILE_host_types} /types.wasm
         DATA ${Plugins_OUTPUT_FILE_host_auth} /auth.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_login} /login.wasm
         DATA ${Plugins_OUTPUT_FILE_host_crypto} /crypto.wasm
         DATA ${Plugins_OUTPUT_FILE_host_vault} /vault.wasm
     DEPENDS ${Plugins_DEP}
@@ -1782,11 +1802,14 @@ psibase_package(
 
 # What this browser sent as the person, and what the network answered, served at
 # activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
-# Static files only, with no bundler: no service and no plugin. The log is the
+# No service and no plugin. The page is static files with no bundler; one more
+# file is built (packages/user/Activity/ui, Activity_js in web-apps.cmake): the
+# reader of an action's arguments, served as /js/arguments.js. The log is the
 # supervisor's, kept in the browser, and handed to an app the person gave leave
 # (packages/user/Supervisor/ui/src/host/signed-reader.ts).
-# NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
-# no row for it until its own change lands. Installed by name until then.
+# IN EVERY DEFAULT SET THAT HAS HOME (DevDefault, ProdDefault, PrivDefault): the
+# Accounts page shows a person "Your activity" on their own profile, in Home, and
+# that line leads here (packages/system/Accounts/ui/src/hooks-live.ts).
 set(ACTIVITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Activity.psi
@@ -1796,6 +1819,7 @@ psibase_package(
     SERVICE activity
         # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
         SITE GLOB ${ACTIVITY_DIR}/site/*  /
+        SITE ${ACTIVITY_DIR}/ui/dist/arguments.js /js/arguments.js
         SITE ${ACTIVITY_DIR}/site-settings/_csp /_csp
         # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
         # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of listing/profile.json.
@@ -1809,6 +1833,7 @@ psibase_package(
     DEPENDS ${ACTIVITY_DIR}/site/index.html ${ACTIVITY_DIR}/site/style.css ${ACTIVITY_DIR}/site/icon.svg
             ${ACTIVITY_DIR}/site/js/ways.js ${ACTIVITY_DIR}/site/js/app.js ${ACTIVITY_DIR}/site/js/data.js
             ${ACTIVITY_DIR}/listing/appstore/listing.md ${ACTIVITY_DIR}/listing/appstore/img/icon.svg
+            ${Activity_js_DEP}
 )
 
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
@@ -2046,7 +2071,7 @@ endforeach()
 list(REMOVE_DUPLICATES INVITE_PQL_INPUTS)
 add_custom_command(
     OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY}
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
+    COMMAND ${PSIBASE_CARGO_PSIBASE} build
         --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
         --psitest ${PSIBASE_TESTER_EXECUTABLE}
@@ -2511,10 +2536,11 @@ psibase_package(
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
+    # Activity: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Activity
 )
 
 psibase_package(
@@ -2547,11 +2573,18 @@ psibase_package(
     # VerifyP384Listing: the key type's entry in the store, with its signer
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
+    # Activity (what this browser sent as the person; gofractally/psibase#3064):
+    # the Accounts page shows "Your activity" on a person's own profile wherever
+    # it is shown in Home, and Home can only show an app that is on the network
+    # (the name is a reserved one: without the package the press ends at a page
+    # that is not there). So every set that has Home has Activity. Everything it
+    # declares (HttpServer Ipfs Accounts CommonApi Supervisor Www AppStore) is in
+    # this set already, and it lists itself in the store by its own postboot.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Activity
 )
 
 psibase_package(
@@ -2560,10 +2593,11 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
-    # Favor and Contacts as in ProdDefault, and no AuthAny.
+    # Favor and Contacts as in ProdDefault, and no AuthAny. Activity as in
+    # ProdDefault: this set has Home.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore Activity
 )
 
 psibase_package(

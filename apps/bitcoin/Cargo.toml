@@ -22,7 +22,6 @@ psibase_service = "0.29.0"
 psibase_client_plugin = "0.29.0"
 psio = "0.1.0"
 psio-pql-macros = "0.1.0"
-async-graphql = "=7.0.17"
 serde = { version = "1.0.208", features = ["derive"] }
 serde_json = "1.0.120"
 
@@ -53,7 +52,6 @@ services = ["btcbridge"]
 BtcRelay = "0.29.0"
 Signing = "0.29.0"
 Tokens = "0.29.0"
-Events = "0.29.0"
 HttpServer = "0.29.0"
 Transact = "0.29.0"
 

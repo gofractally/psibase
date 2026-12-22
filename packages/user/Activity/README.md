@@ -21,8 +21,9 @@ settings with `signedKeep(account, keep)`.
   person whether it may read what they sent, and Home's settings have the
   switch (`packages/user/Supervisor/SIGNED-LOG.md`, "For Home"). Under a
   Home or a supervisor without that, the page shows "Home does not pass
-  the log to apps yet." The package is in **no default set**: it is made,
-  indexed and installed by name.
+  the log to apps yet." The package is in **every default set that has
+  Home** (DevDefault, ProdDefault, PrivDefault): the Accounts page leads a
+  person here from their own profile ("Your activity").
 - **Under Home, three things do not arrive yet.** Home passes a reading
   on, but not the request for one row's bytes, for the space, or for a
   change of the settings (`SIGNED-LOG.md`, "Carry"; Home's to mend). Until
@@ -48,12 +49,39 @@ settings with `signedKeep(account, keep)`.
   the page says the records are kept as they were.
 - A row says **what of it is kept**: the whole transaction, a pruned form
   (each large part as its size and its SHA-256), or what it names only.
+- A transaction's screen says **what each action's arguments say**: one
+  JSON object, read from the bytes that were sent with the schema the
+  action's service publishes (`packages`: `/schema?service=`). That is
+  the schema of TODAY, and the screen says so. Where the service
+  publishes none, has no such action, or the bytes do not fit, the bytes
+  are shown as they are, with the reason. A large part is not read. A
+  byte string among the arguments is its length and its first 16 bytes,
+  and the bytes as sent are not drawn beside a reading. The reader is
+  Config's (`packages/shared-ui/lib/action-arguments.ts`).
+  **Walked on a scratch chain, inside Home, in Chromium**
+  (`packages/user/Supervisor/ui/e2e/signed-log.mjs`, steps 9 and 10): a
+  transfer's three actions, each read with the schema the node served.
+- A transaction's screen says **what it was billed**, where this browser
+  heard the network's bill for it and is certain whose it is: the CPU
+  time, the bytes it added to the network's records and those it removed,
+  its size, and what that cost in fuel (counted in the fuel token's
+  smallest unit). The network tells the paying account once, as the block
+  is made, and its bill names no transaction: where the block held more
+  than one bill, or more than one transaction of the account from this
+  browser, the screen says they were not told apart and shows no figures;
+  where none was heard it says "Not heard on this device."
+  (`packages/user/Supervisor/SIGNED-LOG.md`, "What a transaction was
+  billed", lists when that is.) A transaction with no block has no such
+  section.
 - **In a browser tab** the screen says "your history may be lost" and how
   to keep it. It says so only where Home's greeting says the network runs
   in a tab (`level: "web"`), and Home does not say yet: until it does,
   nothing is shown. The button "Ways to keep it" is there only where the
   page library has `dock.improve`, which is Home's to add as well.
-- Not run on a chain yet. What was run is below.
+- Run on a scratch chain inside Home, in Chromium only
+  (`packages/user/Supervisor/ui/e2e/signed-log.mjs`): Home asks; with
+  leave a real transfer's screen shows each action's arguments as JSON
+  and what it was billed. What else was run is below.
 
 ## The files
 
@@ -62,14 +90,25 @@ settings with `signedKeep(account, keep)`.
 | `site/index.html` | the document: three scripts, no inline script or style |
 | `site/js/ways.js` | every decision and every sentence, with no window in it |
 | `site/js/app.js` | the page: the list, one transaction, what is kept on this device, "How this works" |
-| `site/js/data.js` | the page's seven calls (`who`, `rows`, `row`, `space`, `keep`, `level`, `improve`), answered by the supervisor and by Home |
-| `data/mock.js` | the same seven, answered from made-up rows (the preview) |
+| `site/js/data.js` | the page's eight calls (`who`, `rows`, `row`, `read`, `space`, `keep`, `level`, `improve`), answered by the supervisor, by Home and, for `read`, by the node |
+| `ui/` | the ONE BUILT FILE: `ui/src/arguments.ts` is built by Vite into `ui/dist/arguments.js` (134 kB, 44 kB compressed) and served as `/js/arguments.js`. It is the shared reader with what it reads bytes with (PSIO's TypeScript). The data layer loads it when a transaction's screen is first opened |
+| `data/mock.js` | the same eight, answered from made-up rows (the preview, which needs no build) |
 | `site-settings/_csp` | Home may frame it; it frames nothing and runs only its own files |
 | `listing/` | the store's card; the package lists itself in both scripts |
 
 Everything read from the log reaches the page as text
 (`textContent`), never as markup: a node's error text and an app's name
 are not this page's words. `tests/site.test.cjs` holds that.
+
+## What the page asks of the network
+
+One thing, and only once a transaction's own screen is open: the schema
+of each service that transaction calls, from the page's own address
+(`/proxy/packages/schema?service=<name>`), once for a service while the
+page is open. **The node is thereby told which services' schemas this
+browser asked for, and when.** Nothing of the log goes with it. The
+reader itself is a file of the page's own site. `tests/site.test.cjs`
+holds that the page's scripts ask for nothing else.
 
 ## Looking at it with no network
 
@@ -91,10 +130,16 @@ and `nokeep` a person who answers "no" to a lowered limit.
 
 The first holds the package together: the listing against both scripts,
 the policy, the document against the files, the build's list of the
-site's files (`CMakeLists.txt`, "Activity"), and that no script writes
-markup, keeps anything or reads on a timer. The second holds the
-sentences and the data layer, run against a library that records what
-was asked of it.
+site's files and its one built file (`CMakeLists.txt`, "Activity";
+`web-apps.cmake`), and that no script writes markup, keeps anything,
+reads on a timer, or asks the network for more than a schema. The second
+holds the sentences and the data layer, run against a library that
+records what was asked of it and a stand-in for the built reader. The
+reader's own tests are in Config's page
+(`packages/user/Config/ui/src/lib/action-arguments.test.ts`): the shared
+folder has no test runner.
+
+The built file: `yarn build` in `ui/` (Node 22).
 
 ## What a row is
 

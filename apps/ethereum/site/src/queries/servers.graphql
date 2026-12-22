@@ -1,0 +1,23 @@
+# The Ethereum nodes the wallet asks, and the person's choices about them
+# (Settings): the ones the app names, the person's own, which is asked
+# first, whether the next is asked when one does not answer, and each
+# node's state when it was last asked. Nothing asks a node to see whether
+# it answers. `user` says whose the answer is.
+{
+    user
+    servers {
+        chainId
+        servers {
+            address
+            host
+            own
+            picked
+            allowed
+            answering
+            said
+            answered
+        }
+        own
+        next
+    }
+}

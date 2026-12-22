@@ -4,7 +4,7 @@ import {
     type PublishedSchema,
     cut,
     readArguments,
-} from "@/lib/action-arguments";
+} from "@shared/lib/action-arguments";
 import { argumentsWords } from "@/lib/staged-arguments";
 
 const Value = ({ value }: { value: string }) => {

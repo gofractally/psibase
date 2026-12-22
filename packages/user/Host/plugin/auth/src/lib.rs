@@ -11,13 +11,11 @@ use crate::bindings::{
     host::{
         client::api as CallContext,
         db::store::{Bucket, Database, DbMode, StorageDuration},
-        types::types::Error,
     },
     supervisor::bridge::{
         intf as Supervisor,
         types::{BodyTypes, Header, HttpRequest},
     },
-    transact::plugin::auth as Transact,
 };
 
 struct HostAuth;
@@ -105,24 +103,13 @@ fn remove_active_query_token(app: &str, user: &str) {
 }
 
 impl Api for HostAuth {
-    fn set_logged_in_user(user: String, app: String) -> Result<(), Error> {
-        check_caller(&["host"], "set-logged-in-user@host:auth/api");
-
-        let stored_token = Bucket::new(DB, &bucket_id(&user))
-            .get(&app)
-            .map(|t| psio::from_pssz::<String>(&t).unwrap());
-        let query_token = match stored_token {
-            Some(token) => token,
-            None => Transact::get_query_token(&app, &user)?,
-        };
-
-        set_active_query_token(&query_token, &app, &user);
-
-        Ok(())
+    fn set_session(user: String, app: String, token: String) {
+        check_caller(&["host"], "set-session@host:auth/api");
+        set_active_query_token(&token, &app, &user);
     }
 
-    fn log_out_user(user: String, app: String) {
-        check_caller(&["host"], "log_out_user@host:auth/api");
+    fn clear_session(user: String, app: String) {
+        check_caller(&["host"], "clear-session@host:auth/api");
         remove_active_query_token(&app, &user);
     }
 

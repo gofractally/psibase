@@ -426,7 +426,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             askSignIn: () => void did.push("ask Home to sign in"),
             onPlace: (handler) => listen(placeHandlers, handler),
         },
-        links: { signIn: () => "#sign-in", listInStore: (account) => `https://appstore.psinet.example/publish/${account}`, ...options.links },
+        links: { signIn: () => "#sign-in", listInStore: (account) => `https://appstore.psinet.example/publish/${account}`, activity: () => "https://home.psinet.example/@activity/", ...options.links },
 
         appAsks: (app, account, size = 48_211) => {
             if (trusted.some((t) => t.account === account && t.app === app)) return "";

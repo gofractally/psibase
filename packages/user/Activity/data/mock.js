@@ -50,14 +50,32 @@
     const hostile = [
         row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5], [MARKUP, MARKUP, 70000]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
     ];
+    // What the supervisor puts on a row of its bill: the figures where one bill and one transaction met in a block,
+    // that they were not told apart where more did, and nothing where none was heard (rows 4 and 9).
+    const bill = (cpuNs, diskAdded, diskRemoved, netBytes, cost) => ({ billed: { cpuNs: String(cpuNs), netBytes: String(netBytes), diskAdded: String(diskAdded), diskRemoved: String(diskRemoved), cost: String(cost) } });
+    Object.assign(all[1], bill(1834207, 96, 0, 226, 4100));
+    Object.assign(all[2], bill(2671090, 148, 61, 241, -250));
+    Object.assign(all[5], { billShared: { bills: 2, sent: 1 } });
+    Object.assign(hostile[0], { billed: { cpuNs: MARKUP, netBytes: MARKUP, diskAdded: MARKUP, diskRemoved: MARKUP, cost: MARKUP }, billShared: { bills: MARKUP, sent: MARKUP } });
     // A transaction too large to be kept whole: its small part as it is, and of the large one the size and the hash.
     Object.assign(all[8], { size: 1340112, holds: "pruned", actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
     // The one row asked for: the bytes where the row is held whole, and the hash of a large part.
     const one = (found) => {
         if (!found) return null;
-        const actions = found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { hash: state === "hostile" ? MARKUP : hex(32, i + 91) } : {}));
+        const actions = found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { hash: state === "hostile" ? MARKUP : hex(32, i + 91) } : { data: state === "hostile" ? MARKUP : hex(a.size, i + 3) }));
         return Object.assign({}, found, { actions }, found.holds === "whole" ? { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff) } : {});
     };
+    // What the reader says of an action's arguments, made up: read, not fitting, no such action, no schema.
+    const READINGS = {
+        "ex/order": { read: true, json: '{"market":"psi/btc","side":"buy","price":"4812345678901234567","amount":"250000","good_until":1797897005}' },
+        "tokens/credit": { read: true, json: '{"token_id":1,"debitor":"bob","amount":"18446744073709551615","memo":"rent, \\"December\\""}' },
+        "tokens/debit": { read: false, why: 'The arguments do not read as the schema\'s "debit": the bytes end before the member "memo".' },
+        "mining/claim": { read: true, json: "{}" },
+        "vserver/refill": { read: false, why: 'The service\'s schema has no action "refill".' },
+    };
+    const NO_SCHEMA = { read: false, why: "The service publishes no schema, so its arguments cannot be read." };
+    const read = (service, method) =>
+        new Promise((resolve) => setTimeout(() => resolve(state === "hostile" ? (service.length % 2 ? { read: true, json: JSON.stringify({ memo: MARKUP }) } : { read: false, why: MARKUP }) : READINGS[`${service}/${method}`] || NO_SCHEMA), 250));
     // What this device holds and the two settings, made up. A change that lowers a limit waits on "Home".
     const day = 24 * 60 * min;
     let held = { bytes: 13002547, rowBytes: 12776659, whole: 1180, pruned: 3, remembered: 9412, lines: 10595, oldest: now - 61 * day, keepDays: 0, quota: 256 * 1024 * 1024, ceiling: 1024 * 1024 * 1024, kept: false };
@@ -99,6 +117,7 @@
         who: () => Promise.resolve("alice"),
         rows,
         row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
+        read,
         space,
         keep,
         level,

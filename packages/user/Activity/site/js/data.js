@@ -3,9 +3,15 @@
 // `clientPlugin().signedLog`, `signedSpace` and `signedKeep`, asked through Home's frame). It holds no key, makes
 // no frame and keeps nothing.
 //
+// TWO THINGS ARE FETCHED BY THIS PAGE ITSELF, both from its own address and only once a transaction's own screen
+// is open (`read`): the page's own reader of an action's arguments (js/arguments.js, the one built file of the
+// site, too large to load with the list) and, once for each service, the schema that service publishes
+// (`packages`: /schema?service=). THE NODE IS THEREBY TOLD which services' schemas this browser asked for, and
+// when. Nothing of the log is sent with either.
+//
 // Activity has no service and no plugin of its own: the log is the supervisor's, in this browser, and the supervisor
 // hands it only to an app the person gave leave (packages/user/Supervisor/ui/src/host/signed-reader.ts).
-import { account, clientPlugin, dock, onlyInHome } from "/common/common-lib.js";
+import { RPCError, account, clientPlugin, dock, getText, onlyInHome, proxyUrl } from "/common/common-lib.js";
 
 const ways = window.ActivityWays;
 
@@ -47,6 +53,34 @@ const settings = async (call) => {
     }
 };
 
+/** The page's own reader, loaded once; one that could not be loaded is loaded again next time. */
+const reader = (() => {
+    let loading;
+    return () =>
+        (loading ||= import("./arguments.js").catch((error) => {
+            loading = undefined;
+            throw error;
+        }));
+})();
+/** What `service` publishes, once for the page's life; one that could not be asked for is asked again next time. */
+const schemas = new Map();
+const schemaOf = (service) => {
+    if (!schemas.has(service))
+        schemas.set(
+            service,
+            getText(proxyUrl("packages", `/schema?service=${encodeURIComponent(service)}`)).then(
+                (text) => ({ state: "published", text }),
+                (error) => {
+                    // ("Not found" is an answer: the service published none.)
+                    if (error instanceof RPCError && error.status === 404) return { state: "none" };
+                    schemas.delete(service);
+                    return { state: "failed", why: String((error && error.message) || error) };
+                },
+            ),
+        );
+    return schemas.get(service);
+};
+
 window.ActivityData = {
     /** Who the rows are of: the account Home is signed in as. */
     who: () => started.then((at) => (at.ask ? at.account : null)),
@@ -58,6 +92,19 @@ window.ActivityData = {
     rows: (before, how) => read({ limit: 50, ...(before === undefined ? {} : { before }), ...(how && how.pressed === true ? { ask: true } : {}), ...(how && how.asking ? { onAsking: how.asking } : {}) }),
     /** One row with the bytes that were sent (hex), or null. */
     row: (at, name) => read({ at, name, whole: true }).then((said) => said.rows[0] || null),
+    /**
+     * WHAT ONE ACTION'S ARGUMENTS SAY, read against the schema its service publishes now: `{ read: true, json }`
+     * (one JSON object as text) or `{ read: false, why }`. `data`: the arguments as hex, as the supervisor handed
+     * them on the one row asked for. Never rejects.
+     */
+    read: (service, method, data) =>
+        Promise.all([reader(), schemaOf(service)]).then(
+            ([made, schema]) => {
+                const said = made.readArgumentsJson(schema, method, data);
+                return said.shown === true ? { read: true, json: said.json } : { read: false, why: said.why };
+            },
+            (error) => ({ read: false, why: `The arguments could not be read: ${(error && error.message) || error}` }),
+        ),
     /** What this device holds of the account's records, and the two settings that hold (the library's `SignedLogSpace`). */
     space: () => settings((p, account) => p.signedSpace(account)),
     /**

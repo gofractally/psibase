@@ -160,6 +160,106 @@
         return { words: row.holds === "whole" ? "A large part, in the bytes below. Its SHA-256:" : "A large part, not kept on this device. Its SHA-256:", hash: action.hash };
     };
 
+    /**
+     * JSON TEXT, SET OUT OVER LINES, WITH NOTHING IN IT READ AS A NUMBER: a number of twenty digits leaves as the
+     * digits it came with (`JSON.parse` would round it). Text that is not JSON's is given back as it is.
+     */
+    const setOut = (json) => {
+        const text = String(json);
+        let out = "";
+        let depth = 0;
+        const line = () => `\n${"  ".repeat(depth)}`;
+        for (let i = 0; i < text.length; ++i) {
+            const c = text[i];
+            if (c === '"') {
+                let j = i + 1;
+                while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+                if (j >= text.length) return text;
+                out += text.slice(i, j + 1);
+                i = j;
+            } else if (c === "{" || c === "[") {
+                let j = i + 1;
+                while (j < text.length && /\s/.test(text[j])) ++j;
+                if (text[j] === (c === "{" ? "}" : "]")) {
+                    out += c + text[j];
+                    i = j;
+                } else {
+                    ++depth;
+                    out += c + line();
+                }
+            } else if (c === "}" || c === "]") {
+                if (depth === 0) return text;
+                --depth;
+                out += line() + c;
+            } else if (c === ",") out += c + line();
+            else if (c === ":") out += ": ";
+            else if (!/\s/.test(c)) out += c;
+        }
+        return depth === 0 ? out : text;
+    };
+
+    /**
+     * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issue 3064). On the one row asked for, an action comes with its
+     * arguments as hex (`data`) where they are small and this device has them; a large part comes as its hash, and
+     * `largeOf` says that. `reading`: what the reader said of the bytes against the schema the service publishes NOW
+     * (js/data.js `read`):
+     *   { read: true, json }    the arguments as one JSON object, as text
+     *   { read: false, why }    not read, and why (no schema published, no such action in it, the bytes do not fit)
+     *   undefined               not asked yet
+     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes
+     * here), or null (a large part: nothing more to say). Never a JSON that was not read from the bytes.
+     */
+    const argumentsOf = (row, action, reading) => {
+        if (largeOf(row, action)) return null;
+        const data = action.data;
+        if (typeof data !== "string") return { why: row.unread ? "Not shown: the bytes could not be read." : "Not shown: not kept on this device." };
+        if (!reading) return { hex: data, why: "The service's schema is being read." };
+        if (reading.read !== true) return { hex: data, why: String(reading.why || "The arguments were not read.") };
+        return { json: setOut(reading.json), note: "as the service's schema reads them today" };
+    };
+
+    /** Digits (a whole number, "-" before one below nought) as a BigInt; undefined: not that. The figures of a bill are 64-bit numbers, handed as digits. */
+    const whole = (digits) => (typeof digits === "string" && /^-?\d+$/.test(digits) ? BigInt(digits) : undefined);
+    const grouped = (n) => (n < 0n ? "-" : "") + String(n < 0n ? -n : n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    /** A time in nanoseconds as milliseconds with three places: 1234567 -> "1.235 ms". Below a microsecond: "812 ns". */
+    const ranFor = (ns) => {
+        if (ns < 1000n) return `${ns} ns`;
+        const micro = (ns + 500n) / 1000n;
+        return `${grouped(micro / 1000n)}.${String(micro % 1000n).padStart(3, "0")} ms`;
+    };
+    const bytesOf = (n) => `${grouped(n)} ${n === 1n ? "byte" : "bytes"}`;
+
+    /**
+     * WHAT THE PAGE SAYS OF WHAT A TRANSACTION WAS BILLED. The network tells the account that pays, once, as the
+     * block is made, and names no transaction; the supervisor puts a bill on a row ONLY where it is certain whose it
+     * is (one bill heard for that account in the block, and one transaction of its from this browser in it):
+     *   row.billed      whole numbers as digits: cpuNs, netBytes, diskAdded, diskRemoved, cost
+     *   row.billShared  { bills, sent }: that many bills and that many transactions from here in the block; not told apart
+     * Answers null (the network named no block: there is no bill to speak of), `{ lines }` or `{ sentence }`.
+     * A figure that is missing or no whole number is never shown as nought: the bill then reads as not heard.
+     */
+    const billOf = (row) => {
+        if (!row.answer || !row.answer.block) return null;
+        const shared = row.billShared;
+        if (shared && (shared.bills > 1 || shared.sent > 1)) {
+            const n = Math.max(Math.trunc(Number(shared.bills) || 0), Math.trunc(Number(shared.sent) || 0));
+            return { key: "shared", sentence: `Billed with ${count(n - 1)} other${n === 2 ? "" : "s"} of this account in this block: not told apart.` };
+        }
+        const b = row.billed || {};
+        const [cpu, added, removed, net, cost] = [b.cpuNs, b.diskAdded, b.diskRemoved, b.netBytes, b.cost].map(whole);
+        if ([cpu, added, removed, net, cost].some((n) => n === undefined) || [cpu, added, removed, net].some((n) => n < 0n)) return { key: "none", sentence: "Not heard on this device." };
+        const disk = added === 0n && removed === 0n ? "none" : [added > 0n ? `+${bytesOf(added)}` : "", removed > 0n ? `-${bytesOf(removed)}` : ""].filter(Boolean).join(", ");
+        return {
+            key: "billed",
+            lines: [
+                ["CPU time", ranFor(cpu)],
+                ["Disk", disk],
+                ["Network", bytesOf(net)],
+                ["Fuel", cost < 0n ? `${grouped(-cost)} given back` : grouped(cost)],
+            ],
+        };
+    };
+
     /** A size in bytes for a person: "812 bytes", "12.4 KiB", "3.0 MiB", "1.25 GiB". Cut, never rounded up to the next unit's 1,024. */
     const sizeOf = (bytes) => {
         const n = Math.max(0, Math.trunc(Number(bytes) || 0));
@@ -252,6 +352,23 @@
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
         space: { text: "What is removed for age or space leaves half of its id and its date.", to: "how-space" },
+        read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
+        bill: { text: "Told once to the account that pays, as the block is made. A browser not listening has no bill.", to: "how-bill" },
+    };
+
+    /**
+     * A PRESS ON A LINK OF THE PAGE: the place of this page it leads to, which the page then goes to ITSELF (it writes
+     * the address and draws), or nothing, which leaves the press to the browser. The page goes itself for a plain
+     * press on a link to `#/...`. Followed as a link, that is a move inside the same document, and in WebKit the
+     * frame around the page fires `load` for such a move, which Home reads as the page having left for another,
+     * and covers it (gofractally/psibase#2723; seen in Playwright's WebKit 27.2, and Chromium fires none).
+     * `history.pushState` to the same address fires none in either. A press with a key held, or with another
+     * button, is the browser's own (a new tab). `same`: the address is that place already, so nothing is written.
+     */
+    const placeOf = (press, href, hash) => {
+        if (!press || press.defaultPrevented || press.button !== 0 || press.metaKey || press.ctrlKey || press.shiftKey || press.altKey) return undefined;
+        if (typeof href !== "string" || !href.startsWith("#/")) return undefined;
+        return { to: href, same: href === hash };
     };
 
     /** What the page says while Home has its question up. */
@@ -259,7 +376,7 @@
 
     const ways = {
         where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip,
-        keptOf, largeOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
+        keptOf, largeOf, setOut, argumentsOf, billOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal, placeOf,
         TIPS, ASKING, WAITED_MS, KEEP_CHOICES, QUOTA_CHOICES,
     };
     if (typeof module === "object" && module.exports) module.exports = ways;

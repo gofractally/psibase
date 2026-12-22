@@ -98,6 +98,77 @@ A row's `state` is one word for what the node said: `sent` (no answer recorded),
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
 the node answered with another id than the one that was sent.
 
+## What a transaction was billed
+
+A row in a block may say what the network billed for it:
+
+| on the row | |
+|---|---|
+| `billed` | `{ cpuNs, netBytes, diskAdded, diskRemoved, cost }`: the time it ran (ns), its size (bytes), the billed bytes its writes added to the chain's state and those they removed, and what that cost in all, in the billing token's smallest unit (below nought: more was paid for disk given back than was charged). Each as digits: they are 64-bit numbers, and a row is JSON on its way to a page |
+| `billShared` | `{ bills, sent }`: the paying account got that many bills in the block, and this browser sent that many of its transactions in it. They are not told apart, and the row has no figures |
+| neither | no bill was heard for it in this browser |
+
+**Where it comes from.** The billing service (`vserver`) emits one UI event to the PAYER of
+each transaction, `Billed` (`packages/system/VirtualServer/INTERFACE.md`): 201 bytes, kept
+nowhere on the chain unless the account asked for a history. Its own plugin subscribes to
+that service's events for its user while it is loaded, and it is loaded before a transaction
+is built (it is asked for the fuel). The events arrive on the host's one event socket.
+`host/events.ts` hands each block's events of a subscription to `host/billed-tap.ts`, which
+reads the bills among the billing service's and says them (`host/billed.ts`): an account's
+bills of that block as their number, with the one bill's figures where it is one. Whoever
+serves the host's frames (`host/remote.ts`) posts that to every frame on the host, as
+`billed`, where the account is the host's user. A frame hands it to the log
+(`signed-log.ts` `heardBilled`), which holds it in memory if the frame sent something in the
+last ten minutes, and the fold ties it to the rows (`signed-rows.ts` `billsFor`). What a
+frame is handed is checked as anything another context says: an account's name, a block's
+number, a count from 1 to 65,535 (`MOST_BILLS`; a sum stays at it), and the one bill's five
+figures as digits.
+
+**Nobody new is told anything, and the node is asked nothing more.** No request is added, no
+subscription, no query; the billing service and its plugin are as they were, and none of the
+plugin's tables is read. What moves is inside this origin: from the user's host to the
+user's frames. An app the person gave leave to read the log reads the figures on its rows.
+
+**A bill names no transaction**, so it is tied by its block alone, and only where that leaves
+no doubt:
+
+- THE ROWS OF A BLOCK'S BILLS are those the node says are in that block (`in-block` or
+  `final`) and whose payer is the billed account. The payer is the sender of the
+  transaction's first action.
+- ONE BILL AND ONE ROW: the row gets the figures.
+- ANYTHING ELSE: each of those rows gets `billShared`. Nothing is guessed, by size, by order
+  or by what is left over. A row that had figures loses them when a second row or a second
+  bill of its block turns up.
+
+The node sends a transaction's events as it is applied, a notice for each transaction, so a
+block's bills come one by one and are added up; a bill said twice is then one of two, which
+is told apart from nothing, and is never one of one by mistake.
+
+**When a row in a block has no bill.** All of these read "Not heard on this device" in
+Activity:
+
+- the billing plugin was not loaded in the host that sent (a push by a sign-in page; a host
+  whose subscription had dropped at that moment);
+- the account turned its billing events off (`BILLING_QUIET`);
+- ANOTHER ACCOUNT PAYS (the account of a role; a sponsor): the bill goes to that account;
+- the frame that sent was closed, or reloaded, before the answer was folded: a bill is held
+  in the frame's memory only, for ten minutes, for at most 32 blocks;
+- the row is not among the account's newest 32 when the bill is tied;
+- the transaction failed or expired: only a row in a block is tied.
+
+**Not told apart, though only one transaction was sent from here**: another device of the
+account sent one in the same block; or the same bill was heard twice. That happens when the
+chain gave up a block and applied the transaction again in a block of the same number (the
+bills of both are counted), and when one frame is on two hosts that both hear the user's
+bills (the user's own and the same user's in a role, in a browser with no shared worker).
+
+**What the tie rests on.** The payer gets one bill for each of its transactions in a block,
+or none at all. Not seen from here: an account whose billing events were turned off or on
+inside that very block, with another device's transaction beside this one. And the figures
+are of the block the node named when it answered: where the chain switched forks afterwards,
+they are of the block that was left, like the answer itself. The figures are the node's word
+as the answer is; nothing checks them.
+
 ## The seam: every place that pushes
 
 `host/signed-log.ts`. One call before the request and one with the answer:
@@ -446,13 +517,26 @@ No page of an app and no plugin can reach that object.
   the row is handed over under that name, with that name where an action's sender is the
   same number. Leave to read is kept the same way. Another long-named sender, a service or a
   method with no spelling stays number text.
-- Fuel per transaction in a row (a row is additive: it has room).
-- HOME'S SHEET FOR A LOWERED LIMIT, AND ITS CARRY OF `whole`, `space` AND `keep`, HAVE NOT
-  BEEN SEEN ON A RUNNING NODE. They are built ("For Home") and tested without a browser, the
-  frame's messages played to Home's real carry; the sheet has been seen in Chromium and in
-  Playwright's WebKit on made-up questions only. No test runs Home's carry against this
-  frame's real code. Activity's screen for the space and the two settings is built
-  (`packages/user/Activity/README.md`) and has been seen only on made-up rows.
+- A BILL FOR A TRANSACTION ANOTHER ACCOUNT PAYS FOR (a role's account, a sponsor), and a
+  bill kept past the frame that heard it ("What a transaction was billed").
+- OF HOME'S SHEET FOR A LOWERED LIMIT AND ITS CARRY OF `whole`, `space` AND `keep`, WHAT A
+  RUNNING NODE HAS NOT SHOWN. Seen on a node, in Chromium and in Playwright's WebKit
+  (`ui/e2e/signed-log.mjs`, "On a node" below): the bytes reach Activity inside Home; the
+  space is this frame's count; a raise is taken at once; a lowering is put to the person in
+  Home's page and waits; a limit that removes rows removes exactly the oldest; a no changes
+  nothing and is quiet for its minute. NOT seen on a node, and held without a browser: the
+  question closed with nothing pressed, no answer in its time, figures that change between
+  the question and the yes, a row in its shorter form, a limit of age that removes something.
+- IN WEBKIT THE LOG IS ONE FOR EACH ADDRESS IN THE ADDRESS BAR. That engine keeps a frame's
+  IndexedDB apart for each top-level origin, on one site too (gofractally/psibase#2376), and
+  the log is this origin's IndexedDB. So what this frame noted under an app's own tab is not
+  in the log it reads under Home, and Activity in Home lists only what was sent inside Home;
+  the space counted, the two settings and the remembered lines are each address's own as
+  well. Seen on a node in Playwright's WebKit (a transfer sent from the wallet's own tab is
+  not in Activity's list; one sent from the wallet inside Home is). Nothing is built against
+  it and the person is told nothing of it yet. Whatever comes to flag a transaction "not
+  sent from here" must not take one sent under another address of the same browser for a
+  stranger's.
 - HOME'S WORD ON HOW ITS WINDOW RUNS ("For Home") HAS NOT BEEN SEEN ON A RUNNING NODE: each
   side is tested by itself, with the other's message played by the test. The frame's entry
   (`host-entry.ts`), which lets the word in to the frame, is under no test. The frame does
@@ -464,6 +548,9 @@ No page of an app and no plugin can reach that object.
 (whole and pruned, and what a page is handed of each), `signed-space.test.ts` (the count,
 the two settings and what they remove, what is remembered, the database's form),
 `signed-erase.test.ts` (what a sign-out, one app's clearing and the erase each leave),
+`signed-billed.test.ts` (which rows a block's bills are tied to, and the fold),
+`billed-tap.test.ts` (the bill read from the node's event; the socket's one line),
+`remote-billed.test.ts` (from the host to its frames),
 `signed-long-names.test.ts`, `signed-sites.test.ts`
 (every place that pushes), `signed-reader.test.ts` (whose log, the leave, the space, the
 dock's seven actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
@@ -483,11 +570,15 @@ with a tab's storage and a frame for each load); each
 with planted faults (`*.faults.mjs` beside them; `level.faults.mjs` plants this frame's half
 of that word too).
 
-ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
-(`tools/page-load/boot-chain.sh`, then `psibase install Activity`):
+ON A NODE: `ui/e2e/signed-log.mjs` against a running chain (`tools/page-load/boot-chain.sh`,
+then `psibase install Activity`), in Chromium with a virtual passkey or, with
+`WALK_BROWSER=webkit`, in Playwright's WebKit with a passkey of the walk's own. WebKit needs
+the chain under a name it takes for one site (`<name>.lvh.me`, with `PSIBASE_CA` the
+directory of that name's certificate authority); the file's head says what stands in for
+Safari there, and that it is not Safari.
 
 ```
-PSIBASE_HOST=<host> PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
+PSIBASE_HOST=<host> [PSIBASE_CA=<dir>] [WALK_BROWSER=webkit] PLAYWRIGHT_CORE=<dir with node_modules/playwright-core> node signed-log.mjs <https-port>
 ```
 
 A new account sends a transfer from the wallet's page; the row's id is the id the node
@@ -496,6 +587,22 @@ those bytes and the node's level, outcome and block. Then: every push the browse
 row if a document of this origin sent it; a refused push is a row; the log outlives the tab;
 no app reads it without leave; with leave the page library's call gives the rows; a
 transaction from the App Store's page inside Home names the App Store, shown in Home; signed
-out, nothing is read and the rows are kept. The leave is written by the walk in this
-origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
-one that does not note the node's answer.
+out, nothing is read and the rows are kept. For the wallet's own tab the leave is written by
+the walk in this origin's frame, standing in for Home, which asks only for a page it shows.
+
+INSIDE HOME, with Home's own question answered by a press: the wallet in Home's dock sends
+a transfer from its Send screen, and its row names the wallet, shown in Home; Activity lists
+it and shows its arguments, its bill and the bytes that were sent; Activity's line and its
+screen of what is kept say what the walk counts in the browser's database by a reader of
+its own, which is this frame's running count; a raised limit is taken at once and Home asks
+nothing; a lowered one comes up in Home's page with what would go today, and nothing
+changes until the answer; a space that holds all but the oldest rows to the byte removes
+exactly those, their remembered lines stay, and Activity lists what is left; "Not now"
+changes nothing and the same change asked again at once is refused with nobody asked. Home
+goes on showing Activity after a press on a line of its list (gofractally/psibase#2723).
+
+It was seen to fail on a supervisor with no log and on one that does not note the node's
+answer; and, each on a chain of its own, on one that takes a lowered limit unasked, one that
+settles the space a row too far, one with no quiet minute after a no, one that puts a raise
+to the person, and on a Home that carries "Keep less" to this frame as a no: each at the
+step that says so.

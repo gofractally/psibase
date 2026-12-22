@@ -20,6 +20,10 @@ vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => "https://x/sign-in" } },
     // (The page in Home: the test says whether it is framed there, and hears what it asks of Home.)
     onlyInHome: () => inHome.leaving,
+    // (Home's address on this network, where the page's host is an app's host on one; and an app's place in Home,
+    // answered here as what it was asked with: the spelling itself is the library's.)
+    dockOrigin: () => inHome.dock,
+    appAddressInDock: (path: string, hash: string, at: { protocol: string; host: string }) => `in-home(${path} ${hash} ${at.protocol} ${at.host})`,
     dock: {
         get framed() {
             return inHome.framed;
@@ -50,6 +54,8 @@ vi.mock("@psibase/common-lib", () => ({
 const inHome = vi.hoisted(() => ({
     leaving: false,
     framed: false,
+    /** Home's address on this network; undefined: the page's host is no app's host on a network. */
+    dock: undefined as string | undefined,
     asked: [] as string[],
     route: undefined as ((path: string) => void) | undefined,
     /** The live queries the live hooks opened, and the calls they made. */
@@ -128,6 +134,7 @@ beforeEach(() => {
     window.history.replaceState(null, "", "#");
     inHome.opened.length = 0;
     inHome.called.length = 0;
+    inHome.dock = undefined;
 });
 afterEach(() => void vi.restoreAllMocks());
 
@@ -398,8 +405,33 @@ describe("the Profile tab", () => {
         expect(words("profile-invited")).toBe("Invited by @bob42.");
         expect(at("profile-kind")).toBeNull();
         expect(words("profile-access")).toBe("Signed in");
-        // Nothing here is the page's primary action, and nothing leads out of the page.
+        // Nothing here is the page's primary action; the one way out of the page is to what the account did.
         expect(primaries()).toEqual([]);
+        expect([...document.querySelectorAll<HTMLElement>("#page a")].map((link) => link.dataset.testid)).toEqual(["profile-activity"]);
+    });
+
+    it("YOUR ACTIVITY: the way to what the account signed in sent, a plain line under \"Signed in\" in its own card, where the hooks say; another account's profile has none, nor has a page that cannot offer it", async () => {
+        await open({}, "profile");
+        const way = at("profile-activity")!;
+        expect(way.tagName).toBe("A");
+        expect(way.textContent).toBe("Your activity");
+        expect(way.getAttribute("href")).toBe("https://home.psinet.example/@activity/");
+        expect(way.closest('[data-testid="profile"]')).not.toBeNull();
+        // A LINE OF THE ACCOUNT'S FACTS, the one after "Signed in": a link, not a second button beside Edit.
+        expect(way.className).toBe("inline");
+        expect(at("profile-access")!.nextElementSibling).toBe(way.parentElement);
+        expect(way.parentElement!.dataset.spec).toBe("profile.activity");
+        expect(way.parentElement!.textContent).toBe("Your activity");
+        // ANOTHER ACCOUNT, shown to the same person: what is kept on this device is what THEY sent.
+        document.body.innerHTML = '<main id="page"></main>';
+        await open({}, "profile", "acme24");
+        expect(words("profile-access")).toBe("One of its owners");
+        expect(at("profile-activity")).toBeNull();
+        // NOWHERE TO LEAD: no link, and nothing in its place.
+        document.body.innerHTML = '<main id="page"></main>';
+        await open({ links: { activity: () => "" } }, "profile");
+        expect(words("profile-access")).toBe("Signed in");
+        expect(at("profile-activity")).toBeNull();
         expect(document.querySelector("#page a")).toBeNull();
     });
 
@@ -1037,6 +1069,32 @@ describe("the Services tab", () => {
 });
 
 describe("the live page", () => {
+    it("YOUR ACTIVITY leads to Activity's place in Home, made from the page's own address and asked of nobody; on a host that is no network's there is no such link", async () => {
+        const { hooks: live } = await import("./hooks-live");
+        // (No dock for this page's host: nothing is offered.)
+        expect(live.links.activity()).toBe("");
+        // THE PAGE AT ITS OWN HOST ON A NETWORK (a port too, as a development chain has).
+        const browser = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+        const before = window.location.href;
+        browser.setURL("https://accounts.psinet.example:8090/");
+        try {
+            inHome.dock = "https://home.psinet.example:8090";
+            // (The app's host is this page's own with its first name changed: the same network, the same port, the same protocol.)
+            expect(live.links.activity()).toBe("in-home(/  https: activity.psinet.example:8090)");
+            const page = mount(document.getElementById("page")!, live, "profile");
+            await page.idle();
+            expect(words("profile-access")).toBe("Signed in");
+            expect(at("profile-activity")!.getAttribute("href")).toBe("in-home(/  https: activity.psinet.example:8090)");
+            expect([...document.querySelectorAll<HTMLElement>("#page a")].map((link) => link.dataset.testid)).toEqual(["profile-activity"]);
+            // (Nothing was asked for it: no call, and no query but the two the page always has.)
+            expect(inHome.called).toEqual([]);
+            expect(inHome.opened.length).toBe(2);
+            page.stop();
+        } finally {
+            browser.setURL(before);
+        }
+    });
+
     it("shows only what the accounts plugin can say today: the account, and where a service's program is replaced; no Security tab, no listing, nothing empty or promised", async () => {
         const { hooks: live } = await import("./hooks-live");
         window.history.replaceState(null, "", "#security");
@@ -1085,8 +1143,8 @@ describe("the live page", () => {
 
 /** Every screen of the mock: each sample account on each tab, and each step of a change. */
 const SCREENS = (["alice1", "acme24", "croquet5", "teaparty3", "bob42"] as const).flatMap((account) => (["profile", "security", "services"] as const).map((tab) => [account, tab] as const));
-/** The way out of Accounts that a link may be: an auth service's own page, or the App Store. */
-const WAYS_OUT = ["service-page", "services-list", "services-manage"];
+/** The way out of Accounts that a link may be: an auth service's own page, the App Store, or the Activity app. */
+const WAYS_OUT = ["service-page", "services-list", "services-manage", "profile-activity"];
 
 /** The sentences that explained the page or the model: none is to come back, on any screen. */
 const EXPLAINING =
@@ -1117,14 +1175,14 @@ describe("every screen", () => {
         }
     });
 
-    it("leads out of the page only by a way that says where: an auth service's own page, or the App Store", async () => {
+    it("leads out of the page only by a way that says where: an auth service's own page, the App Store, or Activity", async () => {
         for (const [account, tab] of SCREENS) {
             document.body.innerHTML = '<main id="page"></main>';
             const { both } = await open({}, tab, account);
             await both();
             const links = [...document.querySelectorAll<HTMLElement>("#page a")];
             expect(links.map((link) => link.dataset.testid).filter((testid) => !WAYS_OUT.includes(testid!)), `${account} ${tab}`).toEqual([]);
-            for (const link of links) expect(link.textContent || link.getAttribute("aria-label"), `${account} ${tab}`).toMatch(/page|App Store/);
+            for (const link of links) expect(link.textContent || link.getAttribute("aria-label"), `${account} ${tab}`).toMatch(/page|App Store|activity/);
             expect(outsideDetails(), `${account} ${tab}`).not.toMatch(/More to come|coming soon/i);
         }
     });

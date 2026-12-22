@@ -18,8 +18,12 @@
 //   9. Services: the page says in one plain sentence where a service's program is replaced, and draws no button for
 //      it. WITH A FILE (the file shown checked, the confirming press, the program replaced) IS NOT WALKED HERE, and
 //      the walk says so in a line of its own: it is done in the terminal (../SPEC.md, `services.replace`);
-//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of Home at the page's place.
-// (No step 11: the page's own address typed in a tab ending in Home needs the node's server half, which follows this branch.)
+//  10. Home's Appearance (Settings) is the page's: Dark, then Light, each after a reload of Home at the page's place;
+//  11. Profile, "Your activity": the line is on the person's own profile, under "Signed in", and on no other
+//      account's. One press shows Activity's page in the App Store, in Home, with "Add app" (a new person has not
+//      added it); no tab opens and the tab stays in Home. THIS STEP NEEDS A NETWORK THAT HAS THE ACTIVITY PACKAGE
+//      (every default set with Home has it): on one without, Home has no app to show and the step is a FAIL.
+// (Not walked: the page's own address typed in a tab ending in Home needs the node's server half, which follows this branch.)
 //
 // NOT WALKED, and said so in a line of its own: another app asking to replace the program (no app of the network
 // asks today), and "Remove" of a trusted app (there is none without such a request).
@@ -503,6 +507,73 @@ await step("10. Home's Appearance is the page's: Dark, then Light, each after a 
     return `Dark: ${dark.colours}; Light: ${light.colours}`;
 });
 
-// (No step 11 here: the page's own address typed in a tab ending in Home is walked with the node's server half, which follows this branch.)
+// ------------------------------------------------------------------ 11: the way to what the person sent
+const ACTIVITY = "activity";
+await step(`11. Profile, "Your activity": on ${NAME}'s own profile and on no other account's; one press shows Activity's page in the App Store, in Home, with "Add app"`, async () => {
+    const line = () =>
+        tab.evaluate(() => {
+            const a = document.querySelector('[data-testid="profile-activity"]');
+            return a ? { words: (a.textContent ?? "").replace(/\s+/g, " ").trim(), to: a.href, under: document.querySelector('[data-testid="profile-access"]')?.nextElementSibling === a.parentElement } : null;
+        });
+    await openTab("profile");
+    // ANOTHER ACCOUNT'S PROFILE (the service's own account: every network has it): no such line. A new person owns
+    // no account whose row could be pressed, so the page is taken there BY ITS OWN CHANGE OF PLACE, in the document
+    // that is up, as Back and Forward make one (../src/main.ts, the event of `placeEvent`). Not by loading Home at
+    // that account's address: seen on a scratch chain, the page then shows the person's own account all the same.
+    await tab.evaluate((to) => {
+        history.pushState(null, "", to);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+    }, `/${APP}/profile`);
+    const other = await until(`the profile of @${APP}, and the page saying who is signed in`, async () => {
+        const d = await drawn();
+        const signedIn = words(await tab.locator(by("viewing")).innerText().catch(() => ""));
+        return d.name === `@${APP}` && signedIn.startsWith(`You are signed in as @${NAME}.`) ? d : undefined;
+    });
+    check(other.access !== "Signed in", `the profile of @${APP} says "${other.access}" to ${NAME}`);
+    // (Of an account that is not the person's the page says no fact today, so nothing drawn tells that its facts
+    // have come: the line is looked for again and again for two seconds, and a single sight of it is the fault.)
+    for (const end = Date.now() + 2000; Date.now() < end; await page.waitForTimeout(100)) {
+        const there = await line();
+        check(there === null, `the profile of @${APP} has the line "${there?.words}" (to ${there?.to})`);
+    }
+    await shot(page, "profile-of-another");
+    // THE PERSON'S OWN, by the page's own press back to it: the line, under "Signed in", leading to Activity's place in Home.
+    await press(tab, by("back"), `the profile of @${APP}`);
+    const own = await until(`${NAME}'s own profile, with why ${NAME} may act as it`, async () => {
+        const d = await drawn();
+        return d.name === `@${NAME}` && d.access ? d : undefined;
+    });
+    check(own.access === "Signed in", `${NAME}'s own profile says "${own.access}"`);
+    const said = await until(`the line on ${NAME}'s own profile`, line, 15000);
+    await shot(page, "your-activity");
+    check(said.words === "Your activity", `the line says "${said.words}"`);
+    check(said.to === `${HOME}/@${ACTIVITY}/`, `the line leads to ${said.to}`);
+    check(said.under, 'the line is not the one under "Signed in"');
+    const pagesBefore = context.pages().filter((p) => !p.isClosed()).length;
+    const promptsBefore = asked().length;
+    opened = undefined;
+    tops.length = 0;
+    await press(tab, by("profile-activity"), "Profile");
+    // (Home asks the App Store about the app before it shows anything of it: waited for, not timed.)
+    const frameOf = (app) => page.frames().find((f) => f !== page.mainFrame() && f.parentFrame() === page.mainFrame() && hostOf(f) === `${app}.${root}`);
+    const store = await until('Activity\'s page in the App Store, in Home, with "Add app"', async () => {
+        const f = frameOf("appstore");
+        return f && homeAt() === `/@appstore/app/${ACTIVITY}` && (await f.locator('button:has-text("Add app")').first().isVisible()) ? f : undefined;
+    });
+    await shot(page, "activity-in-the-store");
+    const shown = words(await store.locator("body").innerText());
+    check(/\bActivity\b/.test(shown), `the App Store's page says: "${shown.slice(0, 300)}"`);
+    // (Not added, so not framed: nothing of Activity's own is loaded until the person adds it.)
+    check(!frameOf(ACTIVITY), "Home framed Activity for a person who has not added it");
+    check(!opened && context.pages().filter((p) => !p.isClosed()).length === pagesBefore, `a tab or window was opened: ${context.pages().map((p) => p.url()).join(", ")}`);
+    const left = tops.filter((u) => new URL(u).host !== `home.${root}`);
+    check(left.length === 0, `the tab left Home on the way: ${tops.join(" -> ")}`);
+    const onTheWay = asked().slice(promptsBefore);
+    check(onTheWay.length === 0, `the passkey was asked for on the way, ${onTheWay.length} time(s): ${onTheWay.join(", ")}`);
+    const bar = words(await page.locator("#carried").innerText().catch(() => ""));
+    return `@${APP}'s profile: no line; ${NAME}'s: "${said.words}" -> ${said.to}; pressed: Home at ${homeAt()}, the App Store's page with "Add app"; Home's line: "${bar}"`;
+});
+
+// (Not walked here: the page's own address typed in a tab ending in Home is walked with the node's server half, which follows this branch.)
 
 await finish();

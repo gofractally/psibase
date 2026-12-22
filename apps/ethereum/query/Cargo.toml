@@ -1,6 +1,6 @@
 [package]
 name = "ethbridge-query"
-description = "eth+1: the bridge's terms and totals, an account's own deposits and withdrawals, the batches: one schema, served as pql"
+description = "eth+1: the bridge's terms and coins, an account's own deposits and withdrawals, the batches: one schema, served as pql"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

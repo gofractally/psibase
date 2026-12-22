@@ -65,7 +65,11 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// listed by its own package's postboot.
 /// `verify-384`: the P-384 key type, listed by a package of its own beside
 /// its verify service's (VerifyP384Listing; gofractally/psibase#2554).
-const PRODUCTION: [(&str, &str); 16] = [
+/// `activity`: what this browser sent as the person; in every default set
+/// that has Home (the Accounts page leads there; gofractally/psibase#3064),
+/// listed by its own package's postboot.
+const PRODUCTION: [(&str, &str); 17] = [
+    ("activity", "Activity"),
     ("appstore", "App Store"),
     ("auth-multi", "Shared accounts"),
     ("chat", "Chat"),
