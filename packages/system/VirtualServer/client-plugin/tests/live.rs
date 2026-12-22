@@ -197,6 +197,81 @@ fn a_failure_is_kept_in_words_and_the_read_is_made_again_when_the_query_is_opene
     );
 }
 
+const DENIED: &str = "permission denied: 'alice' must authorize your app to make this query.";
+
+/// The service's answer to a query of which it refuses a field. `whole`:
+/// as a service that parsed query text itself wrote it, all of `data`
+/// null. Otherwise as one that answers compiled queries writes it
+/// (gofractally/psibase#3079): the refused fields null beside their
+/// errors, and the others answered. (For the disk that is the answer
+/// recorded from a chain to this plugin's own question, asked for an
+/// account that had not allowed it; the fuel's is written after it.)
+fn refused(whole: bool, query: &str) -> Vec<u8> {
+    let error = |path: &str| {
+        format!(
+            r#"{{"message":"{DENIED}","locations":[{{"line":1,"column":42}}],"path":["{path}"]}}"#
+        )
+    };
+    let said = if whole {
+        format!(r#"{{"data":null,"errors":[{}]}}"#, error("userResources"))
+    } else if query.contains("diskAccount") {
+        format!(
+            r#"{{"data":{{"billingToken":{{"precision":4,"label":"psi"}},"diskAccount":null,"diskState":{{"spotPrice":"2630.3724"}},"diskParams":{{"giveBackFeePpm":100000}},"userResources":null,"getBillingConfig":{{"historyPrice":0}}}},"errors":[{},{}]}}"#,
+            error("diskAccount"),
+            error("userResources")
+        )
+    } else {
+        format!(
+            r#"{{"data":{{"userResources":null,"newAccountFuel":"10.0000"}},"errors":[{}]}}"#,
+            error("userResources")
+        )
+    };
+    psio::to_pssz(&said.into_bytes())
+}
+
+/// The fault this catches: a field the service REFUSED taken for an
+/// account with nothing, because the answer has a `data` to read (no
+/// fuel, no disk, where the truth is "you may not ask"). The view is told
+/// the refusal in the service's words, for the fuel and for the disk, in
+/// either way a refusal is written; never a figure.
+#[test]
+fn a_field_the_service_refuses_is_said_as_its_refusal_and_never_as_a_figure() {
+    start("alice");
+    let (fuel, disk) = (Prepared::new(FUEL), Prepared::new(DISK));
+    for (n, whole) in [(0, true), (1, false)] {
+        let refusing = |query: &str| {
+            if query.contains("userResources(account") {
+                Ok(refused(whole, query))
+            } else {
+                node("50.0000")(query)
+            }
+        };
+        let (a, b) = (
+            open(7 + 2 * n, fuel.request("{}")),
+            open(8 + 2 * n, disk.request("{}")),
+        );
+        let asked = serve_with(&refusing);
+        assert!(
+            asked.iter().any(|q| q.contains("escrow"))
+                && asked.iter().any(|q| q.contains("diskAccount")),
+            "{asked:?}"
+        );
+        for (what, said) in [
+            ("fuel", fuel.read(&last(a).expect("the fuel").answer)),
+            ("holding", disk.read(&last(b).expect("the disk").answer)),
+        ] {
+            assert_eq!(said["data"][what], serde_json::Value::Null, "{said}");
+            assert_eq!(
+                said["errors"][0]["message"],
+                format!("the resource service: {DENIED}"),
+                "{what}, the whole of data null: {whole}"
+            );
+        }
+        withdraw(a);
+        withdraw(b);
+    }
+}
+
 /// The fault this catches: what was read for one account answered to the
 /// next one signed in at the same client (`evaluate` keeping its reads
 /// across accounts): bob would be shown alice's fuel.
