@@ -227,6 +227,12 @@ pub mod tables {
     }
 }
 
+/// What `credit` says, and `collect` where nothing can be paid, when the
+/// service does not hold a share on top of all that is earned and not
+/// yet claimed.
+pub const NOT_FILLED: &str =
+    "the pot does not hold this share: it is credited once the pot is filled";
+
 /// The sub-account a round's program is installed on.
 pub fn program_account(service: psibase::AccountNumber, window: u32) -> psibase::AccountNumber {
     service.with_subaccount(psibase::Subaccount(2 + (window & 1) as u8))
@@ -238,8 +244,8 @@ pub fn program_account(service: psibase::AccountNumber, window: u32) -> psibase:
     ui_events = "powerplay_core::ui::PowerPlayUi"
 )]
 pub mod service {
-    use crate::program_account;
     use crate::tables::*;
+    use crate::{program_account, NOT_FILLED};
     use powerplay_core::ui::PowerPlayUi;
     use powerplay_core::{
         adjust, closed, round_seed, share, takes, weight, window_of, Hash, Ticket, MAX_BATCH,
@@ -621,12 +627,14 @@ pub mod service {
         let Some(held) = HeldTable::new().get_index_pk().get(&(window, account)) else {
             abort_message("the account holds nothing in that round");
         };
-        credit_held(&state, round, held);
+        require(credit_held(&state, round, held), NOT_FILLED);
     }
 
     /// What `credit` does once it has the closed round and what the
-    /// account holds in it.
-    fn credit_held(state: &State, mut round: Round, held: Held) {
+    /// account holds in it. False, and nothing is changed: the service
+    /// does not hold the share on top of all that is earned and not yet
+    /// claimed.
+    fn credit_held(state: &State, mut round: Round, held: Held) -> bool {
         let (window, account) = (held.window, held.account);
         let rounds = RoundTable::new();
         let table = HeldTable::new();
@@ -650,9 +658,7 @@ pub mod service {
             let holds = Tokens::call().getBalance(round.token, get_service()).value;
             total.amount = match total.amount.checked_add(amount) {
                 Some(sum) if sum <= holds => sum,
-                _ => abort_message(
-                    "the pot does not hold this share: it is credited once the pot is filled",
-                ),
+                _ => return false,
             };
             row.amount += amount;
             owed.put(&total).unwrap();
@@ -687,6 +693,7 @@ pub mod service {
         if gone {
             PowerPlayUi::Gone { window }.emit_public();
         }
+        true
     }
 
     /// PAYS THE SENDER ALL IT HAS EARNED, in one transfer. Answers the
@@ -713,13 +720,18 @@ pub mod service {
     /// The sender needs no clock: the chain decides which of its rounds
     /// are closed. A round that still takes wins is left as it is.
     ///
+    /// WHERE THE SERVICE DOES NOT HOLD A SHARE (`credit`'s rule), the
+    /// crediting stops at that round: the rounds before it are paid, and
+    /// that round and the ones after it wait for the next `collect`. One
+    /// round the balance does not cover never keeps back the others.
+    ///
     /// Emits what `credit` does for each round, then `Paid` (to the
     /// sender) where something was paid.
     ///
     /// Refused: "none of your rounds has closed yet" (nothing was
-    /// earned and no round of the sender's is closed); and `credit`'s
-    /// "the pot does not hold this share: it is credited once the pot is
-    /// filled".
+    /// earned and no round of the sender's is closed); "the pot does not
+    /// hold this share: it is credited once the pot is filled" (nothing
+    /// was earned, and the oldest closed round's share is not held).
     #[action]
     fn collect() -> u64 {
         let account = get_sender();
@@ -735,19 +747,23 @@ pub mod service {
             .take_while(|held| closed(held.window, window))
             .take(MAX_COLLECT)
             .collect();
-        let mut credited = false;
+        let (mut credited, mut unfilled) = (false, false);
         for held in mine {
             let round = RoundTable::read().get_index_pk().get(&held.window).unwrap();
             // The service keeps one amount an account, in one token.
             if *token.get_or_insert(round.token) != round.token {
                 break;
             }
-            credit_held(&state, round, held);
+            if !credit_held(&state, round, held) {
+                unfilled = true;
+                break;
+            }
             credited = true;
         }
         match pay_earned(account) {
             Some(amount) => amount,
             None if credited => 0,
+            None if unfilled => abort_message(NOT_FILLED),
             None => abort_message("none of your rounds has closed yet"),
         }
     }

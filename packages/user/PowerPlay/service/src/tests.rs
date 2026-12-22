@@ -7,7 +7,7 @@
 #![allow(non_snake_case)]
 
 use crate::tables::*;
-use crate::{program_account, Wrapper};
+use crate::{program_account, Wrapper, NOT_FILLED};
 use powerplay_core::ui::PowerPlayUi;
 use powerplay_core::{
     share, weight, window_of, Hash, Ticket, MAX_BATCH, MAX_WEIGHT, MIN_DIFFICULTY, WEIGHT_SCALE,
@@ -1221,10 +1221,7 @@ fn a_share_the_balance_does_not_cover_waits(chain: psibase::Chain) -> Result<(),
     assert_eq!(t.submit(alice, w, &[wins[0].0]), Ok(wins[0].1));
     t.next_window();
     t.next_window();
-    assert_eq!(
-        t.credit(w, alice),
-        "the pot does not hold this share: it is credited once the pot is filled"
-    );
+    assert_eq!(t.credit(w, alice), NOT_FILLED);
     assert_eq!((t.earned(alice), t.owed()), (0, 0));
     assert!(t.held(w, alice).is_some());
     tokens::Wrapper::push_from(&chain, issuer)
@@ -1242,6 +1239,112 @@ fn a_share_the_balance_does_not_cover_waits(chain: psibase::Chain) -> Result<(),
     assert_eq!(t.credit(w, alice), "");
     assert_eq!(t.claim(alice), Ok(holds + 5));
     assert_eq!(t.balance(MINE), 0);
+    Ok(())
+}
+
+/// Sends `amount` of the mining token from its issuer to the service.
+fn fill(chain: &psibase::Chain, token: u32, amount: u64) -> Result<(), psibase::Error> {
+    let issuer = account!("mint");
+    tokens::Wrapper::push_from(chain, issuer)
+        .transfer(
+            token,
+            Address::own(issuer),
+            Address::own(MINE),
+            amount.into(),
+            memo(),
+            vec![],
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
+        )
+        .get()?;
+    Ok(())
+}
+
+/// WHAT IS EARNED AND NOT YET CLAIMED IS SOMEBODY'S ALREADY: a share is
+/// credited only where the balance covers it ON TOP of all of that.
+#[psibase::test_case(packages("Tokens", "PowerPlay"))]
+fn a_share_is_not_credited_from_what_another_has_earned_and_not_claimed(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    // Two rounds whose pots the service holds one of, and not both.
+    let holds = t.balance(MINE);
+    let pot = holds / 2 + 1;
+    Wrapper::push_from(&chain, MINE)
+        .setPot(t.token, pot)
+        .get()?;
+    let first = t.open(alice);
+    t.win(&first, alice);
+    t.next_window();
+    let second = t.open(bob);
+    t.win(&second, bob);
+    t.next_window();
+    t.next_window();
+    // Alice is credited the first round's pot and does not claim it.
+    assert_eq!(t.credit(first.window, alice), "");
+    assert_eq!((t.earned(alice), t.owed()), (pot, pot));
+    // The balance holds Bob's share by itself. It does not hold it and
+    // what Alice has earned: he is not credited out of hers.
+    assert!(t.balance(MINE) >= pot && t.balance(MINE) < 2 * pot);
+    assert_eq!(t.credit(second.window, bob), NOT_FILLED);
+    assert_eq!(t.collect(bob), Err(NOT_FILLED.to_string()));
+    assert_eq!((t.earned(bob), t.owed()), (0, pot));
+    assert!(t.held(second.window, bob).is_some());
+    // One unit short of both is still short.
+    fill(&chain, t.token, 1)?;
+    assert_eq!(t.credit(second.window, bob), NOT_FILLED);
+    // Filled to both: he is credited, and each is paid their own.
+    fill(&chain, t.token, 1)?;
+    assert_eq!(t.balance(MINE), 2 * pot);
+    assert_eq!(t.credit(second.window, bob), "");
+    assert_eq!((t.earned(bob), t.owed()), (pot, 2 * pot));
+    assert_eq!(t.claim(alice), Ok(pot));
+    assert_eq!(t.claim(bob), Ok(pot));
+    assert_eq!((t.balance(MINE), t.owed()), (0, 0));
+    Ok(())
+}
+
+/// ONE ROUND THE BALANCE DOES NOT COVER DOES NOT KEEP BACK THE OTHERS:
+/// `collect` pays the rounds before it, and that round waits.
+#[psibase::test_case(packages("Tokens", "PowerPlay"))]
+fn collect_pays_the_rounds_the_balance_covers_and_the_rest_wait(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let alice = account!("alice");
+    // Alice wins alone in three rounds. The service holds two of their
+    // pots, and not the third.
+    let holds = t.balance(MINE);
+    let pot = holds / 3 + 1;
+    Wrapper::push_from(&chain, MINE)
+        .setPot(t.token, pot)
+        .get()?;
+    let mut windows = Vec::new();
+    for _ in 0..3 {
+        let round = t.open(alice);
+        t.win(&round, alice);
+        windows.push(round.window);
+        t.next_window();
+    }
+    t.next_window();
+    assert!(holds >= 2 * pot && holds < 3 * pot);
+    // The first two are paid in one transfer; the third still waits.
+    let before = t.balance(alice);
+    assert_eq!(t.collect(alice), Ok(2 * pot));
+    assert_eq!(t.balance(alice) - before, 2 * pot);
+    assert_eq!((t.earned(alice), t.owed()), (0, 0));
+    assert!(t.held(windows[0], alice).is_none() && t.held(windows[1], alice).is_none());
+    assert!(t.held(windows[2], alice).is_some());
+    assert_eq!(t.paid_of(alice, t.token), 2 * pot);
+    // Nothing more can be paid until the pot is filled, and the refusal
+    // says so: it is not "none of your rounds has closed yet".
+    assert_eq!(t.collect(alice), Err(NOT_FILLED.to_string()));
+    assert!(t.held(windows[2], alice).is_some());
+    fill(&chain, t.token, pot - t.balance(MINE))?;
+    assert_eq!(t.collect(alice), Ok(pot));
+    assert_eq!((t.balance(MINE), t.paid_of(alice, t.token)), (0, 3 * pot));
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
     Ok(())
 }
 
@@ -1864,11 +1967,14 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
     Ok(())
 }
 
-/// NOT A RULE: figures a reviewer asks for, printed. The times are what
-/// this tester measured on the machine it ran on, a whole transaction
-/// each; nothing here says what a network bills for them.
+/// A REPORT, NOT A TEST OF A RULE: figures a reviewer asks for, printed.
+/// The times are what this tester measured on the machine it ran on, a
+/// whole transaction each; nothing here says what a network bills for
+/// them. All it can fail on is an action that is refused.
 #[psibase::test_case(packages("Tokens", "PowerPlay"))]
-fn what_the_actions_take_in_this_tester(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn report_what_the_actions_take_in_this_tester(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let t = setup(&chain, MIN_DIFFICULTY)?;
     let alice = account!("alice");
     let micros = |trace: &TransactionTrace| -> i64 {
