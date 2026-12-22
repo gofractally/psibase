@@ -10985,13 +10985,33 @@ of the vectors with `sweep` 2 and 0, and of the fuzz's margin streams):
 - UNITS: never more than T's, at most `k - 1` fewer, never fewer than had every cover
   rounded him down. (T rounds his units up `k` times, this once.) His exact share is never
   undercut by more than 2^-96 of itself.
-- COLLATERAL HIS ROW KEEPS: never more than T's; fewer by no more than the collateral of the
-  units he holds fewer, and by what T's rounding would have handed him back (T can hand a
-  covered row an atom; nothing is handed back here).
+- COLLATERAL HIS ROW KEEPS (CORRECTED 22 Dec, 05:50, by the judge's finding; the section
+  "THE JUDGE AGAINST THE GROUP'S RECORD" below). Against the member-by-member lines worked
+  from the figure each cover WROTE: never more; fewer by no more than the collateral of the
+  units he holds fewer, and by what that way's rounding would have handed him back (it can
+  hand a covered row an atom; nothing is handed back here). That is not yet T: T starts
+  each cover from the sum of its members, this build from what the group holds for
+  certain. AGAINST T, in four points:
+  1. A group of one, and a group all of whose members have handed over: the cover starts
+     from the members' sum, T's to the atom.
+  2. A group of several covered again before all of its members have handed over: the
+     cover starts UNDER the members' sum by at most `members - 1` atoms for this cover,
+     plus the atoms its members still behind already stand under T's figure from the covers
+     before. It carries while somebody stays behind; once every member has handed over,
+     the next cover is point 1 again.
+  3. Each member then keeps never more than T's member, and fewer by at most his share of
+     that difference, rounded up.
+  4. All of it goes to the pool's rounding, never to a borrower.
 - `principal`, `cost`: never more than T's, lower by at most `k - 1` and the part of the
   units he holds fewer.
-- His part of what the covers bought and charged: within `k - 1` atoms.
-- ONE COVER between two hand-overs: every figure is T's, to the atom.
+- His part of what the covers bought and charged: within `k - 1` atoms of his part by his
+  units of the GROUP's units. (CORRECTED 22 Dec, 05:50: T's level has its members' units
+  alone, not the units a group of several keeps spare; against it his part is the atom
+  under where it is a whole number of atoms. The second finding of the section below.)
+- ONE COVER between two hand-overs (CORRECTED 22 Dec, 05:50): every figure is the
+  member-by-member way's from the figure the cover wrote, to the atom. Against T: his
+  units, `principal` and `cost` to the atom always; his collateral where point 1 above
+  holds; his part of what the cover bought but for the exact share.
 Seen in the streams and plays of the vectors: with `sweep` 2 no hand-over answered for more
 than 2 covers, 35 of 328 left a borrower 1 unit fewer than T (a unit is 1/65,536 of an atom
 at the first loan), none an atom of collateral fewer; with `sweep` 0, up to 36 covers a
@@ -11030,9 +11050,10 @@ parameter list (`"sweep": 2`). The 28 with covers (`chase-*`, `cover-filing-writ
 where there were one for each cover and account), in the transfers out of the covered rows
 (at the hand-over, not at the cover) and in the positions as rows (as last written).
 
-**NOT DONE HERE.** The judge (`judge/judge.rs`) compares positions and steps with T atom by
-atom after every step: it must read `position` and allow the bounds above where a hand-over
-answers for more than one cover; it was not changed and not run.
+**NOT DONE HERE** (DONE 22 Dec, 05:50: the section "THE JUDGE AGAINST THE GROUP'S RECORD"
+below). The judge (`judge/judge.rs`) compares positions and steps with T atom by atom after
+every step: it must read `position` and allow the bounds above where a hand-over answers
+for more than one cover; it was not changed and not run.
 
 ## 22 Dec, 03:30: THE ROUNDING ALLOWANCE (two parameters; the filing counts them; a cover may spend them)
 
@@ -11252,3 +11273,206 @@ What the figures say:
   first come first served: it holds what the pool's row could pay at the cover and what has
   been handed over since, and a small claim fits in that at once. A claim for nearly all of
   it waits for nearly all of the hand-overs.
+
+## 22 Dec, 05:50: THE JUDGE AGAINST THE GROUP'S RECORD (the read compared with T after every step; every bound with a fault one outside it; two findings, as built stands; T's start in the model's own proof)
+
+No rule of lending or margin is changed or made here. The model's code changed in two ways
+only: planted faults (19, family ""), and one more figure in the record a cover leaves for
+the checks (`StepCover::slack`: the atoms of the group's count the cover before kept for its
+members' roundings; no declared shape, no vector).
+
+**WHAT THE JUDGE DOES NOW.** A cover here writes its group's record and no member's row; T
+covers member by member. The judge therefore reads every person's position by THE READ
+(`Model::position`), never the row, and after EVERY step compares
+- each cover of a group with T's cover of that level: the debt bought, what it cost the
+  group and the charge, to the atom; the units it took (at most one a member but one fewer
+  than T's members add up to: the spare units); the collateral a unit it wrote (T's own
+  formula on what T's cover left its level);
+- each hand-over with T's member as T's own lines have him by then;
+- every position with T's member; every step with T's level; each token's debt, rate and
+  interest; the rounding (one figure here, two there).
+T's member is read out of T's own batches where the cover is made (`read_cover`: T has no
+event for a member, so his part is worked by T's lines and checked to add up to T's level).
+
+**WHERE T's SIDE IS SET so that the two can be compared, one place each.**
+- THE ROUNDING ALLOWANCE (T has none): this model runs with `roundingAtoms` 0 and
+  `roundingDebt` 0 (`as_the_tested_model_counts`). A stream with any other figure is not
+  judged; the vectors' files have the defaults and each is tied to its stream step for step.
+- THE JOIN OF A GROUP IN USE (T refuses the loan past its cap, or takes a new level): T is
+  told the step this model filed, as for every loan; a level in use takes a member at any
+  count (`joined`: one step a token in both, a second borrower joins, the group of two is
+  covered twice: to the atom).
+- ONE ROUNDING FOR SEVERAL COVERS (T rounds its member at each cover): T's member is set to
+  the row only when the member acts for himself, or after his hand-over for a whole cover
+  (`the_row_as_written`, `what_a_whole_cover_left`); between those he is compared inside
+  the bounds and never set.
+
+**WHAT RAN** (the judge whole: 50 tests green, 2.7 s).
+- AS BUILT (`sweep` 2), every cover stream, chase stream and play (the six plays with three
+  in a group as far as the step before the first finding): 1,576 steps compared; 163 covers
+  of a group (the most members 3); 170 hand-overs, ONE of them for more than one cover (2
+  covers, stream `quiet`). Largest differences: 1 unit fewer (one hand-over, two
+  comparisons); 0 atoms of collateral; `principal` and `cost` 1 lower; his part of what the
+  covers bought 1 off; a cover took at most 2 units fewer than T's members add up to. T's
+  member was set 0 times.
+- NOBODY COLLECTING (`sweep` 0), the same and two streams in which the owner acts after his
+  covers: 1,220 steps; 186 covers; a read answered for up to 35 covers; 2 hand-overs (20 and
+  15 covers). Largest differences: 13 units fewer (496 comparisons found a position under
+  T's member); 1 atom of collateral (109 comparisons, the remnant after a whole cover);
+  `principal` and `cost` 5 lower; his part 1 off. T's member was set twice.
+
+**EVERY BOUND IS AS TIGHT AS STATED** (`a_fault_one_outside_each_bound_is_seen`): twenty
+cases, each a fault planted in the model that puts one figure EXACTLY one unit or one atom
+outside its bound; the judge's own line for that figure is red and its figures are read
+back (one over where the bound is "never more"; under by the bound and one where it is
+"fewer by at most"). Units: one over; one under with one cover; two under with two (bound
+1); the same on the read. Collateral: an atom over; an atom under; two under where one unit
+fewer allows one. A whole cover's remnant: an atom over, an atom under. `principal`: an
+atom over; an atom under; three under with two covers (bound 2). `cost`: an atom under. His
+part of what the covers bought and charged: an atom over each; two under with two covers
+(bound 1). The units a cover takes: one fewer than the bound, for a group of one and of
+several.
+
+**FINDING 1 (the owner's to rule; AS BUILT STANDS; no bound was widened): A GROUP OF SEVERAL
+COVERED AGAIN BEFORE ALL OF ITS MEMBERS HAVE HANDED OVER.** T starts a cover from the sum of
+its members' counted collateral. This model's cover reads the group's record alone, and of
+a member who has not handed over the record cannot say what he will keep (each is rounded
+up): it starts from what the group holds for certain, the record less the atoms kept for
+the members' roundings, one a member but one. What is true, in four points (the corrected
+text of the section of 02:40 above):
+1. A group of one, and a group all of whose members have handed over: the cover starts from
+   the members' sum, T's to the atom.
+2. A group of several covered again before all of its members have handed over: the cover
+   starts UNDER the members' sum by at most `members - 1` atoms for this cover, plus the
+   atoms its members still behind already stand under T's figure from the covers before.
+3. Each member then keeps never more than T's member, and fewer by at most his share of
+   that difference, rounded up.
+4. All of it goes to the pool's rounding, never to a borrower.
+WHAT ENDS THE CARRY: once every member of the group has handed over, the next cover starts
+from the members' sum to the atom (point 1). The play that shows it:
+`a_group_covered_again_before_all_handed_over_is_held_to_the_tested_designs_start` (three
+on one step, ten raises of the line with somebody always behind, then everybody is handed
+over for, and the eleventh cover starts from the members' sum and leaves each member T's
+figure).
+THE PLAY THAT FOUND IT (`sale-3p6`, the allowance at nothing, `sweep` 2): three owe USD in
+one group. Step 66, a clock step: the group's first cover; the action's collection hands
+over for two, maker has not. Step 68, a clock step an hour later: its second cover. T's
+level counts 2 atoms more than this model's cover starts from, and maker, taker and lender
+keep 1,025,628,037, 1,256,841,925 and 980,626,888 atoms of BTC against T's ...038, ...926
+and ...889 (maker and lender with T's units; taker, after two covers, one unit under T).
+The six plays part from T at steps 61, 61, 68, 68, 93, 93.
+THE FIGURES, collateral atoms under T's member-by-member figure (the model's own proof,
+`how_far_under_the_tested_designs_start_a_cover_comes`; "start": the most a cover started
+under the members' sum; "member": the most one member stood under T's figure after a
+cover; "group": the most its members together):
+
+| the play (24 such covers in an hourly play, 1 in the others) | collection 1 an action: start, member, group | collection 2: the same | nobody collecting: the same |
+|---|---|---|---|
+| sale-1p5, allowance 0 | 2, 1, 1 | 2, 1, 1 | 2, 1, 1 |
+| sale-1p5-hourly, allowance 0 | 5, 4, 6 | 4, 3, 4 | 33, 25, 34 |
+| sale-3p6, allowance 0 | 2, 1, 3 | 2, 1, 3 | 2, 1, 3 |
+| sale-3p6-hourly, allowance 0 | 6, 2, 6 | 3, 2, 4 | 36, 14, 36 |
+| sale-10, allowance 0 | 2, 1, 1 | 2, 1, 1 | 2, 1, 1 |
+| sale-10-hourly, allowance 0 | 6, 3, 6 | 3, 2, 4 | 37, 14, 37 |
+| sale-1p5, allowance at its defaults (3, 1) | 2, 2, 2 | 2, 2, 2 | 2, 2, 2 |
+| sale-1p5-hourly, defaults | 5, 4, 6 | 4, 3, 4 | 34, 25, 33 |
+| sale-3p6, defaults | 2, 1, 2 | 2, 1, 2 | 2, 1, 2 |
+| sale-3p6-hourly, defaults | 5, 2, 6 | 3, 2, 4 | 35, 14, 35 |
+| sale-10, defaults | 1, 1, 1 | 1, 1, 1 | 1, 1, 1 |
+| sale-10-hourly, defaults | 6, 3, 7 | 3, 2, 4 | 34, 13, 34 |
+| three of nearly one size (the new play: 2 covers with nobody collecting, then 8) | 9, 3, 9 | 5, 2, 5 | |
+| three, one holding four fifths (8,000,003; 1,000,001; 977,777) | 10, 8, 10 | 4, 4, 5 | |
+
+(The collection at 1 an action is the figure the owner chose on 22 Dec; the default in
+this commit is still 2.) Never once did a cover start OVER the members' sum: 0 of 232 covers
+in part in each of the six settings. With nobody collecting the group's start falls behind
+by about one and a half atoms a cover, never more than `members - 1`.
+
+**FINDING 2 (the owner's to rule; AS BUILT STANDS): A MEMBER'S PART OF WHAT A COVER BOUGHT
+CAN BE ONE ATOM UNDER HIS PART BY T's LEVEL, WITH ONE COVER BETWEEN.** Only the figure of his
+event 15; his units, his collateral and what his loan cost agree. A group of several keeps
+units no member answers for (one a member but one), and a member's part is by his units of
+ALL the group's units; T's level has its members' units alone. The two are the same atom
+unless his part is a whole number of atoms to within the part of those spare units (a few
+millionths of an atom here). THE PLAY (`joined` with two equal loans): taker and maker each
+borrow 500,000 base in the same second, one step a token, so maker joins taker's group with
+the same units. The line is raised: the group's first cover, both are handed over for.
+Raised again: the cover buys 208,348 atoms; T's part for maker is 104,174, his event here
+says 104,173. With unequal loans (300,000) the same stream agrees to the atom to its end.
+
+**THE SIX PLAYS FROM THE FINDING ON** are not compared step for step (T's state is atoms
+apart) and not left unjudged: each whole play, with the allowance at nothing and at its
+defaults, is walked through this model alone and held after every step to (a) every
+invariant of the model; (b) the four points above at every cover (the start against the
+members' sum; each member against T's member-by-member cover from the members' sum) and the
+member-by-member lines at every hand-over; (c) every covering action against THE SAME ACTION
+FROM THE MEMBERS' SUM: no cover later, none smaller. WHAT (c) IS: this model's own cover
+rule run a second time from this model's state with each group's start set to its members'
+sum, which is T's start. It is not a second run of T: T cannot be set to a state of this
+model. From the same state the SECOND of a cover does not move (0 of 75 covering actions in
+each setting); the cover is larger by one part of 2^20 in 2 of them (3,042 and 11,300 atoms
+more bought), the rest identical. AGAINST T's OWN RUN of the same plays, whose state is
+already atoms apart, the next cover comes 8 s earlier (`sale-1p5-hourly`, step 65: second
+94,036 against 94,044), one part of 2^20 larger (`sale-3p6-hourly`, step 68: 15,242,758
+bought against 15,231,458), 1 s earlier (`sale-10-hourly`, step 99).
+
+**NOT JUDGED, each with its reason.** The six plays step for step from the finding on (held
+as above). With nobody collecting: `three` and the six plays, for the same finding, met at
+the group's second cover (each is held to part from T, so the list cannot outlive its
+reason). "Never fewer units than had every cover rounded him down": T has no such figure;
+the model's proof holds it. A member whose row keeps atoms fewer than T's rounding would
+have handed back to him, who then acts for himself: T's member cannot be set to his row; an
+error names him; no stream meets it. Any stream with the allowance at another figure than
+nothing. Whom the collection takes, and that it skips nobody: a read answers the same
+whether the collection has come or not, so no comparison of positions sees it; the model's
+own tests hold it. What T would have done of itself where this model joins, and this
+model's own refusal where every group in use counts more than he has.
+
+**THE MODEL'S OWN PROOF SEES THE FINDING NOW** (`tests/common/per_borrower.rs`). It took the
+figure each cover wrote as given, and so started where the cover started. It now carries a
+second line for every member, T's member-by-member cover with the members' sum as each
+cover's start, and holds at EVERY cover of every play, stream and fuzz stream: the start
+(point 2: `a cover starts from the members' sum, or under it by the atoms kept for
+roundings`), each member (points 1 and 3: `a cover leaves each member what the tested
+design's would from the members' sum`), and where the atoms go (point 4: `what a cover
+takes beyond what it sold and charged is the pool's rounding`: the counts of the groups
+covered fall by exactly what was sold, what was charged and what the pool's rounding row
+gained; held for an action whose covers are all in part and of one token, in which nobody
+is handed over for, while nobody owes the collateral token). `walk_held` walks a stream
+with all of it, every invariant and point (c) above.
+
+**PLANTED FAULTS**, 19 new, family "". By the judge, one outside a bound each:
+`CaUnitOver`, `CaManyUnitFewer`, `CaAtomBack`, `CaAtomTaken`, `CaManyAtomsTaken`,
+`CaLeftOver`, `CaLeftUnder`, `CaPrincipalOver`, `CaManyPrincipalLower`, `CaCostLower`,
+`CaPartOver`, `CaChargePartOver`, `CaManyPartUnder`, `CaSpareOver` (with the older
+`CaUnitsRoundDown`, `MgPartRoundsUp`). By the model's proof: `CaStartTwoUnder` (a cover
+starts two atoms a member low: the member check), `CaSlackOver` (one atom more kept out of
+the next start: the start check), `CaDustElsewhere` (the kept atoms go to the fee pot: the
+pool's rounding check), `CaAtomBack`, `CaAtomTaken`, `CaTwoAtomsTaken` (the hand-over: the
+row check), `CaPartSmaller` and the older `CvGapIgnored` (a cover smaller, a cover later:
+point (c)).
+
+**ADDING AN ATOM OF COLLATERAL AFTER A SECOND COVER IS REFUSED: NOT T's, AND NOT NEW.** The
+play: three borrow on one step with the opening margin at the line's own figure; the line
+is raised twice (120,000 and 135,000 ppm), two covers in part; then a covered borrower moves
+1 atom of collateral into his margin row. Here: refused `under the maintenance margin` (1
+to 10,000 atoms; 1,000,000 is accepted and files him two steps up; after ONE cover 1 atom
+is accepted). T does not refuse it: T has no margin row and a deposit files nothing; its
+member stays on his level at the exact figure the cover wrote. The refusal is this
+exchange's own rule of stage 2 that a person's own action files his position again by the
+ladder: the ladder's step under the written figure counts less collateral a unit than the
+cover left him at, and on the raised line that is under it. The same play run on the model
+as it stood BEFORE the group accounting (the commit before 821655363a, built in a scratch
+folder) answers the same, action for action. With the rounding allowance at nothing: the
+same.
+
+**THE PRINTING TESTS** (ignored; they hold nothing) all run in their final form: the wait
+of an order, the figures above, the cost of one cover, the figures of the covers, what the
+search finds at each allowance, and the judge's own totals. One had stopped before this
+work: `the_figures_of_the_plays` at its play of a full step (a sale resting at 200 beside a
+pool at 150 has been refused `not on the grid at this distance from the average` since the
+grid far from the average came in). It now prints that refusal and goes on.
+
+**NOT DONE.** The collection at 1 an action, the claim paid as far as the pot reaches, the
+collection as an action needs it: the owner's answers of 22 Dec, the next commits.
+
