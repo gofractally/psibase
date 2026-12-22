@@ -4,7 +4,9 @@
 //! folder it says so in a way the page can tell from a failure. The file
 //! has more than one writer: it is read with the id it was read at and
 //! written by naming that id, and the played Files decides as the chain
-//! does (written only while the file is what the writer named).
+//! does (written only while the file is what the writer named). The played
+//! Files knows no other read and no other write: a plugin that asked for
+//! one would stop the test.
 
 use home_client_plugin::__dispatcher as plugin;
 use home_client_plugin::api::{SettingsFile, SettingsWrite};
@@ -65,19 +67,6 @@ impl Played {
                         quota: if self.granted { 65536 } else { 0 },
                         used: 0,
                     }),
-                    "app_read" => {
-                        let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                        assert_eq!(path, "preferences");
-                        psio::to_pssz(&self.file)
-                    }
-                    "app_write" => {
-                        let (path, bytes): (String, Vec<u8>) =
-                            psio::from_pssz(&envelope.body).unwrap();
-                        assert_eq!(path, "preferences");
-                        assert!(self.granted, "Files is not asked to write where it would put its question to the user");
-                        self.file = Some(bytes);
-                        Vec::new()
-                    }
                     "app_file" => {
                         let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(path, "preferences");
@@ -151,30 +140,31 @@ impl Played {
     }
 }
 
+/// THE MOST A FULL RECORD IS ONCE THE VAULT SEALED IT: the record's cap
+/// (65,535 bytes) as hex in the vault's wrapping, by the vault's own bound
+/// (twice the bytes and 256).
+const SEALED_FULL: usize = 2 * 65_535 + 256;
+
 #[test]
-fn the_docks_page_reads_and_writes_its_one_file_through_files() {
+fn a_full_record_sealed_is_taken_and_one_byte_more_is_not() {
     let mut played = Played::start();
-    let none: Option<Vec<u8>> =
-        psio::from_pssz(&played.view("settings_read", psio::to_pssz(&())).unwrap()).unwrap();
-    assert_eq!(none, None);
-    played
-        .view("settings_write", psio::to_pssz(&(b"sealed".to_vec(),)))
-        .unwrap();
-    let read: Option<Vec<u8>> =
-        psio::from_pssz(&played.view("settings_read", psio::to_pssz(&())).unwrap()).unwrap();
-    assert_eq!(read.as_deref(), Some(&b"sealed"[..]));
+    let full = vec![b'5'; SEALED_FULL];
     assert_eq!(
-        played.asked,
-        vec!["app_read", "app_usage", "app_write", "app_read"]
+        played.write_if(&full, None),
+        Ok(SettingsWrite::Written(id_of(&full)))
     );
-    // More than the dock's settings are.
-    assert!(played
-        .view(
-            "settings_write",
-            psio::to_pssz(&(vec![0u8; 32 * 1024 + 1],))
-        )
-        .unwrap_err()
-        .contains("at most"));
+    // One byte more: refused, with the most said, before Files is asked anything.
+    let refusal = played
+        .write_if(&vec![b'5'; SEALED_FULL + 1], Some(id_of(&full)))
+        .unwrap_err();
+    assert_eq!(
+        (
+            refusal.contains("at most 131326 bytes"),
+            played.asked.join(" ")
+        ),
+        (true, "app_usage app_write_if".to_string()),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -226,11 +216,6 @@ fn a_write_names_what_was_read_and_is_not_done_over_another_writers_change() {
             "app_write_if"
         ]
     );
-    // More than the dock's settings are.
-    assert!(played
-        .write_if(&vec![0u8; 32 * 1024 + 1], Some(id_of(b"mine")))
-        .unwrap_err()
-        .contains("at most"));
 }
 
 #[test]
@@ -243,18 +228,6 @@ fn where_the_dock_has_no_folder_the_conditional_write_asks_nobody_and_says_which
 }
 
 #[test]
-fn where_the_dock_has_no_folder_nobody_is_asked_and_the_page_is_told_which_refusal_it_is() {
-    let mut played = Played::start();
-    played.granted = false;
-    let refusal = played
-        .view("settings_write", psio::to_pssz(&(b"sealed".to_vec(),)))
-        .unwrap_err();
-    assert!(refusal.contains("no-folder"), "{refusal}");
-    assert_eq!(played.asked, vec!["app_usage"]);
-    assert_eq!(played.file, None);
-}
-
-#[test]
 fn no_other_caller_than_the_docks_own_page() {
     let mut played = Played::start();
     for (from, origin) in [
@@ -263,25 +236,6 @@ fn no_other_caller_than_the_docks_own_page() {
         ("home/view", "forum"),
         ("host", "home"),
     ] {
-        assert!(
-            played
-                .call_from(from, origin, "settings_read", psio::to_pssz(&()))
-                .unwrap_err()
-                .contains("own page"),
-            "{from} {origin}"
-        );
-        assert!(
-            played
-                .call_from(
-                    from,
-                    origin,
-                    "settings_write",
-                    psio::to_pssz(&(b"x".to_vec(),))
-                )
-                .unwrap_err()
-                .contains("own page"),
-            "{from} {origin}"
-        );
         assert!(
             played
                 .call_from(from, origin, "settings_file", psio::to_pssz(&()))

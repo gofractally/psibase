@@ -2,12 +2,12 @@
 //! `/client/client-plugin.wasm`).
 //!
 //! The dock keeps ONE thing for an account: its settings (how things
-//! look, the favourites), as every app keeps its settings: a file in the
-//! user's own files, `@<user>/apps/home/preferences`, whose bytes the
-//! vault sealed (common-lib `settings.ts`). This plugin is how the dock's
-//! page reaches that file: through the Files app's client plugin, as one
-//! app asks another, so that Files sees `home` asking and holds it to
-//! `home`'s folder and quota.
+//! look, what each app may do, the home screen), as one typed packed
+//! record ([`settings::HomeSettings`]) in a file of the user's own files,
+//! `@<user>/apps/home/preferences`, whose bytes the vault sealed. This
+//! plugin is how the dock's page reaches that file: through the Files
+//! app's client plugin, as one app asks another, so that Files sees `home`
+//! asking and holds it to `home`'s folder and quota.
 //!
 //! The bytes are whatever the page hands over: the vault's sealed bytes.
 //! Nothing here seals, opens or reads them, and no key is anywhere near.
@@ -19,27 +19,41 @@
 //! which is Files' conditional write: the chain takes the write only while
 //! the file is still what the writer read, and a writer that came second
 //! is answered [`SettingsWrite::Changed`]. It then reads again, puts ITS
-//! one change into what is there now and writes again. `settings_read` and
-//! `settings_write` are the pair from before that: a write that replaces
-//! whatever is there, unseen. They stay until the page has moved.
+//! one change into what is there now and writes again. THERE IS NO OTHER
+//! WRITE: none that replaces whatever is there, unseen.
 
 use psibase_client_plugin::interface;
+use psibase_client_plugin::settings::Record;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-/// What the settings ARE, as one typed packed record. (The file's bytes are
-/// still whatever the page hands over: the page does not write this record
-/// yet.)
+/// What the settings ARE, as one typed packed record: what the page and
+/// the terminal seal into the file. (To this plugin the file's bytes are
+/// whatever it is handed: it opens nothing.)
 pub mod settings;
 
 pub const SERVICE: &str = "home";
 /// The file's name in the dock's folder of the user's files.
 pub const SETTINGS_FILE: &str = "preferences";
-/// The most bytes of the file: the dock's folder is small.
-pub const MAX_SETTINGS: usize = 32 * 1024;
 
-/// What `settings_write` says where the user has not let the dock keep
-/// files (they ended its folder in Files): an error of this kind. The
-/// dock asks nobody; its settings stay on the device.
+/// THE MOST A SEALED THING IS for `plain` bytes that were sealed, by the
+/// vault's own bound: the sealed bytes as hex in a small wrapping
+/// (rust/psibase_vault sealing.rs `MAX_SEALED`, and the browser's vault,
+/// Vault ui session.ts `openBytes`: twice the bytes and 256). What the
+/// vault makes today is under that: the 16 bytes of the seal go with the
+/// bytes into the hex, in 68 bytes of wrapping, so `2 * plain + 100`
+/// (the form is held by rust/psibase_vault tests/sealing.rs).
+pub const fn sealed_most(plain: usize) -> usize {
+    2 * plain + 256
+}
+/// The most bytes of the file: WHAT A FULL RECORD IS ONCE THE VAULT SEALED
+/// IT, at most. From the record's own cap ([`Record::MOST`] of
+/// [`settings::HomeSettings`]) and the vault's bound, and from nothing
+/// else: a record that can be made can be kept.
+pub const MAX_SETTINGS: usize = sealed_most(<settings::HomeSettings as Record>::MOST);
+
+/// What a write says where the user has not let the dock keep files (they
+/// ended its folder in Files): an error of this kind. The dock asks
+/// nobody; its settings stay on the device.
 pub const NO_FOLDER: &str = "no-folder";
 
 /// The settings file WITH THE ID IT WAS READ AT (`settings_file`): the
@@ -70,24 +84,19 @@ interface! {
     pub trait Api = "home" {
         fn login(user: String, service: String, chain: String);
 
-        /// The settings file's bytes. None: there is none. Asks nobody.
-        fn settings_read() -> Option<Vec<u8>>;
-        /// Puts these bytes in the settings file's place: one
-        /// transaction, paid from the user's fuel. Asks nobody: where the
-        /// dock has no folder in the user's files the error's kind is
-        /// [`NO_FOLDER`].
-        fn settings_write(bytes: Vec<u8>);
-
         /// The settings file's bytes WITH THE ID THEY WERE READ AT, from
         /// one read. None: there is none. Asks nobody.
         fn settings_file() -> Option<SettingsFile>;
-        /// `settings_write`, NOT DONE WHERE THE FILE CHANGED SINCE THE
-        /// WRITER READ IT. `was`: the id `settings_file` answered, or none
-        /// where it answered that there is no file (the write then makes
-        /// the file, and is not done where one is there). The chain
-        /// decides, in the write's own transaction: of two writers that
-        /// read the same file, one is answered `Changed`. The size, the
-        /// [`NO_FOLDER`] refusal and the cost are `settings_write`'s.
+        /// Puts these bytes in the settings file's place, NOT DONE WHERE
+        /// THE FILE CHANGED SINCE THE WRITER READ IT: one transaction,
+        /// paid from the user's fuel. `was`: the id `settings_file`
+        /// answered, or none where it answered that there is no file (the
+        /// write then makes the file, and is not done where one is there).
+        /// The chain decides, in the write's own transaction: of two
+        /// writers that read the same file, one is answered `Changed`.
+        /// At most [`MAX_SETTINGS`] bytes. Asks nobody: where the dock has
+        /// no folder in the user's files the error's kind is
+        /// [`NO_FOLDER`].
         fn settings_write_if(bytes: Vec<u8>, was: Option<[u8; 36]>) -> SettingsWrite;
     }
 }

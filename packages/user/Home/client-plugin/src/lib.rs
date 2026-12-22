@@ -10,8 +10,9 @@
 //! The file has more than one writer (each device's page, the terminal):
 //! `settings_file` and `settings_write_if` are Files' `app_file` and
 //! `app_write_if` for this one path, so that a writer never replaces
-//! another's change unseen. Nothing is tried again here: the writer is
-//! told that the file changed, and what it does then is its own.
+//! another's change unseen, AND THEY ARE THE ONLY TWO: there is no write
+//! that does not name what was read. Nothing is tried again here: the
+//! writer is told that the file changed, and what it does then is its own.
 //!
 //! NOBODY IS ASKED ANYTHING HERE. The dock has its folder by the network's
 //! default (Files `AppDefault`); a user who ended that folder in Files is
@@ -65,19 +66,6 @@ async fn may_write(bytes: &[u8]) -> Result<()> {
 impl ApiHandler for Home {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
-    }
-
-    async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
-        own_view()?;
-        files().app_read(api::SETTINGS_FILE.to_string()).await
-    }
-
-    async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
-        own_view()?;
-        may_write(&bytes).await?;
-        files()
-            .app_write(api::SETTINGS_FILE.to_string(), bytes)
-            .await
     }
 
     async fn settings_file(&self) -> Result<Option<api::SettingsFile>> {
