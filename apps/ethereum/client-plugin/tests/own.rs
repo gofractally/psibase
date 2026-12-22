@@ -144,6 +144,12 @@ impl Devnode {
 
     /// Started with a beacon chain whose clock says `slot` now.
     fn start(slot: u64) -> Devnode {
+        Self::start_on(slot, None)
+    }
+
+    /// The same, on a network whose schedule has a Gloas fork at the
+    /// epoch `gloas` (none: Electra throughout).
+    fn start_on(slot: u64, gloas: Option<u64>) -> Devnode {
         use std::io::BufRead;
         let folder = std::env::temp_dir().join(format!(
             "eth-own-test-{}-{}",
@@ -151,7 +157,7 @@ impl Devnode {
             STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
         std::fs::create_dir_all(&folder).unwrap();
-        let network = Ethereum {
+        let mut network = Ethereum {
             genesis_root: "01".repeat(32),
             genesis_time: unix_now() / 12 * 12 - slot * 12,
             forks: vec![Fork {
@@ -160,6 +166,13 @@ impl Devnode {
                 layout: Layout::Electra,
             }],
         };
+        if let Some(epoch) = gloas {
+            network.forks.push(Fork {
+                epoch,
+                version: "07000000".into(),
+                layout: Layout::Gloas,
+            });
+        }
         let file = folder.join("network.json");
         std::fs::write(&file, serde_json::to_string(&network).unwrap()).unwrap();
         let mut child = std::process::Command::new(Self::program())
@@ -783,7 +796,13 @@ impl Rig {
     /// at the slot `relay` and holds the blocks `holds`; and her own
     /// Ethereum node and beacon node named and allowed.
     fn at(now: u64, relay: u64, holds: &[u64]) -> Rig {
-        let node = Devnode::start(now);
+        Rig::on(None, now, relay, holds)
+    }
+
+    /// The same, on a network whose schedule has a Gloas fork at the
+    /// epoch `gloas`.
+    fn on(gloas: Option<u64>, now: u64, relay: u64, holds: &[u64]) -> Rig {
+        let node = Devnode::start_on(now, gloas);
         let model = Rc::new(RefCell::new(Model::new(&node, relay, holds)));
         let mut host = Played::start(USER, 1337);
         for name in [NODE, BEACON] {
@@ -3573,6 +3592,165 @@ fn the_list_survives_a_reload_and_is_this_devices_only() {
         all["kept"],
         json!("Kept on this device only. On another device, name a deposit by its Ethereum transaction's hash.")
     );
+}
+
+/// ON A NETWORK WHOSE SCHEDULE HAS A GLOAS FORK, AFTER THE FORK, a
+/// finality update names the block it builds on by its hash and no more,
+/// and the proof carries that block's header FROM HER ETHEREUM NODE.
+/// (Slot 9030 is now; the fork is at slot 9024, where the relay's second
+/// test network has it; the relay was set up before it, at slot 9020.)
+///
+/// - A read asks her Ethereum node for the block by the hash the beacon
+///   node's finality names (and once more for the period's own update,
+///   which names the next committee). The proof is made, and the model's
+///   relay and bridge, which check every witness as the validator does,
+///   take it: the deposit is credited.
+/// - HER NODE DOES NOT HAVE THAT BLOCK: said of her node, by its name.
+/// - IT ANSWERS ANOTHER BLOCK FOR THAT HASH: said of what it answered,
+///   and nothing is offered.
+/// - ANOTHER ACCOUNT SIGNS IN at any one of the read's asks: the read
+///   ends there, and nothing more is asked.
+///
+/// The faults this catches: a Gloas update made into a witness with no
+/// header, or with one nobody held to the hash (the transaction would be
+/// refused, and paid for); her node's missing block said as the beacon
+/// node's update not holding; a read that goes on asking, under another
+/// account, after the block of the period's own update was asked for.
+#[test]
+fn after_gloas_the_finality_carries_the_block_it_builds_on_from_her_own_node() {
+    const GLOAS_EPOCH: u64 = 282;
+    let mut rig = Rig::on(Some(GLOAS_EPOCH), 9030, 9020, &[1]);
+    let deposit = rig.eth_deposit();
+    let head = rig.node.block(rig.node.head())["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+    // The blocks her Ethereum node was asked for by their hashes.
+    let by_hash = |asked: &[Asked]| -> Vec<String> {
+        asked
+            .iter()
+            .filter(|one| one.host == NODE)
+            .flat_map(|one| serde_json::from_slice::<Vec<Value>>(&one.body).unwrap_or_default())
+            .filter(|request| request["method"] == json!("eth_getBlockByHash"))
+            .map(|request| request["params"][0].as_str().unwrap().to_string())
+            .collect()
+    };
+    rig.add(&deposit.hash).unwrap();
+    let ready = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&ready), move_state::READY, "{ready}");
+    assert_eq!(by_hash(&rig.asked()), [head.clone(), head.clone()]);
+
+    // HER NODE DOES NOT HAVE THE BLOCK.
+    rig.host.tamper = Some(answers_changed("eth_getBlockByHash", |_, _, answer| {
+        answer["result"] = Value::Null
+    }));
+    rig.read().unwrap();
+    let without = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(
+        (state(&without), n(&without["steps"])),
+        (move_state::IN_BLOCK, 0),
+        "{without}"
+    );
+    assert_eq!(
+        said(&without),
+        format!(
+            "In Ethereum block {}. {NODE} does not have the Ethereum block {head} that the beacon node's finality builds on.",
+            deposit.block
+        )
+    );
+    assert_eq!(
+        by_hash(&rig.asked()),
+        [head.clone()],
+        "asked once, and no more"
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    // IT ANSWERS ANOTHER BLOCK FOR THAT HASH.
+    let other = rig.node.block(1);
+    rig.host.tamper = Some(answers_changed(
+        "eth_getBlockByHash",
+        move |_, _, answer| answer["result"] = other.clone(),
+    ));
+    rig.read().unwrap();
+    let another = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&another), move_state::IN_BLOCK, "{another}");
+    assert_eq!(
+        said(&another),
+        format!(
+            "In Ethereum block {}. {NODE} was asked for the Ethereum block the beacon node's finality builds on, and its answer cannot be used: the header the Ethereum node answered for block 1 does not hash to {}: it is another block, or altered.",
+            deposit.block,
+            &head[2..]
+        )
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+    rig.host.tamper = None;
+    rig.read().unwrap();
+    assert_eq!(row(&mut shown, &mut rig.host, &deposit.hash), ready);
+
+    // ANOTHER ACCOUNT SIGNS IN at each of the read's asks in turn.
+    rig.asked();
+    rig.host.hold = true;
+    let reading = rig.host.begin("deposit_read", psio::to_pssz(&()));
+    let mut asks = 0;
+    while rig.host.waiting() > 0 {
+        assert_eq!(rig.host.waiting(), 1);
+        asks += 1;
+        rig.host.step();
+    }
+    assert_eq!(rig.host.end(reading), Some(Ok(vec![])));
+    rig.host.hold = false;
+    assert_eq!(by_hash(&rig.asked()).len(), 2);
+    assert_eq!(
+        asks, 7,
+        "two more than before Gloas: the two blocks by hash"
+    );
+    for at in 1..=asks {
+        rig.host.hold = true;
+        let reading = rig.host.begin("deposit_read", psio::to_pssz(&()));
+        for _ in 1..at {
+            rig.host.step();
+        }
+        assert_eq!(rig.host.waiting(), 1, "ask {at}");
+        login("bobjones");
+        rig.host.step();
+        assert_eq!(rig.host.waiting(), 0, "asked on after ask {at}");
+        let ended = rig.host.end(reading).expect("answered").unwrap_err();
+        assert!(
+            ended.contains("another account signed in meanwhile"),
+            "ask {at}: {ended}"
+        );
+        rig.host.hold = false;
+        login(USER);
+        rig.host.pump();
+        rig.read().unwrap();
+        let mut hers = Shown::open(&mut rig.host, 20 + at as u64, MOVES_QUERY);
+        assert_eq!(
+            row(&mut hers, &mut rig.host, &deposit.hash),
+            ready,
+            "ask {at}"
+        );
+    }
+
+    // BROUGHT OVER: the relay takes the finality with the header built
+    // on, and the bridge credits the deposit.
+    let mut shown = Shown::open(&mut rig.host, 40, MOVES_QUERY);
+    rig.bring(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::CREDITED
+    );
+    let model = rig.model.borrow();
+    assert!(model.credited.contains(&deposit.id));
+    assert_eq!(model.stopped, None);
+    let (last, before) = model.checked.split_last().expect("a proof was published");
+    assert!(
+        *last == "Receipt" && before.contains(&"Update") && before.contains(&"Header"),
+        "{:?}",
+        model.checked
+    );
+    assert_eq!(model.slot / 32, GLOAS_EPOCH, "the relay is past the fork");
 }
 
 // ---------------------------------------------------------------------------

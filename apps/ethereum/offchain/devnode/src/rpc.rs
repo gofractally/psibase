@@ -90,7 +90,7 @@ fn one(node: &mut Node, request: &Value, now: u64) -> Value {
 }
 
 /// The methods. Every one a wallet's read, quote or send asks for.
-pub const METHODS: [&str; 14] = [
+pub const METHODS: [&str; 15] = [
     "eth_chainId",
     "eth_blockNumber",
     "eth_getBalance",
@@ -104,6 +104,7 @@ pub const METHODS: [&str; 14] = [
     "eth_getTransactionReceipt",
     "eth_getTransactionByHash",
     "eth_getBlockByNumber",
+    "eth_getBlockByHash",
     "eth_getLogs",
 ];
 
@@ -163,14 +164,23 @@ fn call(node: &mut Node, method: &str, params: &[Value], now: u64) -> Result<Val
             Some((block, place)) => transaction(block, place),
             None => Value::Null,
         },
-        "eth_getBlockByNumber" => {
+        "eth_getBlockByNumber" | "eth_getBlockByHash" => {
             let full = match params.get(1) {
                 None => false,
                 Some(Value::Bool(full)) => *full,
                 Some(_) => return Err(invalid("the second parameter is true or false")),
             };
-            match number(node, param(0)?)? {
-                Some(number) => block(&node.chain.blocks[number as usize], full),
+            let found = match method {
+                "eth_getBlockByNumber" => {
+                    number(node, param(0)?)?.map(|number| &node.chain.blocks[number as usize])
+                }
+                _ => {
+                    let hash = hash(param(0)?)?;
+                    node.chain.blocks.iter().find(|block| block.hash == hash)
+                }
+            };
+            match found {
+                Some(found) => block(found, full),
                 None => Value::Null,
             }
         }

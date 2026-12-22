@@ -496,17 +496,38 @@ fn attested_slot(data: &Value) -> Said<u64> {
         .ok_or_else(|| "the beacon node's update names no attested slot".to_string())
 }
 
+/// Why no witness was made of a beacon node's update.
+enum Unmade {
+    /// The update itself does not hold: why.
+    Update(String),
+    /// Not the update's matter (her Ethereum node did not give the block
+    /// it builds on, or the account changed meanwhile): said as it is.
+    Other(String),
+}
+
+impl Unmade {
+    fn said(self, of_the_update: impl Fn(String) -> String) -> String {
+        match self {
+            Unmade::Update(why) => of_the_update(why),
+            Unmade::Other(why) => why,
+        }
+    }
+}
+
 impl Asking {
     /// A finality update's witness, from a beacon node's `data` of it,
-    /// signed by `signing`; where the relay's schedule has its finalized
-    /// block in Gloas, with that block's header from the Ethereum node.
+    /// signed by `signing`. WHERE THE RELAY'S SCHEDULE HAS ITS FINALIZED
+    /// BLOCK IN GLOAS, the update names that block by its hash and no
+    /// more, and the witness carries the block's header: asked of her
+    /// Ethereum node by that hash, and held to it here before a witness
+    /// is made of it.
     async fn update(
         &self,
         relay: &evidence::Relay,
         signing: &ethrelay_core::Committee,
         data: &Value,
-    ) -> Said<(ethrelay_core::Update, ethrelay_core::UpdateFact)> {
-        let block = match evidence::built_on(&relay.network, data)? {
+    ) -> std::result::Result<(ethrelay_core::Update, ethrelay_core::UpdateFact), Unmade> {
+        let block = match evidence::built_on(&relay.network, data).map_err(Unmade::Update)? {
             None => None,
             Some(hash) => {
                 let asked = self
@@ -515,19 +536,28 @@ impl Asking {
                         1,
                         "An Ethereum block's header",
                     )
-                    .await?;
+                    .await
+                    .map_err(Unmade::Other)?;
                 match asked.into_iter().next() {
-                    Some(block) if block.is_object() => Some(block),
+                    Some(block) if block.is_object() => {
+                        evidence::header(&block, &hash).map_err(|why| {
+                            Unmade::Other(format!(
+                                "{} was asked for the Ethereum block the beacon node's finality builds on, and its answer cannot be used: {why}.",
+                                self.node.address
+                            ))
+                        })?;
+                        Some(block)
+                    }
                     _ => {
-                        return Err(format!(
-                            "{} does not have the Ethereum block {hash} that the beacon node's finality builds on",
+                        return Err(Unmade::Other(format!(
+                            "{} does not have the Ethereum block {hash} that the beacon node's finality builds on.",
                             self.node.address
-                        ))
+                        )))
                     }
                 }
             }
         };
-        evidence::update(&relay.network, signing, data, block.as_ref())
+        evidence::update(&relay.network, signing, data, block.as_ref()).map_err(Unmade::Update)
     }
 
     /// FINALITY, FROM A BEACON NODE, as steps the relay will take: the
@@ -644,7 +674,7 @@ impl Asking {
             let (update, fact) = self
                 .update(relay, &signing, data)
                 .await
-                .map_err(does_not_hold)?;
+                .map_err(|unmade| unmade.said(does_not_hold))?;
             now = now.after(&fact).map_err(not_taken)?;
             steps.push(evidence::update_step(update)?);
         }
@@ -652,7 +682,7 @@ impl Asking {
         let (update, fact) = self
             .update(relay, &signing, newest)
             .await
-            .map_err(does_not_hold)?;
+            .map_err(|unmade| unmade.said(does_not_hold))?;
         let alone = now.after(&fact).map_err(not_taken)?;
         if alone.next.is_none() {
             if let Some(own) = self

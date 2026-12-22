@@ -1062,7 +1062,7 @@ test coins created on it, behind Ethereum's JSON-RPC over plain HTTP on
 `eth_getTransactionCount`, `eth_call`, `eth_estimateGas`, `eth_gasPrice`,
 `eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_sendRawTransaction`,
 `eth_getTransactionReceipt`, `eth_getTransactionByHash`,
-`eth_getBlockByNumber`, `eth_getLogs`.
+`eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getLogs`.
 
 ```sh
 ./build.sh devnode      # builds it, and says where it is
@@ -1100,9 +1100,8 @@ and `refuser`. The walk uses this mode, so that her Wallet's read asks the
 very vault the walk's bridge is bound to.
 
 **Its test beacon chain.** `--beacon <network.json>` (the relay's network
-as JSON: genesis root, genesis time, forks; a schedule with a Gloas fork
-is refused) makes the node answer, on the same port, the two routes a
-light client asks a beacon node: `GET
+as JSON: genesis root, genesis time, forks) makes the node answer, on the
+same port, the two routes a light client asks a beacon node: `GET
 /eth/v1/beacon/light_client/finality_update` and
 `/eth/v1/beacon/light_client/updates?start_period=&count=`
 (`src/beacon.rs`). It is A TEST CHAIN OF ONE KNOWN KEY, signing as all
@@ -1115,7 +1114,13 @@ quarter of an hour); the evidence's own blocks are final from the start.
 The headers, state roots and branches are true to the layout the relay's
 validator checks, and the signature is a real BLS signature of that test
 committee: the relay takes its updates exactly as it takes a real
-network's, with the test committee in place of Ethereum's. Its line of
+network's, with the test committee in place of Ethereum's. Where the
+network's schedule has a Gloas fork, a finalized header of a slot from
+the fork on is in Gloas's form: no payload header, and in its place the
+hash of the execution block (`execution_block_hash`) with its branch;
+that block's header is then asked of the node itself
+(`eth_getBlockByHash`), as a relayer or a person's own proof asks a real
+Ethereum node. Its line of
 JSON adds `"beacon": true`. This links `blst` (a C library, through
 `ethrelay-core`'s `bls`) into the TEST TOOL, and into nothing that is
 deployed. In the walk the proofs of the deposits a person brings over

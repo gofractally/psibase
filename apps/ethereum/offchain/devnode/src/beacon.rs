@@ -44,8 +44,18 @@
 //! only; a beacon block has no parent, no proposer and no body but the
 //! payload; the state holds only what the branches prove; a payload's
 //! `withdrawals_root` is the execution header's (Ethereum's is another
-//! tree's root) and its two blob figures are 0. The forms from Gloas are
-//! not served: a network whose schedule has a Gloas fork is refused.
+//! tree's root) and its two blob figures are 0.
+//!
+//! FROM GLOAS, by the network's schedule, a finalized header holds no
+//! payload header: in its place the hash of the execution block the
+//! beacon block builds on (`execution_block_hash`), with its branch to
+//! the body root. The block's header is then the Ethereum node's to
+//! answer (`eth_getBlockByHash`). The form is that of the fork of THE
+//! FINALIZED SLOT, which is the form a relay takes; a real beacon node
+//! answers an update attested after the fork in Gloas's form even where
+//! its finalized block is before it, and a relay cannot take that one.
+//! (The node's blocks are what they are in either form: a header of 17
+//! members, which Ethereum's own blocks have no more by then.)
 
 // (The relay's test committee, its Merkle branches and its signature:
 // the relay's own file, read from where it is.)
@@ -57,7 +67,8 @@ use crate::rpc;
 use blst::min_pk::SecretKey;
 use ethbridge_fixtures::chain::Block;
 use ethrelay_core::{
-    hex, pair, tree, uint, Committee, Hash, Layout, Network, EXECUTION_PAYLOAD, PERIOD,
+    hex, pair, tree, uint, Committee, Hash, Layout, Network, BUILT_ON_BLOCK_HASH,
+    EXECUTION_PAYLOAD, PERIOD,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -174,17 +185,6 @@ impl Beacon {
     /// serve, in words.
     pub fn new(network: Network) -> Result<Self, String> {
         network.validate()?;
-        if network
-            .forks
-            .iter()
-            .any(|fork| fork.layout == Layout::Gloas)
-        {
-            return Err(
-                "this TEST beacon chain serves the forms before Gloas only, and the network's \
-                 schedule has a Gloas fork"
-                    .to_string(),
-            );
-        }
         Ok(Self {
             network,
             committees: HashMap::new(),
@@ -222,11 +222,32 @@ impl Beacon {
     fn update(&mut self, blocks: &[Block], slots: [u64; 3], with_next: bool) -> Option<Value> {
         let [finalized_slot, attested_slot, signature_slot] = slots;
         let layout = self.network.fork(attested_slot).ok()?.layout;
-        self.network.fork(finalized_slot).ok()?;
-        let (execution, root) = payload(self.block_of(blocks, finalized_slot));
-        let (body, execution_branch) =
-            fixture::merkle(EXECUTION_PAYLOAD, &[(EXECUTION_PAYLOAD, root)]);
+        let block = self.block_of(blocks, finalized_slot);
+        // THE EXECUTION PART, in the form of the finalized slot's fork:
+        // the block's payload header; from Gloas its hash, and no more.
+        let (body, mut finalized_header) = match self.network.fork(finalized_slot).ok()?.layout {
+            Layout::Gloas => {
+                let leaf = [(BUILT_ON_BLOCK_HASH, block.hash.0)];
+                let (body, to_body) = fixture::merkle(BUILT_ON_BLOCK_HASH, &leaf);
+                let said = json!({
+                    "execution_block_hash": x(block.hash),
+                    "execution_branch": branch(&to_body),
+                });
+                (body, said)
+            }
+            _ => {
+                let (execution, root) = payload(block);
+                let (body, to_body) =
+                    fixture::merkle(EXECUTION_PAYLOAD, &[(EXECUTION_PAYLOAD, root)]);
+                let said = json!({
+                    "execution": execution,
+                    "execution_branch": branch(&to_body),
+                });
+                (body, said)
+            }
+        };
         let finalized = fixture::beacon(finalized_slot, [9; 32], hex(body));
+        finalized_header["beacon"] = header(&finalized);
         let (key, _) = self.committee(signature_slot / PERIOD);
         let next = with_next.then(|| self.committee(attested_slot / PERIOD + 1).1);
         let mut leaves = vec![(layout.finalized_root(), finalized.root().ok()?)];
@@ -238,11 +259,7 @@ impl Beacon {
         let signature = fixture::sign(&self.network, &key, &attested, signature_slot);
         let mut data = json!({
             "attested_header": { "beacon": header(&attested) },
-            "finalized_header": {
-                "beacon": header(&finalized),
-                "execution": execution,
-                "execution_branch": branch(&execution_branch),
-            },
+            "finalized_header": finalized_header,
             "finality_branch": branch(&finality_branch),
             "sync_aggregate": {
                 "sync_committee_bits": x_of(&"ff".repeat(64)),
@@ -260,6 +277,7 @@ impl Beacon {
         }
         let version = match layout {
             Layout::Deneb => "deneb",
+            Layout::Gloas => "gloas",
             _ => "electra",
         };
         Some(json!({ "version": version, "data": data }))

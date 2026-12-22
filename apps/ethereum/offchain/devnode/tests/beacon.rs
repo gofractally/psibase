@@ -23,6 +23,7 @@ use eth_devnode::{
     beacon::{self, Beacon},
     http,
     node::{self, Node},
+    rpc,
 };
 use ethbridge_fixtures::{
     chain::{sign, Tx},
@@ -32,7 +33,7 @@ use ethrelay_core::{
     hex, Committee, ExecutionProof, Fact, Fork, Layout, Network, UpdateFact, Witness, PERIOD,
 };
 use revm::primitives::Address;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
@@ -86,14 +87,14 @@ fn updates(node: &mut Node, start: u64, count: u64, now: u64) -> Vec<Value> {
 /// next committee the update of the period before names. (That of the
 /// first period no update names: a relay has it from its checkpoint, and
 /// here it is the test committee's own.)
-fn committee_of(node: &mut Node, period: u64, now: u64) -> Committee {
+fn committee_of(network: &Network, node: &mut Node, period: u64, now: u64) -> Committee {
     if period == 0 {
         return fixture::committee(beacon::seed(0)).1;
     }
     let before = updates(node, period - 1, 1, now);
     assert_eq!(before.len(), 1, "one update of period {}", period - 1);
     let made = witness::update(
-        &network(),
+        network,
         // (Who signed that one is not asked here: only whom it names.)
         &fixture::committee(beacon::seed(period - 1)).1,
         witness::data(&before[0]).unwrap(),
@@ -116,17 +117,61 @@ fn checked(node: &mut Node, answer: &Value, now: u64) -> UpdateFact {
         None,
         "the form before Gloas"
     );
-    let signing = committee_of(node, witness::signature_slot(data).unwrap() / PERIOD, now);
-    let made = witness::update(&network(), &signing, data, None).unwrap();
+    checked_on(&network(), node, answer, now, None)
+}
+
+/// The same on `network`; `block`: the execution block the finalized
+/// header names by its hash, as the node answered it, where the header is
+/// in Gloas's form (the witness is then the header built on).
+#[track_caller]
+fn checked_on(
+    network: &Network,
+    node: &mut Node,
+    answer: &Value,
+    now: u64,
+    block: Option<&Value>,
+) -> UpdateFact {
+    let data = witness::data(answer).unwrap();
+    let period = witness::signature_slot(data).unwrap() / PERIOD;
+    let signing = committee_of(network, node, period, now);
+    let made = witness::update(network, &signing, data, block).unwrap();
     assert!(serde_json::to_vec(&made).unwrap().len() <= ethrelay_core::MAX_WITNESS);
     let Witness::Update(update) = &made else {
         panic!()
     };
-    assert!(matches!(update.execution, ExecutionProof::Payload(_)));
+    assert_eq!(
+        matches!(update.execution, ExecutionProof::BuiltOn(_)),
+        block.is_some(),
+        "the form of the execution part"
+    );
     match made.check() {
         Ok(Fact::Update(fact)) => fact,
         other => panic!("the validator does not take it: {other:?}"),
     }
+}
+
+/// The first slot of the Gloas fork of [`gloas_network`]: 9024.
+const GLOAS: u64 = fixture::GLOAS_EPOCH * 32;
+
+/// The test network with a Gloas fork, where the relay's second test
+/// network has one.
+fn gloas_network() -> Network {
+    let mut network = network();
+    network.forks.push(Fork {
+        epoch: fixture::GLOAS_EPOCH,
+        version: "07000000".into(),
+        layout: Layout::Gloas,
+    });
+    network
+}
+
+/// What the node answers a call of its JSON-RPC: the `result`.
+fn ask(node: &mut Node, method: &str, params: Value, now: u64) -> Value {
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+    let said: Value =
+        serde_json::from_slice(&rpc::handle(node, request.to_string().as_bytes(), now)).unwrap();
+    assert!(said.get("result").is_some(), "{method}: {said}");
+    said["result"].clone()
 }
 
 /// One more block on the node, dated `at`: its number.
@@ -289,6 +334,124 @@ fn a_periods_update_is_signed_by_its_committee_and_names_the_next() {
     assert_eq!(fact.committee, root(2));
 }
 
+/// FROM GLOAS A FINALIZED HEADER NAMES ITS EXECUTION BLOCK BY ITS HASH,
+/// and the block's header is the node's own to answer. On a network whose
+/// schedule has a Gloas fork at slot 9024:
+///
+/// - before the fork all is as on a network without one;
+/// - ACROSS IT (finalized at 9023, attested at 9024, signed at 9025) the
+///   answer is of Gloas's version, with its finality branch at Gloas's
+///   place and its signature of Gloas's domain, and its finalized header
+///   still holds the payload header: the validator takes it as it is;
+/// - AFTER IT the finalized header holds `execution_block_hash` and no
+///   payload header. No witness is made of the answer alone. With the
+///   block the node answers `eth_getBlockByHash` with, the witness is the
+///   header built on, and the validator takes it and proves the node's
+///   own block. With another block of the node's, none is made.
+/// - A period's update after the fork names the next committee, at
+///   Gloas's place.
+///
+/// The fault this catches: a Gloas form the relay's validator does not
+/// take (the hash at another place of the body, the branch of the
+/// payload's place, the version or the domain of the fork before), so
+/// that nothing could be proven from this node on a network with a Gloas
+/// schedule; a block answered for a hash that is not that block.
+#[test]
+fn from_gloas_a_finalized_header_names_its_block_and_the_node_answers_its_header() {
+    let network = gloas_network();
+    let mut node = Node::of_evidence();
+    node.beacon = Some(Beacon::new(network.clone()).unwrap());
+    let at = |slot: u64| GENESIS + slot * 12;
+    // Before the fork.
+    let answer = get(&mut node, beacon::FINALITY, NOW);
+    assert_eq!(answer["version"], "electra");
+    let fact = checked_on(&network, &mut node, &answer, NOW, None);
+    assert_eq!(fact.finalized_slot, 8997);
+    assert_eq!(fact.network, network.root());
+
+    // Across it.
+    let now = at(GLOAS + 2);
+    let answer = get(&mut node, beacon::FINALITY, now);
+    assert_eq!(answer["version"], "gloas");
+    let header = &answer["data"]["finalized_header"];
+    assert!(
+        header.get("execution").is_some() && header.get("execution_block_hash").is_none(),
+        "{header}"
+    );
+    let fact = checked_on(&network, &mut node, &answer, now, None);
+    assert_eq!(
+        (fact.finalized_slot, fact.attested_slot, fact.signature_slot),
+        (GLOAS - 1, GLOAS, GLOAS + 1)
+    );
+
+    // After it: a block made in a slot of Gloas, final three slots on.
+    let made = mine(&mut node, at(GLOAS + 3));
+    let (hash, parent, receipts) = {
+        let head = node.chain.head();
+        assert_eq!(head.number, made);
+        (
+            hex(head.hash),
+            hex(head.parent_hash),
+            hex(head.receipts_root),
+        )
+    };
+    let now = at(GLOAS + 6);
+    let answer = get(&mut node, beacon::FINALITY, now);
+    assert_eq!(answer["version"], "gloas");
+    let header = &answer["data"]["finalized_header"];
+    assert!(header.get("execution").is_none(), "{header}");
+    assert_eq!(header["execution_block_hash"], format!("0x{hash}"));
+    let data = witness::data(&answer).unwrap();
+    let named = witness::built_on(&network, witness::update_header(data).unwrap()).unwrap();
+    assert_eq!(named, Some(format!("0x{hash}")));
+    let signing = committee_of(&network, &mut node, (GLOAS + 5) / PERIOD, now);
+    let alone = witness::update(&network, &signing, data, None).unwrap_err();
+    assert!(
+        alone
+            .to_string()
+            .contains("a Gloas header needs the execution block"),
+        "{alone}"
+    );
+    let block = ask(&mut node, "eth_getBlockByHash", json!([named, false]), now);
+    let fact = checked_on(&network, &mut node, &answer, now, Some(&block));
+    assert_eq!(
+        (fact.finalized_slot, fact.attested_slot, fact.signature_slot),
+        (GLOAS + 3, GLOAS + 4, GLOAS + 5)
+    );
+    assert_eq!(
+        (
+            fact.execution.block_number,
+            &fact.execution.block_hash,
+            &fact.execution.parent_hash,
+            &fact.execution.receipts_root
+        ),
+        (made, &hash, &parent, &receipts)
+    );
+    let other = ask(
+        &mut node,
+        "eth_getBlockByNumber",
+        json!(["0x1", false]),
+        now,
+    );
+    let wrong = witness::update(&network, &signing, data, Some(&other)).unwrap_err();
+    assert!(
+        wrong
+            .to_string()
+            .contains("does not hash to the hash the beacon header proves"),
+        "{wrong}"
+    );
+
+    // The period's own update, after the fork.
+    let found = updates(&mut node, 1, 1, now);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["version"], "gloas");
+    let fact = checked_on(&network, &mut node, &found[0], now, Some(&block));
+    assert_eq!(
+        fact.next_committee,
+        Some(hex(fixture::committee(beacon::seed(2)).1.root().unwrap()))
+    );
+}
+
 /// What it does not have it says as a beacon node does, and what is no
 /// route of it is left to the node's own answer.
 #[test]
@@ -312,14 +475,11 @@ fn what_it_does_not_have_it_says() {
     assert_eq!(status, "404 Not Found");
     assert!(ask("/", NOW).is_none());
     assert!(ask("/eth/v1/node/version", NOW).is_none());
-    // A network whose schedule has a Gloas fork is refused at the start.
-    let mut gloas = network();
-    gloas.forks.push(Fork {
-        epoch: 300,
-        version: "07000000".into(),
-        layout: Layout::Gloas,
-    });
-    assert!(Beacon::new(gloas).err().unwrap().contains("before Gloas"));
+    // A network whose schedule is none (a fork that begins before the
+    // one it follows) is refused at the start.
+    let mut unordered = gloas_network();
+    unordered.forks[1].epoch = 0;
+    assert_eq!(Beacon::new(unordered).err().unwrap(), "Fork schedule order");
 }
 
 /// THE PROGRAM: `serve --evidence --beacon <network.json>` says it has a
@@ -414,7 +574,7 @@ fn the_program_serves_the_two_routes_over_http() {
     });
     let _ = child.kill();
     let _ = child.wait();
-    // A file that is no network, and a Gloas schedule: refused, in words.
+    // A file that is no network: refused, in words.
     std::fs::write(&file, "{}").unwrap();
     let refused = Command::new(PROGRAM)
         .args(["serve", "--evidence", "--beacon", file.to_str().unwrap()])
