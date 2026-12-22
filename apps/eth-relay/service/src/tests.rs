@@ -5,7 +5,9 @@
 //! receipts and account proofs of the bridge's test chain (the checked-in
 //! vault run in an EVM, `apps/ethereum/offchain/fixtures`). The package
 //! the tests install gives the validator its `isVerify` flag, as a
-//! network's producers would.
+//! network's producers would. The file holds two test networks: one whose
+//! schedule is a single fork of Electra's layout, and (`gloas`) one with a
+//! Gloas fork at slot 9024, which the last two chain tests here cross.
 //!
 //! What is tested is what the relay PROMISES an app that reads it: nothing
 //! is believed without a proof the validator checked; the proof must be of
@@ -64,13 +66,18 @@ fn at(chain: &Chain, slot: u64) {
     );
 }
 fn init(f: &Value, sender: AccountNumber) -> Action {
+    init_at(f, sender, "bootstrap")
+}
+/// `init` with the checkpoint `name` of `f`: the fixture, or its `gloas`
+/// (the second test network, which has the same members).
+fn init_at(f: &Value, sender: AccountNumber, name: &str) -> Action {
     Wrapper::pack_from(sender).init(
         serde_json::to_string(&f["network"]).unwrap(),
-        f["proofs"]["bootstrap"]["fact"]["fact"]["beacon"]
+        f["proofs"][name]["fact"]["fact"]["beacon"]
             .as_str()
             .unwrap()
             .into(),
-        fact(f, "bootstrap"),
+        fact(f, name),
         32,
         57344,
         256,
@@ -286,7 +293,9 @@ fn said(f: &Value, slot: u64, root: &Value, kept: u32, reason: &str) -> RelayUi 
 
 /// The header of a block of the fixture's test chain as the relay says it.
 fn said_header(f: &Value, name: &str) -> RelayUi {
-    let block = &f["evm"][name]["block"];
+    said_block(&f["evm"][name]["block"])
+}
+fn said_block(block: &Value) -> RelayUi {
     RelayUi::Header {
         number: block["number"].as_u64().unwrap(),
         hash: text(&block["hash"]),
@@ -483,6 +492,257 @@ fn the_relay_says_what_it_takes_and_a_read_says_the_same(chain: Chain) -> Result
         .contains("Ethereum relay paused"));
     assert_eq!(ui_events(&chain), [], "a stopped relay says nothing more");
     reads(&chain, &stopped, &held);
+    Ok(())
+}
+
+/// `update` with the proof `name` of `g`, from alicesmith, and the proof.
+fn update_with(g: &Value, name: &str) -> (Action, Value) {
+    (
+        Wrapper::pack_from(account!("alicesmith")).update(fact(g, name)),
+        g["proofs"][name].clone(),
+    )
+}
+/// What the validator on the chain says of each form of the execution
+/// proof on the wrong side of the fork, and of a header that does not hash
+/// to the proven hash: the fixture's `after` (final at slot 9040, in
+/// Gloas's form), sent with its claim and with a witness changed in that
+/// one part, is refused before any action runs, and the relay says
+/// nothing.
+fn the_validator_refuses_what_is_not_gloas_at_a_gloas_slot(chain: &Chain, f: &Value) {
+    let g = &f["gloas"];
+    let (update, proven) = update_with(g, "after");
+    for (change, why) in [
+        // The payload header (of the same network, as `finalized_before`
+        // has it for a block before the fork) at a slot after the fork.
+        (
+            g["proofs"]["finalized_before"]["witness"]["witness"]["execution"].clone(),
+            "A Gloas slot has no execution payload header",
+        ),
+        // Another block's header (block 4's) under block 5's branch.
+        (
+            json!({
+                "header": g["blocks"]["four"]["header"],
+                "branch": proven["witness"]["witness"]["execution"]["branch"],
+            }),
+            "Merkle branch mismatch",
+        ),
+        // The header with its last member, the slot number, cut off: 22.
+        (
+            json!({
+                "header": without_last_member(g["blocks"]["five"]["header"].as_str().unwrap()),
+                "branch": proven["witness"]["witness"]["execution"]["branch"],
+            }),
+            "Unsupported execution header layout",
+        ),
+    ] {
+        let mut bad = proven.clone();
+        bad["witness"]["witness"]["execution"] = change;
+        let refusal = push(chain, vec![update.clone()], &[bad])
+            .error_text()
+            .unwrap();
+        assert!(refusal.contains(why), "{why}: {refusal}");
+    }
+    assert_eq!(ui_events(chain), [], "a refused proof says nothing");
+}
+/// A made-up header of 23 members (`gloas.blocks`) without its last one,
+/// the slot number: a well-formed list of 22. (The header is longer than
+/// 255 bytes, so its length is the two bytes after `f9`; the slot number
+/// 9039 or 9038 is three bytes, `82` and two more.)
+fn without_last_member(header: &str) -> String {
+    let mut bytes = eth::bytes::<642>(header).unwrap().to_vec();
+    assert_eq!((bytes[0], bytes[639]), (0xf9, 0x82));
+    bytes.truncate(639);
+    let length = (bytes.len() - 3) as u16;
+    bytes[1..3].copy_from_slice(&length.to_be_bytes());
+    eth::hex(bytes)
+}
+
+/// THE RELAY CROSSES A GLOAS FORK. On the second test network, whose
+/// schedule has a Gloas fork at slot 9024, it is set up before the fork
+/// and is brought, by anyone, a proof signed across the fork, one whose
+/// finalized block is before the fork and whose attested block is after
+/// it, and one wholly after it; then the parent of the block that one
+/// names. Each is in the form of the forks of its slots
+/// (`core/examples/make_fixture.rs`, `gloas`), is checked by the validator
+/// on the chain, and moves the relay as a proof always did: the facts, the
+/// actions and what the relay says are what they were before Gloas.
+///
+/// The faults this catches: the validator on the chain refusing Gloas's
+/// form, or taking the form of the other side of the fork; a header of 23
+/// members not read, by `update` or by `backfill`; the relay not taking
+/// the block a Gloas beacon block BUILDS ON as the final one.
+#[psibase::test_case(packages("EthRelay"))]
+fn the_relay_crosses_a_gloas_fork_and_takes_each_proof_in_the_form_of_its_slots(
+    chain: Chain,
+) -> Result<(), Error> {
+    let f = fixture();
+    let g = &f["gloas"];
+    let proof = |name: &str| &g["proofs"][name]["fact"]["fact"];
+    chain.new_account(account!("alicesmith"))?;
+    ui_events(&chain);
+
+    // SET UP BEFORE THE FORK: the checkpoint of slot 9000, around block 1.
+    at(&chain, 9001);
+    push(
+        &chain,
+        vec![init(g, APP)],
+        &[g["proofs"]["bootstrap"].clone()],
+    )
+    .ok()?;
+    let block_1 = said_header(&f, "config");
+    let set_up = said(g, 9000, &proof("bootstrap")["beacon"], 1, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_1.clone()), (None, set_up.clone())]
+    );
+
+    // A proof of the FIRST test network is of another schedule: it is a
+    // true proof, and it is not this relay's.
+    at(&chain, 9014);
+    let (other, proven) = update_with(&f, "deposit_update");
+    assert!(push(&chain, vec![other], &[proven])
+        .error_text()
+        .unwrap()
+        .contains("Ethereum update network mismatch"));
+
+    // SIGNED ACROSS THE FORK: slot 9010, around block 2, is final;
+    // attested at 9023, signed at 9025.
+    at(&chain, 9026);
+    let (update, proven) = update_with(g, "signed_across");
+    push(&chain, vec![update], &[proven]).ok()?;
+    let block_2 = said_header(&f, "deposit");
+    let moved = said(g, 9010, &proof("signed_across")["finalized_root"], 2, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_2.clone()), (None, moved.clone())]
+    );
+
+    // FINALIZED BEFORE THE FORK, ATTESTED AFTER IT: slot 9020, around
+    // block 3; and the next committee, under a Gloas state.
+    at(&chain, 9032);
+    let (update, proven) = update_with(g, "finalized_before");
+    push(&chain, vec![update], &[proven]).ok()?;
+    let block_3 = said_header(&f, "completed");
+    let moved = said(g, 9020, &proof("finalized_before")["finalized_root"], 3, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_3.clone()), (None, moved.clone())]
+    );
+    assert_eq!(
+        state(&chain).unwrap().next.as_deref(),
+        proof("finalized_before")["next_committee"].as_str()
+    );
+
+    // AFTER THE FORK: slot 9040 is final. What is not Gloas's form is
+    // refused for it; in Gloas's form the relay takes the block that slot
+    // BUILDS ON, block 5, read from its header of 23 members.
+    at(&chain, 9044);
+    the_validator_refuses_what_is_not_gloas_at_a_gloas_slot(&chain, &f);
+    let (update, proven) = update_with(g, "after");
+    push(&chain, vec![update], &[proven]).ok()?;
+    let block_5 = said_block(&g["blocks"]["five"]);
+    let moved = said(g, 9040, &proof("after")["finalized_root"], 4, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_5.clone()), (None, moved.clone())]
+    );
+
+    // ITS PARENT IS BROUGHT (`backfill`): block 4, a header of 23 members.
+    let backfill = Wrapper::pack_from(account!("alicesmith")).backfill(
+        g["blocks"]["five"]["hash"].as_str().unwrap().into(),
+        fact(g, "four"),
+    );
+    push(&chain, vec![backfill], &[g["proofs"]["four"].clone()]).ok()?;
+    let block_4 = said_block(&g["blocks"]["four"]);
+    let brought = said(g, 9040, &proof("after")["finalized_root"], 5, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_4.clone()), (None, brought.clone())]
+    );
+    // What a client reads is what was said, the newest taken first.
+    reads(
+        &chain,
+        &brought,
+        &[block_4, block_5, block_3, block_2, block_1],
+    );
+    let relay = state(&chain).unwrap();
+    assert_eq!((relay.period, relay.paused), (1, false));
+    // The schedule the relay keeps is the one it was given, Gloas fork
+    // and all.
+    let kept: eth::Network = serde_json::from_str(&relay.network).unwrap();
+    assert_eq!(
+        kept,
+        serde_json::from_value::<eth::Network>(g["network"].clone()).unwrap()
+    );
+    assert_eq!(kept.forks[1].layout, eth::Layout::Gloas);
+    assert_eq!(relay.network_hash, kept.root());
+    Ok(())
+}
+
+/// A RELAY SET UP AFTER THE FORK: the checkpoint of slot 9034, all of it
+/// in Gloas's form (the committee under the state at Gloas's place, the
+/// block the one the checkpoint builds on: block 3, a header of 17
+/// members, as the first Gloas block builds on the last block before the
+/// execution fork); then finality of slot 9040 and the parent of its
+/// block.
+#[psibase::test_case(packages("EthRelay"))]
+fn a_relay_is_set_up_and_moved_with_gloas_proofs_alone(chain: Chain) -> Result<(), Error> {
+    let f = fixture();
+    let g = &f["gloas"];
+    let proof = |name: &str| &g["proofs"][name]["fact"]["fact"];
+    chain.new_account(account!("alicesmith"))?;
+    ui_events(&chain);
+
+    at(&chain, 9035);
+    // The checkpoint with its committee branch cut by one: refused.
+    let mut bad = g["proofs"]["bootstrap_after"].clone();
+    let branch = bad["witness"]["witness"]["committee_branch"]
+        .as_array_mut()
+        .unwrap();
+    assert_eq!(branch.len(), 11);
+    branch.pop();
+    let refusal = push(&chain, vec![init_at(g, APP, "bootstrap_after")], &[bad])
+        .error_text()
+        .unwrap();
+    assert!(refusal.contains("Merkle branch length"), "{refusal}");
+    assert!(state(&chain).is_none());
+
+    push(
+        &chain,
+        vec![init_at(g, APP, "bootstrap_after")],
+        &[g["proofs"]["bootstrap_after"].clone()],
+    )
+    .ok()?;
+    let block_3 = said_header(&f, "completed");
+    let set_up = said(g, 9034, &proof("bootstrap_after")["beacon"], 1, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_3.clone()), (None, set_up.clone())]
+    );
+
+    at(&chain, 9044);
+    the_validator_refuses_what_is_not_gloas_at_a_gloas_slot(&chain, &f);
+    let (update, proven) = update_with(g, "after");
+    push(&chain, vec![update], &[proven]).ok()?;
+    let block_5 = said_block(&g["blocks"]["five"]);
+    let moved = said(g, 9040, &proof("after")["finalized_root"], 2, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_5.clone()), (None, moved.clone())]
+    );
+
+    let backfill = Wrapper::pack_from(account!("alicesmith")).backfill(
+        g["blocks"]["five"]["hash"].as_str().unwrap().into(),
+        fact(g, "four"),
+    );
+    push(&chain, vec![backfill], &[g["proofs"]["four"].clone()]).ok()?;
+    let block_4 = said_block(&g["blocks"]["four"]);
+    let brought = said(g, 9040, &proof("after")["finalized_root"], 3, "");
+    assert_eq!(
+        ui_events(&chain),
+        [(None, block_4.clone()), (None, brought.clone())]
+    );
+    reads(&chain, &brought, &[block_4, block_5, block_3]);
     Ok(())
 }
 

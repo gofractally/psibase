@@ -20,17 +20,18 @@ apps/eth-relay/
     tests/              the node played: live.rs, schema.rs
   validate/           ethrelay+255: checks the evidence; no database     -> server/validate.wasm
   core/               SSZ, BLS, RLP and trie proofs; shared with the relayer
-    fixtures/           test evidence, and saved mainnet evidence
+    fixtures/           test evidence, and saved mainnet and Sepolia evidence
     examples/           make_fixture, dev_beacon (a TEST beacon chain)
     tests/fixture.rs    the test evidence is what make_fixture writes now
-  offchain/relayer/   submits proofs (see below); NOT deployed
+    tests/gloas.rs      the rules across a Gloas fork, on evidence made for each
+  offchain/relayer/   makes proofs of what Ethereum's nodes answer, and submits them (see below); NOT deployed
   tests/walk.sh       the first-time walk on a real chain, from the command line
   build.sh            ./build.sh makes eth-relay.app/; ./build.sh test; ./build.sh relayer
 ```
 
 ```sh
 ./build.sh                       # the relay, its query service, its validator and its plugin, then eth-relay.app/
-./build.sh test                  # core's proofs natively (5), the plugin's (15), and 5 tests on a simulated chain
+./build.sh test                  # core's proofs natively (21), the relayer's (5), the plugin's (15), and 7 tests on a simulated chain
 ./build.sh fixture               # writes core/fixtures/relay-fixture.json again (see below)
 ../../tools/check-app eth-relay  # the four checks, on a fresh chain
 ```
@@ -63,8 +64,35 @@ both:
 `./build.sh test` fails when the checked-in file is not, byte for byte,
 what `make_fixture` writes now (`core/tests/fixture.rs`).
 
+The file holds TWO test networks around the same blocks:
+
+- `network`, `proofs`: a schedule of one fork, Electra's layout. The
+  bridge's tests and walk use this one.
+- `gloas` (`network`, `proofs`, `blocks`): the same with a Gloas fork at
+  slot 9024, and a proof on each side of it and across it: `bootstrap`
+  (before), `signed_across` (attested before the fork, signed after it),
+  `finalized_before` (finalized before it, attested after it),
+  `bootstrap_after` and `after` (Gloas's form throughout), and `four`, a
+  header as `backfill` takes one. `blocks.four` and `blocks.five` are
+  MADE-UP execution headers of 23 members, the form Ethereum's headers
+  have from the fork that comes with Gloas: no EVM ran them; block 4
+  repeats block 2's roots and block 5 block 3's.
+
+`dev_beacon` proves in the form of the forks of its slots, by the schedule
+it is given. This app's walk gives it the second network's and crosses the
+fork; the bridge's walk gives it the first.
+
 `core/fixtures/mainnet-bootstrap.json` and `mainnet-finality.json` are
-evidence saved from Ethereum mainnet. Nothing here makes them again.
+evidence saved from Ethereum mainnet. `sepolia-before.json`,
+`sepolia-after.json` and `sepolia-bootstrap.json` are evidence saved from
+Sepolia on 2026-12-21, on both sides of its Gloas fork (epoch 353,024):
+the update of the last sync-committee period before the fork (1378), the
+update of the first after it (1379, signed by the committee the one before
+names), and the checkpoint of slot 11,843,168. The relayer made them
+(`eth-relayer update`, `bootstrap`) from what public nodes answered, with
+Sepolia's schedule as the witnesses hold it. Nothing here makes them
+again. Their signatures are Sepolia's committees' and are checked by
+`./build.sh test`.
 
 ## Evidence and objective state
 
@@ -72,11 +100,42 @@ The validator (`validate/`, the account `ethrelay+255`, in code
 `ethrelay_core::VALIDATOR`) reads no database, writes none and calls no
 service. It checks:
 
-- Deneb/Electra/Fulu beacon header, execution payload and committee SSZ proofs;
+- Deneb/Electra/Fulu/Gloas beacon header, execution and committee SSZ
+  proofs, each at the places of the fork of its slot;
 - sync-committee BLS12-381 signatures, fork domains, canonical points,
   subgroup and infinity rules, and the 342 of 512 threshold;
 - RLP execution headers and bounded Merkle-Patricia account and receipt
   membership, successful receipt status, and exact log positions.
+
+**The fork schedule and Gloas.** The network a relay is set up with
+(`network_json` of `init`) has a schedule of forks, each `{"epoch",
+"version", "electra"}`; a Gloas fork says `"gloas": true` beside
+`"electra": true`. A schedule written before Gloas reads and hashes as it
+did. A fork gives a slot its layout:
+
+| Layout | finalized root | current committee | next committee | execution proof |
+|---|---|---|---|---|
+| Deneb (`electra: false`) | 105 | 54 | 55 | the payload header (17 member roots), at 25 of the block body |
+| Electra, Fulu (`electra: true`) | 169 | 86 | 87 | the same |
+| Gloas (`gloas: true`) | 735 | 2945 | 2946 | the header (RLP) of the execution block the beacon block BUILDS ON, its hash at 2856 of the block body |
+
+A Gloas beacon block holds no execution payload header: a light-client
+header proves only the hash of the block it builds on (the payload bid's
+parent block hash). So from Gloas the witness carries that block's header,
+as a `Header` witness does, and the facts are read from the header, which
+must hash to the proven hash. The fact is what it was (`ExecutionFact`:
+hash, parent, state root, receipts root, number), and so are
+`BootstrapFact` and `UpdateFact`: the relay's actions, rows and events do
+not know the difference. What differs is WHICH block is final with a
+beacon block: before Gloas its own payload, from Gloas the block before
+it (on Sepolia, one or two slots older).
+
+Each part of a proof is read by the fork of its own slot: the branches of
+an update by its attested slot's, the execution proof by its finalized
+slot's (the payload header before the fork, the header built on after it,
+and the other form is refused), the signature's domain by the slot before
+the signature's. An execution header has 15, 16, 17, 20, 21 or 23 members
+(23: the block access list's hash and the slot number).
 
 Its claim is a 32-byte, domain-separated commitment to the fact. The
 witness travels in the transaction's proofs, outside the action. The relay
@@ -202,18 +261,49 @@ test evidence's facts, witnesses and recorded claims.
 
 ## The relayer
 
-`offchain/relayer` (`eth-relayer`) builds and signs a transaction that
+`offchain/relayer` (`eth-relayer`) makes the evidence of finality from
+what Ethereum's nodes answer, and builds and signs a transaction that
 carries Ethereum evidence. **Who runs it: anyone** (it holds no custody
 key, only the psibase account key of whoever pays for the transaction),
-beside an Ethereum beacon node or API for the evidence.
+beside an Ethereum beacon node or API and, from Gloas, an execution node.
 
 ```sh
 ./build.sh relayer
+offchain/relayer/target/release/eth-relayer bootstrap NETWORK.json BEACON EXECUTION BLOCK_ROOT
+offchain/relayer/target/release/eth-relayer update NETWORK.json BEACON EXECUTION EARLIER.json [PERIOD]
 offchain/relayer/target/release/eth-relayer inspect witness.json
 offchain/relayer/target/release/eth-relayer submit https://NODE bundle.json account-key.pem
 ```
 
-**The node's address is `https://` and nothing else.** A node serves
+`bootstrap` and `update` print `{"witness", "fact", "claim"}`: the
+witness of a checkpoint (the beacon block `BLOCK_ROOT`), or of finality
+(the node's newest, or the best of sync-committee period `PERIOD`).
+
+- `NETWORK.json` is the relay's network, as `init` was given it. The form
+  of each part of a witness follows ITS schedule, as the validator will
+  read it; when the node answers a slot in the form of another fork,
+  nothing is made.
+- `BEACON` is the address of a beacon node
+  (`/eth/v1/beacon/light_client/bootstrap/<root>`, `finality_update`,
+  `updates`). `EXECUTION` is the address of an execution node
+  (`eth_getBlockByHash`). Either may be a file holding what one answered.
+- `EARLIER.json` is a proof made before, out of which the signing
+  committee is taken: the checkpoint's own committee, an update's, or the
+  next committee an update names.
+- **The execution node is believed in nothing.** It is asked only from
+  Gloas, for the block whose hash the finalized beacon header proves. The
+  relayer encodes the header from the answer and hashes it itself; unless
+  that is the proven hash, no witness is made. The node's own `hash`
+  member is not read.
+- Every witness made is checked on this computer, signature and all, as
+  the validator will check it, before it is printed.
+- An update whose finalized block is before the Gloas fork and whose
+  attested block is after it is not made: the beacon node answers it
+  without the payload header the relay takes for a block before the fork.
+  Such updates exist for about two epochs after the fork; the first whose
+  finalized block is after the fork can be made.
+
+**For `submit`, the node's address is `https://` and nothing else.** A node serves
 nothing over plain HTTP (such a port only answers a redirect), so given an
 `http://` address the relayer says so and stops, before it reads the bundle
 or a key and before it connects to anything. It follows no redirect: a node
@@ -223,7 +313,16 @@ block and the transaction go to `transact.<name>`, a schema is read at
 `packages.<name>`.) A network with a
 certificate authority of its own (a development chain) is named as for the
 `psibase` command: `PSIBASE_CA=<the directory that holds ca.pem, or a PEM
-file>`, trusted beside the machine's own authorities.
+file>`, trusted beside the machine's own authorities. On Linux the
+machine's own authorities are read by way of `SSL_CERT_FILE` as well, so an
+authority named there alone is trusted too (seen on a Linux run; on macOS
+the keychain is what is asked).
+
+**Before a by-hand `cargo` run of the relayer**, run `node
+tools/configure.mjs` (or `./build.sh` once) at the commit being built. It
+writes `.cargo/config.toml`, which says where the psibase crates are for
+everything under this directory; with one written at another commit, or
+none, cargo rewrites `offchain/relayer/Cargo.lock`.
 
 A bundle is `{"actions": [...], "witnesses": [...]}`. Each witness is
 checked on this computer first, then sent as the proof of a claim naming
@@ -250,4 +349,13 @@ for a service deployed as a folder, name the schema file with
 - **The relayer is an outside program**, and the evidence has to come from
   an Ethereum node; nothing in the folder runs either. The walk uses a TEST
   beacon chain (`dev_beacon`: one known key, 512 times) and says so.
+- **The fork schedule is set once, by `init`.** A fork that is not in it
+  stops the relay at that fork: the proofs after it are in a layout, and
+  under a version, the relay's schedule does not have. Nothing adds a fork
+  to a relay that is set up. (Sepolia's Gloas fork is at epoch 353,024. Of
+  two public mainnet nodes asked on 2026-12-21, one listed mainnet's at
+  epoch 505,600 and the other listed none.)
+- **The real evidence was checked natively only.** The saved mainnet and
+  Sepolia witnesses pass `core`'s tests on this computer; on a chain, the
+  validator has been given the test beacon chain's proofs alone.
 - **The icon is a placeholder mark** (the store has drawn none for it).
