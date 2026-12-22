@@ -90,21 +90,39 @@ impl HookUserAuth for AuthSig {
         }))
     }
 
+    // Who is given a proof, of whose key, over which hash: `helpers::proof_of`.
+    // For the transact plugin, as it was: the key is the claim's, which it
+    // hands back, and the account's key record is not read a second time
+    // (see `signer`).
     fn on_user_auth_proof(
         account_name: String,
         transaction_hash: Vec<u8>,
         claim: Option<Claim>,
     ) -> Result<Option<Proof>, Error> {
-        if !from_transact() {
-            return Err(Unauthorized("get_proofs".to_string()).into());
+        let claim_key = claim.map(|claim| claim.raw_data);
+        match proof_of(&mut Chain, &account_name, transaction_hash, claim_key) {
+            Ok(signature) => Ok(Some(Proof { signature })),
+            Err(NoProof::Refused) => Err(Unauthorized("get_proofs".to_string()).into()),
+            Err(NoProof::Failed(error)) => Err(error),
         }
+    }
+}
 
-        // The key is the claim's, which the transact plugin hands back: the
-        // account's key record is not read a second time (see `signer`).
-        let public_key =
-            signer::proof_key(&mut Chain, &account_name, claim.map(|claim| claim.raw_data))?;
-        let signature = AuthSig::sign(transaction_hash, public_key)?;
-        Ok(Some(Proof { signature }))
+impl ProofHost for Chain {
+    fn sender(&mut self) -> String {
+        bindings::host::client::api::get_sender()
+    }
+
+    fn signed_in(&mut self) -> Option<String> {
+        bindings::host::accounts::api::get_current_user()
+    }
+
+    fn sign_for_transact(&mut self, hash: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, Error> {
+        AuthSig::sign(hash, public_key)
+    }
+
+    fn sign_for_member(&mut self, hash: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, Error> {
+        HostCrypto::sign(&hash, &public_key)
     }
 }
 
