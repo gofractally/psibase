@@ -1,11 +1,11 @@
-// THE ONE CONTRACT between the "New shared account" page and whatever
-// answers it.
+// THE ONE CONTRACT between the app's first page (app.ts and its views) and
+// whatever answers it.
 //
 // Everything the page shows and does goes through a `SharedHooks` and
 // through nothing else. There are two: `hooks-live.ts` (auth-multi's client
-// plugin, packages/system/MultiAuth/client-plugin) and `hooks-dummy.ts`
-// (sample data in memory: the mock and the unit tests). Which one a build
-// has is the build's choice (`#hooks`); the page never asks.
+// plugin, packages/system/MultiAuth/client-plugin: the real page, live.ts)
+// and `hooks-dummy.ts` (sample data in memory: the mock and the unit tests).
+// The page never asks which it has.
 //
 // WHAT IS READ IS WATCHED, NOT ASKED FOR (as packages/user/Profiles/ui does).
 // A `watch…` hands the page an answer now and again whenever it changes; the
@@ -20,8 +20,8 @@
 // among its people, does not count toward its "N of M", and does not have
 // it among their shared accounts.
 //
-// WHAT THE HOOKS CANNOT SAY IS NOT ON THE PAGE: without `making` the page
-// has no form; without `watchShared` it lists no shared account.
+// WHAT THE HOOKS CANNOT SAY IS NOT ON THE PAGE: no price where they have
+// none, no fee where they are told none, no second way where there is none.
 
 import type { NameRule } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
@@ -76,7 +76,7 @@ export type NameQuote = { total: Amount; base?: Amount; letters?: Amount; band?:
 /**
  * Something that waits in a shared account, for approval or (approved) to be sent: A NOTICE OF IT, and no more.
  * What it would send is not here: the account's own page shows that, as its service describes it, and takes the
- * approval and the send (`review`).
+ * approval and the send. A row of the list leads there.
  */
 export type Waiting = {
     id: number;
@@ -185,13 +185,6 @@ export type SharedHooks = {
             watchFee?: (onItem: (item: Live<Amount>) => void) => () => void;
         };
     };
-    /**
-     * Asks the dock to go on as `account`. ABSENT where a page cannot ask that. It resolves when the dock was
-     * asked; the dock answers nothing, and where it goes on as the account this page is loaded anew.
-     */
-    switchTo?: (account: string) => Promise<void>;
-    /** Whether the dock can be asked that for `account`. ABSENT: for any the page shows. */
-    switchable?: (account: string) => boolean;
 
     /**
      * The shared accounts the person is in, each with its people, its N of M and what waits in it: now, and
@@ -208,13 +201,6 @@ export type SharedHooks = {
         accept(account: string): Promise<void>;
         decline(account: string): Promise<void>;
     };
-    /**
-     * "Review": opens the page of the proposal `id` of `account` (the account's own page), in place of this page;
-     * there it is said in full what the proposal would do, with what an approver must know, and there it is
-     * approved. THIS PAGE TAKES NO APPROVAL. Rejects, with words for the person, when it was not opened. ABSENT
-     * where there is no such page to open: a notice then has no control.
-     */
-    review?: (account: string, id: number) => Promise<void>;
 };
 
 /**

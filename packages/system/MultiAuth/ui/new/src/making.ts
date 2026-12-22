@@ -1,5 +1,5 @@
 // THE MAKING FORM of the app's first page ("New account"), and what the page keeps of the accounts it was asked to
-// make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else, as page.ts is.
+// make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else.
 //
 // THE FORM, one primary action on it ("Create account"):
 //   the name first, and BESIDE IT THE IMAGE THE ACCOUNT OF THAT NAME WOULD HAVE, drawn anew at each key (the

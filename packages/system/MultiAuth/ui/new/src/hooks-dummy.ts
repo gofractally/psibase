@@ -1,13 +1,13 @@
 // THE DUMMY HOOKS: the contract of hooks.ts answered from memory. The mock
-// (hooks-mock.ts) and the unit tests have these; no node, no plugin.
+// (welcome-mock.ts) and the unit tests have these; no node, no plugin.
 //
 // It behaves as a plugin's live queries do: every open watch is handed an
 // answer now and at each change; what the person does shows first as
 // `pending` and then, when the network has it (`confirm`), as not; a
 // refusal (`refuse`) takes it away again. Nothing here waits on a clock.
 //
-// NO APPROVAL IS TAKEN HERE: what waits is a notice, `review` is noted as
-// asked, and an approval arrives as any change made elsewhere (`approves`).
+// NO APPROVAL IS TAKEN HERE: what waits is a notice, and an approval
+// arrives as any change made elsewhere (`approves`).
 //
 // AS THE SERVICE DOES IT: whoever makes a shared account is in it at once and
 // alone; the others are invited and are in it once they accept (`accepts`,
@@ -53,16 +53,10 @@ export type DummyOptions = {
     canMake?: boolean;
     /** False: the hooks have no `watchShared` (as a plugin with no such live query). */
     listsShared?: boolean;
-    /** False: the hooks have no `switchTo`. */
-    canSwitch?: boolean;
     /** True: what is sent stays pending until `confirm` or `refuse`. */
     hold?: boolean;
     /** False: the hooks have no `invites`. */
     listsInvites?: boolean;
-    /** False: the hooks have no `review` (no page of the account's to open). */
-    canReview?: boolean;
-    /** The account's page is not opened: why, as the dock would say it. */
-    reviewFails?: string;
     /** What a name costs. None: the hooks have no `making.watchQuote` (names have no price). */
     quote?: (name: string) => NameQuote;
     /** What the person has to pay for a name with. None: the hooks have no `making.watchFunds`. */
@@ -311,14 +305,6 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           : {}),
                   },
               }),
-        ...(options.canSwitch === false
-            ? {}
-            : {
-                  switchTo: async (account: string) => {
-                      calls.push(`switch ${account}`);
-                      become(account);
-                  },
-              }),
         ...(options.listsShared === false
             ? {}
             : {
@@ -345,14 +331,6 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           calls.push(`decline ${account}`);
                           return send({ kind: "decline", account });
                       },
-                  },
-              }),
-        ...(options.canReview === false
-            ? {}
-            : {
-                  review: async (account: string, id: number) => {
-                      calls.push(`review ${account} ${id}`);
-                      if (options.reviewFails) throw new Error(options.reviewFails);
                   },
               }),
     };

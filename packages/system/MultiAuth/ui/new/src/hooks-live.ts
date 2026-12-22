@@ -8,8 +8,6 @@
 //                events; the page is handed each answer and reads nothing.
 //   invites       The same query's other part: the shared accounts the person is invited to. `accept_invite` and `decline_invite`
 //                are the plugin's own calls, one transaction of the person's each.
-//   review       No call of the plugin's at all: the dock is asked for the proposal's own page, on the account's
-//                page (review.ts). An approval is taken there, where it is said in full what is approved; this page takes none.
 //   signIn       The library's sign-in round (`account.signIn()`): the person signs in and is brought back to the
 //                address they were at, its fragment included. The page starts it for a visitor who arrives signed
 //                out (app.ts); it draws no button for it.
@@ -33,14 +31,10 @@
 //                plugin itself is replaced. So there is nothing to watch or to fold: the call `name_rule` is asked
 //                once per session and its answer is handed on as one item, `followed: false`. A page reads chain
 //                state by a live query only; this is not chain state.
-//   switchTo     Asks the dock, the page's parent frame, to go on as the account this page just made
-//                (switch-ask.ts). The dock decides; the page learns nothing of whether it did.
 import { type ClientPluginState, account, siblingUrl } from "@psibase/common-lib";
 
 import type { Session, SharedHooks } from "./hooks";
 import { createArgs, plugin, watchInvites, watchShared } from "./plugin-live";
-import { openProposal } from "./review";
-import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
 /** As the account the page shows, or not at all. */
@@ -79,17 +73,13 @@ export const hooks = {
         create: async (draft) => {
             const maker = me();
             await plugin.callAs(maker, "create", createArgs(maker, draft));
-            noteMade(draft.name);
         },
         separate: { href: siblingUrl(null, "invite", "/") },
     },
-    switchTo: (name) => askSwitch(name),
-    switchable: madeHere,
     watchShared,
     invites: {
         watch: watchInvites,
         accept: async (name) => void (await plugin.callAs(me(), "accept_invite", { account: name })),
         decline: async (name) => void (await plugin.callAs(me(), "decline_invite", { account: name })),
     },
-    review: (account, id) => openProposal(account, id),
 } satisfies SharedHooks;

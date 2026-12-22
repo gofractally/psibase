@@ -47,9 +47,6 @@ export default defineConfig({
     root: appDirectory,
     base: "./",
     plugins: [oneFile()],
-    resolve: {
-        alias: [{ find: "#hooks", replacement: path.resolve(appDirectory, "src/hooks-mock.ts") }],
-    },
     build: {
         outDir: "mock-dist",
         // One file, written over each time: nothing is cleared.

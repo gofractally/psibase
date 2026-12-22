@@ -2,7 +2,7 @@
 // SEES THE ACCOUNTS THEY CONTROL, one that only they run included. (With an account in the address the page is that
 // account's own: ../../site. This is not that page and changes nothing of it.)
 //
-// A view of its hooks and of nothing else, as page.ts is: `mount` draws what the two watches hand it (the person's
+// A view of its hooks and of nothing else: `mount` draws what the two watches hand it (the person's
 // accounts, and the accounts they are invited to: hooks.ts) and what the page was asked to make (`Makings`:
 // making.ts), and tells the hooks an answer to an invitation. WHAT IS DRAWN FOR EACH ANSWER IS welcome-core.ts'S TO
 // SAY; every sentence is welcome-words.ts's.

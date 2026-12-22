@@ -37,8 +37,6 @@ vi.mock("@psibase/common-lib", () => ({
         lib.partsAsked++;
         return lib.parts();
     },
-    dockOrigin: () => "https://home.example",
-    dock: { go: async () => {} },
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
