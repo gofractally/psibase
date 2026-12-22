@@ -796,7 +796,9 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
                 name(app),
                 " wants to read, on this device: your balances;"
             ]);
-            lines.push(Line::from("  which tokens you have accepted or rejected."));
+            lines.push(Line::from(
+                "  what waits for you to accept; which tokens you have accepted or rejected.",
+            ));
             lines.push(Line::from(
                 "  It can read them whenever you use it; it cannot move anything.",
             ));

@@ -192,6 +192,7 @@ await context.addInitScript(
         const lib = await import("/common/common-lib.js");
         const supervisor = lib.getSupervisor();
         window.accounts = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "accounts", intf, method, params });
+        window.login = (intf, method, params = []) => supervisor.functionCall({ service: "host", plugin: "login", intf, method, params });
         window.legacy = (service, intf, method, params = []) => supervisor.functionCall({ service, plugin: "plugin", intf, method, params });
         window.ready = true;
         };
@@ -2058,7 +2059,7 @@ const enteredAs = (user, p = page) =>
 const legacyAnswers = async (p) => {
     await p.goto(`https://tokens.${root}${LEGACY_HARNESS_PATH}`);
     await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-    return p.evaluate(async () => ({ user: (await window.accounts("api", "getCurrentUser")) ?? null, accounts: await window.accounts("activeApp", "getConnectedAccounts") }));
+    return p.evaluate(async () => ({ user: (await window.accounts("api", "getCurrentUser")) ?? null, accounts: await window.accounts("api", "getConnectedAccounts") }));
 };
 const other = await context.newPage();
 watch(other);
@@ -2173,7 +2174,7 @@ await step(`${B} is disconnected from the app in the other tab (the user stays $
     const before = await other.evaluate(() => window.plugin.state().session);
     await page.goto(`https://tokens.${root}${LEGACY_HARNESS_PATH}`);
     await page.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
-    await page.evaluate((b) => window.accounts("activeApp", "disconnect", [b]), B);
+    await page.evaluate((b) => window.login("api", "disconnect", [b]), B);
     await other.waitForFunction(() => window.changes > 0, null, { timeout: 20000 });
     const session = await sessionOf(other);
     expect(JSON.stringify(session) === JSON.stringify({ user: A, accounts: [A] }), `session() is ${JSON.stringify(session)}`);

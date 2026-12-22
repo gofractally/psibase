@@ -90,7 +90,7 @@ cached()
     exit 0
 }
 
-if which wasm-opt >/dev/null 2>&1
+if command -v wasm-opt >/dev/null 2>&1
 then
     if wasm-opt --help 2>/dev/null | grep -q -- --enable-wide-arithmetic
     then

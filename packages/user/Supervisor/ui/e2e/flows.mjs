@@ -192,7 +192,7 @@ const FLOWS = [
     { id: "s5-passkey-address-swapped", start: "a", state: 5, choice: "log in by typing the name; on the way to the vault's passkey page the address is swapped for one that differs in a flag (its way back names another app)", end: "the vault's page uses no passkey for the swapped address and says why; nobody is signed in to either app", max: 3, why: "E S, and the vault's page, which rests", passkey: 0, presses: 1, asked: 0 },
     { id: "f4-sign-in-pages-not-framed", start: "the wallet's page as Home shows it, and a page at the wallet's origin at the top of a tab, each framing the supervisor's sign-in, switching and prompt pages as any app's page could", state: 4, choice: "none", end: "none of them is shown in a frame of either; the frames an app's page at the top of a tab needs (the host frame) still are", max: 0, why: "nothing loads in the tab", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-logged-out-is-not-re-entered-by-an-address", start: "the sign-in page's address that switches an app to an account, written by anyone (the app itself can)", state: "3: the visitor logged out of the wallet", choice: "none is made: the visitor is asked", end: "the accounts to choose from; the wallet has no session", max: 1, why: "the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
-    { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's page as Home shows it, and a page at the wallet's origin at the top of a tab, each calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:accounts activeApp.login(<another account the wallet was entered as>)", end: "the call is refused each time; the wallet's host and Home are still entered as the accounts they were, and Home shows what it did", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
+    { id: "x4-app-does-not-enter-itself-by-a-plugin-call", start: "the wallet's page as Home shows it, and a page at the wallet's origin at the top of a tab, each calling the supervisor's plugins as any app's page can", state: 4, choice: "none: host:login api.login(<another account the wallet was entered as>)", end: "the call is refused each time, by the rule for who may call it (a name that is no function there is refused in other words); the wallet's host and Home are still entered as the accounts they were, and Home shows what it did", max: 0, why: "nothing loads", passkey: 0, presses: 0, asked: 0 },
     { id: "x4-relogin-address-chooses-nothing", start: "the sign-in page's address with `relogin=<another of this browser's accounts>`, written by anyone", state: 4, choice: "none", end: "Home, showing the wallet, whose host is still entered as the account it was; no passkey was asked for", max: 5, why: "S L R A O at most: the sign-in page goes on as for any visit", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-not-logged-out-by-an-address", needs: "outside", start: "the sign-in page's address that logs an app out, reached from another site", state: 4, choice: "none; then \"Log out\" on the question", end: "the sign-in page asks \"Log out of <the wallet>?\" and the wallet is still the account's; on the press, nobody is signed in to the wallet", max: 2, why: "the other site's page, then the sign-in page, which asks", passkey: 0, presses: 0, asked: 0 },
     { id: "e4-not-logged-out-by-a-return-mark", needs: "outside", start: "the sign-in page's address as the vault's page writes it when it gave nothing (`vg=1&vg_error=...`), reached from another site: this tab was not on its way anywhere", state: 4, choice: "none", end: "the wallet is still the account's, each time", max: 10, why: "the other site's page and the sign-in page, which goes on as for any visit (S L R A), twice", passkey: 0, presses: 0, asked: 0 },
@@ -3233,6 +3233,12 @@ await flow("s1-forged-via-comes-to-rest", async (r) => {
 
 // ---- An app's page does not enter itself as another account by asking the plugins: it switches only by the visitor's word.
 
+/** What host:login says when an app that may not call `api.login` calls it (Host/plugin/login: `check_caller`, which names the function and the caller). */
+const LOGIN_RULE = `[login@host:login/api] Unauthorized caller: ${wallet}`;
+const byLoginRule = (said) => said.startsWith("refused") && said.includes(LOGIN_RULE);
+/** A name that is no function of host:login's `api`. */
+const NO_SUCH_LOGIN = "loginAsAnother";
+
 await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     const p = await pairMember("pair");
     r.p = p;
@@ -3241,11 +3247,11 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     const other = now === p.name ? p.second : p.name;
     const shownWas = await where(p);
     await begin(p);
-    /** The call, made by a page of the wallet's own: what it was answered. */
-    const asks = (name) =>
+    /** The call, made by a page of the wallet's own: what it was answered. `method`: `login`, or a name that is no function there. */
+    const asks = ([method, name]) =>
         import("/common/common-lib.js").then(async ({ getSupervisor }) => {
             try {
-                await getSupervisor().functionCall({ service: "host", plugin: "accounts", intf: "activeApp", method: "login", params: [name] });
+                await getSupervisor().functionCall({ service: "host", plugin: "login", intf: "api", method, params: [name] });
                 return "done";
             } catch (e) {
                 return `refused: ${e?.message ?? e}`;
@@ -3254,14 +3260,16 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     // The wallet's page as a person has it: in Home's frame, where it asks Home's page for the supervisor.
     const view = pageOf(p, wallet).frame();
     if (!view) throw new Error(`Home shows no page of the wallet's: the tab is at ${label(p.page.url())}`);
-    const inHome = await view.evaluate(asks, other);
+    const inHome = await view.evaluate(asks, ["login", other]);
+    // (Asked the same way of a name that is no function of that interface: what a refusal for want of the function says.)
+    const noSuch = await view.evaluate(asks, [NO_SUCH_LOGIN, other]);
     // And a page at the wallet's origin at the top of a tab (WALLET_BARE), which holds the supervisor's frame itself,
     // as an app's page that did not hand the tab to Home would.
     const bare = await p.context.newPage();
     let atTop;
     try {
         await bare.goto(WALLET_BARE);
-        atTop = await bare.evaluate(asks, other);
+        atTop = await bare.evaluate(asks, ["login", other]);
     } finally {
         await bare.close().catch(() => undefined);
         await p.page.bringToFront().catch(() => undefined);
@@ -3273,8 +3281,13 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     r.presses = p.presses;
     const after = await sessionAt(p, wallet);
     const shown = await where(p);
-    expect(r, inHome.startsWith("refused"), `the wallet's page in Home asked host:accounts activeApp.login("${other}") and was answered: ${inHome}`);
-    expect(r, atTop.startsWith("refused"), `a page at the wallet's origin, at the top of a tab, asked host:accounts activeApp.login("${other}") and was answered: ${atTop}`);
+    // REFUSED BY THE RULE FOR WHO MAY CALL IT, AND NOT FOR WANT OF THE FUNCTION. `login` has moved once (it was host:accounts
+    // activeApp.login), and a call to where a function no longer is is refused too: asked there, this flow held with no
+    // rule behind it. So the refusal is read: the rule's own names the function and the app that called
+    // (Host/plugin/login `check_caller`), and a name that is no function there, asked beside it, is refused without those words.
+    expect(r, byLoginRule(inHome), `the wallet's page in Home asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}"): ${inHome}`);
+    expect(r, byLoginRule(atTop), `a page at the wallet's origin, at the top of a tab, asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}"): ${atTop}`);
+    expect(r, noSuch.startsWith("refused") && !byLoginRule(noSuch), `host:login api.${NO_SUCH_LOGIN}, which is no function, was answered as the rule answers \`login\`, so the refusal read above tells nothing apart: ${noSuch}`);
     expect(r, after === now, `the wallet's host was ${now}'s and, by its own page's call alone, is ${after ?? "nobody"}'s`);
     expect(r, (await sessionAt(p, homeApp)) === homeWas, `Home was ${homeWas}'s and, by the wallet's page's call alone, is ${(await sessionAt(p, homeApp)) ?? "nobody"}'s`);
     expect(r, shown.kind === "app" && shown.who === shownWas.who && shown.within === shownWas.within, `Home showed ${shownWas.says} and, after the wallet's page's call, shows ${shown.says}`);

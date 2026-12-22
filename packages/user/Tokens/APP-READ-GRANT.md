@@ -35,11 +35,20 @@ not ask for itself.
   either way. Another account of the same device is not covered; another app is not
   covered; another device asks again.
 - **The scope**, in the words the user is shown: "<app> wants to read, on this device:
-  your balances; which tokens you have accepted or rejected."
+  your balances; what waits for you to accept; which tokens you have accepted or rejected."
   - balances: the user's OWN balances, by token (number, what the token is called, precision, amount).
-    What others hold for the user (deposits with an exchange, fuel, payments that wait)
-    is not in them: each trustee knows its own, and reads its own without this grant
-    (`held_by_app`, above).
+    What others hold for the user (deposits with an exchange, fuel) is not in them: each
+    trustee knows its own, and reads its own without this grant (`held_by_app`, above).
+  - what waits for the user to accept (gofractally/psibase#3034): for a token the app
+    asks about, ONE figure beside the balance: the sum of what was sent to the user of it
+    and is theirs to take now. An app that shows 0 for a coin the user was just sent can
+    then say that it waits in the wallet, and lead there; it is the user who accepts, in
+    the wallet. Nothing else of those transfers is told: not who sent them, not how many
+    they are, not their words or their time. Not in the sum: a transfer the token's
+    issuer froze, one the user has already decided (its transaction is on its way), what
+    the user sent that waits on somebody else, and what an app or an account holds for
+    the user otherwise. Where the wallet does not hold all that is held for the user
+    (its first hundred rows) it gives no figure rather than one that says too little.
   - accepted tokens: for each token the user has accepted, `accepted` or `rejected`
     (accepted, and refused from now on).
 - **The app asks with `request_read()`**; the reads ask nobody.
@@ -50,7 +59,7 @@ not ask for itself.
 |---|---|
 | `request_read() -> String` | `"granted"` or `"refused"` once the user has decided, and from then on without asking again. Until then the call fails with `needs-user` (as every question a plugin puts to the user): the wallet's own view is brought forward with the question, and the call is delivered again when it is answered. Only the app the user is in asks. |
 | `balances_of_user(page) -> Connection<UserBalance>` | `{ token_id, label, precision, balance }`, by token number (`label`: what the token is called, `TokenInfo.label`) |
-| `balance_of_user(token) -> OneBalance` | one balance: `{ units, text }` |
+| `balance_of_user(token) -> OneBalance` | one balance: `{ units, text, waiting, waiting_text }`; `waiting` is what waits for the user to accept, null where the wallet cannot say. The live query's `userBalances(tokens)` answers the same for a list |
 | `acceptances(page) -> Connection<AcceptanceOf>` | `{ token_id, state }`, `state` `"accepted"` or `"rejected"` |
 | `acceptance(token) -> String` | `"none"`, `"accepted"` or `"rejected"`, read from the node as the account reads its own balance's row |
 
