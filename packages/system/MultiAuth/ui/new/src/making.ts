@@ -2,9 +2,10 @@
 // make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else, as page.ts is.
 //
 // THE FORM, one primary action on it ("Create account"):
-//   the name first, and under it what a name may be (`needsOf`: its characters, how long it may be) and WHAT THE
-//   NAME COSTS. WHERE THE RULE HAS NO SHORTEST LENGTH (names are bought by their length: a short one is dear, not
-//   forbidden) NO SHORTEST LENGTH IS DRAWN, and a short name's only gate is its price against what the person has
+//   the name first, and under it WHAT THE NAME COSTS and nothing else. NO LIST OF WHAT A NAME MUST BE STANDS
+//   UNDER IT: the field keeps to the rule by itself as the person types (below). WHERE THE RULE HAS NO SHORTEST
+//   LENGTH (names are bought by their length: a short one is dear, not forbidden) a short name's only gate is its
+//   price against what the person has
 //   then THE OWNERS, a group that is there from the start: its first row is whoever makes the account (their
 //   face, their handle, "You", and no remove), and in the group is the way to add another ("Add owner"). Somebody
 //   added is the next row of the same kind, with a remove: so the shape says that they own it together.
@@ -15,8 +16,11 @@
 // WHAT THE NAME COSTS is what the hooks say for the name as it stands (`making.watchQuote`), asked anew at each key:
 // the figure, with its thousands commas, and the token by its coin and its name. The form holds no rule of prices.
 //
-// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed (`cleanName`,
-// `cleanPerson` of page.ts, by the facts of the rule the hooks answer).
+// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted
+// (`cleanName`, `cleanPerson` of page.ts, by the facts of the rule the hooks answer: a capital is its small letter,
+// a character no name has is not taken, nothing past the longest is taken), AND THE CARET STAYS WHERE THE PERSON IS
+// (`keepTyped`). What a field cannot mend by itself (a name too short to be made, one that ends in a hyphen, one
+// the person has) is said once, at the button, and only when it is so.
 //
 // "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SAID AT THE BUTTON
 // (`offOf`): one short line right above it, which the button is described by. (At the button, and not under a
@@ -34,8 +38,8 @@
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
-import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
+import { CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
+import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
 import { MORE, PERSON } from "./welcome-words";
 
@@ -114,32 +118,28 @@ export const lacks = (cost: Amount | null, has: Amount | null): boolean => {
 export const CALLED = { ...CALLED_WORDS, example: "savings7" } as const satisfies FieldWords;
 /** Another owner to add to it: an example of somebody, the field's id, and what a screen reader says. */
 export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "Add an owner" } as const satisfies FieldWords;
-/** Under the field: what a name must have, and what it costs. The field is described by it. */
+/** Under the field: what the name costs. The field is described by it. */
 const FACTS_ID = `${CALLED.id}-facts`;
 
-// ---------------------------------------------------------------- what a name may be
-
-/** One thing a name may or must be, as the marks under the name say it. */
-export type Need = { id: "characters" | "length" | "digit" | "end"; label: string; met: boolean };
-
-/** The characters a name may have, in a person's words: "a–z, 0–9, hyphen". */
-const charactersOf = (allowed: string): string => [/[a-z]/.test(allowed) ? "a–z" : "", /[0-9]/.test(allowed) ? "0–9" : "", allowed.includes("-") ? "hyphen" : ""].filter(Boolean).join(", ");
+// ---------------------------------------------------------------- what is typed
 
 /**
- * WHAT A NAME MAY BE, by the facts of the rule the hooks answer: the characters it may have, and how long it may
- * be. A rule with no shortest length says only the longest ("up to 24 characters"): no floor is drawn where there
- * is none. One that has a shortest says both.
+ * WHAT IS TYPED OR PASTED IS KEPT TO WHAT THE FIELD TAKES, AND THE CARET STAYS WHERE THE PERSON IS. `clean` of all
+ * that is in the field is put there, and the caret after `clean` of what stood before it: so a capital made small,
+ * a character that is not taken, or something pasted into the middle leaves the person where they were typing, and
+ * not at the end. Answers what the field holds now.
  */
-export const needsOf = (rule: NameRule, name: string): Need[] => {
-    const length = [...name].length;
-    const needs: Need[] = [
-        { id: "characters", label: charactersOf(rule.allowed), met: !!name },
-        { id: "length", label: rule.min <= 1 ? `up to ${rule.max} characters` : rule.min === rule.max ? `${rule.min} characters` : `${rule.min}–${rule.max} characters`, met: length >= rule.min && length <= rule.max },
-    ];
-    if (rule.digit) needs.push({ id: "digit", label: "a digit", met: /[0-9]/.test(name) });
-    // (Shown only when it is so: a name being typed passes through it.)
-    if (!rule.lastHyphen && name.endsWith("-")) needs.push({ id: "end", label: "ends with a letter or digit", met: false });
-    return needs;
+export const keepTyped = (input: HTMLInputElement, clean: (typed: string) => string): string => {
+    const typed = input.value;
+    const kept = clean(typed);
+    if (typed === kept) return kept;
+    const caret = input.selectionStart;
+    input.value = kept;
+    if (caret !== null) {
+        const at = Math.min(clean(typed.slice(0, caret)).length, kept.length);
+        input.setSelectionRange(at, at);
+    }
+    return kept;
 };
 
 // ---------------------------------------------------------------- whether it can be sent
@@ -262,14 +262,13 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         draw();
     };
 
-    /** Under the name: what it must have that typing cannot give it, and what it costs. */
-    const facts = (now: NameRule) => {
+    /** Under the name: what it costs, and nothing else. */
+    const facts = () => {
         const total = at.name ? quote?.total : undefined;
         const short = lacks(cost(), has);
         return el(
             "div",
             { class: "name-facts", id: FACTS_ID },
-            el("ul", { class: "marks", id: NEEDS_ID }, ...needsOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
             total
                 ? el(
                       "div",
@@ -295,7 +294,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     /** What follows from what is typed, drawn in place: nothing is taken from under the person's typing. */
     function refresh() {
         if (!rule || !card.querySelector("#new-account")) return;
-        swap(facts(rule));
+        swap(facts());
         swap(foot(rule));
     }
 
@@ -303,7 +302,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         const shared = at.people.length > 1;
         // (Nobody's sign-in, either of them: an example for a placeholder, no `name`, and what else the library has
         // such a field say.)
-        const input = quietField(el("input", { enterkeyhint: "done", "aria-describedby": FACTS_ID }), CALLED);
+        // (The longest a name may be is the field's own: a key past it is not taken.)
+        const input = quietField(el("input", { enterkeyhint: "done", "aria-describedby": FACTS_ID, maxlength: String(now.max) }), CALLED);
         input.value = at.name;
         const adding = quietField(el("input", { enterkeyhint: "done" }), ADDED);
         adding.value = at.adding;
@@ -314,7 +314,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             el("div", { class: "hero" }, icon(shared ? PEOPLE : PERSON, "big")),
             el("h1", {}, "New account"),
             el("label", { class: "name-field", for: CALLED.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
-            facts(now),
+            facts(),
             // THE OWNERS, from the start: whoever makes it first, then each one added, a row of the same kind.
             el(
                 "div",
@@ -360,15 +360,13 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             foot(now),
         );
         input.addEventListener("input", () => {
-            const name = cleanName(now, input.value);
-            if (input.value !== name) input.value = name;
+            const name = keepTyped(input, (typed) => cleanName(now, typed));
             at = { ...at, name };
             ask();
             refresh();
         });
         adding.addEventListener("input", () => {
-            const name = cleanPerson(now, adding.value);
-            if (adding.value !== name) adding.value = name;
+            const name = keepTyped(adding, (typed) => cleanPerson(now, typed));
             at = { ...at, adding: name };
             add.disabled = !name;
             refresh();

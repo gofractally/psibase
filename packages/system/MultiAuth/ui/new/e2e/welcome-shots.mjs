@@ -10,7 +10,8 @@
 // window, and how many primary actions there are (a RED over one).
 //
 // IT PRESSES WHAT A PERSON WOULD, AND ONLY WHAT IS IN THE WINDOW WHEN IT IS PRESSED (a RED where it is not): New
-// account, the name typed key by key (the price changes with it), Create account, and then the list at once with
+// account, the name typed key by key (the price changes with it; a capital typed in its middle stays where it was
+// typed), Create account, and then the list at once with
 // the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
 // removed again; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of the welcome, "How it works",
 // a card's "i", the link to the long text, and the ways back.
@@ -198,6 +199,16 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held(/^[\d,]+(\.\d+)?$/.test(figures[0]) && figures[0].includes(","), `a large figure has its thousands commas: ${figures[0]}`);
     held((await page.locator("#price .cost").innerText()).endsWith("psi") && (await page.locator("#price img.coin").count()) === 1, "the token is its coin and its name");
     held(await page.locator("#create").isEnabled(), "Create account is on with a name that fits and can be paid");
+    // The person goes back two characters and types a capital there: it is taken small where they typed it, and the
+    // next key lands after it (the caret is not sent to the end). Then they take both out again.
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type("Xy");
+    held((await page.locator("#handle").inputValue()) === "rent-fundxy-9", `a capital typed in the middle is its small letter, and typing goes on where the person is: ${await page.locator("#handle").inputValue()}`);
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Backspace");
+    held((await page.locator("#handle").inputValue()) === "rent-fund-9" && (await page.locator("#handle").evaluate((field) => field.selectionStart)) === 9, "taken out again, the name is as it was and the caret is where the person was");
+    await page.waitForFunction(() => document.querySelector("#price")?.getAttribute("aria-busy") === "false");
     await shot("form-named");
 
     // CREATE ACCOUNT: back on the list at once, the row being made; then made.
@@ -249,23 +260,24 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     // WHAT A NAME COSTS, by address: one the person cannot pay (what they have is said at the price), and one they can.
     await open("own", "&name=shop#new");
     await page.waitForSelector('#price[data-short="true"]');
-    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You have 1,000 psi" && (await page.locator('#handle-needs [data-met="false"]').count()) === 0, `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You have 1,000 psi", `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price-short");
     await open("own", "&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="false"]');
     held((await page.locator("#why-off").count()) === 0 && (await page.locator("#create").isEnabled()), `a name the person can pay: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price");
-    // A short name the person can pay: no shortest length is drawn, and it can be made.
+    // A short name the person can pay: nothing under the name but its price, and it can be made.
     await open("own", "&name=bobby#new");
     await page.waitForSelector('#price[data-short="false"]');
-    held((await page.locator('#handle-needs [data-mark="length"]').innerText()).trim() === "up to 24 characters" && !/\b8\b/.test(await page.locator("#handle-needs").innerText()), `no shortest length is drawn: ${(await page.locator("#handle-needs").innerText()).replace(/\s+/g, " ")}`);
+    const under = (await page.locator("#handle-facts").innerText()).replace(/\s+/g, " ").trim();
+    held((await page.locator("#new-account .marks, #new-account ul, #new-account li").count()) === 0 && /^(Price )?[\d,.]+ psi$/.test(under), `no list of what a name must be stands under the name, only what it costs: "${under}"`);
     held((await page.locator("#create").isEnabled()) && (await page.locator("#why-off").count()) === 0, `a short name the person can pay can be made: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-short");
     // And a name that fits, which the person cannot pay (here they have 1 psi): the price alone puts the press off.
     await open("own", "&has=1&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="true"]');
     held(
-        (await page.locator('#handle-needs [data-met="false"]').count()) === 0 && (await page.locator("#why-off").textContent()) === "You have 1 psi" && (await page.locator("#create").isDisabled()),
+        (await page.locator("#why-off").textContent()) === "You have 1 psi" && (await page.locator("#create").isDisabled()),
         "a name that fits and costs more than the person has: Create account is off, and what they have is said at the button",
     );
     await shot("form-price-alone");

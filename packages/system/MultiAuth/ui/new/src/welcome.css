@@ -98,7 +98,6 @@ small.state { color: var(--muted); font-size: 0.9rem; }
 .back { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; font-weight: 600; }
 #page > .back { margin-bottom: 0.4rem; }
 .name-facts { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 1.4rem; }
-.name-facts .marks { margin: 0; }
 .price { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .price .cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; }
 .price.short .cost { color: var(--bad); }

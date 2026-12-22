@@ -127,6 +127,36 @@ describe("what is typed", () => {
         page.type("#add-owner", "@BOB2");
         expect.soft(page.q<HTMLInputElement>("#add-owner")!.value).toBe("bob2");
     });
+
+    it("leaves the caret where the person is when what they typed or pasted is changed under them, and never sends them to the end", async () => {
+        const page = await open();
+        /** The field holds `value` with the caret after its first `caret` characters, as after a key or a paste there. */
+        const typedAt = (selector: string, value: string, caret: number) => {
+            const input = page.q<HTMLInputElement>(selector)!;
+            input.value = value;
+            input.setSelectionRange(caret, caret);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            return [input.value, input.selectionStart];
+        };
+        // A capital typed in the middle is its small letter, and the next key lands after it.
+        expect.soft(typedAt("#handle", "reNt-fund", 3)).toEqual(["rent-fund", 3]);
+        // A character no name has is not taken: the caret is where it was before the key.
+        expect.soft(typedAt("#handle", "rent!-fund", 5)).toEqual(["rent-fund", 4]);
+        // Pasted into the middle, with capitals, a space and a sign: cleaned the same way, the caret after what was pasted.
+        expect.soft(typedAt("#handle", "rent-My Club!fund", 13)).toEqual(["rent-my-clubfund", 12]);
+        // (What needs no change is left as it is, the caret too.)
+        expect.soft(typedAt("#handle", "rent-fund", 2)).toEqual(["rent-fund", 2]);
+        await page.press("#more-owners");
+        expect.soft(typedAt("#add-owner", "bOb2x", 2)).toEqual(["bob2x", 2]);
+    });
+
+    it("takes nothing past the longest a name may be: the field says its longest itself, and what is pasted is cut there", async () => {
+        const page = await open({ rule: { ...SAMPLE_RULE, min: 1 } });
+        expect.soft(page.q<HTMLInputElement>("#handle")!.maxLength).toBe(24);
+        page.type("#handle", "a-name-of-twenty-five-chr");
+        expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("a-name-of-twenty-five-ch");
+        expect.soft([page.create().disabled, page.q("#why-off")]).toEqual([false, null]);
+    });
 });
 
 describe("why Create account is off", () => {
@@ -134,13 +164,14 @@ describe("why Create account is off", () => {
         const page = await open();
         page.type("#handle", "team");
         expect.soft(page.create().disabled).toBe(true);
-        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("false");
         expect.soft(page.q("#why-off")!.textContent).toBe("Name too short: 8 characters at least");
+        // (Said once: no other line on the form says what the name lacks.)
+        expect.soft(page.root.querySelectorAll('[role="status"], [role="alert"]').length).toBe(1);
         expect.soft(page.create().getAttribute("aria-describedby")).toBe("why-off");
         // (The line is right above the button: nothing stands between them.)
         expect.soft(page.q("#why-off")!.nextElementSibling).toBe(page.create());
         page.type("#handle", "ourteam12");
-        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("true");
+        expect.soft(page.q("#why-off")).toBeNull();
         expect.soft(page.create().disabled).toBe(false);
         expect.soft(page.create().getAttribute("aria-describedby")).toBeNull();
     });
@@ -376,16 +407,26 @@ describe("what the page keeps of the accounts it was asked to make", () => {
     });
 });
 
-describe("where names are bought by their length: a rule with no shortest length", () => {
+describe("under the name", () => {
     /** The rule of a name with a market for names: no floor, the longest as it is. */
     const BOUGHT: NameRule = { ...SAMPLE_RULE, min: 1 };
-    const needs = (page: Awaited<ReturnType<typeof open>>) => [...page.root.querySelectorAll<HTMLElement>("#handle-needs [data-mark]")].map((mark) => `${mark.dataset.mark}: ${mark.textContent} (${mark.dataset.met})`);
+    /** What stands under the name, as it reads. */
+    const under = (page: Awaited<ReturnType<typeof open>>) => wordsDrawn(page.q("#handle-facts")!);
 
-    it("draws no shortest length: what a name may be is its characters and its longest, and a short name the person can pay can be made", async () => {
+    it("no list of what a name must be is drawn, with nothing typed or with a name: only what the name costs", async () => {
         const page = await open({ rule: BOUGHT, quote: priced, funds: psi(100_000) });
-        expect.soft(needs(page)).toEqual(["characters: a–z, 0–9, hyphen (false)", "length: up to 24 characters (false)"]);
+        expect.soft(under(page)).toBe("");
+        expect.soft(page.root.querySelectorAll("#new-account ul, #new-account li, #new-account .marks").length).toBe(0);
         page.type("#handle", "bobby");
-        expect.soft(needs(page)).toEqual(["characters: a–z, 0–9, hyphen (true)", "length: up to 24 characters (true)"]);
+        expect.soft(under(page)).toBe("Price\n10,000\npsi");
+        expect.soft(page.root.querySelectorAll("#new-account ul, #new-account li, #new-account .marks").length).toBe(0);
+        // (The field is described by what stands under it.)
+        expect.soft(page.q("#handle")!.getAttribute("aria-describedby")).toBe("handle-facts");
+    });
+
+    it("a short name the person can pay can be made where names are bought by their length", async () => {
+        const page = await open({ rule: BOUGHT, quote: priced, funds: psi(100_000) });
+        page.type("#handle", "bobby");
         expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.dataset.short]).toEqual(["10,000", "false"]);
         expect.soft([page.create().disabled, page.q("#why-off")]).toEqual([false, null]);
         await page.submit();
@@ -397,18 +438,22 @@ describe("where names are bought by their length: a rule with no shortest length
         page.type("#handle", "bobby");
         expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.dataset.short]).toEqual(["10,000", "true"]);
         expect.soft([page.create().disabled, page.q("#why-off")!.textContent, page.q("#why-off")!.dataset.why]).toEqual([true, "You have 5 psi", "price"]);
-        expect.soft(needs(page).every((need) => need.endsWith("(true)"))).toBe(true);
     });
 
-    it("still says the longest a name may be, and a rule that has a shortest says both", async () => {
-        const page = await open({ rule: BOUGHT });
-        page.type("#handle", "a-name-of-twenty-five-chr");
-        // (What is typed past the longest is not taken: nothing is the person's to fix.)
-        expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("a-name-of-twenty-five-ch");
-        expect.soft(needs(page)[1]).toBe("length: up to 24 characters (true)");
-        expect.soft(page.create().disabled).toBe(false);
-        const floor = await open();
-        expect.soft(needs(floor)[1]).toBe("length: 8–24 characters (false)");
+    it("what the field cannot mend is said at the button, once, and only when it is so: too short where there is a shortest, a hyphen at the end", async () => {
+        const page = await open();
+        const line = () => page.q("#why-off")?.textContent ?? "";
+        expect.soft(line()).toBe("");
+        page.type("#handle", "bobby");
+        expect.soft([line(), page.create().disabled]).toEqual(["Name too short: 8 characters at least", true]);
+        page.type("#handle", "bobby-and-");
+        expect.soft([line(), page.create().disabled]).toEqual(["Name cannot end with a hyphen", true]);
+        page.type("#handle", "bobby-and-me");
+        expect.soft([line(), page.create().disabled]).toEqual(["", false]);
+        // (Where no shortest length is the rule, a short name has no such line.)
+        const bought = await open({ rule: BOUGHT });
+        bought.type("#handle", "bobby");
+        expect.soft([bought.q("#why-off"), bought.create().disabled]).toEqual([null, false]);
     });
 });
 
@@ -469,7 +514,7 @@ describe("what the form's fields say to a browser", () => {
         expect.soft(loud(page.root)).toEqual([]);
         // (The field is found by its label, and described by what stands under it.)
         expect.soft(page.q("label.name-field")!.getAttribute("for")).toBe(page.q("#handle")!.id);
-        expect.soft(page.q(`#${page.q("#handle")!.getAttribute("aria-describedby")}`)!.querySelector("[data-mark]")).not.toBeNull();
+        expect.soft(page.q(`#${page.q("#handle")!.getAttribute("aria-describedby")}`)!.id).toBe("handle-facts");
     });
 
     it("is left as the account is asked for, and as the form is taken away: a list a browser drew over it goes with the focus", async () => {
