@@ -2053,6 +2053,95 @@ fn credited_is_said_only_of_a_receipt_proven_here() {
     assert!(rig.host.submitted.is_empty());
 }
 
+/// A node that lies in ONE answer only: the receipt a read asks for by
+/// the transaction's hash (its first question, the one that also asks the
+/// network's id, which is answered as text) is changed, once; the
+/// receipts of the block, which a proof is built of, are the true ones.
+/// Answers the lie, and how many times it was told.
+#[allow(clippy::type_complexity)]
+fn the_receipt_asked_for_by_its_hash_changed(
+    change: impl Fn(&mut Value) + 'static,
+) -> (Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>>, Rc<RefCell<u32>>) {
+    let lied = Rc::new(RefCell::new(0u32));
+    let count = lied.clone();
+    let lie = Box::new(move |_: &Asked, body: Vec<u8>| -> Vec<u8> {
+        let Ok(Value::Array(mut answers)) = serde_json::from_slice::<Value>(&body) else {
+            return body;
+        };
+        if *count.borrow() > 0 || !answers.iter().any(|answer| answer["result"].is_string()) {
+            return body;
+        }
+        for answer in &mut answers {
+            let receipt = &mut answer["result"];
+            if receipt.get("logsBloom").is_some() {
+                change(receipt);
+                *count.borrow_mut() += 1;
+            }
+        }
+        serde_json::to_vec(&answers).unwrap()
+    });
+    (lie, lied)
+}
+
+/// OF A TRANSACTION'S DEPOSITS, THOSE THE BRIDGE HAS CREDITED ARE LEFT OUT
+/// OF THE PROOF, and the row says that the transaction made more than the
+/// one it shows. (No transaction of the development node makes two
+/// deposits. Here her node names a second one for her transaction, in
+/// the one answer no proof is built of, and the bridge has credited a
+/// deposit of that number: the proof is of her own deposit alone, which
+/// is the true one, and the press credits it.)
+///
+/// The faults this catches: a proof made of a deposit the bridge has
+/// credited (it would be refused, at her cost, and her own with it); a
+/// row that shows one deposit and brings over several with no word of it.
+#[test]
+fn of_a_transactions_deposits_those_the_bridge_credited_are_left_out_of_the_proof() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let other = deposit.id + 76;
+    rig.model.borrow_mut().credited.insert(other);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let (lie, lied) = the_receipt_asked_for_by_its_hash_changed(move |receipt| {
+        let logs = receipt["logs"].as_array_mut().unwrap();
+        let hers = logs
+            .iter()
+            .position(|log| evm::data(&log["data"]).is_some_and(|data| data.len() == 128))
+            .expect("the vault's event");
+        let mut second = logs[hers].clone();
+        let mut data = evm::data(&second["data"]).unwrap();
+        data[24..32].copy_from_slice(&other.to_be_bytes());
+        second["data"] = json!(evm::data_text(&data));
+        logs.push(second);
+    });
+    rig.host.tamper = Some(lie);
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(*lied.borrow(), 1, "the lie was told once");
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        "Final on Ethereum, and its proof is checked on this device. Bring it over sends 3 proof steps in 1 transaction of this network. This transaction made 2 deposits: the row shows its first, and the press brings over each one the bridge has not credited yet."
+    );
+    // The press: her own deposit, and nothing of the other.
+    let checked = rig.model.borrow().checked.len();
+    rig.bring(&deposit.hash).unwrap();
+    {
+        let model = rig.model.borrow();
+        assert_eq!(model.credited, BTreeSet::from([deposit.id, other]));
+        assert_eq!(
+            model.checked[checked..]
+                .iter()
+                .filter(|kind| **kind == "Receipt")
+                .count(),
+            1,
+            "{:?}",
+            &model.checked[checked..]
+        );
+    }
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::CREDITED, "{row_now}");
+}
+
 /// WHAT A ROW SHOWS OF A DEPOSIT IS HELD TO THE LOG THAT IS PROVEN. Her
 /// node lies in ONE answer only: the receipt it is asked for by the
 /// transaction's hash says ten times the amount, and the receipts of the
@@ -2067,34 +2156,17 @@ fn what_is_shown_of_a_deposit_is_held_to_the_log_that_is_proven() {
     let mut rig = Rig::start(&[1]);
     let deposit = rig.eth_deposit();
     let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
-    let lied = Rc::new(RefCell::new(0u32));
-    let count = lied.clone();
-    rig.host.tamper = Some(Box::new(move |_: &Asked, body: Vec<u8>| -> Vec<u8> {
-        let Ok(Value::Array(mut answers)) = serde_json::from_slice::<Value>(&body) else {
-            return body;
-        };
-        // (Only the read's first question: the one that also asks the
-        // network's id, which is answered as text.)
-        if *count.borrow() > 0 || !answers.iter().any(|answer| answer["result"].is_string()) {
-            return body;
-        }
-        for answer in &mut answers {
-            let receipt = &mut answer["result"];
-            if receipt.get("logsBloom").is_none() {
-                continue;
-            }
-            for log in receipt["logs"].as_array_mut().unwrap() {
-                let mut data = evm::data(&log["data"]).unwrap();
-                if data.len() == 128 {
-                    let units = u64::from_be_bytes(data[120..128].try_into().unwrap());
-                    data[120..128].copy_from_slice(&(units * 10).to_be_bytes());
-                    log["data"] = json!(evm::data_text(&data));
-                    *count.borrow_mut() += 1;
-                }
+    let (lie, lied) = the_receipt_asked_for_by_its_hash_changed(|receipt| {
+        for log in receipt["logs"].as_array_mut().unwrap() {
+            let mut data = evm::data(&log["data"]).unwrap();
+            if data.len() == 128 {
+                let units = u64::from_be_bytes(data[120..128].try_into().unwrap());
+                data[120..128].copy_from_slice(&(units * 10).to_be_bytes());
+                log["data"] = json!(evm::data_text(&data));
             }
         }
-        serde_json::to_vec(&answers).unwrap()
-    }));
+    });
+    rig.host.tamper = Some(lie);
     rig.add(&deposit.hash).unwrap();
     assert_eq!(*lied.borrow(), 1, "the lie was told once");
     let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
@@ -2896,11 +2968,43 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
     let lied_to = row(&mut shown, &mut rig.host, &coin_hash);
     assert_eq!(state(&lied_to), move_state::SENT, "{lied_to}");
     assert_eq!(lied_to["account"], json!(USER), "{lied_to}");
+    assert_eq!(said(&lied_to), own::NOT_THE_ONE_SENT);
+    // THAT IT MADE NO DEPOSIT AT ALL (her transaction succeeded, and
+    // its receipt is answered with no event of the vault's) is believed
+    // no more: the row is not over, and nothing is lost from the list.
+    rig.host.tamper = Some(receipts_changed(coin_block, 0, |receipt| {
+        receipt["logs"] = json!([]);
+    }));
+    rig.read().unwrap();
+    let lied_to = row(&mut shown, &mut rig.host, &coin_hash);
+    assert_eq!(state(&lied_to), move_state::SENT, "{lied_to}");
+    assert_eq!(said(&lied_to), own::NOT_THE_ONE_SENT);
+    // THAT IT FAILED is the node's word, and is said: the row is over.
+    // NAMED AGAIN BY ITS HASH, it is read again AS THE DEPOSIT SHE SENT:
+    // what was sent stayed known (a row that had forgotten it would
+    // believe no answer at all, or any).
+    rig.host.tamper = Some(receipts_changed(coin_block, 0, |receipt| {
+        receipt["status"] = json!("0x0");
+    }));
+    rig.read().unwrap();
+    let lied_to = row(&mut shown, &mut rig.host, &coin_hash);
+    assert_eq!(state(&lied_to), move_state::NOTHING, "{lied_to}");
     assert_eq!(
         said(&lied_to),
-        "The Ethereum node answered with another deposit than the one sent from here: it is not believed. Pick another Ethereum node and read again."
+        "This transaction failed in its block: nothing was deposited."
     );
     rig.host.tamper = None;
+    rig.add(&coin_hash).unwrap();
+    let again = row(&mut shown, &mut rig.host, &coin_hash);
+    assert_eq!(
+        (state(&again), &again["started"], &again["account"]),
+        (move_state::IN_BLOCK, &json!(true), &json!(USER)),
+        "{again}"
+    );
+    assert_eq!(
+        (n(&again["token"]), n(&again["units"])),
+        (TETHER_TOKEN as u64, 250_000_000)
+    );
 
     // SHE COMES BACK AT ONCE: both are in their blocks, and not final.
     rig.read().unwrap();
@@ -2950,23 +3054,49 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
         assert_eq!(n(&row_now["short"]), 0);
     }
     assert!(rig.host.submitted.is_empty());
-    rig.bring(&eth_hash).unwrap();
+    // THE COIN'S FIRST. Its block is the very block Ethereum made final,
+    // so its proof is the finality and its receipt, and no header between
+    // them: the one shape of a proof that has no header in it, published
+    // here and taken by the model's relay and bridge.
+    let checked = rig.model.borrow().checked.len();
+    rig.bring(&coin_hash).unwrap();
+    {
+        let model = rig.model.borrow();
+        let kinds = &model.checked[checked..];
+        let (last, before) = kinds.split_last().expect("a proof was published");
+        assert!(
+            *last == "Receipt" && !before.is_empty() && before.iter().all(|kind| *kind == "Update"),
+            "the coin's proof: {kinds:?}"
+        );
+    }
     assert_eq!(
-        state(&row(&mut shown, &mut rig.host, &eth_hash)),
+        state(&row(&mut shown, &mut rig.host, &coin_hash)),
         move_state::CREDITED
     );
     // (The relay moved on with that: the other proof was made for the
-    // relay as it was, and is not sent; a read makes it anew.)
-    let stale = rig.bring(&coin_hash).unwrap_err();
+    // relay as it was, and is not sent; a read makes it anew, from the
+    // block the relay now holds.)
+    let stale = rig.bring(&eth_hash).unwrap_err();
     assert!(stale.contains("the relay has moved on"), "{stale}");
     rig.read().unwrap();
     assert_eq!(
-        state(&row(&mut shown, &mut rig.host, &coin_hash)),
+        state(&row(&mut shown, &mut rig.host, &eth_hash)),
         move_state::READY
     );
-    rig.bring(&coin_hash).unwrap();
+    let checked = rig.model.borrow().checked.len();
+    rig.bring(&eth_hash).unwrap();
+    {
+        let model = rig.model.borrow();
+        let kinds = &model.checked[checked..];
+        assert!(
+            kinds.last() == Some(&"Receipt")
+                && kinds.contains(&"Header")
+                && !kinds.contains(&"Update"),
+            "the proof of the ETH, under a block the relay holds: {kinds:?}"
+        );
+    }
     assert_eq!(
-        state(&row(&mut shown, &mut rig.host, &coin_hash)),
+        state(&row(&mut shown, &mut rig.host, &eth_hash)),
         move_state::CREDITED
     );
     let found = rig.node.deposits();
@@ -3029,12 +3159,17 @@ fn a_review_refuses_what_cannot_be_sent_and_lists_only_what_is_needed() {
     assert!(why.contains("not an address of the wallet"), "{why}");
     let why = refused(&mut rig, &from, 99, 1);
     assert!(why.contains("no coin with the token 99"), "{why}");
-    // All her ETH, and the fee on top of it is not there.
-    let why = refused(&mut rig, &from, ETH_TOKEN, 100_000_000);
-    assert!(
-        why.contains("fail") || why.contains("not Ethereum's fee on top of it"),
-        "{why}"
+    // All her ETH but a little, and the fee on top of it is not there:
+    // the node would take it (the amount is there), and it is the fee
+    // counted here that is not.
+    let why = refused(&mut rig, &from, ETH_TOKEN, 99_999_999);
+    assert_eq!(
+        why,
+        "this address holds the amount, and not Ethereum's fee on top of it"
     );
+    // More ETH than she holds: the node says the deposit would fail.
+    let why = refused(&mut rig, &from, ETH_TOKEN, 100_000_001);
+    assert!(why.starts_with("the node says it would fail: "), "{why}");
     let asked = rig.asked();
     assert!(asked.iter().all(|one| one.what == "outside"), "{asked:?}");
     assert_eq!(sent_raw(&asked), 0);

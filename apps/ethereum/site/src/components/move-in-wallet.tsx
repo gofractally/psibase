@@ -131,7 +131,7 @@ export const MoveInWallet = ({
                         </b>
                     </div>
                     <div className="kv">
-                        <span>Of it, to whoever brings it over</span>
+                        <span>Part of that fee goes to whoever brings it over</span>
                         <b data-testid="movein-publisher">
                             {units(reviewed.review.publisher_part)} {coin.label}
                         </b>

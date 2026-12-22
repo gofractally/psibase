@@ -299,7 +299,7 @@ export const broughtOverInTheTerminal = async (t, w, d) => {
         const rowsBefore = await w.rows();
         const pressesBefore = w.presses();
         const began = Date.now();
-        const shown = await t.run(["open", "eth", ...TALL, "--keys", `until:Signed_in_as 2 until:A_deposit_you_bring_over_yourself until:final_on_Ethereum dump r until:proof_ready dump o wait:300 gone:Bringing_it_over until:Credited. dump`]);
+        const shown = await t.run(["open", "eth", ...TALL, "--keys", `until:Signed_in_as 2 until:A_deposit_you_bring_over_yourself until:final_on_Ethereum dump r until:proof_ready dump o wait:300 gone:Bringing_0x until:Credited. dump`]);
         const brought = Date.now();
         const [kept, ready, credited] = dumps(shown.out);
         check(shown.code === 0 && kept && ready && credited, `clpsi open eth ended with ${shown.code}: ${words(shown.out + shown.err).slice(-900)}`);

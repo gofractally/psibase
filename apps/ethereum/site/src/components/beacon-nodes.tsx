@@ -46,7 +46,7 @@ export const BeaconNodes = ({ account }: { account: string }) => {
             <h2>
                 <span>Beacon node</span>
                 <Info to="/about#beacons" label="About the beacon node">
-                    Asked what Ethereum has made final, when you bring a deposit over yourself. It is told nothing of you or your deposit. What it answers is checked here and by this network.
+                    Asked what Ethereum has made final, when you bring a deposit over yourself. It is not told your account or your deposit; like any server you reach, it sees your device&apos;s internet address. What it answers is checked here and by this network.
                 </Info>
             </h2>
             {refusal && (

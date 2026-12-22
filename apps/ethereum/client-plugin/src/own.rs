@@ -1091,6 +1091,10 @@ pub async fn forget(hash: String) -> Result<()> {
     Table::<KeptMove>::new().erase(&(chain_id, hash)).await
 }
 
+/// A row's words where the node's answer is not of the deposit this
+/// wallet sent.
+pub const NOT_THE_ONE_SENT: &str = "The Ethereum node's answer is not of the deposit sent from here: it is not believed. Pick another Ethereum node and read again.";
+
 /// What a read learned of one deposit.
 struct Learned {
     hash: String,
@@ -1104,6 +1108,9 @@ struct Learned {
     /// The vault's numbers of its deposits; none where it is in no block
     /// or is no deposit.
     ids: Vec<u64>,
+    /// The node's answer is that the transaction succeeded and made no
+    /// deposit the bridge takes.
+    none: bool,
 }
 
 /// `deposit_read`: see the interface.
@@ -1152,22 +1159,25 @@ pub async fn read() -> Result<()> {
                 continue;
             }
             let before = m.kept.clone();
-            // WHAT THIS WALLET SENT IS KNOWN HERE. That a receipt is the
+            // WHAT THIS WALLET SENT IS KNOWN HERE: a deposit of this coin,
+            // of these units, for this account. That a receipt is the
             // named transaction's is the node's word (nothing here proves
             // a transaction's place in its block): a node that answers
-            // with another deposit than the one sent is not believed.
-            let another = learned
-                .first
-                .as_ref()
-                .is_some_and(|(token, units, account)| {
-                    before.started
-                        && ((*token, account.as_str()) != (before.token, before.account.as_str())
-                            || *units > before.units)
-                });
+            // with another deposit than the one sent (another coin,
+            // another account, more units), or that it made none, is not
+            // believed. (That it FAILED is the node's word, and is said.)
+            let another = before.started
+                && match &learned.first {
+                    Some((token, units, account)) => {
+                        (*token, account.as_str()) != (before.token, before.account.as_str())
+                            || *units > before.units
+                    }
+                    None => learned.none,
+                };
             if another {
                 m.plan = None;
                 m.ids.clear();
-                m.said = "The Ethereum node answered with another deposit than the one sent from here: it is not believed. Pick another Ethereum node and read again.".to_string();
+                m.said = NOT_THE_ONE_SENT.to_string();
                 continue;
             }
             m.kept.state = match learned.state {
@@ -1258,7 +1268,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     let mut learned: Vec<Learned> = Vec::new();
     let mut in_block: Vec<(usize, InBlock)> = Vec::new();
     for (hash, receipt) in open.iter().zip(&receipts) {
-        let nothing = |block: u64, said: String| Learned {
+        let nothing = |block: u64, said: String, none: bool| Learned {
             hash: hash.clone(),
             state: move_state::NOTHING,
             block,
@@ -1266,6 +1276,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             said,
             plan: None,
             ids: Vec::new(),
+            none,
         };
         if receipt.is_null() {
             learned.push(Learned {
@@ -1279,6 +1290,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                 ),
                 plan: None,
                 ids: Vec::new(),
+                none: false,
             });
             continue;
         }
@@ -1300,6 +1312,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             learned.push(nothing(
                 number,
                 "This transaction failed in its block: nothing was deposited.".to_string(),
+                false,
             ));
             continue;
         }
@@ -1313,6 +1326,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                     "This transaction is no deposit into the bridge's vault (0x{}): there is nothing to bring over.",
                     bridge.vault
                 ),
+                true,
             ));
             continue;
         };
@@ -1323,6 +1337,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                     "This deposit is of a coin the bridge does not have here (0x{}).",
                     evm::hex(&first.coin)
                 ),
+                true,
             ));
             continue;
         };
@@ -1335,6 +1350,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             said: String::new(),
             plan: None,
             ids: Vec::new(),
+            none: false,
         });
         in_block.push((
             learned.len() - 1,
@@ -1474,6 +1490,13 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             Found::Ready(plan) => {
                 row.state = move_state::READY;
                 row.said = ready_words(&plan);
+                // (A row shows one deposit: the transaction's first.)
+                if found.deposits.len() > 1 {
+                    row.said.push_str(&format!(
+                        " This transaction made {} deposits: the row shows its first, and the press brings over each one the bridge has not credited yet.",
+                        found.deposits.len()
+                    ));
+                }
                 // (Its receipt is proven here: what the bridge says of
                 // these deposits from now on is said of this row.)
                 if plan.short == 0 {

@@ -138,8 +138,8 @@ export const AboutScreen = () => {
             </p>
             <h2 id="beacons">The beacon node</h2>
             <p>
-                A beacon node says what Ethereum has made final, signed by Ethereum&apos;s own committee; it is asked only when you bring a deposit over yourself, and is told nothing of you or your
-                deposit. What it answers is checked on this device against what this network&apos;s relay holds, and the committee&apos;s signature is checked by this network before anything is taken. For
+                A beacon node says what Ethereum has made final, signed by Ethereum&apos;s own committee; it is asked only when you bring a deposit over yourself, and is not told your account or your
+                deposit (like any server you reach, it sees your device&apos;s internet address). What it answers is checked on this device against what this network&apos;s relay holds, and the committee&apos;s signature is checked by this network before anything is taken. For
                 Ethereum Mainnet and Sepolia the app names some; you can give your own. It is a host outside this network, as an Ethereum node is: reached only after you have allowed it, which Home asks
                 you about.
             </p>

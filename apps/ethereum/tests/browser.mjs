@@ -1898,9 +1898,13 @@ await look(`SHE COMES BACK to the Wallet (from the Relay screen: her opening it 
     check((await reserveNow()) === reserve, `the bridge's vault went from ${reserve} to ${await reserveNow()} by a read`);
     await press(eth.getByTestId("tab-relay"));
     await shows("the newest block the relay holds, after the read", async () => (await headersShown())[0], blockSaid("completed"), 90000);
+    const sawAtReturn = front.saw.length;
     await press(eth.getByTestId("tab-wallet"));
-    await movesAre("her deposit, read again by her coming back", ["Move in 0.02 eth | proof ready"], 90000);
+    await movesAre("her deposit, on the Wallet again", ["Move in 0.02 eth | proof ready"], 90000);
     await readsOver();
+    // FAULT CAUGHT: a proof left as it was made when she comes back (the row said "proof ready" before, too: that
+    // it was read again is what her node was asked).
+    check(front.askedSince(sawAtReturn).includes("eth_getTransactionReceipt"), `her coming back asked her node: ${[...new Set(front.askedSince(sawAtReturn))].join(", ") || "nothing"}`);
     await movesAre("her deposit, after that read", ["Move in 0.02 eth | proof ready"]);
     await shot("40-wallet-proof-ready", { whole: true });
     return `"${await moveSaid(first.hash)}" (${steps} steps); for the first read the front saw of the beacon node ${got.join(" and ")} and, of her node, ${[...new Set(methods)].join(", ")}`;
@@ -2013,14 +2017,15 @@ await look(`her own deposits at ${NARROW.width} wide${IS_NARROW ? "" : " (the sa
     await movesAre("her deposits, after those reads", ready);
 });
 
-await look(`A DEPOSIT NAMED BY ITS HASH, on the Bridge screen's Move in: what is no hash is refused in the plugin's words; the hash of a transaction that is no deposit (her send of 0.25 ETH) is followed, read, and said to be nothing to bring over, in the plugin's words; the hash of the evidence's own deposit for ${ME}, which the publisher proved long since, is followed, read from her node, and said to be credited (for @${ME}, 0.01 eth): nothing is proven twice. Each of those two rows is taken off the list with its own press; a deposit of hers that is on its way has no such press`, async () => {
+await look(`A DEPOSIT NAMED BY ITS HASH, on the Bridge screen's Move in: what is no hash is refused in the plugin's words; the hash of a transaction that is no deposit (her send of 0.25 ETH) is followed, read, and said to be nothing to bring over, in the plugin's words; the hash of the evidence's own deposit for ${ME}, which the publisher proved long since, is followed, read from her node, its receipt proven on this device, and said to be credited (for @${ME}, 0.01 eth): nothing is published for it. Every row has its own press that takes it off the list (the plugin takes off whatever is not being brought over now); each of those two is taken off with its own`, async () => {
     const hers = ["Move in 50 eth.usdt | proof ready", "Move in 0.02 eth | proof ready"];
     await press(eth.getByTestId("open-in"));
     const sheet = eth.getByTestId("move-in");
     check(await eth.getByTestId("in-follow").isDisabled(), "Follow it can be pressed with no hash typed");
     await eth.getByTestId("in-hash").fill("0x1234");
     await press(eth.getByTestId("in-follow"));
-    const refused = await shows("why that is not followed", () => said("in-hash-refused"), (have) => have.length > 0, 60000);
+    // FAULT CAUGHT: a refusal in words of the page's own, or any refusal taken for this one.
+    const refused = await shows("why that is not followed", () => said("in-hash-refused"), (have) => have.includes("64 hex digits"), 60000);
     await movesAre("the list, as it was", hers);
     // (A transaction of hers that is no deposit: her first send.)
     await eth.getByTestId("in-hash").fill(SENT_HASHES[0]);
@@ -2041,9 +2046,9 @@ await look(`A DEPOSIT NAMED BY ITS HASH, on the Bridge screen's Move in: what is
     await shot("44-bridge-named-by-its-hash", { whole: true });
     await press(sheet.locator('button[type="button"]').last());
     check((await eth.getByTestId("move-in").count()) === 0, "the Move in form did not close");
-    // FAULT CAUGHT: a row that cannot be taken off, or that comes back by itself; a deposit on its way that she
-    // sent from here (the only record of it on this device) offered to be taken off the list.
-    check((await eth.getByTestId("own-forget").count()) === 2, `Take off the list is offered ${await eth.getByTestId("own-forget").count()} times, for two rows that are over and two of hers on their way`);
+    // FAULT CAUGHT: a row that cannot be taken off, or that comes back by itself; the page holding a press back by
+    // a rule of its own (the plugin's is the one rule: whatever is not being brought over now).
+    check((await eth.getByTestId("own-forget").count()) === 4, `Take off the list is offered ${await eth.getByTestId("own-forget").count()} times, for four rows none of which is being brought over`);
     for (let left = 4; left > 2; left--) {
         await press(eth.getByTestId("own-forget").first());
         await shows("how many are listed", async () => String((await movesShown()).length), String(left - 1));
@@ -2111,10 +2116,16 @@ await look(`BRING IT OVER, pressed on the Bridge screen for her first deposit: o
 });
 
 await look(`SHE COMES BACK to the Bridge screen. The relay has moved on since the coin's proof was made (her own first proof moved it), and her coming back reads again: the coin's proof is made anew for the relay as it is now. BRING IT OVER, pressed for the coin: credited with nothing else pressed, and no node is asked; 99.725 eth.usdt is held for her (49.75, and 49.95, and the 0.025 for bringing it over), 100 is in the vault; and on her node she holds 100.25 of the coin`, async () => {
+    const sawAtReturn = front.saw.length;
     await press(eth.getByTestId("tab-bridge"));
     await shows("the coin's deposit, on the Bridge screen", () => stateOf(second.hash), "proof ready", 90000);
     // (The read her coming back made is over: the proof on the row is the one that read made.)
     await readsOver();
+    // FAULT CAUGHT: the proof left as it was made for the relay before it moved on (the row said "proof ready"
+    // before, too: that it was made anew is what her node was asked).
+    check(front.askedSince(sawAtReturn).includes("eth_getTransactionReceipt"), `her coming back asked her node: ${[...new Set(front.askedSince(sawAtReturn))].join(", ") || "nothing"}`);
+    // (Her third, which the terminal will bring over, is final by now: that read proved its receipt on this device too.)
+    if (third) await shows("her third deposit, read by her coming back", () => stateOf(third.hash), "proof ready", 90000);
     const steps = await readySteps(second.hash);
     const atPress = front.saw.length;
     await press(moveRow(second.hash).getByTestId("bring-over"));
@@ -2139,18 +2150,20 @@ if (term) {
     await broughtOverInTheTerminal(term, { a, step, check, name: ME, rows, said, presses: () => presses, unreloaded }, { hash: third.hash, row: "Move in 0.03 eth | credited", held: OWN.held });
     OWN.rows.unshift("Move in 0.03 eth | credited");
     OWN.deposits.unshift({ coin: "eth", amount: 3000000, credited: 2997000, fee: 3000, bounty: 1500 });
-    await look(`ON THE PAGE, her row of that deposit does not say credited yet (the page has read nothing since: the bridge saying it is credited is no read of Ethereum). She presses Read again: it says credited, and nothing is offered to be brought over`, async () => {
+    await look(`ON THE PAGE, her row of that deposit says credited BY ITSELF, with nothing pressed and no node asked: this device had proven that deposit's receipt (its row said proof ready), and the bridge says to her account that it credited it. Nothing is offered to be brought over. She presses Read again: it says credited still`, async () => {
         await rowsAre("every row under way, with her three deposits", SETTLED(), 90000);
         await shows("the vault's totals", totals, `${OWN.vault} | 0 | none`);
-        const was = await stateOf(third.hash);
-        check(was !== "credited" && was !== "", `her row of it says "${was}" with nothing read`);
-        await press(eth.getByTestId("moves-read"));
-        // FAULT CAUGHT: a deposit somebody else brought over (another device of hers, a relayer) offered to be
-        // proven again.
-        await shows("her deposit, read again", () => stateOf(third.hash), "credited", 90000);
-        await readsOver();
+        const pressesBefore = presses;
+        const sawBefore = front.saw.length;
+        // FAULT CAUGHT: a deposit somebody else brought over (another device of hers, a relayer) still offered to
+        // be proven again, at her cost, until she happens to read.
+        await shows("her deposit, with nothing pressed", () => stateOf(third.hash), "credited", 60000);
+        check(presses === pressesBefore && front.saw.length === sawBefore, `before the row said credited, ${presses - pressesBefore} presses were made and the front saw ${front.saw.length - sawBefore} requests`);
         check((await moveSaid(third.hash)) === "Credited." && (await eth.getByTestId("bring-over").count()) === 0, `the row says: ${await moveSaid(third.hash)}; Bring it over is offered ${await eth.getByTestId("bring-over").count()} times`);
-        return `before the read it said "${was}"`;
+        await press(eth.getByTestId("moves-read"));
+        await readsOver();
+        check((await stateOf(third.hash)) === "credited" && (await moveSaid(third.hash)) === "Credited.", `after Read again the row says: ${await stateOf(third.hash)}, ${await moveSaid(third.hash)}`);
+        return "credited with nothing pressed, and Read again left it so";
     });
 }
 

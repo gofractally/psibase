@@ -44,7 +44,7 @@ export const Deposits = ({
             <h2>
                 <span>Moving in</span>
                 <Info to="/about#own-proof" label="About bringing a deposit over">
-                    Ethereum makes a deposit final about 15 minutes after it is in a block. Then you bring it over: one press publishes its proof here, and the bridge credits it. {moves.kept}
+                    Ethereum makes a deposit final about 15 minutes after it is in a block. Then you bring it over: a press publishes its proof here, and the bridge credits it. {moves.kept}
                 </Info>
                 <span className="asof" data-testid="moves-reading" aria-busy={moves.reading}>
                     {moves.reading ? "reading…" : ""}
