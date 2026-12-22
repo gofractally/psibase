@@ -255,6 +255,25 @@ test("a new case of a variant is no record under the same version, and another b
     assert.deepEqual(read(styled, StyledGrown.encodeChecked(mine)), { shown: mine, later: false });
 });
 
+test("an enum's number that names no case is the record's own to refuse, both ways, as psio's refusal", () => {
+    // psio's JavaScript reads and writes an enum as its number, whichever; the record says which numbers name a case.
+    const Styled = record("Styled", { v: u8, style: optional(enumeration(u8, { Plain: 0, Bold: 1 })), more: optional(u8) }, { maxDynamicData: 64 });
+    const StyledGrown = record("Styled", { v: u8, style: optional(enumeration(u8, { Plain: 0, Bold: 1 })), more: optional(u8), yet: optional(u8) }, { maxDynamicData: 64 });
+    const NO_CASE = "pssz: value is not an enumerator";
+    const closed = settingsRecord(psio, Styled, 1, (record) => (record.style === null || record.style === 0 || record.style === 1 ? undefined : NO_CASE));
+    const refused = { kind: "pssz", why: NO_CASE };
+    // A case the record names, and no case at all: read and written as ever.
+    for (const fine of [{ v: 1, style: 1, more: 7 }, { v: 1, style: null, more: null }]) assert.deepEqual([read(closed, Styled.encodeChecked(fine)), written(closed, fine)], [{ shown: fine, later: false }, Styled.encodeChecked(fine)]);
+    // A number that names none: psio packs it and reads it; the record refuses the bytes and the record, in the words it was handed.
+    const none = { v: 1, style: 2, more: 7 };
+    assert.deepEqual([read(closed, Styled.encodeChecked(none)), written(closed, none)], [refused, refused]);
+    // In a later build's record too: it is no record, so nothing of it is shown.
+    assert.deepEqual(read(closed, StyledGrown.encodeChecked({ ...none, yet: 1 })), refused);
+    // ANOTHER VERSION'S RECORD IS ANOTHER VERSION'S FIRST: its numbers are not this build's to judge.
+    const theirs = { v: 2, style: 2, more: null };
+    assert.deepEqual([read(closed, Styled.encodeChecked(theirs)), written(closed, theirs)], [{ kind: "version", found: 2, known: 1 }, { kind: "version", found: 2, known: 1 }]);
+});
+
 test("what a later build wrote is read and told, and cannot be written back", () => {
     const mine = { v: 1, tag: null, note: "mine" };
     const theirs = written(grown, { ...mine, more: 7 });

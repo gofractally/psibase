@@ -33,6 +33,20 @@ export { type Appearance, type PreferencesListener, type Scheme, type UserPrefer
 export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
 // An app's settings as one typed packed record: the judgment between its kept bytes and the record, by the Rust side's rules (settings-record.ts). The packing is psio's, which the caller hands in.
 export { type Psio, type PsioType, type SettingsGot, type SettingsOutcome, type SettingsRecord, type SettingsRefused, settingsRecord, settingsRefusedWords } from "./settings-record";
+// An app's settings kept AS that record, in the sealed file, written only over what was read (settings-open.ts). It stands beside `openSettings` until that one's last caller has moved here.
+export {
+    type OpenedSettings,
+    type SettingsCopy,
+    type SettingsCopyStore,
+    type SettingsFileRead,
+    type SettingsNotice,
+    type SettingsRecordOptions,
+    type SettingsRecordStore,
+    type SettingsState,
+    type SettingsWriteAnswer,
+    SETTINGS_WRITES_MOST,
+    openSettingsRecord,
+} from "./settings-open";
 // Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
 export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";
 // The block a page's reads are of or after: raised by its plugin's events; `atLeast()` for a request made by other means.

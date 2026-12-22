@@ -35,11 +35,13 @@
 // (Rust's description of a record has no member's name, so there the record's own word for its `v` is held to the
 // first member each time one is read. Here the name is in psio's schema, and is held once.)
 //
-// WHAT IS NOT HELD HERE, AND IS IN RUST: A NUMBER OF AN ENUM THAT NAMES NO CASE. psio's JavaScript reads and writes
-// an enum as its number, any number of its width (external/psio/docs/pssz-spec.md, 4.5); Rust's record refuses
-// such bytes. So under this build's `v` a page may be shown, and may write, a number that is none of the enum's
-// cases. A new case still needs a new `v`, and that is refused here as there. A page holds the number it is given
-// to the cases it knows.
+// WHAT THE RECORD'S TYPE DOES NOT HOLD HERE, AND DOES IN RUST: A NUMBER OF AN ENUM THAT NAMES NO CASE. On the wire
+// an enum is its number, any number of its width, and that is deliberate (external/psio/docs/pssz-spec.md, 4.5):
+// refusing a number that names no case is the typed layer's, and Rust's typed record does refuse it. psio's
+// JavaScript has no way yet to declare an enum closed in a typed record (gofractally/psio issue 35), so a record
+// that has an enum says so itself: `also`, the fourth thing `settingsRecord` is handed, which is asked about every
+// record that is read and every one that is written, and whose answer is refused as psio's own refusal is. It goes
+// when psio's JavaScript can declare an enum closed.
 
 /** psio's Schema IR of a type, as far as the judgment reads it: a kind and what that kind holds. */
 interface IrType {
@@ -194,8 +196,12 @@ const psios = (error: unknown): error is Error => error instanceof Error && erro
  * AN APP'S SETTINGS RECORD (see the top of this file): `Type` is psio's typed definition of the record, `v` the
  * version of it this build knows, and `psio` what psio's own `types` module gives (its `record` and `u8`).
  * Throws where the record is not a settings record.
+ * `also`: WHAT THE TYPED RECORD HOLDS THAT ITS DECLARATION CANNOT SAY HERE (an enum's number that names no case:
+ * the top of this file). It is handed a record of this build's `v` that psio took, and answers why it is no record
+ * all the same, in the words psio's typed layer has for it, or nothing. What it answers is a `pssz` refusal, of the
+ * bytes that were read and of the record that was to be written.
  */
-export const settingsRecord = <T extends { readonly v: number }, U8>(psio: Psio<U8>, type: PsioType<T>, v: number): SettingsRecord<T> => {
+export const settingsRecord = <T extends { readonly v: number }, U8>(psio: Psio<U8>, type: PsioType<T>, v: number, also?: (record: T) => string | undefined): SettingsRecord<T> => {
     const most = sound(type, v);
     // A settings record of which only its first member is known, under the largest cap of the record's own class:
     // how the `v` of bytes is read where the rest may be another build's. No member after `v` is read; psio's
@@ -215,6 +221,8 @@ export const settingsRecord = <T extends { readonly v: number }, U8>(psio: Psio<
             const whole = type.validate(plain);
             if (!whole.ok) return no({ kind: "pssz", why: whole.error.message });
             const shown = type.decode(plain);
+            const why = also?.(shown);
+            if (why !== undefined) return no({ kind: "pssz", why });
             const later = whole.hasUnknown;
             if (later) lent.add(shown);
             return yes({ shown, later, known: () => (later ? no({ kind: "later" }) : yes(shown)) });
@@ -223,6 +231,8 @@ export const settingsRecord = <T extends { readonly v: number }, U8>(psio: Psio<
             if (lent.has(record)) return no({ kind: "later" });
             // (A `v` that is no number at all is psio's to refuse, below.)
             if (typeof record.v === "number" && record.v !== v) return no({ kind: "version", found: record.v, known: v });
+            const why = also?.(record);
+            if (why !== undefined) return no({ kind: "pssz", why });
             try {
                 return yes(type.encodeChecked(record));
             } catch (error) {
