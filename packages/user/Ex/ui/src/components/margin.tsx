@@ -31,9 +31,10 @@ import { unreadSaid } from "../lib/failure";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
+import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive } from "../lib/use";
-import { type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
-import { Answer, type Answered, calmly, useUnread } from "./answer";
+import { NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
+import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
@@ -70,14 +71,93 @@ const read = (q: Quantity, t: TokenInfo, min = 0) => about(units(q, t.precision)
  */
 type Standing = "none" | "ok" | "under" | "near";
 const standingOf = (o: Pick<Owes, "holds" | "near"> | null | undefined): Standing => (!o ? "none" : o.near ? "near" : o.holds ? "ok" : "under");
-/** THE MARGIN LEVEL as a small bar, from 1x to 2x and over, with a mark at what is needed. `bar` false: the figure alone. Drawn only where the level is a figure. */
-export function LevelBar({ ppm, needed, standing: st, id, bar }: { ppm: number; needed: number; standing: Standing; id?: string; bar?: boolean }) {
-    const at = (v: number) => Math.max(0, Math.min(100, v / 1e4 - 100));
+/**
+ * THE MARGIN LEVEL as a small bar. WHAT IT DRAWS: empty at 1.00x and full at 2.00x and over (`LEVEL_FROM`,
+ * `LEVEL_FULL`); the coloured part is how far the level is above 1.00x; the line stands at what the market needs for a
+ * loan to be opened or collateral to be taken out (`needed`: the plugin's figure of the market, 1.25x; 0: not said).
+ * The left end is where a cover is forced: the service's cover test is the level's own with 1.00 in the 1.25's place.
+ * EACH PART SAYS WHAT IT IS when a pointer rests on it, with the person's own figure (`levelWords`: the fill and the
+ * figure, the line, the two ends). `bar` false: the figure alone. `after`: the level an order or a move would leave.
+ * Drawn only where the level is a figure.
+ */
+const LEVEL_FROM = 1_000_000, LEVEL_FULL = 2_000_000; // prettier-ignore
+const levelAt = (ppm: number) => Math.max(0, Math.min(100, (ppm - LEVEL_FROM) / ((LEVEL_FULL - LEVEL_FROM) / 100)));
+/** What each part of the bar is: two parts, a figure and its words, and how a tip joins them. The tips and the guide's labels are these, and no others. */
+type Said2 = readonly [string, string, string?];
+const levelWords = (ppm: number, needed: number, after = false): Record<"fill" | "line" | "from" | "full", Said2> => ({
+    fill: [after ? "Level after" : "Your level now", times(ppm)],
+    line: [times(needed), "needed to borrow or withdraw"],
+    from: [times(LEVEL_FROM), "forced cover"],
+    full: [times(LEVEL_FULL), "or more", " "],
+});
+const tip = ([first, second, joined = ": "]: Said2) => first + joined + second;
+export function LevelBar({ ppm, needed, standing: st, id, bar, after }: { ppm: number; needed: number; standing: Standing; id?: string; bar?: boolean; after?: boolean }) {
+    const says = levelWords(ppm, needed, after);
     return (
         <span className={"lvl " + st} id={id} data-standing={st}>
-            {bar !== false && <span className="lb" aria-hidden="true"><i style={{ width: at(ppm) + "%" }} /><u style={{ left: at(needed) + "%" }} /></span>}
-            <b>{times(ppm)}</b>
+            {bar !== false && (
+                <span className="lb" aria-hidden="true">
+                    <i style={{ width: levelAt(ppm) + "%" }} title={tip(says.fill)} />
+                    <u style={{ left: levelAt(needed) + "%" }} title={needed > 0 ? tip(says.line) : undefined} />
+                    <span data-end="from" title={tip(says.from)} /><span data-end="full" title={tip(says.full)} />
+                </span>
+            )}
+            <b title={tip(says.fill)}>{times(ppm)}</b>
         </span>
+    ); // prettier-ignore
+}
+/**
+ * THE MARGIN LEVEL ROW IS A BUTTON (a small sign beside its name says so): pressed, or Enter or Space on it, it opens
+ * the guide to its own bar, which is the one way to read the bar where nothing hovers (a finger). One guide at a time:
+ * it is the page's top sheet while it is open, and closed it leaves the keys where they were, on its row. `opens`:
+ * open as the page is drawn (the mock's `?guide=level`).
+ */
+function LevelRow({ className, ppm, needed, st, at, px, opens, children }: { className: string; ppm: number; needed: number; st: Standing; at: Two | null; px: ReturnType<typeof prices>; opens?: boolean; children: ReactNode }) {
+    const [open, setOpen] = useState(!!opens), row = useRef<HTMLButtonElement>(null), was = useRef(open); // prettier-ignore
+    // (once the sheet is gone, and not before: a row behind an open sheet takes no keys)
+    useEffect(() => {
+        if (was.current && !open) row.current?.focus();
+        was.current = open;
+    }, [open]);
+    return (
+        <>
+            <button type="button" ref={row} className={"lvrow " + className} data-level aria-haspopup="dialog" aria-expanded={open} title="How to read this" onClick={() => setOpen(true)}>{children}</button>
+            {open && <LevelGuide ppm={ppm} needed={needed} st={st} at={at} px={px} close={() => setOpen(false)} />}
+        </>
+    ); // prettier-ignore
+}
+/** The sign of a row that can be pressed for its guide: drawn, not written (the row's words are its name and its figure). */
+const GuideSign = () => <i className="q" aria-hidden="true" />;
+/**
+ * HOW TO READ THE BAR: the same bar, larger, each part labelled where it stands (the forced cover at the left end, the
+ * line within the bar, the full bar at the right end), with the person's own figures: the level now, the market's
+ * figure, and the forced-cover price as the page says it (`at`; null: no price brings a cover, and none is said).
+ * It closes by its own close, by Escape and by a press outside it. Nothing is asked for it: every figure is the row's.
+ */
+function LevelGuide({ ppm, needed, st, at, px, close }: { ppm: number; needed: number; st: Standing; at: Two | null; px: ReturnType<typeof prices>; close: () => void }) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        const d = ref.current;
+        if (d && !d.open) d.showModal?.();
+    }, []);
+    const says = levelWords(ppm, needed), line = levelAt(needed); // prettier-ignore
+    return (
+        <dialog id="lguide" ref={ref} aria-labelledby="lg-title" onClose={close} onCancel={close} onClick={(e) => { if (e.target === e.currentTarget) close(); }}>
+            <div className="lgin">
+                <header><h3 id="lg-title">How to read this</h3><button type="button" className="lgx" id="lg-close" aria-label="Close" onClick={close}>×</button></header>
+                <div className={"lgbar lvl " + st} data-standing={st}>
+                    {needed > 0 && <span className="lgline" data-part="line" style={{ left: line + "%", transform: `translateX(-${line}%)` }}><b>{says.line[0]}</b> {says.line[1]}</span>}
+                    <span className="lb" aria-hidden="true"><i style={{ width: levelAt(ppm) + "%" }} /><u style={{ left: line + "%" }} /></span>
+                    <span className="lgends"><span data-part="from"><b>{says.from[0]}</b> {says.from[1]}</span><span data-part="full"><b>{says.full[0]}</b> {says.full[1]}</span></span>
+                </div>
+                <ul className="lgkey">
+                    <li data-part="fill"><i className={"sw " + (st === "ok" ? "ok" : "warn")} /><span>{says.fill[0]}: <b>{says.fill[1]}</b></span></li>
+                    <li data-part="under"><i className="sw warn" /><span>Under the line: nothing can be taken out and no new loan is given. Only an order that pays the loan down is taken.</span></li>
+                </ul>
+                <p data-part="cover">Forced cover is checked at a slowed average price: in a fast move it can come a little before or after the bar shows.{at && <> Liq. price <b>≈ {px.text(px.ratio(at))}</b></>}</p>
+                <p data-part="counts">The level counts what buying the whole loan back would cost (the fee, the forced-cover charge, a safety margin and the price that purchase would move), so it is lower than collateral divided by the loan.</p>
+            </div>
+        </dialog>
     ); // prettier-ignore
 }
 /** How the account stands, where it is not well: marked calmly, with a shape beside the colour. */
@@ -122,10 +202,11 @@ function Liq({ at, later = null, px, warn, id, mark }: { at: Two; later?: Two | 
 /** What the margin account of a market is, from the queries the page holds open: the plugin's own answers. */
 function useAccount(id: MarketId) {
     const page = usePage(), { hooks } = page, who = page.user ?? "", m = page.markets.find((x) => x.id === id); // prettier-ignore
-    const positions = useLive(`mg-pos:${who}:${id}`, page.user ? () => hooks.positions(id) : null) ?? [];
+    const answer = useLive(`mg-pos:${who}:${id}`, page.user ? () => hooks.positions(id) : null);
     const mm = useLive(`mg-mkt:${id}`, () => hooks.margin_market(id)) ?? null;
-    const position = positions.find((p) => p.market === id);
-    return { m, mm, position, held: position?.held ?? NOTHING, owes: position?.owes ?? null, needed: mm?.open_margin_ppm ?? 0 };
+    const position = readRows(answer).find((p) => p.market === id);
+    // (`unread`: the account could not be read, which is not an account with nothing in it: `NO_BALANCES`)
+    return { m, mm, position, held: position?.held ?? NOTHING, owes: position?.owes ?? null, needed: mm?.open_margin_ppm ?? 0, unread: unreadOf(answer) };
 }
 /** A refusal's amounts and tokens in this market's words (`view.ts`, `refusalSays`). `counted`: the token an order's or a move's amount is of. */
 function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
@@ -183,6 +264,9 @@ export function MarginForm(props: {
     const held = props.position?.held ?? NOTHING, owes = props.position?.owes ?? null, st = standingOf(owes); // prettier-ignore
     const waiting = props.position?.in_orders ?? NOTHING;
     const nothing = !owes && held.base + held.quote + waiting.base + waiting.quote === 0n;
+    // THE ACCOUNT COULD NOT BE READ (`NO_BALANCES`, view.ts): it is not an account with nothing in it. No figure of it
+    // is drawn, nothing is offered that an empty account is offered, and the button is off and says so.
+    const lost = noBalances(page.unread.positions);
     const refusal = useRefusal(market, market.base);
 
     const bestOf = (s: Side) => book.find((l) => l.side === s)?.price ?? null;
@@ -359,8 +443,9 @@ export function MarginForm(props: {
     const empty = amount === 0n || !priceText;
     const full = type === "limit" && props.orders.length >= MAX_ORDERS;
     const stopIs = type === "stop" && trigger > 0 ? stopKind(side, trigger, P) : null;
-    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "add" = "trade"; // prettier-ignore
+    let goText = (buy ? "Buy " : "Sell ") + base, goClass = buy ? "" : "s", action: "trade" | "signin" | "add" | "none" = "trade"; // prettier-ignore
     if (!page.user) [goText, goClass, action] = ["Sign in", "n", "signin"];
+    else if (lost) [goText, goClass, action] = [lost.text, "n", "none"];
     // (funds in a margin account are collateral only where a loan stands: an account with nothing in it is given funds)
     else if (nothing) [goText, goClass, action] = ["Add funds", "n", "add"];
     else if (type === "stop") [goText, goClass] = [stopIs === "STOP" ? "Set stop loss" : stopIs === "TAKE_PROFIT" ? "Set take profit" : "Set stop", "n"];
@@ -376,7 +461,7 @@ export function MarginForm(props: {
     if (off) [goText, goClass] = [off, goClass + " why"];
     // WHAT FILLS AN AMOUNT (Max and the parts of it) IS OFF WHERE IT WOULD FILL NOTHING THAT PASSES: there is no most;
     // or the plugin's refusal of the order as typed says that no amount passes at this price.
-    const canFill = !!page.user && most > 0n && !(off !== null && why?.none_passes);
+    const canFill = !!page.user && !lost && most > 0n && !(off !== null && why?.none_passes);
 
     /**
      * THE ADVANCED FOLD, as the page's order form has it (form.tsx): a limit order's kind (no Lend here) and its
@@ -451,9 +536,11 @@ export function MarginForm(props: {
     const moreAtAPrice = stops && !!features.order_most && type === "limit" && !crosses && !!owes && heldPaid > mostPaid * 1.001 && (most === 0n || amount * 1000n >= part(100) * 999n);
     // (under the button: what a press was answered with; not what the button says itself by now, of which only the
     // "Details" of a reading that could not be had stand there)
-    const answered: Answered = msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg;
+    // (an account that could not be read: under the button, behind "Details", what failed the read)
+    const lostDetails = useMemo(() => (lost?.raw ? { ...lost, text: "" } : null), [lost?.raw]); // eslint-disable-line react-hooks/exhaustive-deps
+    const answered: Answered = lost ? (lostDetails ?? "") : msg === off || msg === "" ? (unread && unreadDetails && off === unread.text ? unreadDetails : "") : msg;
     const level = (ppm: number | null | undefined, holds: boolean, id: string) =>
-        features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
+        features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} after /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
     return (
         <section className="panel" id="form" data-mode="margin">
             <div className="seg modes" id="modes">
@@ -466,7 +553,7 @@ export function MarginForm(props: {
                 <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
                 {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
                 {owes && (features.margin_level && owes.level != null
-                    ? <div><span>Margin level</span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></div>
+                    ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
                     : st !== "ok" && <div><span>Margin level</span><span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span></div>)}
                 {owes?.at && <div><span>Liq. price</span><Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /></div>}
             </div>
@@ -604,7 +691,7 @@ export function MarginForm(props: {
                         {why.above && <button className="mini" id="o-above" onClick={() => typePrice(priceField(px.num(why.above!)))}>{px.grid(why.above)}</button>}
                     </div>
                 )}
-                <button id="go" className={goClass} disabled={busy || off !== null} onClick={() => void submit()}>{off === null && trade && type !== "stop" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText}</button>
+                <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} onClick={() => void submit()}>{off === null && trade && type !== "stop" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText}</button>
                 <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
             </div>
         </section>
@@ -622,7 +709,10 @@ const BoxIcon = () => <svg viewBox="0 0 48 48" fill="none" stroke="currentColor"
 export const openPositions = (positions: Position[]) => positions.filter((p) => p.owes);
 /** A row for each market in which the person owes: what the position is, how it stands, and what can be done about it. */
 export function MarginPositions(props: { positions: Position[]; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
+    const page = usePage();
     const owing = openPositions(props.positions);
+    // (accounts that could not be read are not "no open position": the pane's mark, and its one button)
+    if (page.unread.positions !== null) return <div className="empty"><BoxIcon /><Mark id="unread-positions" text={NOT_AVAILABLE} again={() => page.hooks.refresh()} /></div>;
     if (!owing.length) return <div className="empty" id="nopos"><BoxIcon />No open position</div>;
     return <div id="positions">{owing.map((p) => <PositionRow key={p.market} {...props} position={p} />)}</div>; // prettier-ignore
 }
@@ -650,7 +740,7 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.amount < 0n ? "down" : "up"}>{!pl ? "—" : <>{pl.amount < 0n ? "▼ " : "▲ "}{signed(pl.amount)} <Tok t={m.quote} m={m} /> <i>{pl.amount < 0n ? "−" : "+"}{(Math.abs(pl.ppm) / 1e4).toFixed(2)}%</i></>}</b></span>}
             </header>
             {features.margin_level && owes.level != null
-                ? <div className="plevel"><span>Margin level</span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></div>
+                ? <LevelRow className="plevel" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px}><span>Margin level<GuideSign /></span><LevelBar ppm={owes.level} needed={needed} standing={st} /><StandingTag st={st} needed={needed} /></LevelRow>
                 : st !== "ok" && <div className="plevel"><span>Margin level</span><StandingTag st={st} needed={needed} /></div>}
             <div className="pgrid">
                 {owes.entry && <div className="stat"><small>Entry price</small><b data-entry>{px.text(px.ratio(owes.entry))}</b></div>}
@@ -666,14 +756,15 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
             {/* a waiting order of the account: what its cancel would pay back of the loan; in the mock-up, the loan it carries (taken when it was posted) */}
             {waiting.map((o) => {
                 const lent = features.order_loan ? (extras.find((e) => e.id === o.id)?.borrowed ?? 0n) : 0n, sell = o.side === "SELL", of = sell ? m.base : m.quote; // prettier-ignore
-                const back = o.cancel_repays ?? 0n;
-                if (lent <= 0n && back <= 0n) return null;
+                // (what its cancel would pay back is the plugin's to say: where it says none of it (null), nothing is said of a repayment, and no nought)
+                const back = o.cancel_repays;
+                if (lent <= 0n && (back === null || back <= 0n)) return null;
                 return (
                     <div className="pwait" key={String(o.id)} data-wait={String(o.id)}>
                         <span className="pwo"><span className={"tag " + (sell ? "s" : "b")}>{sell ? "Sell" : "Buy"}</span> <Of>{px.base(sell ? o.remaining : baseFloor(o.remaining, o.price))} <Tok t={m.base} m={m} /></Of> at {px.grid(o.price)}</span>
                         {lent > 0n
                             ? <span className="stat"><small>Borrowed for this order</small><Loan owed={lent} token={of} m={m} /></span>
-                            : <span className="stat"><small>Cancel repays</small><b data-back>≈ {read(back, t)} <Tok t={t} m={m} /></b></span>}
+                            : <span className="stat"><small>Cancel repays</small><b data-back>≈ {read(back ?? 0n, t)} <Tok t={t} m={m} /></b></span>}
                     </div>
                 ); // prettier-ignore
             })}
@@ -716,9 +807,14 @@ function Frame(props: { title: ReactNode; ok: string; /** What is said of a pres
         const at = document.activeElement;
         if (d && at instanceof HTMLElement && d.contains(at) && at.getAttribute("aria-pressed") === "false") at.parentElement?.querySelector<HTMLElement>(':scope > [aria-pressed="true"]')?.focus();
     }, []);
-    const why = props.why ?? null;
+    const why = props.why ?? null, unread = why !== null && typeof why !== "string"; // prettier-ignore
     /** What a press was answered with, where it is what the line says (a reading that could not be had stands before it). */
-    const answer = msg && (why === null || typeof why === "string") ? msg : null;
+    const answer = msg && !unread ? msg : null;
+    // (... and takes its place: a press answered while the reading cannot be had was answered with no more than that,
+    // and what it was answered with does not come back as the line when the reading is had again)
+    useEffect(() => {
+        if (unread && msg) setMsg("");
+    }, [unread, msg]);
     const go = async () => {
         if (why !== null) return;
         const intent = props.send();
@@ -748,6 +844,15 @@ const Seg = <T extends string | number>({ id, items, value, set }: { id: string;
         {items.map(([v, text]) => <button type="button" key={v} data-v={v} aria-pressed={v === value} onClick={() => set(v)}>{text}</button>)}
     </div>
 ); // prettier-ignore
+
+/**
+ * A SHEET OF A POSITION WHOSE ACCOUNT COULD NOT BE READ (`NO_BALANCES`, view.ts): its frame stands, with that as the
+ * reason and its button off, and no figure is drawn. It is never gone without a word, and never a sheet of noughts.
+ * When the account is read again the sheet is the position's own.
+ */
+const LostSheet = ({ title, ok, why, close }: { title: ReactNode; ok: string; why: string; close: () => void }) => (
+    <Frame title={title} ok={ok} done="" why={noBalances(why)} close={close} send={() => null}>{null}</Frame>
+);
 
 /** What an order is given to land in, seconds: its amount is fixed at the press, and the wallet may ask the person first. */
 const LANDS = 600;
@@ -787,13 +892,16 @@ function useClosed(id: MarketId) {
         const h = heard.current;
         if (!page.user) return;
         let gone = false, stop: (() => void) | null = null; // prettier-ignore
-        stop = page.hooks.positions(id)((list, stamp) => {
+        stop = page.hooks.positions(id)((answer, stamp) => {
             // (an answer that says no block cannot be held against the receipt's)
             if (!stamp) return;
-            h.live = stamp.live;
-            const account = list.find((p) => p.market === id), clear = account ? !account.owes : null; // prettier-ignore
-            if (!h.waits) return void (h.since && (h.since.at(-1)?.block ?? -1) < stamp.block && h.since.push({ block: stamp.block, clear }));
-            if (stamp.block < h.waits.block) return;
+            // AN ACCOUNT THAT COULD NOT BE READ says nothing of the position, and is no answer of its block: as of a
+            // source that is not live, nothing is waited for, and what the order did is said.
+            const list = unreadOf(answer) === null ? readRows(answer) : null;
+            h.live = stamp.live && list !== null;
+            const account = list?.find((p) => p.market === id), clear = account ? !account.owes : null; // prettier-ignore
+            if (!h.waits) return void (list && h.since && (h.since.at(-1)?.block ?? -1) < stamp.block && h.since.push({ block: stamp.block, clear }));
+            if (list && stamp.block < h.waits.block) return;
             page.toast(clear ? "Position closed" : h.waits.did);
             h.waits = null;
             if (gone) stop?.();
@@ -825,7 +933,7 @@ function useClosed(id: MarketId) {
 
 /** CLOSE: the position is sold (a long) or bought back (a short) at market; what of it repays the loan, and what is left after, as the plugin quotes the order. */
 function CloseSheet({ market: id, close }: { market: MarketId; close: () => void }) {
-    const page = usePage(), { hooks, settings, features } = page, { m, held, owes, needed } = useAccount(id); // prettier-ignore
+    const page = usePage(), { hooks, settings, features } = page, { m, held, owes, needed, unread: lost } = useAccount(id); // prettier-ignore
     const book = useLive(`mg-cbook:${id}`, () => hooks.book(id)) ?? [];
     const [of, setOf] = useState(100);
     const closed = useClosed(id);
@@ -858,6 +966,7 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
     const unread = useUnread(`mg-cq:${id}:${side}`, q);
     const refusal = useRefusal(m, m?.base);
     const [, again] = useState(0);
+    if (m && lost !== null) return <LostSheet title={<>Close <Pair m={m} /></>} ok="Close position" why={lost} close={close} />;
     if (!m || !px || !owes) return null;
     const b = <Tok t={m.base} m={m} />, qn = <Tok t={m.quote} m={m} />, t = tokenOf(m, owes.token); // prettier-ignore
     const does = q && q.base > 0n ? q.margin : null;
@@ -885,7 +994,7 @@ function CloseSheet({ market: id, close }: { market: MarketId; close: () => void
                 {does && (clear
                     ? <div><span>Comes back</span><b id="c-back"><Of>≈ {read(does.held_after.quote, m.quote, 2)} {qn}</Of>{does.held_after.base > 0n && <> · <Of>{px.base(does.held_after.base)} {b}</Of></>}</b></div>
                     : <div><span>Owed after</span><b id="c-owed">≈ {read(does.owes_after, t)} <Tok t={t} m={m} /></b></div>)}
-                {does && !clear && features.margin_level && does.level_after != null && <div><span>Margin level after</span><LevelBar ppm={does.level_after} needed={needed} standing={does.holds_after ? "ok" : "under"} id="c-after" /></div>}
+                {does && !clear && features.margin_level && does.level_after != null && <div><span>Margin level after</span><LevelBar ppm={does.level_after} needed={needed} standing={does.holds_after ? "ok" : "under"} id="c-after" after /></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -914,7 +1023,9 @@ const SwapIcon = () => (
  * the dialog is the same with a loan and without one.
  */
 function TransferSheet({ market: id, dir, place: place0, token: token0, close, balances }: { market: MarketId; dir: "in" | "out"; place?: Outside; token?: TokenId; close: () => void; balances: Balance[] }) {
-    const page = usePage(), { hooks, features } = page, { m, held, owes, needed } = useAccount(id); // prettier-ignore
+    const page = usePage(), { hooks, features } = page, { m, held, owes, needed, unread } = useAccount(id); // prettier-ignore
+    // (the account, or the balances, could not be read: no figure of either, the reason in the line, the button off)
+    const lost = noBalances(page.unread.balances ?? unread);
     const [into, setInto] = useState(dir === "in");
     const [placed, setPlace] = useState<Outside | null>(place0 ?? null);
     const [chosen, setToken] = useState<TokenId | null>(token0 ?? null);
@@ -923,7 +1034,7 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
     const token = !m ? 0 : chosen !== null && (chosen === m.base.id || chosen === m.quote.id) ? chosen : !into && held.base > 0n ? m.base.id : m.quote.id;
     const row = balances.find((x) => x.token.id === token), wallet = row?.wallet ?? null, spot = row?.spot ?? 0n; // prettier-ignore
     // (no place chosen: the exchange balance; into the account, the wallet where the exchange balance has none of the token)
-    const place: Outside = placed ?? (into && spot === 0n ? "WALLET" : "SPOT");
+    const place: Outside = placed ?? (into && !lost && spot === 0n ? "WALLET" : "SPOT");
     const to: MoveTo = into ? "MARGIN" : place;
     const t = m ? tokenOf(m, token) : undefined, v = t ? parseAmount(text, t.precision) : 0n; // prettier-ignore
     const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${to}`, m && page.user ? () => hooks.margin_move(id, token, v, to) : null);
@@ -931,10 +1042,10 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
     if (!m || !t) return null;
     // (from the wallet the move's quote says what the deposit does to the account; what the wallet has is the wallet's to say)
     const fromWallet = into && place === "WALLET";
-    const available: Quantity | null = fromWallet ? wallet : into ? spot : (quote?.most ?? null);
+    const available: Quantity | null = lost ? null : fromWallet ? wallet : into ? spot : (quote?.most ?? null);
     const short = fromWallet && wallet !== null && v > wallet;
     const no = quote && !fromWallet ? refusal(quote.refused, quote.refusal) : null;
-    const why = !into && owes && !owes.holds ? `Margin level under ${times(needed)}` : v === 0n ? null : short ? "Not enough in wallet" : (no?.says ?? null);
+    const why = lost ?? (!into && owes && !owes.holds ? `Margin level under ${times(needed)}` : v === 0n ? null : short ? "Not enough in wallet" : (no?.says ?? null));
     const does = quote && !quote.refused && v > 0n ? quote : null, owed = owes ? tokenOf(m, owes.token) : null; // prettier-ignore
     const send = () =>
         v === 0n ? null : into ? (place === "WALLET" ? hooks.deposit(token, v, "MARGIN", id, false) : hooks.to_margin(id, token, v)) : place === "WALLET" ? hooks.withdraw_margin(id, token, v) : hooks.to_spot(id, token, v);
@@ -953,12 +1064,12 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
                     <div className="inp"><Figure id="mv-amt" placeholder="0" value={text} set={setText} places={t.precision} /></div>
                     <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />
                 </div>
-                {available !== null && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{read(available, t)}</b><button type="button" className="mini" id="mv-max" disabled={available === 0n} onClick={() => setText(fieldText(available, t.precision))}>Max</button></div>}
+                {(available !== null || lost) && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{available === null ? "—" : read(available, t)}</b><button type="button" className="mini" id="mv-max" disabled={!available} onClick={() => setText(fieldText(available ?? 0n, t.precision))}>Max</button></div>}
             </div>
             <div className="sum">
                 {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} <Tok t={t} m={m} /> of your loan</b></div>}
                 {does && owed && does.owes_after > 0n && does.repays > 0n && <div><span>Owed after</span><b id="mv-owed">≈ {read(does.owes_after, owed)} <Tok t={owed} m={m} /></b></div>}
-                {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" /></div>}
+                {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" after={!!does} /></div>}
             </div>
         </Frame>
     ); // prettier-ignore
@@ -966,7 +1077,7 @@ function TransferSheet({ market: id, dir, place: place0, token: token0, close, b
 
 /** STOP LOSS and TAKE PROFIT of a position (`features.margin_stops`: the mock-up's): each a price at which the app sends the closing order, fill or return. */
 function StopsSheet({ market: id, close }: { market: MarketId; close: () => void }) {
-    const page = usePage(), { hooks, settings } = page, { m, held, owes } = useAccount(id); // prettier-ignore
+    const page = usePage(), { hooks, settings } = page, { m, held, owes, unread: lost } = useAccount(id); // prettier-ignore
     const stops = useLive(`mg-stops:${page.user}:${id}`, () => hooks.stops(id)) ?? [];
     const px = m ? prices(m) : null, P = px ? px.pool || px.last : 0; // prettier-ignore
     const long = !!m && owes?.token === m.quote.id, side: Side = long ? "SELL" : "BUY"; // prettier-ignore
@@ -977,6 +1088,7 @@ function StopsSheet({ market: id, close }: { market: MarketId; close: () => void
     const text = { STOP: typed.STOP ?? field(had.STOP), TAKE_PROFIT: typed.TAKE_PROFIT ?? field(had.TAKE_PROFIT) };
     const slRead = useLive(`mg-sl:${id}:${side}:${text.STOP}`, text.STOP ? () => hooks.parse_price(id, side, text.STOP) : null);
     const tpRead = useLive(`mg-tp:${id}:${side}:${text.TAKE_PROFIT}`, text.TAKE_PROFIT ? () => hooks.parse_price(id, side, text.TAKE_PROFIT) : null);
+    if (m && lost !== null) return <LostSheet title={<>Stop / take profit · <Pair m={m} /></>} ok="Set" why={lost} close={close} />;
     if (!m || !px || !owes) return null;
     const b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
     // the closing order: a long sells what the account holds of the base token (its fee with it), a short buys back what it owes

@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer,rows,level (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -44,6 +44,17 @@
 //     the press, the receipt with its block, and what the close changed after it): Close, All, of a long and of a
 //     short says "Position closed" and nothing before it, with no row in the pane; Close 50% says "Position reduced"
 //     and nothing else; where the receipt names no block, All says what the order did and never "Position closed";
+//   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
+//     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
+//     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
+//     and are off with the reason within the dialog (a deposit only where the wallet's own figure is not said either);
+//     the wallet's own words stand behind Details alone; Refresh, and the wallet saying the rows again with the page
+//     open, bring them with no reload; signed out and an empty account are drawn as they were;
+//   - "level": THE MARGIN LEVEL'S BAR SAYS WHAT ITS PARTS ARE: a pointer resting on the fill, the line, either end or the
+//     figure is told what it is, with the person's own figure; the row is a button with its sign (44 high under a
+//     finger) and a press, Enter or Space opens the guide: the same bar larger, each label where its part stands, the
+//     level now and the forced-cover price as the form says it, whole within the window in dark and in light; it
+//     closes by its own close, Escape and a press outside, the focus back on the row; one guide at a time;
 //   - the strip is the same one row in Margin as in Spot;
 //   - the way into Margin with the flags a network has: the Spot form offers Spot / Margin where the market's margin
 //     is open, each form leads to the other, and a market whose margin is not open offers no switch;
@@ -949,7 +960,7 @@ for (const engine of ENGINES) {
                 });
                 return (await dialog(page)) ?? NONE;
             };
-            /** The order-type row: each item's word (the chosen one marked *), whether Transfer is its last, drawn as the others and no choice; whether the row is one line with no word cut, in view; and how many presses the head has. */
+            /** The order-type row: each item's word (the chosen one marked *), whether Transfer is its last, drawn as the others and no choice; whether the row is one line with no word cut, in view; and how many presses the head has beside the margin level's row (that one opens the guide to its bar, and no dialog). */
             const kinds = (page) =>
                 page.evaluate(() => {
                     const row = document.querySelector("#form .types"), items = [...row.querySelectorAll("button")], boxes = items.map((b) => b.getBoundingClientRect()), form = document.querySelector("#form").getBoundingClientRect(), last = items.at(-1); // prettier-ignore
@@ -958,7 +969,7 @@ for (const engine of ENGINES) {
                     return {
                         says: items.map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")), transfer: last.id === "mmove" && last.textContent === "Transfer" && !last.hasAttribute("aria-pressed"), alike: !!other && drawn(other) === drawn(last),
                         oneLine: boxes.every((b) => Math.abs(b.top - boxes[0].top) <= 0.5 && b.bottom <= innerHeight && b.top >= 0) && boxes.every((b, i) => i === 0 || b.left >= boxes[i - 1].right) && boxes.at(-1).right <= form.right && items.every((b) => b.scrollWidth <= b.clientWidth + 1),
-                        head: document.querySelectorAll("#mhead button").length, typed: document.querySelector("#amount")?.value ?? null,
+                        head: document.querySelectorAll("#mhead button:not([data-level])").length, typed: document.querySelector("#amount")?.value ?? null,
                     };
                 });
             /** (no dialog opened: said so by the checks that read it, and nothing of it is pressed) */
@@ -993,8 +1004,9 @@ for (const engine of ENGINES) {
                 await page.close();
 
                 // ---- TRANSFER IN THE ORDER-TYPE ROW: its last item, drawn as the kinds of order and none of them; the four on
-                // one line with no word cut; the head has no press. A press opens the dialog into the account, and when
-                // the dialog is closed the kind chosen and what was typed are as they were.
+                // one line with no word cut; the head has no press of a transfer (its one press is the margin level's row,
+                // which opens the guide to its bar). A press opens the dialog into the account, and when the dialog is
+                // closed the kind chosen and what was typed are as they were.
                 page = await fresh(`scheme=${scheme}&margin=long&type=market&amount=0.05`);
                 await page.waitForSelector("#mmove");
                 let row = await kinds(page);
@@ -1101,6 +1113,356 @@ for (const engine of ENGINES) {
                 page = await fresh(`scheme=${scheme}&margin=long&tokens=long&sheet=transfer`);
                 at = await opened(page);
                 ok(amiss(at, true).length === 0 && at.rows[1].presses === 0 && at.rows[1].cut === false && at.tokens.length === 2, `the transfer, ${scheme}, names at their limit: its grid is not as drawn, or something is wider than the dialog`, { amiss: amiss(at, true), rows: at.rows, boxes: at.boxes });
+                await page.close();
+            }
+        }
+        // ---- "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (the mock's `show=norows`:
+        // the wallet could not say them; it says them again at Refresh). Both forms, the panes and the sheets, in a browser:
+        // what a person sees and can press.
+        if (part("rows") && !keptOnly) {
+            const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const WORDS = "Balances not available", WHY = "the node could not be asked for what ex holds"; // prettier-ignore
+            /** The form, and what the page says around it. `said`: how often the words stand outside the Details panel; `plumbing`: whether the wallet's own words do. */
+            const form = (page) =>
+                page.evaluate(([words, why]) => {
+                    const go = document.querySelector("#go"), b = go.getBoundingClientRect(), box = document.querySelector("#form").getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); // prettier-ignore
+                    // (what a person reads: the page without its Details panel, and without the page's own code, which is in the body of this build)
+                    const copy = document.body.cloneNode(true);
+                    for (const e of copy.querySelectorAll("#details, script, style")) e.remove();
+                    return {
+                        go: go.textContent, off: go.disabled, whole: go.scrollWidth <= go.clientWidth + 1 && b.left >= box.left && b.right <= box.right && b.bottom <= innerHeight && !!top && go.contains(top),
+                        coll: document.querySelector("#mcoll")?.textContent ?? null, owed: !!document.querySelector("#mowed"), avail: document.querySelector("#avail")?.textContent ?? null, max: document.querySelector("#mmax")?.textContent ?? null,
+                        parts: [...document.querySelectorAll("#form .pct button")].map((x) => x.disabled), typed: document.querySelector("#amount").value, raw: document.querySelector("#msg .raw")?.textContent ?? null,
+                        badge: document.querySelector("#live .badge")?.textContent ?? null, dialog: !!document.querySelector("#dlg"), toast: document.querySelector("#toast")?.textContent ?? null,
+                        said: copy.textContent.split(words).length - 1, plumbing: copy.textContent.includes(why), at: [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)],
+                    }; // prettier-ignore
+                }, [WORDS, WHY]);
+            /** A press of what must be there by now: where it is not, the walk says so and goes on. */
+            const tapNow = async (page, selector) => ((await page.locator(selector).count()) ? tap(page, selector) : void ok(false, `${selector} is to be pressed and is not there`));
+            /** A press at a place, as a finger or a pointer makes it, whatever stands there. */
+            const pressAt = async (page, [x, y]) => { await page.mouse.click(x, y); await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))); }; // prettier-ignore
+            const centre = (page, selector) => page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; }, selector); // prettier-ignore
+            /** A sheet: its line, its button, the figure at `figure` and whether that is a press; and whether the line is whole within the dialog and the dialog within the window. */
+            const sheet = (page, figure) =>
+                page.evaluate((figure) => {
+                    const d = document.querySelector("#dlg"), line = d?.querySelector("#dmsg"), f = d?.querySelector(figure); // prettier-ignore
+                    if (!d || !line) return { open: false };
+                    const a = d.getBoundingClientRect(), l = line.getBoundingClientRect(); // prettier-ignore
+                    return { open: true, title: d.querySelector("h3").textContent, why: line.textContent, raw: line.querySelector(".raw")?.textContent ?? null, off: d.querySelector("#ok").disabled, figure: f?.textContent ?? null, press: f?.tagName === "BUTTON" && !f.disabled, whole: l.left >= a.left && l.right <= a.right + 0.5 && l.bottom <= a.bottom && a.left >= 0 && a.right <= innerWidth && a.bottom <= innerHeight && a.top >= 0 };
+                }, figure);
+            /** The wallet cannot say the rows from now on (`own` false: nor its own list), or says them again: with the page open. */
+            const rows = (page, why, own = true) => page.evaluate(([why, own]) => { globalThis.exMock.rows(why, own); return new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))); }, [why, own]); // prettier-ignore
+
+            // THE MARGIN FORM of a person who has a loan: no figure of the account, the button off and saying so, in view;
+            // a press at its place does nothing; the wallet's words behind Details alone; the top bar says "Not live"
+            let page = await fresh("show=norows&margin=long");
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            let at = await form(page);
+            ok(at.go === WORDS && at.off && at.whole, "the margin form, the account not read: the button is not off, whole and in view, with the words", at);
+            ok(at.coll === "—" && !at.owed && at.max === "—" && at.parts.every((x) => x), "the margin form, the account not read: a figure of the account is drawn, or something fills an amount", at);
+            ok(at.said === 1 && !at.plumbing && at.badge === "Not live", "the margin form, the account not read: the words are not said once, or the wallet's own words are in view, or the page says it is live", at);
+            await pressAt(page, at.at);
+            await pressAt(page, await centre(page, "#form .pct button:last-child"));
+            at = await form(page);
+            ok(!at.dialog && at.toast === null && at.typed === "" && at.go === WORDS, "the margin form, the account not read: a press at the button, or at Max, did something", at);
+            // (a sheet that did open is closed as a person would close it: the line above has said so, and the walk goes on)
+            if (at.dialog) await page.keyboard.press("Escape");
+            await tapNow(page, "#msg .det");
+            at = await form(page);
+            ok(at.raw === WHY, "the margin form, the account not read: what failed the read is not behind Details under the button", at.raw);
+            // (opened, those words are where a person can read them: within the window, nothing over them)
+            const opened = await seen(page, "#msg .raw");
+            ok(opened.there && opened.top >= 0 && opened.under <= 0 && opened.onTop, "the margin form, the account not read: what Details opens is not in view", opened);
+            // THE ROWS COME AT REFRESH (the top bar's, in view): the form is the account's, with no reload
+            await tapNow(page, "#refresh");
+            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.max !== "—" && at.parts.every((x) => !x) && at.said === 0 && at.badge === "Live" && at.raw === null, "the margin form: Refresh did not bring the account, with no reload", at);
+            // ... AND THEY GO AND COME WITH THE PAGE OPEN, nothing pressed
+            await rows(page, WHY);
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            at = await form(page);
+            ok(at.go === WORDS && at.off && at.coll === "—" && !at.owed && at.badge === "Not live", "the margin form: the account lost with the page open is not said so", at);
+            await rows(page, null);
+            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.badge === "Live", "the margin form: the account back with the page open is not drawn", at);
+            await page.close();
+
+            // THE SPOT FORM: Available is no nought, no Deposit is offered, the button off and saying so
+            page = await fresh("show=norows");
+            await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
+            at = await form(page);
+            ok(at.go === WORDS && at.off && at.whole && at.avail === "—" && at.parts.every((x) => x) && at.said === 1 && !at.plumbing, "the spot form, the balances not read: not off with the words, or a figure is drawn", at);
+            await pressAt(page, at.at);
+            await pressAt(page, await centre(page, "#form .pct button:last-child"));
+            at = await form(page);
+            ok(!at.dialog && at.toast === null && at.typed === "", "the spot form, the balances not read: a press at the button, or at Max, did something", at);
+            if (at.dialog) await page.keyboard.press("Escape");
+            await tapNow(page, "#refresh");
+            await until(page, () => document.querySelector("#avail")?.textContent !== "—");
+            at = await form(page);
+            ok(at.go === "Enter an amount" && /^[\d,.]*[1-9][\d,.]* USD$/.test(at.avail ?? "") && at.parts.every((x) => !x) && at.said === 0, "the spot form: Refresh did not bring the balances, with no reload", at);
+            await page.close();
+
+            // THE PANES: the mark and its Refresh, whole within the pane and in view; never "none", never an offer made to an
+            // empty account; the pane's own Refresh brings the rows
+            for (const [pane, query, mark, none, rowsOf] of [["Positions", "show=norows&margin=long&atab=positions", "#unread-positions", "#nopos", "#positions .pos"], ["Balances", "show=norows&atab=balances", "#unread-balances", "#firstdeposit", "#acct tr[data-token]"]]) {
+                page = await fresh(query, { tab: "account" });
+                await until(page, (mark) => !!document.querySelector(mark), mark);
+                const drawn = await page.evaluate(([mark, none, rowsOf]) => {
+                    const m = document.querySelector(mark), pane = document.querySelector("#acct").getBoundingClientRect(), b = m?.getBoundingClientRect();
+                    return { says: m?.querySelector(".badge")?.textContent ?? null, within: !!b && b.left >= pane.left && b.right <= pane.right && b.width > 0, none: !!document.querySelector(none), rows: document.querySelectorAll(rowsOf).length, count: document.querySelector("#n-pos")?.textContent ?? null };
+                }, [mark, none, rowsOf]);
+                ok(drawn.says === "Not available" && drawn.within && !drawn.none && drawn.rows === 0 && drawn.count === null, `${pane}, not read: the pane has no mark within it, or says "none", or offers what an empty account is offered`, drawn);
+                await tapNow(page, `${mark} #reread`);
+                const came = await until(page, ([mark, rowsOf]) => !document.querySelector(mark) && document.querySelectorAll(rowsOf).length > 0, [mark, rowsOf]);
+                ok(came, `${pane}: the pane's Refresh did not bring the rows, with no reload`);
+                await page.close();
+            }
+
+            // THE TRANSFER DIALOG: no figure, Max off, the reason whole within the dialog with the wallet's words behind its
+            // Details, the button off; and the account's own when the rows come
+            page = await fresh("show=norows&margin=long&sheet=transfer");
+            await until(page, () => !!document.querySelector("#dlg #mv-avail"));
+            let it = await sheet(page, "#mv-avail");
+            ok(it.open && it.figure === "—" && it.off && it.why === WORDS + "Details" && it.whole && (await page.isDisabled("#mv-max")), "the transfer, the balances not read: a figure is drawn, or the button is not off with the reason, whole within the dialog", it);
+            await tapNow(page, "#dlg #dmsg .det");
+            it = await sheet(page, "#mv-avail");
+            ok(it.raw === WHY && it.whole, "the transfer, the balances not read: what failed the read is not behind Details, whole within the dialog", it);
+            await page.fill("#mv-amt", "5");
+            it = await sheet(page, "#mv-avail");
+            ok(it.off && it.why.startsWith(WORDS), "the transfer, the balances not read: an amount typed turned the button on", it);
+            await rows(page, null);
+            await until(page, () => document.querySelector("#dlg #mv-avail")?.textContent !== "—" && !document.querySelector("#dlg #ok").disabled);
+            it = await sheet(page, "#mv-avail");
+            ok(/^[\d,.]+$/.test(it.figure ?? "") && !it.off && it.why === "", "the transfer: the rows back with the dialog open are not drawn", it);
+            await page.close();
+
+            // A POSITION'S CLOSE SHEET, open when the account can no longer be read: it stands, with the reason and no figure
+            page = await fresh("margin=long&atab=positions", { tab: "account" });
+            await page.waitForSelector("#positions [data-close]");
+            await tap(page, "#positions [data-close]");
+            await until(page, () => !!document.querySelector("#dlg #c-amount"));
+            await rows(page, WHY);
+            await until(page, () => !document.querySelector("#dlg #c-amount"));
+            it = await sheet(page, "#c-amount");
+            ok(it.open && it.title === "Close BTC/USD" && it.figure === null && it.off && it.why === WORDS + "Details" && it.whole, "the close sheet, the account lost while it is open: it is gone, or draws a figure, or its button is not off with the reason", it);
+            await rows(page, null);
+            await until(page, () => !!document.querySelector("#dlg #c-amount") && !document.querySelector("#dlg #ok").disabled);
+            it = await sheet(page, "#c-amount");
+            ok(/BTC$/.test(it.figure ?? "") && !it.off && it.why === "", "the close sheet: the account back with the sheet open is not drawn", it);
+            await page.close();
+
+            // ENTER POOL: both Available figures a dash, the button off with the reason, with an amount typed too (no press waits)
+            page = await fresh("show=norows&atab=pool", { tab: "account" });
+            await page.waitForSelector('[data-pool="join"]');
+            const shares = await page.evaluate(() => [document.querySelector("#myshares").textContent, document.querySelector("#myworth").textContent, document.querySelectorAll('[data-pool="leave"]').length]);
+            ok(shares[0] === "Not available" && shares[1] === "—" && shares[2] === 0, "the Pool tab, the balances not read: the person's shares are drawn as a figure", shares);
+            await tap(page, '[data-pool="join"]');
+            await until(page, () => !!document.querySelector("#dlg #p-bmax"));
+            await page.fill("#p-base", "0.01");
+            await until(page, () => document.querySelector("#p-base").value === "0.01");
+            it = await sheet(page, "#p-bmax");
+            const receives = await page.evaluate(() => [document.querySelector("#p-qmax").textContent, document.querySelector("#p-shares").textContent]);
+            ok(it.figure === "—" && !it.press && receives[0] === "—" && receives[1] === "—" && it.off && it.why === WORDS + "Details" && it.whole, "Enter pool, the balances not read: a figure is drawn, or the button is not off with the reason", { it, receives });
+            await page.close();
+
+            // A DEPOSIT RESTS ON THE WALLET'S OWN FIGURE. The balances lost with its sheet open: where the wallet still says its
+            // own list the sheet is as on any day, its figure a press and a deposit going; where it cannot say that either,
+            // a dash and the button off with the reason. A WITHDRAWAL rests on the balances: off, with a dash.
+            for (const own of [true, false]) {
+                page = await fresh("atab=balances", { tab: "account" });
+                await page.waitForSelector('#acct tr[data-token="2"] [data-fund="deposit"]');
+                await tap(page, '#acct tr[data-token="2"] [data-fund="deposit"]');
+                await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
+                const before = await sheet(page, "#d-max");
+                await rows(page, WHY, own);
+                await until(page, (own) => (document.querySelector("#dlg #d-max")?.tagName === "BUTTON") === own, own);
+                await page.fill("#d-amt", "1");
+                await until(page, () => document.querySelector("#d-amt").value === "1");
+                it = await sheet(page, "#d-max");
+                if (own) {
+                    ok(it.title === before.title && it.figure === before.figure && it.press && !it.off && it.why === "", "a deposit, the balances not read and the wallet's own figure said: the sheet is not as on any day", { before, it });
+                    // (a button that is off is not pressed: the line above has said so)
+                    if (!it.off) await tapNow(page, "#dlg #ok");
+                    const done = !it.off && (await until(page, () => !document.querySelector("#dlg") && document.querySelector("#toast")?.textContent === "Deposited"));
+                    ok(done, "a deposit, the balances not read and the wallet's own figure said: a press did not deposit", await page.evaluate(() => [!!document.querySelector("#dlg"), document.querySelector("#toast")?.textContent ?? null]));
+                } else {
+                    ok(it.title === before.title && it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole && (await page.locator("#d-read").count()) === 0, "a deposit, the wallet's own figure not read either: a figure or \"Show\" is drawn, or the button is not off with the reason", it);
+                }
+                await page.close();
+            }
+            page = await fresh("atab=balances", { tab: "account" });
+            await page.waitForSelector('#acct tr[data-token="2"] [data-fund="withdraw"]');
+            await tap(page, '#acct tr[data-token="2"] [data-fund="withdraw"]');
+            await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
+            await rows(page, WHY);
+            await until(page, () => document.querySelector("#dlg #d-max")?.tagName !== "BUTTON");
+            await page.fill("#d-amt", "1");
+            it = await sheet(page, "#d-max");
+            ok(it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole, "a withdrawal, the balances not read: a figure is drawn, or the button is not off with the reason", it);
+            await page.close();
+
+            // SIGNED OUT, and AN ACCOUNT TRULY EMPTY, are drawn as they were: the sign-in (no form is drawn for nobody: the
+            // landing page stands at the market's address, with Sign in); the offer of funds
+            page = await context.newPage();
+            page.on("pageerror", (e) => ok(false, "a page error, signed out", e.message));
+            await page.goto(`file://${FILE}?tick=off&show=signedout&margin=long${MARKET}`);
+            const landed = await page.waitForSelector("#landing #signin", { timeout: 8000 }).then(() => true, () => false); // prettier-ignore
+            const out = await page.evaluate(() => [document.querySelector("#landing #signin")].map((signin) => ({ signin: signin?.textContent ?? null, off: signin?.disabled ?? null, form: document.querySelectorAll("#form, #go").length }))[0]);
+            ok(landed && out.signin === "Sign in" && out.off === false && out.form === 0, "signed out: the landing page does not stand at the market's address with Sign in, or a form is drawn", out);
+            await page.close();
+            page = await fresh("margin=empty");
+            await until(page, () => document.querySelector("#go")?.textContent === "Add funds");
+            at = await form(page);
+            ok(at.go === "Add funds" && !at.off && at.said === 0 && at.badge === "Live", "an empty margin account: the form does not offer funds", at);
+            await page.close();
+        }
+        // ---- "level": THE MARGIN LEVEL'S BAR SAYS WHAT ITS PARTS ARE, AND ITS ROW OPENS THE GUIDE TO IT (the owner, 2026-12-21:
+        // "without tool tips I don't know what the green is, what the white line is, and what the full bar means ... clicking
+        // on it should bring up a guide that explains how to read it"). In a browser, dark and light: what a pointer resting
+        // on each part is told; the row as a button with its sign, 44 high under a finger; the guide whole within the
+        // window, the same bar larger with each label where its part stands, the person's own figures in it; its three
+        // ways to close, and Enter and Space on the row; one guide at a time.
+        if (part("level") && !keptOnly) {
+            const until = (page, when, arg = null) => page.waitForFunction(when, arg, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            const there = (page) => page.evaluate(() => document.querySelectorAll("#lguide").length);
+            /** A press of what is to be there, on top: what is not there, or lies under something, is said and not pressed, and the walk goes on. */
+            const tapNow = async (page, selector) => {
+                if (!(await page.locator(selector).count())) return void ok(false, `${selector} is to be pressed and is not there`);
+                await page.locator(selector).first().scrollIntoViewIfNeeded();
+                const it = await seen(page, selector);
+                if (!it.onTop) return void ok(false, `${selector} is to be pressed and does not take the press`, it);
+                await tap(page, selector);
+            };
+            const centre = (page, selector) => page.evaluate((s) => { const b = document.querySelector(s).getBoundingClientRect(); return [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)]; }, selector); // prettier-ignore
+            /** A row of the margin level: what it is, its sign, its figure, its bar, and how high it is to press. */
+            const rowOf = (page, selector) =>
+                page.evaluate((selector) => {
+                    const r = document.querySelector(selector);
+                    if (!r) return { there: false, tag: null, sign: false, signSays: null, figure: null, bar: null, fill: null, ink: null, inView: false, height: 0, finger: [false, false], focused: false, expanded: null }; // prettier-ignore
+                    const b = r.getBoundingClientRect(), q = r.querySelector(".q"), sign = q?.getBoundingClientRect(), bar = r.querySelector(".lb")?.getBoundingClientRect() ?? null; // prettier-ignore
+                    const hit = (x, y) => { const top = document.elementFromPoint(x, y); return !!top && r.contains(top); }; // prettier-ignore
+                    return {
+                        there: true, tag: r.tagName, sign: !!sign && sign.width >= 10 && sign.height >= 10 && sign.left >= b.left && sign.right <= b.right && sign.top >= b.top - 1 && sign.bottom <= b.bottom + 1, signSays: q ? getComputedStyle(q, "::before").content : null,
+                        says: r.textContent, figure: r.querySelector(".lvl > b")?.textContent ?? null, bar: bar && { width: bar.width, height: bar.height }, fill: r.querySelector(".lb i")?.style.width ?? null, ink: bar ? getComputedStyle(r.querySelector(".lb i")).backgroundColor : null,
+                        inView: b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth && hit(b.left + b.width / 2, b.top + b.height / 2), height: Math.round(b.height),
+                        // (pressed 20 px over and under its middle: 44 high under a finger)
+                        finger: [hit(b.left + b.width / 2, b.top + b.height / 2 - 20), hit(b.left + b.width / 2, b.top + b.height / 2 + 20)],
+                        focused: document.activeElement === r, expanded: r.getAttribute("aria-expanded"),
+                    }; // prettier-ignore
+                }, selector);
+            /** The guide as it stands: whether it is the page's top sheet, whole within the window; its bar; each label and where it stands; its inks. */
+            const guide = (page) =>
+                page.evaluate(() => {
+                    const d = document.querySelector("#lguide");
+                    if (!d) return { open: false };
+                    const box = (e) => { const b = e.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; }; // prettier-ignore
+                    const label = (name) => { const e = d.querySelector(`[data-part="${name}"]`); return e ? { says: e.textContent, ...box(e) } : null; }; // prettier-ignore
+                    const a = box(d), line = box(d.querySelector(".lb u")), paint = (s) => { const e = d.querySelector(s); return e ? getComputedStyle(e).backgroundColor : null; }; // prettier-ignore
+                    return {
+                        open: d.open && d.matches(":modal"), within: a.left >= 0 && a.top >= 0 && a.right <= innerWidth && a.bottom <= innerHeight && a.width > 0, scrolls: d.scrollHeight > d.clientHeight + 1, title: d.querySelector("h3").textContent,
+                        bar: box(d.querySelector(".lb")), fill: box(d.querySelector(".lb i")), line: (line.left + line.right) / 2, ink: paint(".lb i"), swatches: [paint('[data-part="fill"] .sw'), paint('[data-part="under"] .sw')],
+                        labels: { line: label("line"), from: label("from"), full: label("full"), fill: label("fill"), under: label("under"), cover: label("cover"), counts: label("counts") },
+                        liq: d.querySelector('[data-part="cover"] b')?.textContent ?? null, paper: getComputedStyle(d).backgroundColor, panel: getComputedStyle(document.querySelector("#form")).backgroundColor,
+                    }; // prettier-ignore
+                });
+            const FORM = "#mhead .lvrow", POS = "#positions .lvrow"; // prettier-ignore
+            for (const scheme of ["dark", "light"]) {
+                // THE FORM'S ROW, a level that holds: a button with its sign, in view, as high as the head's rows are
+                let page = await fresh(`scheme=${scheme}&margin=long`);
+                await page.waitForSelector("#mhead #mlevel");
+                const row = await rowOf(page, FORM);
+                const liq = await page.evaluate(() => document.querySelector("#mliqnow")?.textContent ?? null);
+                ok(row.tag === "BUTTON" && row.sign && row.signSays === '"i"' && row.inView && row.height <= 24 && row.expanded === "false", `the margin level's row, ${scheme}: it is not a button with its sign within it, in view, one line high`, row);
+                if (narrow) ok(row.finger.every((x) => x), `the margin level's row, ${scheme}: under a finger it is not 44 high to press`, row.finger);
+                // WHAT A POINTER RESTING ON EACH PART IS TOLD (where a pointer hovers): the fill near its end, the line, the two ends, the figure
+                if (!narrow) {
+                    const told = await page.evaluate(() => {
+                        const lvl = document.querySelector("#mlevel"), box = (s) => lvl.querySelector(s).getBoundingClientRect(), bar = box(".lb"), fill = box(".lb i"), line = box(".lb u"), figure = box(":scope > b"), name = lvl.closest("#mhead > *").firstElementChild.getBoundingClientRect(); // prettier-ignore
+                        const at = (x, y) => document.elementFromPoint(x, y)?.closest("[title]")?.title ?? null, y = bar.top + bar.height / 2; // prettier-ignore
+                        // (`over`, `beside`: a little off the thin bar and its thinner line, where a pointer comes to rest on its way to them)
+                        return { fill: at(fill.right - 3, y), line: at((line.left + line.right) / 2, y), from: at(bar.left + 2, y), full: at(bar.right - 2, y), figure: at(figure.left + figure.width / 2, figure.top + figure.height / 2), over: at(fill.right - 10, bar.top - 4), beside: at((line.left + line.right) / 2 + 3, y), rest: at((fill.right + bar.right) / 2, y), name: at(name.left + 10, name.top + name.height / 2) };
+                    });
+                    ok(told.fill === `Your level now: ${row.figure}` && told.figure === told.fill && told.line === "1.25x: needed to borrow or withdraw" && told.from === "1.00x: forced cover" && told.full === "2.00x or more", `the margin level's bar, ${scheme}: a pointer resting on a part of it is not told what that part is`, told);
+                    ok(told.over === told.fill && told.beside === told.line && told.fill !== null && told.line !== null, `the margin level's bar, ${scheme}: a pointer resting a little over the bar, or just beside its line, is not told what the fill and the line are`, told);
+                    ok(told.rest === "How to read this" && told.name === "How to read this", `the margin level's row, ${scheme}: a pointer resting on its name, or on the bar's empty part, is not told what a press does`, told);
+                }
+                // A PRESS OPENS THE GUIDE: the page's top sheet, whole within the window with nothing to scroll
+                await tapNow(page, FORM);
+                await until(page, () => !!document.querySelector("#lguide"));
+                let g = await guide(page);
+                ok(g.open && g.within && !g.scrolls && g.title === "How to read this" && (await there(page)) === 1, `the guide, ${scheme}: it is not open as the top sheet, whole within the window`, g);
+                if (g.open) {
+                    // (the same bar, larger: its fill the same part of it, in the same colour)
+                    ok(!!row.bar && g.bar.width >= 2 * row.bar.width && g.bar.height > row.bar.height && Math.abs(g.fill.width / g.bar.width - parseFloat(row.fill) / 100) < 0.01 && g.ink === row.ink, `the guide, ${scheme}: its bar is not the row's bar drawn larger`, { row: row.bar, fill: row.fill, guide: g.bar, filled: g.fill.width, inks: [row.ink, g.ink] });
+                    // (each label where its part stands: the line's over the line, within the bar; the forced cover under the left end; the full bar under the right end)
+                    const { line, from, full, fill } = g.labels;
+                    ok(!!line && line.says === "1.25x needed to borrow or withdraw" && line.left <= g.line && g.line <= line.right && line.bottom <= g.bar.top + 1 && line.left >= g.bar.left - 1 && line.right <= g.bar.right + 1, `the guide, ${scheme}: the line's label does not stand over the line, within the bar`, { line, at: g.line, bar: g.bar });
+                    ok(from.says === "1.00x forced cover" && Math.abs(from.left - g.bar.left) <= 1 && from.top >= g.bar.bottom - 1 && full.says === "2.00x or more" && Math.abs(full.right - g.bar.right) <= 1 && full.top >= g.bar.bottom - 1 && from.right <= full.left, `the guide, ${scheme}: the two ends' labels do not stand under the bar's ends`, { from, full, bar: g.bar });
+                    // (the forced cover is at the left end and the line within the bar: the two labels are not at one place)
+                    ok(!!line && g.line - g.bar.left >= 0.2 * g.bar.width && from.left < g.line, `the guide, ${scheme}: the line does not stand within the bar, apart from the forced cover's end`, { at: g.line, bar: g.bar });
+                    ok(fill.says === `Your level now: ${row.figure}` && liq !== null && g.liq === liq && g.labels.cover.says.includes(`Liq. price ${liq}`), `the guide, ${scheme}: its figures are not the row's own level and the forced-cover price as the form says it`, { fill: fill.says, row: row.figure, liq: [liq, g.liq] });
+                    // (a level that holds: its swatch is the bar's colour and not the colour of "under the line")
+                    ok(g.swatches[0] === g.ink && g.swatches[1] !== g.ink && !!g.labels.under && !!g.labels.counts, `the guide, ${scheme}: the level's swatch is not the bar's colour, apart from the colour of under the line`, { ink: g.ink, swatches: g.swatches });
+                    // (drawn in the scheme's own colours, its words standing out from its ground)
+                    const inks = [await contrast(page, "#lguide h3"), await contrast(page, '#lguide [data-part="counts"]'), await contrast(page, '#lguide [data-part="from"]'), await contrast(page, '#lguide [data-part="line"]')];
+                    ok(g.paper === g.panel && inks.every((c) => c !== null && c >= 4.5), `the guide, ${scheme}: it is not on the scheme's own ground, or its words do not stand out from it`, { paper: g.paper, panel: g.panel, inks });
+                }
+                // IT CLOSES BY ITS OWN CLOSE, and the row has the focus again
+                await tapNow(page, "#lg-close");
+                let shut = await until(page, () => !document.querySelector("#lguide"));
+                let after = await rowOf(page, FORM);
+                ok(shut && after.focused && after.expanded === "false", `the guide, ${scheme}: its own close does not close it, with the focus back on the row`, { shut, focused: after.focused });
+                // ENTER ON THE ROW OPENS IT, ESCAPE CLOSES IT; SPACE OPENS IT, A PRESS OUTSIDE CLOSES IT, and a press inside does not
+                await page.evaluate((s) => document.querySelector(s)?.focus(), FORM);
+                await page.keyboard.press("Enter");
+                const byEnter = await until(page, () => !!document.querySelector("#lguide"));
+                await page.keyboard.press("Escape");
+                shut = await until(page, () => !document.querySelector("#lguide"));
+                after = await rowOf(page, FORM);
+                ok(byEnter && shut && after.focused, `the guide, ${scheme}: Enter on the row does not open it, or Escape does not close it with the focus back on the row`, { byEnter, shut, focused: after.focused });
+                await page.evaluate((s) => document.querySelector(s)?.focus(), FORM);
+                await page.keyboard.press("Space");
+                const bySpace = await until(page, () => !!document.querySelector("#lguide"));
+                if (bySpace) await page.mouse.click(...(await centre(page, "#lguide .lgkey")));
+                const stays = (await there(page)) === 1;
+                await page.mouse.click(3, 3);
+                shut = await until(page, () => !document.querySelector("#lguide"));
+                ok(bySpace && stays && shut, `the guide, ${scheme}: Space on the row does not open it, or a press inside closes it, or a press outside does not`, { bySpace, stays, shut });
+                await page.close();
+
+                // A LEVEL UNDER THE LINE: the row has no bar and opens the guide all the same; its bar and the level's swatch are the colour of "under the line"
+                page = await fresh(`scheme=${scheme}&margin=edge`);
+                await page.waitForSelector("#mhead #mlevel");
+                const under = await rowOf(page, FORM);
+                await tapNow(page, FORM);
+                await until(page, () => !!document.querySelector("#lguide"));
+                g = await guide(page);
+                ok(under.there && under.bar === null && g.open && g.within && g.labels.fill.says === `Your level now: ${under.figure}` && g.swatches[0] === g.ink && g.swatches[1] === g.ink && g.fill.width > 0 && g.fill.right < g.line, `the guide of a level under the line, ${scheme}: it does not open from a row without a bar, or its bar is not short of the line in the colour of under the line`, { under, ink: g.ink, swatches: g.swatches, fill: g.fill, line: g.line });
+                await page.close();
+
+                // A POSITION'S ROW IN THE POSITIONS PANE opens the guide of that position; AND ONE GUIDE AT A TIME: with the form's
+                // guide open (the mock's address), a press at the pane's row opens no second one
+                page = await fresh(`scheme=${scheme}&margin=long&atab=positions${narrow ? "" : "&guide=level"}`, { tab: "account" });
+                await page.waitForSelector("#positions .plevel");
+                if (!narrow) {
+                    const opened = await until(page, () => !!document.querySelector("#lguide"));
+                    await page.mouse.click(...(await centre(page, "#positions .plevel")));
+                    await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                    const count = await there(page);
+                    ok(opened && count <= 1, `the guide, ${scheme}: the address does not open it as the page is drawn, or a press at another row while it is open opens a second`, { opened, count });
+                    if (count === 1) await page.keyboard.press("Escape");
+                    await until(page, () => !document.querySelector("#lguide"));
+                }
+                const pos = await rowOf(page, POS);
+                const posLiq = await page.evaluate(() => document.querySelector("#positions [data-liq]")?.textContent ?? null);
+                ok(pos.tag === "BUTTON" && pos.sign && pos.signSays === '"i"' && (!narrow || pos.finger.every((x) => x)), `a position's margin level row, ${scheme}: it is not a button with its sign${narrow ? ", 44 high under a finger" : ""}`, pos);
+                await tapNow(page, POS);
+                await until(page, () => !!document.querySelector("#lguide"));
+                g = await guide(page);
+                ok(g.open && g.within && !g.scrolls && (await there(page)) === 1 && g.labels.fill.says === `Your level now: ${pos.figure}` && posLiq !== null && g.liq === posLiq, `a position's margin level row, ${scheme}: a press does not open the guide of that position, whole within the window`, { open: g.open, within: g.within, fill: g.labels?.fill?.says, figure: pos.figure, liq: [posLiq, g.liq] });
                 await page.close();
             }
         }

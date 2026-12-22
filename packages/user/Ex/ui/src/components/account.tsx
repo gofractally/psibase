@@ -8,7 +8,8 @@ import { about, amount, dayText, shortStamp, stamp, timeText, units } from "../l
 import { carried, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
 import { RatioBar } from "./form";
@@ -41,8 +42,8 @@ export function Account(props: {
 }) {
     const page = usePage(), { features } = page; // prettier-ignore
     const n = props.orders.length, cap = n >= MAX_ORDERS - 16; // prettier-ignore
-    // (the Positions tab's count is of what its pane lists: components/margin.tsx)
-    const positions = openPositions(props.positions).length;
+    // (the Positions tab's count is of what its pane lists: components/margin.tsx; a pane that could not be read lists nothing, and has no count)
+    const positions = page.unread.positions !== null ? 0 : openPositions(props.positions).length;
     const tabs: [AccountTab, string][] = [
         ["orders", "Open orders"],
         ...(features.margin || (features.stage2 && props.mode === "MARGIN") ? ([["positions", "Positions"]] as [AccountTab, string][]) : []),
@@ -288,6 +289,8 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
     const unread = props.balances.some((b) => b.wallet === null);
     // (two tokens of this list that read alike are each written with its handle: the page's one rule, `tokensAlike`)
     const alike = tokensAlike(props.balances.map((b) => b.token), page.markets); // prettier-ignore
+    // (balances that could not be read are not "none": the pane's mark and its one button; no Deposit is offered as to an empty account)
+    if (page.unread.balances !== null) return <Empty icon={<CoinIcon />}><Mark id="unread-balances" text={NOT_AVAILABLE} again={() => page.hooks.refresh()} /></Empty>;
     if (!props.balances.length) {
         return (
             <Empty icon={<CoinIcon />}>
@@ -310,8 +313,8 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
                     {props.balances.map((b) => {
                         const t = b.token, has = b.spot > 0n; // prettier-ignore
                         const of = page.markets.find((m) => m.share_token === t.id), on = of && page.markets.find((m) => m.base.id === t.id); // prettier-ignore
-                        // (the margin account is the open market's: of a token that is not one of its two there is none)
-                        const inMargin = features.margin ? (props.marginOpen ? marginOf(props.market, props.positions, t) : null) : (props.marginBalances.find((x) => x.token.id === t.id)?.amount ?? 0n);
+                        // (the margin account is the open market's: of a token that is not one of its two there is none; an account that could not be read says no figure)
+                        const inMargin = features.margin ? (props.marginOpen && page.unread.positions === null ? marginOf(props.market, props.positions, t) : null) : (props.marginBalances.find((x) => x.token.id === t.id)?.amount ?? 0n);
                         const mg = inMargin ?? 0n;
                         const worth = of && of.pool.shares > 0n ? units((poolSize(of.pool, false) * b.spot) / of.pool.shares, of.quote.precision) : 0;
                         return (
@@ -393,13 +396,6 @@ const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw",
  * are final is asked for once and kept (lib/history.ts): shown again, it is not asked for again.
  */
 type Back = { depth: number; anchor: Seq | null };
-/** A list that is not what the exchange holds now, and its one button: nothing of it could be read (NOT AVAILABLE), or what is shown was read before and may lack the newest (NOT LIVE). Why is behind Details. */
-const Mark = ({ id, text, again }: { id: string; text: string; again: () => void }) => (
-    <div className="unread" id={id}>
-        <span className="badge off"><i />{text}</span>
-        <button className="ghost" id="reread" onClick={again}>Refresh</button>
-    </div>
-); // prettier-ignore
 
 function History(props: { tail: Entry[]; /** The newest rows were answered. */ known: boolean; unread: boolean; kept: HistoryState; orders: Order[]; seen: Map<Seq, Entry>; back: Back; setBack: (b: Back) => void; pages: HistoryPages }) {
     const { tail, seen, back, setBack, pages, kept } = props;
@@ -447,7 +443,7 @@ function History(props: { tail: Entry[]; /** The newest rows were answered. */ k
     };
     // What is shown is not what the exchange holds now: it could not be read, the person's last action may not be in it
     // yet, or the last read of it did not come.
-    const mark = unread ? <Mark id="unread" text="Not available" again={reread} /> : kept.behind || kept.failed !== null ? <Mark id="notlive" text="Not live" again={reread} /> : null;
+    const mark = unread ? <Mark id="unread" text={NOT_AVAILABLE} again={reread} /> : kept.behind || kept.failed !== null ? <Mark id="notlive" text="Not live" again={reread} /> : null;
     // NEVER "none" FOR WHAT IS NOT KNOWN: "No history yet" is said of an answer that had no rows and was current, and of
     // nothing else (not of a list that is still being asked for, not of one that could not be read or is not live).
     if (!rows.length && !resting.length) return <Empty icon={<BoxIcon />}>{mark ?? (props.known ? "No history yet" : null)}</Empty>;
@@ -576,6 +572,8 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
     const points = useLive(`poolh:${m.id}`, () => hooks.pool_history(m.id, 3600, 300, null));
     const exit = useLive(`exit:${m.id}`, features.stage2 ? () => hooks.exit(m.id) : null);
     const share = props.balances.find((x) => x.token.id === m.share_token), mine = share?.spot ?? 0n; // prettier-ignore
+    // (balances that could not be read: the person's shares are not "none": that is said where their figure would stand, and what follows from it is "—")
+    const lost = page.unread.balances !== null;
     const part = m.pool.shares > 0n ? Number(mine) / Number(m.pool.shares) : 0;
     const size = units(poolSize(m.pool, inBase), inBase ? px.bp : px.qp);
     const mineWorth = sharesWorth(m.pool, mine);
@@ -596,10 +594,10 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
             </div>
             <div className="pool">
                 <div className="stat"><small>Pool size</small><b id="poolsize">{about(size, most, inBase ? 2 : 0)} {unit}</b></div>
-                <div className="stat"><small>Your shares</small><b id="myshares">{amount(mine, m.base.precision)} · {(part * 100).toFixed(2)}%</b></div>
-                <div className="stat"><small>Worth</small><b id="myworth">{about(2 * (inBase ? units(mineWorth.base, px.bp) : units(mineWorth.quote, px.qp)), most, inBase ? 4 : 2)} {unit}</b></div>
+                <div className="stat"><small>Your shares</small><b id="myshares" className={lost ? "dim" : undefined}>{lost ? NOT_AVAILABLE : <>{amount(mine, m.base.precision)} · {(part * 100).toFixed(2)}%</>}</b></div>
+                <div className="stat"><small>Worth</small><b id="myworth">{lost ? "—" : <>{about(2 * (inBase ? units(mineWorth.base, px.bp) : units(mineWorth.quote, px.qp)), most, inBase ? 4 : 2)} {unit}</>}</b></div>
                 <div className="stat"><small>Fees 24h</small><b id="fees24">{about(day, most, fd)} {unit}</b></div>
-                <div className="stat"><small>Your part</small><b>{about(day * part, most, fd)} {unit}</b></div>
+                <div className="stat"><small>Your part</small><b id="mypart">{lost ? "—" : <>{about(day * part, most, fd)} {unit}</>}</b></div>
                 <div className="acts">
                     <button className="ghost" data-pool="join" onClick={() => page.open({ kind: "enter", market: m.id })}>Enter pool</button>
                     {mine > 0n && <button className="ghost" data-pool="leave" onClick={() => page.open({ kind: "exit", market: m.id })}>Exit pool</button>}

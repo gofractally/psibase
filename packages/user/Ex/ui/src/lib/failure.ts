@@ -25,7 +25,7 @@ export function kindOf(refused: string): { kind: Kind; text: string } {
     return kind ? { kind, text: refused.slice(at + 2) } : { kind: "plugin", text: refused };
 }
 
-import type { Quote, Undecided } from "../hooks";
+import type { PoolEntry, Quote, Undecided } from "../hooks";
 
 /**
  * HOW THE WALLET'S QUESTION ENDED WITHOUT AN ANSWER, where Home says it (`hooks.ts`, a receipt's `undecided`): the
@@ -92,5 +92,10 @@ export function unreadSaid(why: string): Said {
 }
 /** What an order would do, where that could not be read: every figure nought, the refusal that says so, and what failed the read as it came. */
 export const unreadQuote = (why: string): Quote => ({ base: 0n, quote: 0n, fee: 0n, at_most: 0n, levels: 0, rests_at: null, rests: 0n, returned: 0n, minimum: 0n, least_take: 0n, reach: null, refused: NOT_READ, unread: why, surcharge: 0n, refusal: null, margin: null });
+/** What entering a pool would do, where that could not be read: every figure nought, the refusal that says so, and what failed the read as it came. */
+export const unreadEntry = (why: string): PoolEntry => {
+    const none = { base: 0n, quote: 0n }, one = { quote: 1n, base: 1n }; // prettier-ignore
+    return { shares: 0n, sold: none, bought: none, fee: 0n, paid_in: none, returned: none, price_before: one, price_after: one, levels: 0, whole: false, refused: NOT_READ, unread: why };
+};
 /** A press that broke off in the page itself (no receipt came): no text of it is shown but behind "Details". */
 export const brokeOff = (error: unknown): Said => ({ text: "Something went wrong", calm: false, raw: error instanceof Error ? error.message : String(error) });

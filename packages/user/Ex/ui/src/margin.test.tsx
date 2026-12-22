@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Entry, Market, Order, OrderExtra, Position } from "./hooks";
 import type { Dummy } from "./hooks-dummy";
 import { first } from "./lib/history";
+import { readRows } from "./lib/rows";
 import type { Page } from "./view";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -322,7 +323,7 @@ describe("the Positions tab's count", () => {
         // (1,000 USD in the margin account and nothing owed: the plugin's answer has the market, with nothing owed in it)
         let doc = await page("margin=none&atab=positions");
         await until("the pane", () => !!doc.querySelector("#nopos, #positions"));
-        const held = await first(mock().positions(null));
+        const held = readRows(await first(mock().positions(null)));
         expect(held.map((p) => [p.market, p.owes, p.held.quote > 0n])).toEqual([[1, null, true]]);
         expect(tab(doc)).toEqual({ says: "Positions", count: null, rows: 0, none: "No open position" });
         // (the collateral is where the page shows collateral: the margin form's head)
@@ -389,7 +390,7 @@ describe("a pool's shares in the margin screens", () => {
         }]; // prettier-ignore
         const shown: Record<string, { says: (string | undefined)[]; text: string; drawn: number; halves: number }> = {};
         for (const [name, m] of [["named by its maker", named4], ["not named", bare]] as [string, Market][]) {
-            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, margin: true, order_loan: true } } as unknown as Page;
+            const ctx = { user: "alice42", markets: markets.map((x) => (x.id === m.id ? m : x)), hooks, features: { stage2: true, margin: true, order_loan: true }, unread: { balances: null, positions: null } } as unknown as Page;
             const repays = cancelRepays(order, m, positions, ctx.markets);
             document.body.innerHTML = '<div id="root"></div>';
             root = createRoot(document.getElementById("root")!);
@@ -444,7 +445,7 @@ describe("the transfer of a margin account opens from its entries, and by an add
         expect(stands(doc)).toEqual(["SPOT", "MARGIN", btc]);
         await shut(doc);
         // (all of the base token leaves the exchange balance: the row has it in the margin account alone, and its Transfer is out of it)
-        const held = (await first(mock().balances([btc])))[0].spot;
+        const held = readRows(await first(mock().balances([btc])))[0].spot;
         await act(async () => void (await mock().withdraw(btc, held)));
         await until("the row with none in the exchange balance", () => one(doc, `#acct tr[data-token="${btc}"] [data-available]`).textContent === "0");
         await press(doc, `#acct [data-move="${btc}"]`);

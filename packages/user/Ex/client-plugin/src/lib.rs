@@ -2865,25 +2865,24 @@ impl ApiHandler for Ex {
         // transaction that makes the market: so a market can be made of tokens no market lists yet (the first
         // market of a network), and either the market stands with its liquidity in it or nothing has moved.
         // What the exchange balance holds is the wallet's word (`heldBy`): asked for here where no view has
-        // it held yet; where the wallet cannot say it, it is taken as nothing, and the whole amount is paid
-        // in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
+        // it held yet. A BALANCE THE WALLET COULD NOT SAY IS NOT "NOTHING THERE": the press is refused in the
+        // words of what failed the read, before a transaction is opened and before the wallet is asked for a
+        // token's places or a payment. A balance that was read and is nought is nought: the whole amount is
+        // paid in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
         let mut steps = Vec::new();
         if base != quote {
             for token in [base, quote] {
                 if !world().borrow().held.answered.contains(&token) {
-                    let _ = hold(&Want::Held(Some(token)), names::me()).await;
+                    if let Err(unread) = hold(&Want::Held(Some(token)), names::me()).await {
+                        return Ok(refusal(&unread));
+                    }
                 }
             }
+            // (Each of the two was answered: no row of a token that was asked is nought of it.)
             let held = {
                 let w = world();
                 let w = w.borrow();
-                [base, quote].map(|token| {
-                    if w.held.answered.contains(&token) {
-                        w.held.spot.get(&token).copied().unwrap_or(0)
-                    } else {
-                        0
-                    }
-                })
+                [base, quote].map(|token| w.held.spot.get(&token).copied().unwrap_or(0))
             };
             for (token, amount, held) in
                 [(base, base_amount, held[0]), (quote, quote_amount, held[1])]

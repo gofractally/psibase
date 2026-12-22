@@ -20,7 +20,7 @@ export const calmly = (answer: Answered): boolean => typeof answer !== "string" 
  * keys, while no reading has come, it stays as the last reading left it (`scope`: what the reading is of). It is the
  * same answer for as long as the same text stands: "Details" that were opened stay open from one key to the next.
  */
-export function useUnread(scope: string, q: Quote | null | undefined): Said | null {
+export function useUnread(scope: string, q: Pick<Quote, "unread"> | null | undefined): Said | null {
     const text = useKept(scope, q ? (q.unread ?? null) : undefined);
     return useMemo(() => (text == null ? null : unreadSaid(text)), [text]);
 }
@@ -38,3 +38,11 @@ export function Answer({ answer }: { answer: Answered }) {
         </>
     ); // prettier-ignore
 }
+
+/** A list that is not what the exchange holds now, and its one button: nothing of it could be read (NOT AVAILABLE), or what is shown was read before and may lack the newest (NOT LIVE). Why is behind Details. */
+export const Mark = ({ id, text, again }: { id: string; text: string; again: () => void }) => (
+    <div className="unread" id={id}>
+        <span className="badge off"><i />{text}</span>
+        <button className="ghost" id="reread" onClick={again}>Refresh</button>
+    </div>
+); // prettier-ignore

@@ -13,7 +13,7 @@
 import { account, preferences } from "@psibase/common-lib";
 
 import type * as H from "./hooks";
-import { unreadQuote } from "./lib/failure";
+import { unreadEntry, unreadQuote } from "./lib/failure";
 import { type Methods, flag, intent, plugin, shape, watch } from "./plugin-live";
 import autoPermissionQuery from "./queries/auto-permission.graphql";
 import balancesQuery from "./queries/balances.graphql";
@@ -56,6 +56,25 @@ const live =
             handler,
             nobody,
         );
+
+/**
+ * ONE LIST OF THE PERSON'S ROWS (balances, margin accounts). Nobody signed in: none, as the plugin's state says who
+ * is. A SIGNED-IN PERSON'S ROWS THAT COULD NOT BE HAD ARE NOT "NONE": whatever failed the read (the wallet could not
+ * say them: the field fails in the wallet's words), it is handed on as unread with those words, and an empty list is
+ * handed on only where the plugin answered one.
+ */
+const rows =
+    <T>(artifact: Artifact, variables: object, field: string): H.Live<T[] | H.Unread> =>
+    (handler) =>
+        watch<object, Record<string, unknown>, T[] | H.Unread>(
+            artifact,
+            variables,
+            (data) => (data[field] === undefined || data[field] === null ? undefined : (shape(data[field]) as T[])),
+            handler,
+            undefined,
+            (unread) => (signedIn() ? { unread } : []),
+        );
+const signedIn = (): boolean => !!plugin().state().user;
 
 const orderArg = (o: H.OrderInput): Methods["place_limit"]["args"]["order"] => ({
     market: o.market, mode: o.mode, side: o.side, amount: u64(o.amount), limit: ratio(o.limit), kind: o.kind, expires: o.expires, auto: o.auto,
@@ -102,7 +121,7 @@ export const hooks: H.ExHooks = {
     orders: (market) => live<H.Order[]>(ordersQuery, { market }, "orders", [], true),
     stops: (market) => live<H.Stop[]>(stopsQuery, { market }, "stops", []),
     auto_permission: live<boolean>(autoPermissionQuery, {}, "autoPermission"),
-    balances: (tokens) => live<H.Balance[]>(balancesQuery, { tokens }, "balances", []),
+    balances: (tokens) => rows<H.Balance>(balancesQuery, { tokens }, "balances"),
     // (Null is an answer here: the wallet has not let this app read. A list that could not be had is handed on the same.)
     wallet_tokens: (handler) =>
         watch<object, { walletTokens?: unknown }, H.Balance[] | null>(
@@ -143,7 +162,16 @@ export const hooks: H.ExHooks = {
             undefined,
             unreadQuote,
         ),
-    pool_entry: (market, base, quote) => live<H.PoolEntry>(poolEntryQuery, { market, base: u64(base), quote: u64(quote) }, "poolEntry"),
+    // (A press of the sheet's button waits for this one, so it ALWAYS answers: as `quote` does.)
+    pool_entry: (market, base, quote) => (handler) =>
+        watch<object, { poolEntry?: unknown }, H.PoolEntry>(
+            poolEntryQuery,
+            { market, base: u64(base), quote: u64(quote) },
+            (data) => (data.poolEntry === undefined || data.poolEntry === null ? undefined : (shape(data.poolEntry) as H.PoolEntry)),
+            handler,
+            undefined,
+            unreadEntry,
+        ),
     parse_price: (market, side, text) => (handler) =>
         watch<object, { parsePrice?: unknown }, H.ParsedPrice | null>(
             parsePriceQuery,
@@ -195,7 +223,7 @@ export const hooks: H.ExHooks = {
 
     // ---- margin: the plugin's own
     margin_market: (market) => live<H.MarginMarket | null>(marginMarketQuery, { market }, "marginMarket", null),
-    positions: (market) => live<H.Position[]>(positionsQuery, { market }, "positions", []),
+    positions: (market) => rows<H.Position>(positionsQuery, { market }, "positions"),
     margin_move: (market, token, amount, to) => (handler) =>
         watch<object, { marginMove?: unknown }, H.MoveQuote | null>(
             marginMoveQuery,

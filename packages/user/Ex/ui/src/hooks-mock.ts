@@ -1,10 +1,13 @@
 // THE MOCK'S HOOKS (vite.mock.config.mts, and the tests): the dummy, set up
 // from the address.
 //
-//   ?show=empty | signedout | busy | expiring | unread | nowallet | waiting
+//   ?show=empty | signedout | busy | expiring | unread | nowallet | waiting | norows
 //                                                 states a press does not reach (unread: the history cannot be read;
 //                                                 nowallet: the wallet has not let this app read yet; waiting: an
-//                                                 account with nothing, whose history has not answered yet)
+//                                                 account with nothing, whose history has not answered yet; norows:
+//                                                 the wallet could not say the person's rows, until Refresh; with
+//                                                 ?wallet=unread it cannot say its own list of the person's tokens
+//                                                 either, as the plugin answers on a network)
 //   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
 //                                                 exchange has not said them; the read of them did not come)
 //   ?markets=none                                 a network with no market yet
@@ -30,6 +33,8 @@
 //                                                 the form; ?v=1: the other way a limit that cannot wait was drawn
 //                                                 (the button offers the take profit; where nothing is said Max
 //                                                 ends at the free part and a line names Take profit)
+//                                                 ?guide=level: where the account owes, the guide to the margin
+//                                                 level's bar is open as the page is drawn ("How to read this")
 //   ?flags=network                                the flags a network has (margin where the market's is open, nothing
 //                                                 of stage 2): the page as a network draws it, over the same figures.
 //                                                 As on a network, nothing answers the cards' 24 hours or keeps a
@@ -73,6 +78,7 @@ const failing = (kind: string | null): { refused: string; undecided?: Undecided 
 
 export const hooks = makeDummy({
     show,
+    ...(query.get("wallet") === "unread" ? { wallet: "unread" as const } : {}),
     stage2: query.get("stage2") === "on",
     network: query.get("flags") === "network",
     margin,

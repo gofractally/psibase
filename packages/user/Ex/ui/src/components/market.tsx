@@ -245,6 +245,8 @@ export function Details({ market, book, stamp, margin, orders, extras, unread, f
         `your trades and payouts are the exchange's own lines of you; deposits and withdrawals are kept on this device once final, and only newer ones are asked for`,
         // (The words of whoever failed the read, as they came. Nothing reads them.)
         ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
+        ...(page.unread.balances !== null ? [`balances could not be read: ${page.unread.balances || "no reason was given"}`] : []),
+        ...(page.unread.positions !== null ? [`margin accounts could not be read: ${page.unread.positions || "no reason was given"}`] : []),
         // (What the last press that did not do its work was answered with, as it came. Nothing reads it.)
         ...(failed !== null ? [`the last press that failed was answered: ${failed}`] : []),
         ...(margin

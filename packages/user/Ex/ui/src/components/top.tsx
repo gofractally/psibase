@@ -5,7 +5,7 @@
 import type { AnchorHTMLAttributes, MouseEvent, ReactNode } from "react";
 
 import { LANDING, type Place, placeText } from "../lib/place";
-import { usePage } from "../view";
+import { NOT_AVAILABLE, usePage } from "../view";
 
 /**
  * A way to another place of the app: a link with that place's own address (it opens in another tab as any link does),
@@ -46,7 +46,7 @@ export function Unlisted() {
     const page = usePage();
     return (
         <div className="panel unread" id="unlisted">
-            <span className="badge off"><i />Not available</span>
+            <span className="badge off"><i />{NOT_AVAILABLE}</span>
             <button className="ghost" id="relist" onClick={() => page.hooks.refresh()}>Refresh</button>
         </div>
     ); // prettier-ignore

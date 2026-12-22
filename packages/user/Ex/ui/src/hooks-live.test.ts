@@ -16,6 +16,7 @@ vi.mock("@psibase/common-lib", () => ({
 import type * as H from "./hooks";
 import { hooks } from "./hooks-live";
 import { rowsOf } from "./lib/history";
+import { readRows, unreadOf } from "./lib/rows";
 import { type Plugin, pxRatio, shape, setPlugin } from "./plugin-live";
 import fixture from "./queries/answers.fixture.json";
 
@@ -181,7 +182,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect(order.id).toBe(big(cases.model.order));
         expect([typeof order.remaining, typeof order.claimable, typeof order.market, order.side, order.auto]).toEqual(["bigint", "bigint", "number", "SELL", "NONE"]);
         expect(order.claimable).toBeGreaterThan(0n);
-        const base = answered("balances", hooks.balances(null)).value.find((b) => b.token.id === 1)!;
+        const base = readRows(answered("balances", hooks.balances(null)).value).find((b) => b.token.id === 1)!;
         expect(base.spot).toBe(big(cases.model.spot));
         expect(typeof base.in_orders).toBe("bigint");
         const entry = rowsOf(answered("history", hooks.history(null, null, null, 20, null)).value).find((e) => e.what === "DEPOSIT")!;
@@ -408,7 +409,7 @@ describe("the margin side, as the plugin says it", () => {
     });
 
     it("the person's margin account: what it holds is the answer's own figure; what is owed, the collateral, a day's interest and the rate are read; the forced-cover price, the same a day on and the time interest alone brings it are the plugin's, and one it does not say is null, not a figure", () => {
-        const [p] = heard("positions", hooks.positions(null));
+        const [p] = readRows(heard("positions", hooks.positions(null)));
         expect(p).toEqual((said(data("positions").positions) as H.Position[])[0]);
         const owes = p.owes!;
         expect([typeof owes.amount, typeof owes.collateral, typeof owes.interest_day, owes.amount > owes.borrowed, owes.holds]).toEqual(["bigint", "bigint", "bigint", true, true]);
@@ -417,7 +418,7 @@ describe("the margin side, as the plugin says it", () => {
         expect([owes.at, owes.in_a_day, owes.due_at]).toEqual([{ base: BigInt(raw.at.base), quote: BigInt(raw.at.quote) }, { base: BigInt(raw.inADay.base), quote: BigInt(raw.inADay.quote) }, null]);
         expect([raw.at.base > 0, raw.at.quote !== raw.inADay.quote]).toEqual([true, true]);
         // (the play to a forced cover: the account after the purchase, and after the exchange sold some of the collateral)
-        const [bought] = heard("positions-cover-price", hooks.positions(1)), [covered] = heard("positions-covered", hooks.positions(1)); // prettier-ignore
+        const [bought] = readRows(heard("positions-cover-price", hooks.positions(1))), [covered] = readRows(heard("positions-covered", hooks.positions(1))); // prettier-ignore
         expect([bought, covered]).toEqual([(said(data("positions-cover-price").positions) as H.Position[])[0], (said(data("positions-covered").positions) as H.Position[])[0]]);
         const times = (name: string) => (data(name).positions as { owes: { dueAt: number } }[])[0].owes.dueAt;
         expect([bought.owes!.due_at, covered.owes!.due_at, typeof bought.owes!.due_at, bought.owes!.holds, covered.owes!.holds]).toEqual([times("positions-cover-price"), times("positions-covered"), "number", true, false]);
@@ -427,7 +428,7 @@ describe("the margin side, as the plugin says it", () => {
         expect(p.held).toEqual({ base: 1n, quote: BigInt((data("positions").positions as { held: { quote: number } }[])[0].held.quote) });
         // (an account that holds and owes nothing; one that only holds)
         expect(heard("positions-nothing", hooks.positions(1))).toEqual([{ market: 1, held: { base: 0n, quote: 0n }, in_orders: { base: 0n, quote: 0n }, claimable: { base: 0n, quote: 0n }, owes: null }]);
-        expect(heard("positions-holds", hooks.positions(1))[0]).toMatchObject({ held: { base: 0n, quote: 20_000_000n }, owes: null });
+        expect(readRows(heard("positions-holds", hooks.positions(1)))[0]).toMatchObject({ held: { base: 0n, quote: 20_000_000n }, owes: null });
     });
 
     it("a move's quote: what it repays, what is held and owed after, the most that can move; a refused one says its kind and figures", () => {
@@ -503,13 +504,45 @@ describe("the margin side, as the plugin says it", () => {
         expect([typeof cover.fee_token, cover.fee_token !== cover.loan_token, typeof cover.fee, cover.fee! > 0n, purchase.fee_token]).toEqual(["number", true, "bigint", true, null]);
     });
 
-    it("nobody signed in: no margin account, and no quote of a move", () => {
+    it("nobody signed in: no margin account, no balances, and no quote of a move", () => {
         const host = play("");
         const seen: unknown[] = [];
         hooks.positions(null)((v) => seen.push(v));
         hooks.margin_move(1, 2, 1n, "SPOT")((v) => seen.push(v));
+        hooks.balances(null)((v) => seen.push(v));
         for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
-        expect(seen).toEqual([[], null]);
+        expect(seen).toEqual([[], null, []]);
+    });
+
+    it("a signed-in person's balances and margin accounts that could not be had are handed on as NOT READ, with the words of what failed and the answer's stamp, never as an empty list; the same open queries then hand on the plugin's rows", () => {
+        const host = play();
+        const seen: { b: (H.Balance[] | H.Unread)[]; all: (H.Position[] | H.Unread)[]; one: (H.Position[] | H.Unread)[] } = { b: [], all: [], one: [] };
+        const stamps: (H.Stamp | undefined)[] = [];
+        hooks.balances(null)((v, stamp) => void (seen.b.push(v), stamps.push(stamp)));
+        hooks.positions(null)((v) => void seen.all.push(v));
+        hooks.positions(1)((v) => void seen.one.push(v));
+        // (An answer that cannot be read at all, said while the node does not send the plugin its events.)
+        for (const query of host.opened) query.onItem({ block: 9, pending: false, followed: false, answer: new Uint8Array([2]) });
+        for (const list of [seen.b, seen.all, seen.one]) expect([list.length, Array.isArray(list[0]), (unreadOf(list[0]) ?? "").length > 0]).toEqual([1, false, true]);
+        expect(stamps).toEqual([{ block: 9, live: false }]);
+        // THE ROWS COME to the queries that are open: nothing is asked anew
+        host.opened[0].onItem({ block: 10, pending: false, followed: true, answer: bytes(cases.balances.answer) });
+        host.opened[1].onItem({ block: 10, pending: false, followed: true, answer: bytes(cases.positions.answer) });
+        host.opened[2].onItem({ block: 10, pending: false, followed: true, answer: bytes(cases["positions-holds"].answer) });
+        expect([host.opened.length, readRows(seen.b[1]).length > 0, readRows(seen.all[1]).length, readRows(seen.one[1])[0].owes, stamps[1]]).toEqual([3, true, 1, null, { block: 10, live: true }]);
+        expect([seen.b[1], seen.all[1], seen.one[1]].map((answer) => unreadOf(answer))).toEqual([null, null, null]);
+    });
+
+    it("the reading a press of Enter pool waits for ALWAYS answers: where the plugin's answer cannot be had, the entry is a refusal that says so, of nothing, with what failed the read beside it", () => {
+        const host = play();
+        const entries: H.PoolEntry[] = [];
+        hooks.pool_entry(1, 1_000n, 0n)((e) => entries.push(e));
+        host.opened[0].onItem({ block: 9, pending: false, followed: true, answer: new Uint8Array([2]) });
+        expect(entries.length).toBe(1);
+        expect([entries[0].refused, entries[0].shares, (entries[0].unread ?? "").length > 0]).toEqual(["not read", 0n, true]);
+        // (and the plugin's own answer is the entry)
+        host.answer("pool-entry");
+        expect([entries[1].refused, entries[1].unread, entries[1].shares > 0n]).toEqual([null, undefined, true]);
     });
 });
 
@@ -543,7 +576,7 @@ describe("an intent", () => {
     it("every answer of a live query is handed on with its stamp: the block the plugin stamped it with, and whether its source is live; the same account said again under another block is handed on again", () => {
         const host = play();
         const got: [number, H.Stamp | undefined][] = [];
-        const stop = hooks.positions(1)((rows, stamp) => void got.push([rows.length, stamp]));
+        const stop = hooks.positions(1)((rows, stamp) => void got.push([readRows(rows).length, stamp]));
         const answer = bytes(cases.positions.answer);
         host.opened[0].onItem({ block: 41, pending: false, followed: true, answer });
         host.opened[0].onItem({ block: 42, pending: true, followed: true, answer });

@@ -534,17 +534,41 @@ fn a_margin_orders_quote_asked_alone_says_what_the_services_rows_then_are(
 fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_open(
     chain: Chain,
 ) -> Result<(), Error> {
+    same_trade_by_both_quotes(chain, ALICE, None);
+    Ok(())
+}
+
+/// A MARGIN-MODE ORDER, NOBODY SIGNED IN (issue 3011). The service's quote
+/// has no person and the plugin has none either: both say the trade
+/// itself, the same figures, neither refuses, and the plugin says no loan.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_services_margin_mode_quote_is_the_plugins_with_nobody_signed_in(
+    chain: Chain,
+) -> Result<(), Error> {
+    same_trade_by_both_quotes(chain, "", Some("MARGIN"));
+    Ok(())
+}
+
+/// The orders of the surcharge's world, quoted by the real query service
+/// and by the plugin of `who` (""; nobody signed in), in `mode` (none: the
+/// default, spot).
+fn same_trade_by_both_quotes(chain: Chain, who: &str, mode: Option<&str>) {
     let mut w = with_a_short(chain);
     // A DAY LATER, the clock stepped: the slow average has come to the pool's price. (The service quotes at
     // the head's time and the plugin at the time its picture is of, a block earlier; while the average is
     // still moving the two stand on other figures. Here it rests, and a surcharge is what the order's own
     // move of the price brings.)
+    // (TO GO when the plugin makes its previews as of the block a press would land in: then the two quotes
+    // are asked straight after the trade, with no day between.)
     w.rig.roll_after(86_400);
     w.rig
         .act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
         .unwrap();
     let rig = &mut w.rig;
-    rig.sign_in(ALICE);
+    rig.sign_in(who);
+    let (in_mode, as_mode) = mode.map_or_else(Default::default, |m| {
+        (format!("mode: {m}, "), format!(r#","mode":"{m}""#))
+    });
     // (side, amount, limit quote/base, at least: a market order has one)
     // (Purchases: after bob's sale the band lets nothing more be sold, and a quote that is refused says no
     // figures.)
@@ -560,7 +584,7 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
         let least = at_least
             .map(|n| format!(", atLeast: {n}"))
             .unwrap_or_default();
-        let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
+        let asked = format!("query {{ public {{ quote(order: {{ market: 1, {in_mode}side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
         let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
         assert!(service.get("errors").is_none(), "{asked}: {service}");
         let service = &service["data"]["public"]["quote"];
@@ -568,10 +592,13 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
             .map(|n| format!(r#","atLeast":"{n}""#))
             .unwrap_or_default();
         let variables = format!(
-            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}}}"#
+            r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}{as_mode}}}"#
         );
         let plugin = rig.now(QUOTE, &variables);
         let plugin = &plugin["data"]["quote"];
+        if who.is_empty() {
+            assert!(plugin["margin"].is_null(), "nobody has a loan: {plugin}");
+        }
         assert!(
             service["refused"].is_null() && plugin["refused"].is_null(),
             "{variables}: {service} {plugin}"
@@ -592,6 +619,76 @@ fn the_services_quote_and_the_plugins_say_the_same_surcharge_where_the_band_is_o
     assert!(
         takes > 0 && limits > 0,
         "a market order and a limit order with a surcharge above 0: {takes}, {limits}"
+    );
+}
+
+/// What the wallet says in this world where it cannot say a person's rows.
+const ROWS_NOT_READ: &str = "the node could not be asked for what ex holds";
+
+/// WHERE THE WALLET CANNOT SAY HER ROWS (issue 3015). She has collateral
+/// and a loan. The wallet cannot say what the exchange holds for her: her
+/// positions and the quote of an order of hers FAIL, in the wallet's
+/// words, and say nothing (not an empty account, not nobody's trade). The
+/// wallet answers again with the next block: the same two queries, with
+/// nothing opened anew, say the service's rows.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn what_the_wallet_could_not_say_fails_in_its_words_and_is_the_services_rows_once_it_has(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    her_long(&mut w, |_, _| {});
+    let rig = &mut w.rig;
+    rig.wallet.fail_held = Some(ROWS_NOT_READ.into());
+    rig.sign_in(ALICE);
+    let variables = r#"{"market":1,"mode":"MARGIN","side":"BUY","amount":"50000","limitQuote":"1000","limitBase":"1","atLeast":"0"}"#;
+    let positions = rig.open(POSITIONS, r#"{"market":1}"#);
+    let quoted = rig.open(QUOTE, variables);
+    for (query, field) in [(&positions, "positions"), (&quoted, "quote")] {
+        let unread = rig.latest(query);
+        assert_eq!(
+            (&unread["errors"][0]["message"], &unread["data"][field]),
+            (&Value::from(ROWS_NOT_READ), &Value::Null),
+            "`{field}` where the wallet could not say her rows: {unread}"
+        );
+    }
+    // THE WALLET ANSWERS AGAIN, with the next block.
+    rig.wallet.fail_held = None;
+    rig.roll();
+    let said = rig.latest(&positions);
+    assert!(said.get("errors").is_none_or(Value::is_null), "{said}");
+    let rows = said["data"]["positions"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{said}");
+    let (position, debt) = her_rows(rig);
+    let account = her_account(rig, base, quote);
+    assert_eq!(
+        (
+            number(&rows[0]["owes"]["token"]),
+            number(&rows[0]["owes"]["amount"]),
+            pair(&rows[0]["held"]),
+        ),
+        (
+            position.token as u64,
+            model::margin::owed(position.units, debt.sd, debt.shares),
+            account,
+        ),
+        "her position once the wallet has said the rows is not the service's rows: {said}"
+    );
+    // AND THE QUOTE: what it says is borrowed is what the position's row then grows by.
+    let said = rig.latest(&quoted);
+    let m = &said["data"]["quote"]["margin"];
+    assert!(
+        said.get("errors").is_none_or(Value::is_null)
+            && said["data"]["quote"]["refused"].is_null()
+            && number(&m["borrows"]) > 0,
+        "{said}"
+    );
+    applied(rig, "take", margin_take("BUY", 50_000));
+    assert_eq!(
+        number(&m["borrows"]),
+        her_rows(rig).0.principal - position.principal,
+        "what the quote says is borrowed is not what the position's row grew by: {said}"
     );
     Ok(())
 }
