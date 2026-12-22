@@ -44,6 +44,11 @@ const door = () => {
         /** Each time the frame was asked what the person was not told of: the way to answer it. */
         missed: [] as ((said: SignedMissed) => void)[],
     };
+    const keep = {
+        hearers: [] as Parameters<Door["signedKeepHeard"]>[0][],
+        sent: [] as object[],
+        says: { ok: true } as SignedSaid,
+    };
     const way: Door = {
         ask: (app, method, args) => {
             asked.push([app, method, args]);
@@ -102,6 +107,15 @@ const door = () => {
             signed.sent.push({ did: "told", ids: [...ids] });
             return Promise.resolve(signed.says);
         },
+        // HOW MUCH OF THAT RECORD THIS DEVICE KEEPS, the question before a limit is lowered: who hears, and what was sent of an answer.
+        signedKeepHeard: (onEvent) => {
+            keep.hearers.push(onEvent);
+            return () => void keep.hearers.splice(keep.hearers.indexOf(onEvent), 1);
+        },
+        signedKeepAnswer: (of, yes, shown_ms) => {
+            keep.sent.push({ of, yes, shown_ms });
+            return Promise.resolve(keep.says);
+        },
     };
     return {
         way,
@@ -112,6 +126,7 @@ const door = () => {
         heard,
         background,
         signed,
+        keep,
         answers: (with_: typeof answer) => void (answer = with_),
         tells: (app: string, event: string, block?: number) => (heard.get(`${app} ${event}`) ?? []).forEach((handler) => handler(block, undefined)),
     };

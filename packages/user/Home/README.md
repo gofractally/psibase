@@ -956,11 +956,18 @@ Each with the alternative that was not taken.
     the keyboard goes back to what opened it). It drops from under the
     bar, as everything the bar opens does, in the dock's palette of the
     scheme in use, clear of the safe areas; on a narrow window it is the
-    whole width under the bar. It says where the person is ("You are here:
-    Web, a browser tab. It works, but what the browser keeps for you may
-    be cleared, and you take the word of the provider (<the network's
-    host>) for everything."), the network's name and logo (decision 42),
-    and then two cards, AS HIGH AS EACH OTHER where they are side by side
+    whole width under the bar. It says the network's name and logo
+    (decision 42), where the person is ("You are here: Web, a browser
+    tab. It works, but you take the word of the provider (<the network's
+    host>) for everything."), and, IN A BROWSER TAB ONLY, THE WARNING,
+    marked with the offer's own triangle: "Your history on this device may
+    be lost in a browser tab. Install the app or run a full node to keep
+    it." (`ways-core.ts` `HISTORY_WARNING`; the dock says it once, for
+    every app, and the line above it no longer speaks of clearing; the
+    first card's first reason still says, for this browser, when it clears
+    what a site stored; in the installed app and on a node of the person's
+    own there is no such line), and then the two ways out as two cards,
+    AS HIGH AS EACH OTHER where they are side by side
     with their presses on one line at the foot, stacked on a narrow
     window:
     - **"Install to Home Screen"** on a phone or tablet, "Install to your

@@ -1,0 +1,14 @@
+/* HOME · HOW MUCH HISTORY THIS DEVICE KEEPS, THE QUESTION BEFORE A LIMIT IS LOWERED (src/signed-keep.tsx). The sheet
+   is the one Home's question about the record is asked on (signed.css `#signed-ask`: where it stands, its title bar,
+   its ground, its two presses and the moment they take no press): nothing of that frame is drawn again here. These are
+   only what this question says inside it: its heading, one line for each setting that changes (the new value in the
+   text's own colour, the present one quieter after it), and what would go today. */
+#signed-keep-asks { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+#signed-keep-again { padding-top: 8px; color: var(--warn); }
+#signed-keep-changes { display: grid; gap: 4px; margin: 0; padding: 10px 0 0; list-style: none; font-size: 15px; line-height: 1.45; }
+#signed-keep-changes li { overflow-wrap: anywhere; }
+#signed-keep-changes span { color: var(--dim); }
+#signed-keep-today { padding: 10px 0 6px; }
+#signed-keep-refused { padding-bottom: 6px; }
+body[data-width="narrow"] #signed-keep-asks { font-size: 19px; }
+body[data-width="narrow"] #signed-keep-changes { font-size: 17px; }

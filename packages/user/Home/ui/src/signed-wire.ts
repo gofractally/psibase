@@ -9,7 +9,7 @@
 //
 // Nothing here touches the page, and nothing runs on a clock.
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
+import type { SignedAsked, SignedElsewhere, SignedKeep, SignedKeepAsked, SignedKeepOver, SignedLine, SignedMissed, SignedOver, SignedRemoves, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 
 /** The most apps a list is read for: more than any account has. */
 export const LINES_MAX = 256;
@@ -43,6 +43,36 @@ export const signedAskedOf = (payload: unknown): SignedAsked | undefined => {
 export const signedOverOf = (payload: unknown): SignedOver | undefined => {
     const said = payload as Said;
     return said?.kind === "dock-signed-over" && isCount(said.session) && isCount(said.ask) ? { kind: "dock-signed-over", session: said.session, ask: said.ask } : undefined;
+};
+
+/** The two settings as the frame says them: two whole numbers, 0 or more, and nothing else is read. */
+const keepOf = (said: unknown): SignedKeep | undefined => {
+    const two = said as { keepDays?: unknown; quota?: unknown } | null | undefined;
+    return isCount(two?.keepDays) && isCount(two.quota) ? { keepDays: two.keepDays, quota: two.quota } : undefined;
+};
+/** What a change would take away today: three whole numbers, 0 or more. */
+const removesOf = (said: unknown): SignedRemoves | undefined => {
+    const three = said as { toPruned?: unknown; toRemembered?: unknown; bytes?: unknown } | null | undefined;
+    return isCount(three?.toPruned) && isCount(three.toRemembered) && isCount(three.bytes) ? { toPruned: three.toPruned, toRemembered: three.toRemembered, bytes: three.bytes } : undefined;
+};
+
+/**
+ * `dock-signed-keep`: the frame's number, the question's number, the app, whose settings they are, the settings that
+ * hold, those asked for, and what they would take away today. A FIGURE THAT IS NOT A WHOLE NUMBER, 0 OR MORE, MAKES IT
+ * NO QUESTION: a figure is never shown on a guess. Whatever else the message holds is not read (so nothing an app
+ * wrote but the two numbers of `asked`; and never Home's own mark `again`, which the frame does not say).
+ */
+export const signedKeepAskedOf = (payload: unknown): SignedKeepAsked | undefined => {
+    const said = payload as (Said & { was?: unknown; asked?: unknown; removes?: unknown }) | null | undefined;
+    if (said?.kind !== "dock-signed-keep" || !isCount(said.session) || !isCount(said.ask) || typeof said.account !== "string" || !accountNamePattern.test(said.account) || typeof said.app !== "string" || !APP.test(said.app)) return undefined;
+    const [was, asked, removes] = [keepOf(said.was), keepOf(said.asked), removesOf(said.removes)];
+    return was && asked && removes ? { kind: "dock-signed-keep", session: said.session, ask: said.ask, app: said.app, account: said.account, was, asked, removes } : undefined;
+};
+
+/** `dock-signed-keep-over`: which of those questions is over. */
+export const signedKeepOverOf = (payload: unknown): SignedKeepOver | undefined => {
+    const said = payload as Said;
+    return said?.kind === "dock-signed-keep-over" && isCount(said.session) && isCount(said.ask) ? { kind: "dock-signed-keep-over", session: said.session, ask: said.ask } : undefined;
 };
 
 /**

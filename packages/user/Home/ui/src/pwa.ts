@@ -1,8 +1,8 @@
 // THE DOCK AS AN INSTALLED APP (README, "Installed as an app"). The dock is
 // the one thing of a network a person installs: `home.<network>` is one
 // origin, and it frames every app. This file is everything the dock does
-// for that, and main.ts calls it in three places (`pwa.seen`, `pwa.rows`
-// twice, `pwa.onChange`).
+// for that, and main.ts calls it in four places (`pwa.seen`, `pwa.rows`
+// twice, `pwa.onChange`, and `pwa.sheet` with `pwa.onSheet`).
 //
 //   - the service worker (sw.ts): registered here, and WHEN A NEW BUILD
 //     TAKES OVER is decided here ("a new build", below);
@@ -27,9 +27,10 @@ import { account, preferences } from "@psibase/common-lib/account";
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
-import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
+import { IMPROVE_CLOSES, IMPROVE_OPENS, fitImprove, improveRow, improveSheet, triangle } from "./improve-view";
+import { type Level, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, improveAt, installTitle, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
-import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
+import { APP, networkOf } from "./ways-core";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
     const made = document.createElement(tag);
@@ -132,8 +133,11 @@ void navigator.storage?.persisted?.().then(
 //     the bar holds (`fitBar`: with too little room the words go and the
 //     glyph stays, under the same name);
 //   - a narrow one: the first row of the network's panel, an ordinary row.
-// Either opens THE SHEET, which drops from under the bar: the network (its
-// name and logo), where the person is, then two cards OF ONE HEIGHT with
+// Either opens THE SHEET, which drops from under the bar (what it says is
+// drawn by improve-view.ts): the network (its name and logo), where the
+// person is, THE WARNING OF A BROWSER TAB (the history kept on this device
+// may be lost there, and the two ways out: said here once, by the dock, for
+// every app), then those two ways, two cards OF ONE HEIGHT with
 // their presses at the foot. "Install to Home Screen" (the device's own
 // name for it, pwa-core.ts `installTitle`; "progressive web app" small
 // beside it), the next step: what is gained (ways-core.ts) and HOW, shown
@@ -165,38 +169,12 @@ let how = false;
 const widthNow = () => (document.body.dataset.width === "narrow" ? "narrow" : "wide");
 const offer = () => improveAt({ level: level(), width: widthNow(), who: at.who });
 
-const SVG = "http://www.w3.org/2000/svg";
-/** The offer's glyph: a small triangle with a mark in it, drawn in lines (no fill). */
-const triangle = () => {
-    const svg = document.createElementNS(SVG, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("class", "tri");
-    svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(SVG, "path");
-    path.setAttribute("d", "M12 4.5 21.5 20h-19zM12 10.5v4.5M12 17.6v.1");
-    svg.append(path);
-    return svg;
-};
-
-/** The glyph alone, as the bar's item: a `.btn`'s padding and the glyph. */
-const UP_GLYPH = 32;
-/** Puts the bar's item where it touches nothing (pwa-core.ts `fitBar`), or takes it away. */
+/** Puts the bar's item where it touches nothing (improve-view.ts `fitImprove`), or takes it away. */
 const fitUp = () => {
     const up = document.getElementById("up");
     const top = document.getElementById("top");
     if (!up || !top) return;
-    if (offer() !== "bar" || askShown()) return void (up.hidden = true);
-    if (!up.firstChild) up.append(triangle(), el("span", {}, IMPROVE));
-    up.hidden = false;
-    // (Measured with its words, whatever it shows now.)
-    up.dataset.mode = "full";
-    const bar = top.getBoundingClientRect();
-    const ends = [...top.querySelectorAll<HTMLElement>(".l, .slash, #here")].filter((part) => part.offsetParent !== null).map((part) => part.getBoundingClientRect().right);
-    const right = top.querySelector<HTMLElement>(".r")?.getBoundingClientRect().left ?? bar.right;
-    const fit = fitBar({ width: bar.width, leftEnd: Math.max(0, ...ends) - bar.left, rightStart: right - bar.left }, { full: up.offsetWidth, glyph: UP_GLYPH });
-    if (!fit) return void (up.hidden = true);
-    up.dataset.mode = fit.mode;
-    up.style.left = `${fit.left}px`;
+    fitImprove(el, triangle, up, top, offer() === "bar" && !askShown());
 };
 // (The bar's own parts change size when the dock draws them: a longer name, a note of a window. Fitted again then.)
 if (typeof ResizeObserver === "function") {
@@ -207,55 +185,43 @@ if (typeof ResizeObserver === "function") {
 let sheet: HTMLDialogElement | undefined;
 /** What opened the sheet: the keyboard goes back there. */
 let opener: HTMLElement | undefined;
+/** Who is told when the sheet is opened and when it is closed (`pwa.onSheet`). */
+const sheetListeners = new Set<() => void>();
+const sheetTold = () => {
+    for (const fn of sheetListeners) fn();
+};
 let sheetSaid = "";
 const drawSheet = () => {
     if (!sheet?.open) return;
     const now = level();
     const computer = onComputer({ width: widthNow(), userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
     const example = installing.example(at.network);
-    const device = deviceNow();
-    const keeps = keepsOf(device);
     // (What only the worker gives, opening with no network, is said only where it holds the shell.)
-    const gains = installedGains(shellKept());
-    /** Who the provider is: the network's root host, as the dock knows it. */
-    const host = networkOf(location.hostname);
+    const kept = shellKept();
     // (Drawn again only when it would read differently: the example goes on from where it is.)
-    const says = JSON.stringify([now, computer, gains, example, installing.why(at.network) ?? null, downloads.said(), at.network, brand.logo ?? null]);
+    const says = JSON.stringify([now, computer, kept, example, installing.why(at.network) ?? null, downloads.said(), at.network, brand.logo ?? null]);
     if (says === sheetSaid) return;
     sheetSaid = says;
-    const logo = brand.logo ? [el("img", { class: "up-logo", src: brand.logo, alt: "" })] : [];
     // (THE KEYBOARD STAYS WHERE IT IS when the sheet is drawn again under it: on the same thing by its id, else on Done.)
     const held = sheet.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
     queueMicrotask(() => {
         if (!held || !sheet?.open || sheet.contains(document.activeElement)) return;
         ((held.id ? sheet.querySelector<HTMLElement>(`#${CSS.escape(held.id)}`) : null) ?? sheet.querySelector<HTMLElement>(".up-done"))?.focus({ preventScroll: true });
     });
+    // (What it says, in a browser tab the warning of what may be lost there with it: improve-view.ts.)
     sheet.querySelector(".up")?.replaceChildren(
-        el("div", { class: "up-top" }, el("h2", { id: "improve-head" }, IMPROVE), el("button", { class: "up-done", type: "button", "data-pwa": "improve-close" }, "Done")),
-        el("p", { class: "up-net", id: "improve-net" }, ...logo, el("b", {}, at.network)),
-        el("p", { class: "up-here", id: "improve-here" }, say(hereOf(now, device), host)),
-        el(
-            "div",
-            { class: "up-cards" },
-            el(
-                "section",
-                { class: "up-card first", id: "improve-installed", "aria-labelledby": "improve-installed-head" },
-                ...(now === "web" ? [el("span", { class: "up-tag" }, "Next step")] : []),
-                // (The title is the device's own name for it; the technical name is a quiet note beside it, never in it.)
-                el("div", { class: "up-title" }, el("h3", { id: "improve-installed-head" }, installTitle(device)), el("small", { class: "up-note" }, PWA_NOTE)),
-                // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps.)
-                el("ul", { id: "improve-gains" }, el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), ...gains.map((gain) => el("li", gain.lesser ? { class: "up-lesser" } : {}, gain.text))),
-                howTo(at.network, "h4"),
-            ),
-            el(
-                "section",
-                { class: "up-card", id: "improve-app", "aria-labelledby": "improve-app-head" },
-                el("h3", { id: "improve-app-head" }, APP.title),
-                el("p", {}, say(APP.brief, host)),
-                ...MODES.map((mode) => el("div", { class: "up-mode", "data-mode": mode.id }, el("b", {}, mode.title), el("span", {}, say(mode.brief, host)), ...(mode.built ? [] : [el("i", {}, NOT_BUILT)]))),
-                ...(computer ? [downloadBlock({ id: "improve", build: { href: WAYS_BUILD, words: APP.how } })] : [el("p", { id: "improve-elsewhere" }, el("b", {}, APP.elsewhere.lead), " ", APP.elsewhere.rest(at.network))]),
-            ),
-        ),
+        ...improveSheet(el, triangle, {
+            level: now,
+            device: deviceNow(),
+            network: at.network,
+            ...(brand.logo ? { logo: brand.logo } : {}),
+            // (Who the provider is: the network's root host, as the dock knows it.)
+            host: networkOf(location.hostname),
+            shellKept: kept,
+            how: howTo(at.network, "h4"),
+            // (On a computer the download for this platform and a press to how it is built; elsewhere the view's line to read.)
+            ...(computer ? { download: downloadBlock({ id: "improve", build: { href: WAYS_BUILD, words: APP.how } }) } : {}),
+        }),
     );
 };
 // THE SHEET YIELDS TO THE DOCK'S OWN QUESTIONS. It is a modal dialog: everything under it takes no press. An
@@ -292,6 +258,7 @@ const openSheet = (from: HTMLElement | undefined) => {
             const back = opener?.isConnected && opener.offsetParent !== null ? opener : document.getElementById("net");
             opener = undefined;
             back?.focus({ preventScroll: true });
+            sheetTold();
         });
     }
     // (Opened from the row of the network's panel: the panel goes, the sheet takes its place.)
@@ -302,6 +269,7 @@ const openSheet = (from: HTMLElement | undefined) => {
     sheet.showModal();
     drawSheet();
     sheet.querySelector<HTMLElement>(".up-done")?.focus({ preventScroll: true });
+    sheetTold();
 };
 
 /** The offer as it is now: the bar's item fitted, the sheet (if it is open) as it would now read. */
@@ -573,9 +541,9 @@ account.on("change", (who) => {
 document.addEventListener("click", (event) => {
     const pressed = (event.target as Element).closest<HTMLElement>("[data-pwa]");
     switch (pressed?.dataset.pwa) {
-        case "improve":
+        case IMPROVE_OPENS:
             return openSheet(pressed);
-        case "improve-close":
+        case IMPROVE_CLOSES:
             return sheet?.close();
         case "how":
             how = !how;
@@ -613,9 +581,7 @@ export const pwa = {
     rows(where: "net" | "settings"): Node[] {
         if (where === "net")
             return [
-                ...(offer() === "row"
-                    ? [el("button", { class: "item", type: "button", id: "pwa-improve", "data-pwa": "improve", "aria-haspopup": "dialog" }, el("span", { class: "tri-box" }, triangle()), el("span", { class: "name" }, IMPROVE), el("span", { class: "grow" }), el("span", { class: "dim", "aria-hidden": "true" }, "›"))]
-                    : []),
+                ...(offer() === "row" ? [improveRow(el, triangle)] : []),
                 ...(update ? [row("update", `Update ${at.network}`, "A new version is ready. This page is loaded again.", { id: "pwa-update" }), el("div", { class: "rule" })] : []),
             ];
         const by = installing.way();
@@ -628,9 +594,24 @@ export const pwa = {
         if (firefox && persisted === false) rows.push(row("persist", "Keep what is stored here", "Asks the browser not to clear this device's copy by itself", { id: "pwa-persist" }));
         return rows.length ? [...rows, el("div", { class: "rule" })] : [];
     },
-    /** `fn` is called when a row of this file's would now read differently. */
+    /** `fn` is called when a row of this file's would now read differently, and when the level may be another. */
     onChange(fn: () => void) {
         listeners.add(fn);
+    },
+    /** How this device reaches the network now: web (a tab), installed, or the desktop app in a mode (pwa-core.ts `levelOf`). */
+    get level(): Level {
+        return level();
+    },
+    /**
+     * Whether the sheet "Improve your experience" is open. It is a dialog over everything: a question of the dock's
+     * own under it could be neither read nor answered, so the dock asks none while it is (main.ts `drawBackground`).
+     */
+    get sheet() {
+        return !!sheet?.open;
+    },
+    /** `fn` is called when that sheet is opened and when it is closed. */
+    onSheet(fn: () => void) {
+        sheetListeners.add(fn);
     },
     keepStorage,
 };

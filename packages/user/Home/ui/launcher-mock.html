@@ -2,7 +2,9 @@
 <!--
     HOME ON THE DUMMY HOOKS (a mock: `yarn mock` writes mock-dist/index.html, one file).
     Home's own launcher (src/launcher.tsx), Home's question when an app asks to act in the background
-    (src/background.tsx) with its switches in Home's settings frame (src/settings.ts), and Home's own style sheet,
+    (src/background.tsx) with its switches in Home's settings frame (src/settings.ts), its question before an app
+    lowers how much history this device keeps (src/signed-keep.tsx), its one offer of a better way with the sheet
+    that warns of a browser tab (src/improve-view.ts), and Home's own style sheet,
     with sample data in memory (src/hooks-dummy.ts): no node, no plugin, and nothing here asks anybody for anything.
     The network's button in the bar opens Home's own panel (src/net-panel.ts): the open apps, each with its close
     (src/open-apps.ts). The account's button is a picture: it opens nothing. The strip at the foot is the mock's own,
@@ -26,6 +28,8 @@
             <div id="bg-root"></div>
             <!-- Home's question when an app's page reads the record of what this browser sent (src/signed.tsx). -->
             <div id="signed-root"></div>
+            <!-- Home's question before an app lowers how much of that record this device keeps (src/signed-keep.tsx). -->
+            <div id="signed-keep-root"></div>
             <!-- Home's notices, of what apps submit in the background and of a transaction this browser did not send: under the bar, at the stage's top (src/signed.tsx). -->
             <div id="bg-notice-root"></div>
             <section id="desktop">

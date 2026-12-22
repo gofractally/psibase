@@ -24,3 +24,6 @@ body[data-width="narrow"] #mock-foot b { display: none; }
 .mock-frame { display: none; justify-items: center; gap: 12px; }
 .mock-frame.on { display: grid; }
 .mock-page { margin: 0; color: var(--dim); }
+/* Where Home shows something that is not in the mock (the sheet "Improve your experience"): a box in the strip's own
+   look, so that nobody takes it for Home's. */
+.mock-standin { margin: 0; padding: 10px 12px; border: 1px dashed var(--sh-line); border-radius: 8px; color: var(--sh-dim); font-size: 13px; }
