@@ -247,13 +247,23 @@ body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 .chip:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 .rows-card { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; margin-bottom: 14px; }
 .rows-card:empty { display: none; }
-.store-row { padding: 0 12px 0 0; }
+.store-row { position: relative; padding: 0 12px 0 0; }
 .store-about { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 0 8px 12px; color: inherit; text-decoration: none; }
 .store-about:focus-visible, .store-row .app-open:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 .store-row .app-open { border: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .app-add { background: var(--acc); color: #fff; }
 .store-row:hover .app-add { background: var(--acc); }
-.app-add[disabled] { opacity: 0.6; cursor: default; }
+/* An add under way (store-adds.ts): the press is off, and the row has THE LINE along its lower edge, in the form of the
+   fuel line. It moves and names no amount: nothing is known between the press and the answer. Where movement is not
+   wanted it stands still, striped. `.add-bar i` takes as long as store-adds.ts `ADD_BAR_MS` says. */
+.app-add[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.add-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--track); overflow: hidden; }
+.add-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--ok); animation: add-bar 1400ms linear infinite; }
+@keyframes add-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px); } }
+/* An add that was refused, where the person was not shown the app's page. */
+.add-not { flex: none; color: var(--warn); font-size: 12.5px; }
+body[data-width="narrow"] .add-not { font-size: 14px; }
 #store-said { color: var(--dim); margin: 4px 2px 14px; }
 body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }
 body[data-width="narrow"] .chip { min-height: 44px; padding: 0 16px; font-size: 15px; }

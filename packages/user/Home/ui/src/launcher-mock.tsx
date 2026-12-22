@@ -32,6 +32,15 @@
 //   #starred-arranged      the same person once they arranged it: their layout rules, and the two apps they got since
 //                          stand at its end in the store's order, whatever was starred
 //                          (these three are read when the page is loaded, not when the fragment changes)
+//   #adds-slow             the sample's store takes four seconds to answer "Add" (the store's list is behind the App
+//                          Store's icon): the row of each app being added says so, and the others' "Add" stays a press
+//   #adds-refused          the same, and the store refuses to add Hosts: with other adds under way its row says "Not
+//                          added"; added alone, Hosts' page in the store is shown (the mock's stand-in for it)
+//                          (each also with the seconds an add takes: #adds-slow-2; read when the page is loaded)
+//   #adds-held             the store answers an add when the mock's "Ends" is pressed, one at each press, and refuses
+//                          Hosts (for the walk, which then waits on no clock; read when the page is loaded)
+//   #adds-role             the person acts as another account: the list adds nothing itself, and where "Add" would
+//                          stand "View" leads to the app's page in the store (the mock's stand-in for it)
 //   #ask                   an app asks
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
 //   #ask-two               two apps ask, one after the other
@@ -75,7 +84,7 @@ import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from 
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
-import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
+import type { BackgroundHooks, BackgroundRow, Receipt, SignedHooks, SignedLine } from "./hooks";
 import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
@@ -91,6 +100,7 @@ import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
+import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, storeAdds } from "./store-adds";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
@@ -228,7 +238,9 @@ let apps: LauncherApp[] = [];
 let listed: StoreCard[] = [];
 /** What the stage shows: the launcher, the store's list, Settings, or an open app (its account). */
 let view = "home";
-const OWN = ["home", "store", "settings"];
+const OWN = ["home", "store", "store-page", "settings"];
+/** The app whose page in the store is shown ("store-page": the mock's stand-in for the store's own page of an app). */
+let storePage = "";
 /** The app in front; undefined: one of Home's own pages. */
 const front = () => (OWN.includes(view) ? undefined : view);
 /** The section of Settings the address or the person chose ("": none yet). */
@@ -242,6 +254,19 @@ const SHEET_ROOTS = ["bg-root", "signed-root"];
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
 const STORE_TAKES_MS = 1000;
+/**
+ * `#adds-slow`, `#adds-refused` in the address (read when the page is loaded), each with the seconds an add takes where
+ * it says them (`#adds-slow-2`; four where it says none): how long the sample's store takes to answer "Add" (no time
+ * at all in every other state), and the app it refuses to add. `#adds-held`: it answers when the mock's "Ends" is
+ * pressed (`addHeld`: the way to answer the add it holds), and refuses the same app.
+ */
+const ADDS = /^#adds-(?:(slow|refused)(?:-(\d+(?:\.\d+)?))?|(held|role))$/.exec(location.hash);
+const ADD_HOLDS = ADDS?.[3] === "held";
+/** `#adds-role`: the role the sample's person acts in ("": none). */
+const ADD_ROLE = ADDS?.[3] === "role" ? "team" : "";
+const ADD_TAKES_MS = ADDS?.[1] ? Number(ADDS[2] ?? 4) * 1000 : 0;
+const ADD_REFUSED = ADDS?.[1] === "refused" || ADD_HOLDS ? "hosts" : undefined;
+let addHeld: (() => void) | undefined;
 /** A launcher is one account's; "Reset" makes it another. */
 let turn = 0;
 
@@ -477,25 +502,74 @@ const fillTop = () => {
     );
 };
 
+// THE ADDS UNDER WAY (store-adds.ts), as Home's page has them: one after another through the store's own action, each
+// row saying what its own add is at. The sample's store takes its time where the address says so, and refuses one
+// app there. What was asked of it and what it refused is noted on the page (`data-adds`).
+const addsSent: string[] = [];
+const addsRefused: string[] = [];
+const adds = storeAdds({
+    who: () => `${dummy.data.account} ${turn}`,
+    // (The sample holds nothing that is sent; it has a role only where the address says so.)
+    role: () => ADD_ROLE,
+    held: () => null,
+    send: (app) => {
+        const mine = turn;
+        addsSent.push(app);
+        return new Promise<void>((moment) => {
+            if (!ADD_HOLDS) return void (ADD_TAKES_MS ? setTimeout(moment, ADD_TAKES_MS) : moment());
+            // (The mock's "Ends" answers it: the strip at the foot says that it can.)
+            addHeld = moment;
+            draw();
+        }).then(
+            // ("Reset" made the launcher another account's meanwhile: nothing is added for the one before.)
+            (): Receipt | Promise<Receipt> => (mine !== turn || app === ADD_REFUSED ? { state: "refused", refused: "The sample's store does not add this app." } : hooks.addApp(app)),
+        );
+    },
+    draw: () => draw(),
+    refused: (app) => void addsRefused.push(app),
+    // (The store's list is what the person is looking at: the app's page in the store is shown, the mock's stand-in for it.)
+    alone: (app) => {
+        if (view !== "store" || asking || panelUp || document.visibilityState !== "visible") return false;
+        storePage = app;
+        view = "store-page";
+        draw();
+        $("mock-app-back").focus({ preventScroll: true });
+        return true;
+    },
+});
+/** What the list says of an add that was refused has been seen where the list is in front of the person; once they are elsewhere it is said no longer. */
+const storeSeen = () => {
+    if (view !== "store") adds.away();
+    else if (!asking && document.visibilityState === "visible") adds.looked();
+};
+document.addEventListener("visibilitychange", storeSeen);
+
 const drawStore = () => {
     const mine = new Set(apps.map((app) => app.app));
-    $("store-list").replaceChildren(
+    adds.has((app) => mine.has(app));
+    const list = $("store-list");
+    // (The keyboard stays on the row it was on: every draw makes the rows again.)
+    const at = focusAt(list, document.activeElement);
+    list.replaceChildren(
         ...listed
             .filter((c) => c.account !== STORE_APP)
-            .map((c) =>
-                el(
+            .map((c) => {
+                // (With no network nothing can be added: the press is not offered. An add that is under way is still said.)
+                const state = adds.of(c.account);
+                // (While a role is in use the list adds nothing itself: "View", the way to the app's page in the store.)
+                const add = !mine.has(c.account) && (net || state === "adding") ? addParts(el, c.account, c.name, state, adds.can() ? undefined : { href: "#", app: STORE_APP, path: c.account }) : undefined;
+                return el(
                     "div",
-                    { class: "app-row store-row", "data-store-app": c.account },
+                    { class: "app-row store-row", [STORE_ROW]: c.account, ...add?.row },
                     el("span", { class: "store-about" }, mark(c.account, c.name), el("span", { class: "app-words" }, el("b", {}, c.name), el("small", {}, c.line))),
-                    ...(mine.has(c.account)
-                        ? [el("button", { class: "app-open", type: "button", "data-open": c.account, "aria-label": `Open ${c.name}` }, "Open")]
-                        : // (With no network nothing can be added: the press is not offered.)
-                          net
-                          ? [el("button", { class: "app-open app-add", type: "button", "data-add": c.account, "aria-label": `Add ${c.name} to your apps` }, "Add")]
-                          : []),
-                ),
-            ),
+                    ...(mine.has(c.account) ? [el("button", { class: "app-open", type: "button", "data-open": c.account, "aria-label": `Open ${c.name}` }, "Open")] : (add?.parts ?? [])),
+                );
+            }),
     );
+    barsInStep(list, performance.now());
+    focusBack(list, at);
+    storeSeen();
+    document.documentElement.dataset.adds = JSON.stringify({ sent: addsSent, refused: addsRefused, underWay: adds.underWay() });
 };
 
 const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "true" }, "⚙"), el("b", {}, "Settings")];
@@ -513,9 +587,13 @@ const draw = () => {
     $("store-screen").hidden = view !== "store";
     $("desktop").hidden = view !== "home" && view !== "store";
     $("settings").hidden = view !== "settings";
-    $("mock-app").hidden = OWN.includes(view);
-    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(view === "store" ? STORE_APP : view, nameOf(view === "store" ? STORE_APP : view)), el("b", {}, nameOf(view === "store" ? STORE_APP : view))]));
+    $("mock-app").hidden = OWN.includes(view) && view !== "store-page";
+    // (The store's list and its page of an app are the App Store's: the bar says so.)
+    const shown = view === "store" || view === "store-page" ? STORE_APP : view;
+    $("here").replaceChildren(...(view === "home" ? HERE_HOME() : view === "settings" ? HERE_SETTINGS() : [mark(shown, nameOf(shown)), el("b", {}, nameOf(shown))]));
     if (!OWN.includes(view)) $("mock-app-body").replaceChildren(mark(view, nameOf(view)), el("h1", {}, nameOf(view)));
+    // (The stand-in for an app's page in the store: the app's mark, its name and its one line, as the store lists it.)
+    if (view === "store-page") $("mock-app-body").replaceChildren(mark(storePage, nameOf(storePage)), el("h1", { id: "mock-store-page", "data-app": storePage }, nameOf(storePage)), el("p", { class: "mock-page" }, lineOf(storePage)));
     // (Of the open apps' pages the one in front is shown; each is as it was left. And the panel says which are open.)
     open.seen(front());
     for (const [app, frame] of books.frames) frame.classList.toggle("on", app === view);
@@ -533,7 +611,7 @@ const draw = () => {
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
-    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length;
+    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length && !addHeld;
     $<HTMLButtonElement>("mock-acts").disabled = !actors().length;
     document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
@@ -624,11 +702,17 @@ document.addEventListener("click", (event) => {
     }
     if (target.closest("#store-back, #mock-app-back")) return home();
     const add = target.closest<HTMLElement>("[data-add]");
-    if (add?.dataset.add) {
-        const app = add.dataset.add;
-        // (The store answers the person's apps again by itself; the launcher puts the new one at the end of the last page.)
-        void hooks.addApp(app).then(() => $("store-list").querySelector<HTMLElement>(`[data-open="${app}"]`)?.focus({ preventScroll: true }));
-        return;
+    // (The store answers the person's apps again by itself; the launcher puts the new one at the end of the last page.
+    // A press beside an app whose add is under way does nothing.)
+    if (add?.dataset.add) return void adds.add(add.dataset.add);
+    // ("View", where the list cannot add itself: the app's page in the store, the mock's stand-in for it.)
+    const views = target.closest<HTMLElement>("#store-list a[data-path]");
+    if (views?.dataset.path) {
+        event.preventDefault();
+        storePage = views.dataset.path;
+        view = "store-page";
+        draw();
+        return $("mock-app-back").focus({ preventScroll: true });
     }
     const opens = target.closest<HTMLElement>("#store-list [data-open]");
     if (opens?.dataset.open) {
@@ -659,6 +743,12 @@ document.addEventListener("click", (event) => {
         const up = dummy.backgroundAsking[0];
         if (reader) dummy.signedOver(reader.ask);
         else if (up) dummy.backgroundOver(up.ask);
+        // (No question is up: the sample's store answers the add it holds.)
+        else if (addHeld) {
+            const answer = addHeld;
+            addHeld = undefined;
+            answer();
+        }
         return draw();
     }
     if (target.closest("#mock-acts")) {
@@ -684,6 +774,11 @@ document.addEventListener("click", (event) => {
         keeps = 0;
         net = true;
         turn++;
+        // (Another account's launcher: no add of the one before is under way, and nothing is said of one.)
+        adds.clear();
+        addsSent.length = 0;
+        addsRefused.length = 0;
+        addHeld = undefined;
         openAtStart();
         home();
     }

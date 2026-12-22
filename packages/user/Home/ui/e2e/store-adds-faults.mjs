@@ -1,0 +1,100 @@
+// THE ADDS UNDER WAY IN THE STORE'S LIST, WITH FAULTS PLANTED: which checks of the walk of the dummy-hooks page
+// (store-adds-mock.mjs) does each fault turn red, and is there a fault for every check? How it is run, and what it
+// says: mock-faults.mjs.
+//
+//   node e2e/store-adds-faults.mjs <chromium|webkit> [a word of a fault's name, or several: "a|b"] [--jobs=N] [--stop] [--json=<file>]
+//
+// THE FIRST TWO FAULTS ARE THE DOCK AS IT WAS: one add under way holds every other row's "Add", and the row of an add
+// under way has no line.
+import { faultRun } from "./mock-faults.mjs";
+
+/** The adds' state and the row's parts, Home's own style sheet, and the dummy-hooks page's own. */
+const ADDS = "src/store-adds.ts";
+const CSS = "src/dock.css";
+const MOCK = "src/launcher-mock.tsx";
+
+const PRESSED = "if (!mine() || under.includes(app)) return false;";
+const TURN = "        if (sent || !under.length) return;\n        sent = true;\n        const app = under[0];";
+const ENDED = "            stale = false;\n            deps.draw();\n            next();\n        };";
+const MARKED = "if (under.length || !deps.alone(app)) refused.set(app, false);";
+const OF = `(!mine() ? undefined : under.includes(app) ? "adding" : refused.has(app) ? "not-added" : undefined)`;
+const OFF = `adding ? { "aria-disabled": "true" } : {`;
+const LINE = `...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),`;
+const ROLE = `role: "progressbar", `;
+const INTO = "    const into = `-${Math.round(now % ADD_BAR_MS)}ms`;\n";
+const BAR = ".add-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--track); overflow: hidden; }";
+const FILL = ".add-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--ok); animation: add-bar 1400ms linear infinite; }";
+const STRIPES = "background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px);";
+const STILL = `@media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; ${STRIPES} } }\n`;
+
+/** `find` stands exactly once in `file`; `put` takes its place. */
+const FAULTS = [
+    // ---- the dock as it was ----
+    { name: `ONE ADD UNDER WAY HOLDS EVERY OTHER ROW'S "Add" (the dock as it was)`, file: ADDS, find: PRESSED, put: "if (!mine() || under.length) return false;" },
+    { name: "THE ROW OF AN ADD UNDER WAY HAS NO LINE (the dock as it was)", file: ADDS, find: LINE, put: "" },
+    // ---- what a row says ----
+    { name: `every "Add" is drawn off, before anything is pressed`, file: ADDS, find: OFF, put: OFF.replace("adding ?", "true ?") },
+    { name: `the press of an add under way still reads "Add"`, file: ADDS, find: "adding ? ADD_WORDS.adding : ADD_WORDS.add", put: "ADD_WORDS.add" },
+    { name: "the press of an add under way is not off", file: ADDS, find: OFF, put: OFF.replace("adding ?", "false ?") },
+    { name: "the press of an add under way is disabled outright, and cannot keep the keyboard", file: ADDS, find: OFF, put: `adding ? { disabled: "" } : {` },
+    { name: "the row of an add under way does not say it is busy", file: ADDS, find: `row: adding ? { "aria-busy": "true", "data-adding": "" } : {},`, put: "row: {}," },
+    { name: "the line is not said to be a progress bar", file: ADDS, find: LINE, put: LINE.replace(ROLE, "") },
+    { name: "the line is called by the app's account, not by its name", file: ADDS, find: LINE, put: LINE.replace("addingLabel(name)", "addingLabel(app)") },
+    { name: "the line names an amount that nobody knows", file: ADDS, find: LINE, put: LINE.replace(ROLE, `${ROLE}"aria-valuenow": "50", `) },
+    { name: "the line takes the keyboard on the way to the next row", file: ADDS, find: LINE, put: LINE.replace(ROLE, `${ROLE}tabindex: "0", `) },
+    { name: `"Add" is not reached with the keyboard`, file: ADDS, find: `type: "button", "data-add": app,`, put: `type: "button", tabindex: "-1", "data-add": app,` },
+    { name: `"Not added" stands on the row, and "Add" is not described by it`, file: ADDS, find: `const described: Record<string, string> = not ? { "aria-describedby": notAddedId(app) } : {};`, put: "const described: Record<string, string> = {};" },
+    // ---- how the line looks ----
+    { name: "the line has no height", file: CSS, find: BAR, put: BAR.replace("height: 3px", "height: 0") },
+    { name: "the line is twice as thick as the fuel line", file: CSS, find: BAR, put: BAR.replace("height: 3px", "height: 6px") },
+    { name: "the line's track is not the fuel line's", file: CSS, find: BAR, put: BAR.replace("background: var(--track)", "background: var(--line)") },
+    { name: "the line has the accent's colour, not the fuel line's green", file: CSS, find: FILL, put: FILL.replace("background: var(--ok)", "background: var(--acc)") },
+    { name: "the line is at the row's upper edge", file: CSS, find: BAR, put: BAR.replace("bottom: 0", "top: 0") },
+    { name: "the line is put at the foot of what holds the rows, not of its own row", file: CSS, find: ".store-row { position: relative; padding: 0 12px 0 0; }", put: ".store-row { padding: 0 12px 0 0; }" },
+    { name: "the line stands still", file: CSS, find: FILL, put: FILL.replace(" animation: add-bar 1400ms linear infinite;", "") },
+    { name: "the line moves where movement is not wanted", file: CSS, find: STILL, put: "" },
+    { name: "where movement is not wanted the line is not striped", file: CSS, find: STRIPES, put: "background: var(--ok);" },
+    { name: "where movement is not wanted the still line is short", file: CSS, find: STILL, put: STILL.replace("width: 100%; ", "") },
+    { name: `"Not added" is not shown`, file: CSS, find: ".add-not { flex: none; color: var(--warn); font-size: 12.5px; }", put: ".add-not { display: none; }" },
+    // ---- the lines in step ----
+    { name: "a line made again starts from the left", file: ADDS, find: INTO, put: `    const into = "0ms";\n    void now;\n` },
+    { name: "only the first line is told where the clock is", file: ADDS, find: `Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>)`, put: `Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>).slice(0, 1)` },
+    // ---- one at a time, in the order pressed ----
+    { name: "the adds are handed to the store side by side, each at its press", file: ADDS, find: TURN, put: "        if (!under.length) return;\n        sent = true;\n        const app = under[under.length - 1];" },
+    { name: "the add pressed last is handed on next", file: ADDS, find: TURN, put: TURN.replace("under[0]", "under[under.length - 1]") },
+    { name: "after an answer nothing more is handed to the store", file: ADDS, find: ENDED, put: ENDED.replace("            next();\n", "") },
+    { name: "after a refusal the adds that wait are not handed on", file: ADDS, find: ENDED, put: ENDED.replace("next();", `if (receipt.state === "applied") next();`) },
+    { name: "a third add is not taken while two are under way", file: ADDS, find: PRESSED, put: "if (!mine() || under.includes(app) || under.length >= 2) return false;" },
+    { name: "a fourth add is not taken while three are under way", file: ADDS, find: PRESSED, put: "if (!mine() || under.includes(app) || under.length >= 3) return false;" },
+    { name: "while an add is under way every row says that its own is", file: ADDS, find: OF, put: OF.replace("under.includes(app)", "under.length") },
+    // ---- an add that was refused ----
+    { name: "refused with others under way, its row says nothing", file: ADDS, find: MARKED, put: "if (!under.length && !deps.alone(app)) refused.set(app, false);" },
+    { name: "refused with others under way, the app's page is put in front all the same", file: ADDS, find: MARKED, put: "if (!deps.alone(app)) refused.set(app, false);" },
+    { name: "refused alone with the list in front: a word on the row, and the app's page is not shown", file: ADDS, find: MARKED, put: "refused.set(app, false);" },
+    { name: `the row says "Not added" where the app's page was shown, and nothing where it was not`, file: ADDS, find: MARKED, put: "if (under.length || deps.alone(app)) refused.set(app, false);" },
+    { name: "the app's page is put in front of the person wherever they are", file: MOCK, find: `if (view !== "store" || asking || panelUp || document.visibilityState !== "visible") return false;`, put: `if (asking || panelUp || document.visibilityState !== "visible") return false;` },
+    { name: `"Not added" that nobody saw is dropped while the person is elsewhere`, file: ADDS, find: "const seen = [...refused].filter(([, saw]) => saw).map(([app]) => app);", put: "const seen = [...refused].map(([app]) => app);" },
+    { name: `"Not added" stands for ever: seen and left, it is still said`, file: ADDS, find: "for (const app of refused.keys()) refused.set(app, true);", put: "for (const app of refused.keys()) refused.set(app, false);" },
+    { name: `"Add" beside an app that was not added does nothing`, file: ADDS, find: PRESSED, put: "if (!mine() || under.includes(app) || refused.has(app)) return false;" },
+    // ---- another account; a role ----
+    {
+        name: "another account has the adds of the one before",
+        file: ADDS,
+        find: "            clear();\n            whose = now;",
+        put: "            whose = now;",
+        also: [{ file: MOCK, find: "        adds.clear();\n", put: "" }],
+    },
+    { name: "another account's first add waits behind the one that was on its way for the account before", file: ADDS, find: "        under = [];\n        sent = false;\n        refused.clear();", put: "        under = [];\n        refused.clear();" },
+    { name: `ACTING AS ANOTHER ACCOUNT, THE ROWS STILL READ "Add"`, file: ADDS, find: `can: () => mine() && role === "",`, put: "can: () => mine()," },
+    { name: `"View" carries no page of the store`, file: ADDS, find: `"data-path": view.path,`, put: `"data-path": "",` },
+    // ---- the keyboard ----
+    { name: "the keyboard is not put back when the list is drawn again", file: ADDS, find: "    to?.focus({ preventScroll: true });\n", put: "    void to;\n" },
+    { name: `the keyboard is put back on a row's press only while that is "Add" or "Adding…"`, file: ADDS, find: `const PRESS = "[data-add], .app-open";`, put: `const PRESS = "[data-add]";` },
+    // ---- the sample, and what the page says ----
+    { name: "with no network the row of an add under way says nothing", file: MOCK, find: `(net || state === "adding")`, put: "net" },
+    { name: "the sample's store says it added the app, and the person's apps are as they were", file: MOCK, find: "} : hooks.addApp(app)),", put: `} : { state: "applied" }),` },
+    { name: "the store's list is never shown", file: MOCK, find: `    $("store-screen").hidden = view !== "store";`, put: `    $("store-screen").hidden = true;` },
+    { name: "an error is thrown whenever the list's lines are put in step", file: ADDS, find: INTO, put: `${INTO}    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
+];
+
+await faultRun({ faults: FAULTS, walk: "store-adds-mock.mjs", me: "store-adds-faults.mjs", scratchName: "store-adds-faults" });

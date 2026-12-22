@@ -101,6 +101,7 @@ import { brand } from "./brand";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
+import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, storeAdds } from "./store-adds";
 
 /**
  * What each of the network's own apps is called: the one list every client reads (the landing page, the Terminal
@@ -1174,6 +1175,7 @@ const draw = () => {
     // (Of the landing page: the home screen, or the store's list behind its icon. And the launcher is told whether it is what the stage shows.)
     $("launcher-root").hidden = !launcherUp();
     $("store-screen").hidden = !who || !!stray || !storeUp;
+    storeSeen();
     drawLauncher();
     // (A visitor with an app in front: the app's place, not the welcome.)
     // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
@@ -1375,8 +1377,39 @@ let listed: StoreCard[] | undefined;
 let listedMore = false;
 /** Why the store's list could not be read, in its watch's words; undefined: it was (or has not answered yet). */
 let storeCant: string | undefined;
-/** The app being added now (its button says so and takes no second press). */
-let adding: string | undefined;
+/**
+ * THE ADDS UNDER WAY (store-adds.ts): each row says what its own add is at, and no add holds another row's "Add".
+ * They are the account's: under another, or nobody, there are none. An add the store's plugin could not send from
+ * here: said where somebody looking can read it; and where it was the only one under way and the store's list is
+ * still what the person looks at, the app's page in the store is shown, which can send it.
+ */
+const adds = storeAdds({
+    who: () => who ?? undefined,
+    // (What waits its turn is sent only as it was pressed: not once a role is entered or left, nor while the dock holds what is sent.)
+    role: () => rolePath.map((step) => step.account).join(">"),
+    held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
+    send: (app) => hooks.addApp(app),
+    draw: () => drawStore(),
+    refused: (_app, words) => console.warn("home: the app store did not add the app from here:", words),
+    alone: (app) => {
+        if (!storeLooked()) return false;
+        show(STORE_APP, storePage(app), true);
+        return true;
+    },
+});
+/** The store's list is what the person is looking at: in front in this document, with nothing of the dock's over it. */
+const storeLooked = () => !!who && !stray && storeUp && !active && !settingsPage.up && !asking && !underBackground && !panel && roleLeft === null && document.visibilityState === "visible" && !$("desktop").hidden;
+/**
+ * What a row says of an add that was refused has been seen once the list is in front of the person, and is said no
+ * longer once they are elsewhere after that (the home screen, an app, Settings; a window that is merely not in front
+ * is not elsewhere). Said whenever that may have changed: `draw`, the list drawn, and the document's own word.
+ */
+const storeSeen = () => {
+    adds.check();
+    if (storeLooked()) return adds.looked();
+    if ((!storeUp || !!active || settingsPage.up) && adds.away()) drawStore();
+};
+document.addEventListener("visibilitychange", storeSeen);
 /** The store's list and its featured apps, as watched since they were last asked for (only the newest asking's answer is shown): the way to stop each. */
 let listWatch: (() => void) | undefined;
 let featuredWatch: (() => void) | undefined;
@@ -1486,6 +1519,8 @@ const dockSaid = (cards: StoreCard[]) => {
     noteCards(cards);
     apps = dockOf(cards, CANDIDATES, who ?? "");
     dockRead = true;
+    // (An app the account has is not said to be "not added".)
+    adds.has(inDock);
     dropGone();
     // (The account's apps are known: the dock is present for those that may reach it while closed.)
     peer.sync();
@@ -1552,57 +1587,56 @@ const readStore = () => {
     });
 };
 
-/** Add: the store's own action, as the account. Where the store's plugin cannot send it from here, the app's page in the store is shown, which can. */
+/**
+ * Add: the store's own action, as the account. THE PAGE DOES NOT WAIT FOR IT: the row says its add is under way, and
+ * every other row's "Add" stays a press (`adds`). Applied: nothing is asked; the store answers the account's apps
+ * again by itself, `watchDock`.
+ */
 const addApp = (app: string) => {
-    const as = who;
-    if (!as || !carry || adding || !isApp(app)) return;
-    adding = app;
-    drawStore();
-    void hooks
-        .addApp(app)
-        .then((added) => {
-            // (Applied: nothing is asked. The store answers the account's apps again by itself, `watchDock`.)
-            if (added.state === "applied") return;
-            console.warn("home: the app store did not add the app from here:", added.refused);
-            if (who === as) show(STORE_APP, storePage(app), true);
-        })
-        .finally(() => {
-            adding = undefined;
-            drawStore();
-        });
+    if (!who || !carry || !isApp(app)) return;
+    adds.add(app);
 };
 
 const storeRow = (card: StoreCard) => {
     const mine = inDock(card.account);
     const name = card.name || card.account;
+    // (With no network nothing can be added: the press is not offered. The row stays, as last seen; an add that is
+    // under way is still said. WHILE A ROLE IS IN USE the list adds nothing itself: "View" stands there, the way to
+    // the app's page in the store, where adding as the role works.)
+    const state = adds.of(card.account);
+    const page = { href: address(STORE_APP, storePage(card.account)), app: STORE_APP, path: storePage(card.account) };
+    const add = !mine && (!link.dark(STORE_APP) || state === "adding") ? addParts(el, card.account, name, state, adds.can() ? undefined : page) : undefined;
     return el(
         "div",
-        { class: "app-row store-row", "data-store-app": card.account },
+        { class: "app-row store-row", [STORE_ROW]: card.account, ...add?.row },
         // (The row's words are the way to the app's page in the store.)
         el(
             "a",
-            { class: "store-about", href: address(STORE_APP, storePage(card.account)), "data-open": STORE_APP, "data-path": storePage(card.account), title: `${name} in the App Store` },
+            { class: "store-about", href: page.href, "data-open": page.app, "data-path": page.path, title: `${name} in the App Store` },
             mark(card.account, name),
             el("span", { class: "app-words" }, el("b", {}, name), ...(card.line ? [el("small", {}, card.line)] : [])),
         ),
-        ...(mine
-            ? [el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")]
-            : // (With no network nothing can be added: the press is not offered. The row stays, as last seen.)
-              link.dark(STORE_APP)
-              ? []
-              : [el("button", { class: "app-open app-add", type: "button", "data-add": card.account, "aria-label": `Add ${name} to your apps`, ...(adding ? { disabled: "" } : {}) }, adding === card.account ? "Adding…" : "Add")]),
+        ...(mine ? [el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")] : (add?.parts ?? [])),
     );
 };
 
 /**
  * THE LISTS OF THE DESKTOP (the account's apps, the store's): each is put anew whenever it is drawn, but NOT UNDER A
  * PRESS THAT IS ON ITS WAY inside it: then what it is to hold waits until the press is over (press-hold.ts).
+ * THE KEYBOARD STAYS ON THE ROW IT WAS ON (the store's rows: its press, "Add", "Adding…", then "Open"; or its words),
+ * and the lines of the adds under way go on where they were (store-adds.ts).
  */
 const listPuts = new Map<string, { hold: PressHold; next: Node[] }>();
 const putList = (id: string, nodes: Node[]) => {
     let list = listPuts.get(id);
     if (!list) {
-        const made = { next: nodes, hold: pressHold($(id), window, () => $(id).replaceChildren(...made.next)) };
+        const put = () => {
+            const at = focusAt($(id), document.activeElement);
+            $(id).replaceChildren(...made.next);
+            barsInStep($(id), performance.now());
+            focusBack($(id), at);
+        };
+        const made = { next: nodes, hold: pressHold($(id), window, put) };
         listPuts.set(id, (list = made));
     }
     list.next = nodes;
@@ -1628,6 +1662,7 @@ const drawStore = () => {
     const said = $("store-said");
     said.textContent = cant ? "" : (listed === undefined ? "…" : !rest.length && !first.length ? (searching ? "No app in the store matches." : "The store has no apps yet.") : listedMore ? "More apps are in the App Store." : "");
     said.hidden = !said.textContent;
+    storeSeen();
 };
 
 /**
@@ -5007,7 +5042,8 @@ const start = (account_: string | null) => {
     storeUp = false;
     sought = "";
     $<HTMLInputElement>("store-find").value = "";
-    adding = undefined;
+    // (No add of the account before is under way, and nothing is said of one. The answer to one on its way is nobody's.)
+    adds.clear();
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
     // (Another account, or nobody: no role of the last one is in use. The account's own stack, kept across a reload of
