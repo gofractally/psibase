@@ -213,13 +213,16 @@ export function stopWords(sell: boolean, state: StopState, here: boolean, price:
  * what is owed or borrowed, the collateral, the pool, a price; of nothing else. `coin`: an amount of a token for
  * reading (null token: the one the action is counted in).
  */
-/** An amount with its token, for a sentence. `whole`: written to its last digit (a least: what is typed as it reads must pass). */
+/**
+ * An amount with its token, for a sentence. `whole`: written to its last digit (a least, and what there is: what is
+ * typed as it reads must pass, and a figure rounded for reading could say more than there is).
+ */
 type Coin = (amount: Quantity, token: TokenId | null, whole?: boolean) => string;
 const cannotNow = (r: Refusal, coin: Coin) => "This loan cannot be taken at this collateral now" + (r.more !== null ? `: ${coin(r.more, r.token)} more needed` : "");
 export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: TokenId | null) => string) => string> = {
     NOT_OPEN: () => "Margin is not open yet",
     NOT_THIS_MARKET: () => "This token is not one of this market's",
-    INSUFFICIENT: (r, coin) => (r.most !== null ? `Only ${coin(r.most, r.token)} available` : "Not enough balance"),
+    INSUFFICIENT: (r, coin) => (r.most !== null ? `Only ${coin(r.most, r.token, true)} available` : "Not enough balance"),
     OWES_OTHER: (r, _coin, name) => `You owe ${name(r.token)} in this market: repay it first`,
     BORROW_TOO_SMALL: (r, coin) => (r.least !== null ? `The least loan is ${coin(r.least, r.token, true)}` : "This loan is too small"),
     UNDER_OPENING: (r, coin) => (r.more !== null ? `${coin(r.more, r.token)} more collateral needed` : "More collateral needed"),

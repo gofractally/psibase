@@ -1310,6 +1310,17 @@ describe("a transfer, on a network", () => {
         expect(text("#dmsg")).toBe("Not enough in wallet");
     });
 
+    it("more than may leave Margin: the button is off and its line names what is there to the last unit, as Available does (written for reading it could say more than there is), and nothing is sent", async () => {
+        const short = said<MoveQuote>("move-insufficient", "marginMove");
+        const calls = await mount("", LIVE, moving("move-insufficient"), sheet("out", 2));
+        await type("#mv-amt", "189801.99");
+        await settle();
+        // (148,850.98 is there: four digits to the nearest would say 148,851)
+        expect([ok().disabled, text("#dmsg"), text("#mv-avail")]).toEqual([true, `Only ${amount(short.most!, 2)} issuer.#2 available`, amount(short.most!, 2)]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+    });
+
     /** The press between From and To; the amount's field; what the dialog says of its From place: the figure, whether Max can be pressed, the button off, and the line. */
     const swap = () => document.querySelector("#mv-swap") as HTMLButtonElement;
     const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
