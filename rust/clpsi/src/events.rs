@@ -22,7 +22,8 @@
 //! A node closes the socket of a token it no longer takes (one retired
 //! elsewhere) with no reason this client could read. So when the node
 //! closes a connection of somebody signed in, it is asked whose the token
-//! is, once, within the pause before the next connection ([`run`]).
+//! is, once, within the pause before the next connection ([`run`]), and
+//! its answer is waited for [`WHOSE_WAIT`] at most.
 
 use crate::node::{Node, Socket};
 use futures_util::{SinkExt, StreamExt};
@@ -246,6 +247,10 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
     Ok(())
 }
 
+/// How long a terminal waits, at most, for the node to say whose the
+/// token is after it closed the socket ([`run`]).
+pub const WHOSE_WAIT: Duration = Duration::from_secs(5);
+
 /// Runs the socket until the command channel closes, for `user` ("":
 /// nobody is signed in).
 ///
@@ -255,14 +260,22 @@ async fn send_query(socket: &mut Socket, sub: u32, wanted: &mut Wanted) -> anyho
 /// nothing else says that a token was retired: the socket knocked on with
 /// it, without end. Not the account's: [`Event::NotTaken`], and this is
 /// over. The account's, or not known: the next connection, after the pause
-/// it always had. The question is asked within that pause and has no clock
-/// of its own; the next knock waits for both. Asked once for a close,
+/// it always had. The question is asked within that pause, and the next
+/// knock waits for both: the pause and the answer. Asked once for a close,
 /// never for a knock that came to nothing; not where nobody is signed in
 /// or the session has no token; and not of a node that closed because it
 /// is full (it said why, and is not asked more).
+///
+/// THE ANSWER IS WAITED FOR `whose_wait` AT MOST (a terminal's:
+/// [`WHOSE_WAIT`]). A node that takes the question and never answers it
+/// would otherwise hold the socket at "reconnecting" for as long as it is
+/// silent. Past the wait the answer is "not known", and the next
+/// connection is made as after any close. The wait bounds that one
+/// answer: nothing is asked again because of it.
 pub async fn run(
     node: Node,
     user: String,
+    whose_wait: Duration,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
 ) {
@@ -317,7 +330,9 @@ pub async fn run(
         let asks = closed && !not_live && !user.is_empty() && node.token.is_some();
         let whose = async {
             match asks {
-                true => node.takes_token_for(&user).await,
+                true => tokio::time::timeout(whose_wait, node.takes_token_for(&user))
+                    .await
+                    .unwrap_or(None),
                 false => None,
             }
         };
@@ -501,6 +516,48 @@ async fn serve(
 mod tests {
     use super::*;
 
+    /// A NODE THAT TAKES THE QUESTION AND NEVER ANSWERS IT DOES NOT HOLD
+    /// THE NEXT KNOCK. The answer is waited for as long as the caller says
+    /// (here 300 ms) and is then "not known": the socket is knocked at
+    /// again as after any close. Here the node drops every socket and
+    /// answers no question within the test's time; what the task says is
+    /// that it connects, the first close, and THE SECOND CLOSE, which only
+    /// a second knock brings.
+    ///
+    /// FAULTS CAUGHT: the answer waited for without end; a wait that is
+    /// not the caller's (the terminal's five seconds); a question that
+    /// got no answer taken for "not the account's".
+    #[tokio::test]
+    async fn a_question_the_node_never_answers_does_not_hold_the_next_knock() {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        let never = Duration::from_secs(600);
+        let nobodys = |_: &str| ("200 OK", br#"{"account":null}"#.to_vec());
+        let (mut node, _seen) = node_with_a_socket(|_| Closing::Dropped, never, nobodys).await;
+        node.token = Some("alices-session".into());
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (events, mut heard) = mpsc::unbounded_channel();
+        let wait = Duration::from_millis(300);
+        tokio::spawn(run(node, "alice".to_string(), wait, receiver, events));
+        let mut said = Vec::new();
+        for _ in 0..3 {
+            match tokio::time::timeout(Duration::from_secs(3), heard.recv()).await {
+                Ok(Some(event)) => said.push(event),
+                _ => break,
+            }
+        }
+        assert!(
+            matches!(
+                said.as_slice(),
+                [
+                    Event::State(Connection::Connecting),
+                    Event::State(Connection::Reconnecting(_)),
+                    Event::State(Connection::Reconnecting(_))
+                ]
+            ),
+            "{said:?}"
+        );
+    }
+
     /// THE SOCKET IS NOT KNOCKED AT AGAIN ONCE THE NODE SAID THE TOKEN IS
     /// NOT THE ACCOUNT'S, whoever listens: the task says so
     /// ([`Event::NotTaken`]) and ends by itself. And it WAITS FOR THAT
@@ -519,7 +576,7 @@ mod tests {
         // (Both ends are kept: nothing but the task's own end ends it.)
         let (_commands, receiver) = mpsc::unbounded_channel();
         let (events, mut heard) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run(node, "alice".to_string(), receiver, events));
+        let task = tokio::spawn(run(node, "alice".to_string(), WHOSE_WAIT, receiver, events));
         let ended = tokio::time::timeout(Duration::from_millis(4000), task).await;
         assert!(ended.is_ok(), "the task went on");
         let mut said = Vec::new();

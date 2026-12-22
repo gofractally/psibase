@@ -4470,6 +4470,7 @@ impl Driver {
             tokio::spawn(events::run(
                 self.node.clone(),
                 self.user.clone(),
+                events::WHOSE_WAIT,
                 receiver,
                 events_tx,
             ));

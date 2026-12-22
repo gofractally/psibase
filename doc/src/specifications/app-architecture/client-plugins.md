@@ -1061,17 +1061,18 @@ Every host follows the same rule: the browser host checks the same export.
     fails that call as `not-signed-in` ("the network no longer takes this sign-in"). It asks
     the same once when the node closes the event socket, before it knocks again: a node
     closes the socket of a token it no longer takes, and on a network that refuses nobody a
-    read nothing else would say so. A refused read, or a token the node says is not the
-    account's, puts the sign-in in doubt. The refused token is never used again: the socket
-    is closed and none is made until somebody signs in, and every subscription fails as
-    `not-signed-in`. Then the home's session file is read again. Where it says the same
-    sign-in, the session is OVER there: each terminal says "<user>: the network no longer
-    takes this sign-in; sign in again" and brings up the sign-in screen. Where another
-    process signed in again, or out, that is the session changed in another terminal, said
-    on the whole screen as it always is, and the terminal goes on with the home's sign-in
-    when its person says so: a token is not changed inside a running session (a broker
-    process is one sign-in's). Nothing is signed for a renewal, and nothing renews by
-    itself, in either host.
+    read nothing else would say so. That answer is waited for five seconds at most; past
+    them it is not known, and the socket is knocked at as after any close. A refused read,
+    or a token the node says is not the account's, puts the sign-in in doubt. The refused
+    token is never used again: the socket is closed and none is made until somebody signs
+    in, and every subscription fails as `not-signed-in`. Then the home's session file is
+    read again. Where it says the same sign-in, the session is OVER there: each terminal
+    says "<user>: the network no longer takes this sign-in; sign in again" and brings up
+    the sign-in screen. Where another process signed in again, or out, that is the session
+    changed in another terminal, said on the whole screen as it always is, and the terminal
+    goes on with the home's sign-in when its person says so: a token is not changed inside
+    a running session (a broker process is one sign-in's). Nothing is signed for a renewal,
+    and nothing renews by itself, in either host.
   - *What stands between a page and the key* (`host/frame.ts`, then `Supervisor.hostSubmit`):
     the page's app is read from the origin of the window that posted, never from a message;
     the broker writes each action's service as the plugin's own that added it, and marks a
