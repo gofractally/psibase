@@ -29,6 +29,34 @@
 // (model/src/vector.rs) and run through `ex-vec write`: the balances the pages show, where an order rests, and the
 // tape are compared with what the model says, to the atom. Nothing here computes a trade.
 //
+// KNOWN LIMITS: what this walk takes for granted, or does not look at. None is mended here; one line each.
+//   - The list's first market is of the walk's pair: with another pair first, B2's "draws the market" fails.
+//   - The bare Deposit names argent, the FIRST market's quote token: with another market first, the deposits fail.
+//   - Each way is one engine's on a chain: the first market by the first run, B3's sheet's "Show" by a later one.
+//   - The first market's price is checked only where the note says a run made it, as if nobody ever traded there.
+//   - Printed, not compared: order rows, the form's average and estimate, a press's figures, pool shares, last price.
+//   - "Signed in as the person" under the dock (TWO) is any words on the form's button but "Sign in".
+//   - A row that is not there is zero, in the model's rows and on the page alike: both missing agree.
+//   - Which market is shown, and its share token, are read from the closed Details' text, which no person sees.
+//   - "The same place" after the exchange's own address is three attributes; a miss is a red, and the walk goes on.
+//   - What to press is decided by attributes (the pressed tab, the form's side and kind), not by words.
+//   - A balance's row is found by its token's number; the token's name in the row is not read.
+//   - Tokens and "Expires" are chosen from their lists by value; the option's words are not read.
+//   - Home's own word (window.__home), not the bar's words, says who is signed in and which app is in front.
+//   - "In wallet" is the row's fourth cell; its heading is not read.
+//   - The tab against the window (B1, ONE) is the same page for the same person, twice: the person, not the figures.
+//   - The first market's fee goes from the sheet's own field into the model; nobody trades there to show another.
+//   - "The wallet's own figure" is the walk's arithmetic since set-up; the wallet's page is read twice after it.
+//   - The newest order is the last row of Open orders; the History's newest line is its first.
+//   - The model's numbers for markets, share tokens and ONE's first order are reckoned by the walk, not read from it.
+//   - B9's three steps do not stop the walk and lean on each other: one that fails makes the next fail otherwise.
+//   - B9's third person: Balances and Open orders draw "none" before the node answered; a later leak is not seen.
+//   Looked at by nothing here, either: which Ex package the chain has, and that EX_VEC is of the same tree; the
+//   model's settings (32 levels, no rules) against the chain's; the sign-up service's limits (three sign-ups a run,
+//   counted over a day); a keeper that does not answer the last question counts as no request refused. And these
+//   waits end on Home's own word or on one look: the sign-up's and the sign-out's end, the Live badge, Home's bar
+//   that offers to block an app, the first wait for the page's markets (which is outside any step).
+//
 //   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   [STOP=<place>]   node ex-walk.mjs
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
