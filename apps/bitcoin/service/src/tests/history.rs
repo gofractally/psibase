@@ -429,7 +429,6 @@ fn a_credited_deposit_is_a_row_whole_with_its_time(chain: Chain) -> Result<(), E
             "height": height,
             "block": coin.block,
             "credited_at": when,
-            "legacy": false,
         })
     );
     assert_eq!(held(&chain, token, alice), net);

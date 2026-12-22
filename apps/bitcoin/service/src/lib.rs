@@ -888,7 +888,6 @@ pub mod service {
                 height: h.height,
                 block: block.clone(),
                 credited_at,
-                legacy: false,
             })
             .unwrap();
         // A new receipt removes up to two expired ones.
