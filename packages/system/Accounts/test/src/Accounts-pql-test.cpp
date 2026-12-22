@@ -272,7 +272,29 @@ TEST_CASE("accounts publishes every GraphQL field in its pql schema")
    };
    CHECK(object("AccountView") == "accountNum authService authSequence txSequence");
    CHECK(object("FrozenView") == "account authService");
-   CHECK(object("PageInfo") == "hasPreviousPage hasNextPage startCursor endCursor");
+   // PageInfo is psio's own type, not this service's. Its members are held as
+   // a set: psio's C++ declares hasNextPage first and psio's Rust writes
+   // hasPreviousPage first (gofractally/psibase#3105), and a reader names the
+   // members it wants, so the order is not what this service publishes.
+   auto sortedFields = [&](std::string_view name)
+   {
+      std::string              all = object(name);
+      std::vector<std::string> names;
+      std::size_t              from = 0;
+      while (from <= all.size())
+      {
+         auto to = all.find(' ', from);
+         if (to == std::string::npos)
+            to = all.size();
+         if (to > from)
+            names.push_back(all.substr(from, to - from));
+         from = to + 1;
+      }
+      std::sort(names.begin(), names.end());
+      return names;
+   };
+   CHECK(sortedFields("PageInfo") ==
+         std::vector<std::string>{"endCursor", "hasNextPage", "hasPreviousPage", "startCursor"});
 }
 
 // Fails when the pql engine answers a field with other data than the text
