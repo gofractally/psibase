@@ -142,6 +142,10 @@ struct Ui {
     focus: usize,
     /// The quote that waits for a yes, and the note it will carry.
     quote: Option<(api::Quote, String)>,
+    /// That quote was asked for under a request's secret (set with every
+    /// quote). The secret's text is not kept (its box was emptied when the
+    /// quote came): this says only that there was one.
+    quoted_under_a_secret: bool,
     /// The request this screen just made: its secret is shown from here.
     made: Option<api::Made>,
     /// The reference the plugin gave for the return that the open form
@@ -179,6 +183,10 @@ const HINT_REQUESTS: &str = "n: new request   v: revoke   m: more   r: read agai
 const HINT_SETTINGS: &str = "o: requests only, on or off   r: read again   Esc: back";
 const HINT_FORM: &str = "type   Tab: next   Enter: go on   Esc: back";
 const HINT_QUOTED: &str = "y: record it   Esc: back";
+/// Said on going back from a quote that was asked for under a request's
+/// secret: the secret's box is empty by then.
+const SECRET_NOT_KEPT: &str =
+    "The request's secret is not kept: paste it again to ask under that request.";
 
 pub const NO_PEOPLE: &str =
     "Nobody yet. e extends somebody good will; f records a favor somebody showed you.";
@@ -290,14 +298,24 @@ pub fn secret_of(typed: &str) -> std::result::Result<[u8; 32], NotASecret> {
     use secret_text::NotIt;
     secret_text::secret_from_text(secret_text::FAVOR_REQUEST, typed).map_err(|why| NotASecret {
         words: match why {
-            NotIt::PrivateKey => "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself.",
-            NotIt::Character | NotIt::Length => "That is not a request's secret: one is 51 letters and digits and begins with 3.",
-            NotIt::Check => "That is not a request's secret: a character in it is wrong or missing.",
+            NotIt::PrivateKey => {
+                "That looks like a private key, not a request's secret. \
+                 It was not sent anywhere; keep it to yourself."
+            }
+            NotIt::Character | NotIt::Length => {
+                "That is not a request's secret: \
+                 one is 51 letters and digits and begins with 3."
+            }
+            NotIt::Check => {
+                "That is not a request's secret: a character in it is wrong or missing."
+            }
             // (Whole and well formed, and not Favor's. When the table has
             // another kind of secret, say here what it is: `kind(byte)`.
             // `Asked` is for a caller that names no kind of secret, which
             // this one does not.)
-            NotIt::Other(_) | NotIt::Asked(_) => "That is not a request's secret: it is a code of some other kind.",
+            NotIt::Other(_) | NotIt::Asked(_) => {
+                "That is not a request's secret: it is a code of some other kind."
+            }
         },
         private_key: why == NotIt::PrivateKey,
     })
@@ -821,6 +839,28 @@ async fn submit(form: Form) {
             .collect()
     });
     let field = |n: usize| fields.get(n).cloned().unwrap_or_default();
+    // A REQUEST'S SECRET IS READ FIRST, before anything else of the form
+    // is judged: a private key pasted by mistake is named and taken out of
+    // its box WHATEVER ELSE IS WRONG (no amount yet, a unit that is not
+    // one), and is never left drawn behind another refusal. A secret is
+    // typed or pasted in its one written form; the plugin is given its
+    // bytes, and nothing that is not one is given to anybody.
+    let secret = match (form, field(4)) {
+        (Form::Favor, typed) if !typed.is_empty() => match secret_of(&typed) {
+            Ok(secret) => Some(secret),
+            Err(not) => {
+                // A private key is not kept here either: the box it was
+                // typed in is emptied, so the screen drawn next has
+                // nothing of it. (Anything else stays in its box, for the
+                // person to mend.)
+                if not.private_key {
+                    with(|ui| ui.fields[4].clear());
+                }
+                return refuse(not.words);
+            }
+        },
+        _ => None,
+    };
     // Here, and nowhere else, what a person typed becomes a unit and an
     // amount: the unit by its letters, the amount by the unit's places.
     let (unit_at, amount_at) = match form {
@@ -857,30 +897,19 @@ async fn submit(form: Form) {
             .await;
         }
         Form::Favor => {
-            // A request's secret is typed or pasted in its one written
-            // form; the plugin is given its bytes, and nothing that is not
-            // one is given to anybody.
-            let secret = match field(4).as_str() {
-                "" => None,
-                typed => match secret_of(typed) {
-                    Ok(secret) => Some(secret),
-                    Err(not) => {
-                        // A private key is not kept here either: the box
-                        // it was typed in is emptied, so the screen drawn
-                        // next has nothing of it. (Anything else stays in
-                        // its box, for the person to mend.)
-                        if not.private_key {
-                            with(|ui| ui.fields[4].clear());
-                        }
-                        return refuse(not.words);
-                    }
-                },
-            };
             say(Ok("Looking for a way…".to_string()));
             // The plugin makes the reference, and the quote carries it.
             match plugin().quote(field(0), unit, amount, secret).await {
                 Ok(quote) => {
-                    with(|ui| ui.quote = Some((quote, field(3))));
+                    // THE SECRET'S TEXT IS NOT KEPT once a quote has come
+                    // of it: its box is emptied, and what is left says
+                    // only that there was one (so that going back from
+                    // the quote says to paste it again).
+                    with(|ui| {
+                        ui.quote = Some((quote, field(3)));
+                        ui.fields[4].clear();
+                        ui.quoted_under_a_secret = secret.is_some();
+                    });
                     to(Mode::Quoted);
                 }
                 Err(error) => say(Err(error)),
@@ -1174,7 +1203,15 @@ impl ViewHandler for View {
             }
             Mode::Quoted => match code {
                 "y" | "Y" => record().await,
-                "Esc" | "Left" | "Backspace" => to(Mode::Form(Form::Favor)),
+                "Esc" | "Left" | "Backspace" => {
+                    to(Mode::Form(Form::Favor));
+                    // Back in the form the secret's box is empty. Said, so
+                    // that a quote asked for again is not, unnoticed, one
+                    // outside the request.
+                    if with(|ui| ui.quoted_under_a_secret) {
+                        say(Ok(SECRET_NOT_KEPT.to_string()));
+                    }
+                }
                 _ => {}
             },
         }

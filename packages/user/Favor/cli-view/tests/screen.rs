@@ -957,6 +957,103 @@ fn a_private_key_pasted_as_a_secret_is_said_to_be_one_and_goes_nowhere() {
         .all(|e| !contains(&e.body, KEY_5E.as_bytes())));
 }
 
+/// The sentence a pasted private key is answered with.
+const A_PRIVATE_KEY: &str = "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself.";
+
+/// What must be so after a private key was pasted into the secret's box and
+/// entered, whatever else of the form is wrong: it is named, its box is
+/// empty, nothing of it is drawn, and nothing was asked of anybody since
+/// `before`.
+fn the_key_was_named_and_is_gone(w: &World, before: usize) {
+    let screen = w.flat();
+    assert!(screen.contains(A_PRIVATE_KEY), "{screen}");
+    assert_eq!(secret_row(w), "Request secret (if any)");
+    for at in 0..=KEY_5E.len() - 8 {
+        assert!(!screen.contains(&KEY_5E[at..at + 8]), "{screen}");
+    }
+    assert_eq!(w.asked.len(), before, "{:?}", w.commands());
+}
+
+/// THE SECRET'S BOX IS READ BEFORE THE REST OF THE FORM IS JUDGED: a
+/// private key pasted while the amount is still empty is named and taken
+/// out of its box, and is not left drawn behind the amount's refusal.
+#[test]
+fn a_private_key_pasted_with_no_amount_yet_is_named_and_taken_out_of_its_box() {
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    // (The unit as it opened, NO AMOUNT, no note.)
+    for _ in 0..4 {
+        w.key("Tab");
+    }
+    let before = w.asked.len();
+    w.type_in(KEY_5E);
+    w.key("Enter");
+    the_key_was_named_and_is_gone(&w, before);
+}
+
+/// And with a unit that is none of Favor's.
+#[test]
+fn a_private_key_pasted_with_a_unit_that_is_none_is_named_and_taken_out_of_its_box() {
+    let mut w = world().open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    for _ in 0..3 {
+        w.key("Backspace");
+    }
+    w.type_in("NOPE");
+    w.key("Tab");
+    w.type_in("4");
+    w.key("Tab");
+    w.key("Tab");
+    let before = w.asked.len();
+    w.type_in(KEY_5E);
+    w.key("Enter");
+    the_key_was_named_and_is_gone(&w, before);
+}
+
+/// THE SECRET'S TEXT IS NOT KEPT ONCE A QUOTE HAS COME OF IT. Going back
+/// from the quote, its box is empty and nothing of it is drawn; the screen
+/// says so, so that asking again is not, unnoticed, asking outside the
+/// request; pasted again, it is asked under again.
+#[test]
+fn a_secrets_text_is_taken_out_of_its_box_once_its_quote_has_come_and_going_back_says_so() {
+    let (mut w, _) = typed_as_a_secret(SECRET_5E);
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!(q.request_secret, Some([0x5e; 32]));
+    let drawn = w.shown.len();
+    w.key("Esc");
+    assert_eq!(secret_row(&w), "Request secret (if any)");
+    let screen = w.flat();
+    assert!(
+        screen.contains(
+            "The request's secret is not kept: paste it again to ask under that request."
+        ),
+        "{screen}"
+    );
+    for screen in &w.shown[drawn..] {
+        for at in 0..=SECRET_5E.len() - 8 {
+            assert!(!screen.contains(&SECRET_5E[at..at + 8]), "{screen}");
+        }
+    }
+    w.type_in(SECRET_5E);
+    w.key("Enter");
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!(q.request_secret, Some([0x5e; 32]));
+}
+
+/// Going back from a quote that had no secret says nothing of one.
+#[test]
+fn going_back_from_a_quote_that_had_no_secret_says_nothing_of_one() {
+    let (mut w, _) = typed_as_a_secret("");
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!(q.request_secret, None);
+    w.key("Esc");
+    assert!(!w.flat().contains("secret is not kept"), "{}", w.flat());
+    assert_eq!(secret_row(&w), "Request secret (if any)");
+}
+
 /// Whether `part` is somewhere in `bytes`
 fn contains(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
