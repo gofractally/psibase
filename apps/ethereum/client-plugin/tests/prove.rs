@@ -3,8 +3,18 @@
 //! time, each after the one before was applied; and what is not a
 //! client's to publish is refused before anything is sent.
 //!
+//! THE EVIDENCE IS THE RELAY'S PLUGIN'S TO ATTACH (gofractally/psibase#2954):
+//! it is for the relay's validator, `ethrelay+255`, which a host takes in
+//! evidence from the relay's own plugin and from no other. So a step is:
+//! the bridge's plugin opens a transaction, adds its one action, hands the
+//! transaction to the relay's plugin with the fact and its proof
+//! (`attach`), and submits. THE FAULT THESE TESTS CATCH FIRST: the
+//! bridge's plugin handing the host the evidence itself (`submit_with`,
+//! `tx_prove`), which every real host refuses.
+//!
 //! The broker's messages are delivered by hand (`rt::testing`): the test
-//! sees every message the plugin sends, and answers as the host.
+//! sees every message the plugin sends, and answers as the host and as the
+//! relay's plugin.
 
 use ethereum_client_plugin::__dispatcher as plugin;
 use ethereum_client_plugin::logic;
@@ -30,6 +40,91 @@ fn one(mut sent: Vec<Envelope>, method: &str) -> Envelope {
         .position(|e| e.method == method)
         .unwrap_or_else(|| panic!("no {method} in {sent:?}"));
     sent.remove(at)
+}
+
+/// The next message of `method`. Whatever came with it, the bridge's
+/// plugin handed the host no evidence of its own.
+fn next(method: &str) -> Envelope {
+    let out = sent();
+    assert!(
+        out.iter()
+            .all(|e| e.method != "submit_with" && e.method != "tx_prove"),
+        "the bridge's plugin handed the host evidence itself: {out:?}"
+    );
+    one(out, method)
+}
+
+/// The claim of a fact as the relay's own code makes it: what the played
+/// relay's plugin answers.
+fn claim_by_the_relay(fact: &str) -> Vec<u8> {
+    serde_json::from_str::<ethrelay_core::Fact>(fact)
+        .unwrap()
+        .commitment()
+        .to_vec()
+}
+
+/// One step as the played host and the played relay's plugin saw it, up
+/// to its submit.
+struct Step {
+    /// The bridge's own action, as it was added to the transaction.
+    method: String,
+    data: Vec<u8>,
+    /// What the relay's plugin was handed.
+    fact: String,
+    witness: Vec<u8>,
+    /// What the relay's plugin answered: the claim it attached.
+    claim: Vec<u8>,
+    /// The opener's submit, still to be answered.
+    submit: Envelope,
+}
+
+/// Plays one step up to the relay's plugin being asked: the host opens
+/// transaction `handle` and takes the bridge's one action. Answers the
+/// action and the message to the relay's plugin (not yet answered).
+fn step_asked(handle: u64) -> (String, Vec<u8>, Envelope) {
+    let open = next("tx_open");
+    assert_eq!(open.to, HOST);
+    broker::reply(plugin, open.request, OK, psio::to_pssz(&handle));
+    let add = next("tx_add");
+    let added = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
+    assert_eq!(added.handle, handle);
+    assert_eq!(added.actions.len(), 1, "one action, this service's");
+    let action = added.actions.into_iter().next().unwrap();
+    broker::reply(plugin, add.request, OK, Vec::new());
+    // (The action is on the transaction before the relay's plugin is asked.)
+    let attach = next("attach");
+    assert_eq!(
+        attach.to, "ethrelay",
+        "the relay's plugin is asked, by its app's name"
+    );
+    (action.method, action.data, attach)
+}
+
+/// Plays one step up to its submit: as [`step_asked`], and then the
+/// relay's plugin attaches what it was handed and answers the claim its
+/// own code makes of the fact.
+fn step_sent(handle: u64) -> Step {
+    let (method, data, attach) = step_asked(handle);
+    let asked = psio::from_pssz::<ethrelay_client_api::api::args::attach>(&attach.body).unwrap();
+    assert_eq!(asked.tx, handle, "the transaction that was opened");
+    let claim = claim_by_the_relay(&asked.fact);
+    broker::reply(plugin, attach.request, OK, psio::to_pssz(&claim));
+    let submit = next("tx_submit");
+    assert_eq!(submit.to, HOST);
+    assert_eq!(
+        psio::from_pssz::<args::tx_submit>(&submit.body)
+            .unwrap()
+            .handle,
+        handle
+    );
+    Step {
+        method,
+        data,
+        fact: asked.fact,
+        witness: asked.witness,
+        claim,
+        submit,
+    }
 }
 
 /// A new client with `user` signed in ("": a visitor). A signed-in
@@ -95,7 +190,7 @@ fn claim_of(name: &str) -> Vec<u8> {
 const BLOCK: &str = "9f3c0000000000000000000000000000000000000000000000000000000000aa";
 
 #[test]
-fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
+fn a_proof_is_one_transaction_of_the_bridges_action_with_the_evidence_the_relays_plugin_attaches() {
     start("alicesmith");
     // A deposit: the receipt's proof, the Ethereum block it is in, no batch.
     broker::request(
@@ -105,12 +200,9 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
         "prove",
         psio::to_pssz(&(step("deposit", Some(BLOCK), None, None),)),
     );
-    let submit = one(sent(), "submit_with");
-    assert_eq!(submit.to, HOST);
-    let sent_with = psio::from_pssz::<args::submit_with>(&submit.body).unwrap();
-    assert_eq!(sent_with.actions.len(), 1, "one action, this service's");
-    assert_eq!(sent_with.actions[0].method, "deposit");
-    let (block, fact_json): (String, String) = psio::from_pssz(&sent_with.actions[0].data).unwrap();
+    let sent_step = step_sent(71);
+    assert_eq!(sent_step.method, "deposit");
+    let (block, fact_json): (String, String) = psio::from_pssz(&sent_step.data).unwrap();
     assert_eq!(block, BLOCK);
     // The fact as the service will read it, and the claim the service will look for:
     // the fixture's (made by ethrelay-core's own example with the witness checked).
@@ -118,19 +210,19 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
         serde_json::from_str::<serde_json::Value>(&fact_json).unwrap(),
         fixture()["proofs"]["deposit"]["fact"]
     );
-    assert_eq!(sent_with.evidence.len(), 1);
-    let piece = &sent_with.evidence[0];
-    assert_eq!(piece.verify_service, "ethrelay+255");
-    assert_eq!(piece.claim, claim_of("deposit"));
-    assert_eq!(piece.claim.len(), 32);
+    // THE RELAY'S PLUGIN WAS HANDED that same fact, as the action carries
+    // it, and the proof as it came; the claim it attached is the fixture's.
+    assert_eq!(sent_step.fact, fact_json);
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&piece.proof).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&sent_step.witness).unwrap(),
         fixture()["proofs"]["deposit"]["witness"]
     );
-    assert!(host::evidence_out_of_bounds(&sent_with.evidence).is_none());
+    assert_eq!(sent_step.claim, claim_of("deposit"));
+    assert_eq!(sent_step.claim.len(), 32);
+    assert!(sent_step.witness.len() <= host::MAX_PROOF);
     broker::reply(
         plugin,
-        submit.request,
+        sent_step.submit.request,
         OK,
         psio::to_pssz(&host::Applied {
             id: "ab".repeat(32),
@@ -153,6 +245,8 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
     );
     // Followed: the credit comes by the bridge's events; nothing is read.
     assert!(out.iter().all(|e| !e.method.starts_with("read")), "{out:?}");
+    // (An applied transaction is not dropped.)
+    assert!(out.iter().all(|e| e.method != "tx_drop"), "{out:?}");
 
     // A batch's execution: the same kind of receipt, with the batch it finalizes.
     broker::request(
@@ -167,21 +261,19 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
             None,
         ),)),
     );
-    let submit = one(sent(), "submit_with");
-    let sent_with = psio::from_pssz::<args::submit_with>(&submit.body).unwrap();
-    assert_eq!(sent_with.actions[0].method, "complete");
-    let (batch, block, _fact): (u64, String, String) =
-        psio::from_pssz(&sent_with.actions[0].data).unwrap();
+    let sent_step = step_sent(72);
+    assert_eq!(sent_step.method, "complete");
+    let (batch, block, _fact): (u64, String, String) = psio::from_pssz(&sent_step.data).unwrap();
     assert_eq!(
         (batch, block.as_str()),
         (3, BLOCK),
         "the block as the service keys it: no 0x, lower case"
     );
-    assert_eq!(sent_with.evidence[0].claim, claim_of("completed"));
+    assert_eq!(sent_step.claim, claim_of("completed"));
     // The chain's refusal is the caller's failure, in the service's words.
     broker::reply(
         plugin,
-        submit.request,
+        sent_step.submit.request,
         ERROR,
         psio::to_pssz(&"chain: Missing verified Ethereum evidence claim".to_string()),
     );
@@ -203,25 +295,18 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
             "prove",
             psio::to_pssz(&(step(name, None, None, None),)),
         );
-        let submit = one(sent(), "submit_with");
-        let sent_with = psio::from_pssz::<args::submit_with>(&submit.body).unwrap();
-        assert_eq!(sent_with.actions[0].method, "relay");
-        let (_fact, child): (String, Option<String>) =
-            psio::from_pssz(&sent_with.actions[0].data).unwrap();
+        let sent_step = step_sent(73);
+        assert_eq!(sent_step.method, "relay");
+        let (_fact, child): (String, Option<String>) = psio::from_pssz(&sent_step.data).unwrap();
         assert_eq!(child, None);
-        assert_eq!(sent_with.evidence[0].claim, claim_of(name), "{name}");
-        assert!(
-            sent_with.evidence[0].proof.len() > 100_000
-                && sent_with.evidence[0].proof.len() <= host::MAX_PROOF
-        );
-        // A host that carries no evidence (a browser's, today) refuses in its own words: the caller's failure.
+        assert_eq!(sent_step.claim, claim_of(name), "{name}");
+        assert!(sent_step.witness.len() > 100_000 && sent_step.witness.len() <= host::MAX_PROOF);
+        // A host that will not sign it refuses in its own words at the submit: the caller's failure.
         broker::reply(
             plugin,
-            submit.request,
+            sent_step.submit.request,
             ERROR,
-            psio::to_pssz(
-                &"refused: no verify service is known to be eth's: evidence is refused".to_string(),
-            ),
+            psio::to_pssz(&"refused: a transaction with evidence is not signed here".to_string()),
         );
         let reply = sent()
             .into_iter()
@@ -230,7 +315,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
         assert_eq!(reply.method, ERROR);
         assert!(psio::from_pssz::<String>(&reply.body)
             .unwrap()
-            .contains("evidence is refused"));
+            .contains("evidence is not signed here"));
     }
     // A relay that was applied: its id. Nothing is read (Ethereum's
     // finality is the relay's own app's to say).
@@ -241,10 +326,10 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
         "prove",
         psio::to_pssz(&(step("deposit_update", None, None, None),)),
     );
-    let submit = one(sent(), "submit_with");
+    let sent_step = step_sent(74);
     broker::reply(
         plugin,
-        submit.request,
+        sent_step.submit.request,
         OK,
         psio::to_pssz(&host::Applied {
             id: "cd".repeat(32),
@@ -266,6 +351,107 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_its_evidence() {
     );
 }
 
+/// THE FAULTS THIS CATCHES: a transaction submitted without the evidence
+/// its action needs (the relay's plugin, or the host through it, refused
+/// to attach it), or with evidence for another claim than the one the
+/// bridge's action will look for; and an opened transaction left open.
+#[test]
+fn what_the_relays_plugin_does_not_attach_is_not_published() {
+    start("alicesmith");
+    // THE HOST REFUSES THE RELAY'S EVIDENCE (a host that does not take an
+    // app's own validator yet says so through the relay's plugin): the
+    // caller's failure, in those words; the transaction is dropped, and
+    // nothing is submitted.
+    broker::request(
+        plugin,
+        VIEW,
+        21,
+        "prove",
+        psio::to_pssz(&(step("deposit", Some(BLOCK), None, None),)),
+    );
+    let (_method, _data, attach) = step_asked(81);
+    let words = "refused: \"ethrelay+255\" is not an account's name";
+    broker::reply(
+        plugin,
+        attach.request,
+        ERROR,
+        psio::to_pssz(&words.to_string()),
+    );
+    let dropped = next("tx_drop");
+    assert_eq!(
+        psio::from_pssz::<args::tx_drop>(&dropped.body)
+            .unwrap()
+            .handle,
+        81
+    );
+    broker::reply(plugin, dropped.request, OK, Vec::new());
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "tx_submit"), "{out:?}");
+    let reply = out.iter().find(|e| e.in_reply_to == Some(21)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(
+        psio::from_pssz::<String>(&reply.body)
+            .unwrap()
+            .contains("is not an account's name"),
+        "the host's own words reach the caller"
+    );
+
+    // THE RELAY'S PLUGIN ANSWERS ANOTHER CLAIM than this fact's: what it
+    // attached is not what the bridge's action will look for. Dropped.
+    broker::request(
+        plugin,
+        VIEW,
+        22,
+        "prove",
+        psio::to_pssz(&(step("deposit", Some(BLOCK), None, None),)),
+    );
+    let (_method, _data, attach) = step_asked(82);
+    broker::reply(plugin, attach.request, OK, psio::to_pssz(&vec![7u8; 32]));
+    let dropped = next("tx_drop");
+    broker::reply(plugin, dropped.request, OK, Vec::new());
+    let out = sent();
+    assert!(out.iter().all(|e| e.method != "tx_submit"), "{out:?}");
+    let reply = out.iter().find(|e| e.in_reply_to == Some(22)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    assert!(psio::from_pssz::<String>(&reply.body)
+        .unwrap()
+        .contains("a claim that is not this fact's"));
+
+    // The first of two steps is not attached: nothing was published, and
+    // the second is never begun.
+    let two = format!(
+        "[{},{}]",
+        step("deposit_update", None, None, None),
+        step("deposit", Some(BLOCK), None, None)
+    );
+    broker::request(plugin, VIEW, 23, "prove", psio::to_pssz(&(two,)));
+    let (method, _data, attach) = step_asked(83);
+    assert_eq!(method, "relay");
+    broker::reply(
+        plugin,
+        attach.request,
+        ERROR,
+        psio::to_pssz(&"this is not a witness of the relay's: no".to_string()),
+    );
+    let dropped = next("tx_drop");
+    broker::reply(plugin, dropped.request, OK, Vec::new());
+    let out = sent();
+    assert!(
+        out.iter()
+            .all(|e| e.method != "tx_open" && e.method != "tx_submit"),
+        "{out:?}"
+    );
+    let reply = out.iter().find(|e| e.in_reply_to == Some(23)).unwrap();
+    assert_eq!(reply.method, ERROR);
+    let words = psio::from_pssz::<String>(&reply.body).unwrap();
+    assert!(
+        words.contains(
+            "step 1 of 2: this is not a witness of the relay's: no; nothing was published"
+        ),
+        "{words}"
+    );
+}
+
 #[test]
 fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_before_was_applied() {
     start("alicesmith");
@@ -278,16 +464,36 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
     broker::request(plugin, VIEW, 11, "prove", psio::to_pssz(&(answer.clone(),)));
     let out = sent();
     assert_eq!(
-        out.iter().filter(|e| e.method == "submit_with").count(),
+        out.iter().filter(|e| e.method == "tx_open").count(),
         1,
         "the second waits for the first"
     );
-    let submit = one(out, "submit_with");
-    let first = psio::from_pssz::<args::submit_with>(&submit.body).unwrap();
+    // (Put back for the step's own reading: one transaction was opened.)
+    let open = one(out, "tx_open");
+    broker::reply(plugin, open.request, OK, psio::to_pssz(&91u64));
+    let add = next("tx_add");
+    let added = psio::from_pssz::<args::tx_add>(&add.body).unwrap();
     assert_eq!(
-        (first.actions[0].method.as_str(), first.evidence.len()),
-        ("relay", 1)
+        (added.handle, added.actions[0].method.as_str()),
+        (91, "relay")
     );
+    broker::reply(plugin, add.request, OK, Vec::new());
+    let attach = next("attach");
+    let asked = psio::from_pssz::<ethrelay_client_api::api::args::attach>(&attach.body).unwrap();
+    assert_eq!(asked.tx, 91);
+    assert_eq!(claim_by_the_relay(&asked.fact), claim_of("deposit_update"));
+    broker::reply(
+        plugin,
+        attach.request,
+        OK,
+        psio::to_pssz(&claim_by_the_relay(&asked.fact)),
+    );
+    let out = sent();
+    assert!(
+        out.iter().all(|e| e.method != "tx_open"),
+        "the second is not begun before the first was applied: {out:?}"
+    );
+    let submit = one(out, "tx_submit");
     broker::reply(
         plugin,
         submit.request,
@@ -300,16 +506,15 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
             }),
         }),
     );
-    let submit = one(sent(), "submit_with");
-    let second = psio::from_pssz::<args::submit_with>(&submit.body).unwrap();
+    let second = step_sent(92);
     assert_eq!(
-        (second.actions[0].method.as_str(), &second.evidence[0].claim),
+        (second.method.as_str(), &second.claim),
         ("deposit", &claim_of("deposit"))
     );
     // The chain refuses the second: the failure says where it stopped and what was published.
     broker::reply(
         plugin,
-        submit.request,
+        second.submit.request,
         ERROR,
         psio::to_pssz(&"chain: ETH deposit already credited".to_string()),
     );
@@ -332,10 +537,10 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
     );
     broker::request(plugin, VIEW, 12, "prove", psio::to_pssz(&(list,)));
     for block in [47u32, 48] {
-        let submit = one(sent(), "submit_with");
+        let sent_step = step_sent(block as u64);
         broker::reply(
             plugin,
-            submit.request,
+            sent_step.submit.request,
             OK,
             psio::to_pssz(&host::Applied {
                 id: format!("{block:064x}"),
@@ -442,7 +647,8 @@ fn a_proof_that_is_not_a_clients_to_publish_is_refused_before_anything_is_sent()
     );
     let out = sent();
     assert!(
-        out.iter().all(|e| !e.method.starts_with("submit")),
+        out.iter()
+            .all(|e| !e.method.starts_with("submit") && !e.method.starts_with("tx_")),
         "{out:?}"
     );
     assert_eq!(
@@ -458,5 +664,7 @@ fn a_proof_that_is_not_a_clients_to_publish_is_refused_before_anything_is_sent()
         psio::to_pssz(&(step("deposit", Some(BLOCK), None, None),)),
     );
     assert!(answer.unwrap_err().starts_with("not-signed-in"));
-    assert!(sent().iter().all(|e| !e.method.starts_with("submit")));
+    assert!(sent()
+        .iter()
+        .all(|e| !e.method.starts_with("submit") && !e.method.starts_with("tx_")));
 }

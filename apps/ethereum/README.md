@@ -74,7 +74,7 @@ the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (5), the test evidence (27), the development node (14), the plugin (56), the page (92), the terminal view (8), 9 tests on a simulated chain
+./build.sh test                   # the rules (5), the test evidence (27), the development node (14), the plugin (57), the page (92), the terminal view (8), 9 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
 ./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
@@ -196,10 +196,22 @@ client's `outside` call and only inside a call a page made.
 
 `prove(steps)` takes what a proof source answers (one step, a list, or
 `{"steps": [...]}`; a step is `{"fact", "witness", "block"?, "batch"?,
-"child"?}`) and publishes each step as one transaction of the bridge's
-own action with its evidence (verify service `ethrelay+255`, the claim
-the fact's commitment), the next when the one before was applied. The
-terminal view reads the steps from a file the user names.
+"child"?}`) and publishes each step as one transaction, the next when
+the one before was applied. The terminal view reads the steps from a
+file the user names.
+
+A step's transaction has two authors. The bridge's plugin opens it and
+adds its own action, and nothing else. The evidence is the relay's: the
+bridge's plugin hands the open transaction to the relay's plugin
+(`attach(tx, fact, witness)`), which attaches the witness for its own
+validator, `ethrelay+255`, with the claim (the fact's commitment by the
+relay's code) and answers that claim. A host takes evidence for an app's
+validator from that app's own plugin and from no other
+(gofractally/psibase#2954), so the bridge's plugin never names the
+validator to its host. It submits only when the claim it was answered is
+the one its action looks for; when the relay's plugin or the host
+refuses, or the claim is another, the transaction is dropped and the
+step fails with nothing published.
 
 ### The views
 
@@ -760,7 +772,8 @@ which starts and stops its own node on a free port.
 - `tokens2` is `tokens`: a transfer has `flags` and `terms`; the held
   escrow's offer is "trustee and beneficiary may withdraw"; a token has no
   NFT (the bridge is its issuer for good); supply is `issued - retired`.
-- The validator is `ethrelay+255`, not `verify-eth`.
+- The validator is `ethrelay+255`, not `verify-eth`, and its evidence is
+  attached by the relay's plugin, not by the bridge's (see `prove`).
 - The query service asks for no flag: it used `isPrivileged` to open the
   relay's and the signing service's tables. It now ASKS the signing
   service (`signhash.findRequest`), and ends with `serve_site`.

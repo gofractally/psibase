@@ -953,6 +953,7 @@ version = "0.29.0"
 dependencies = [
  "ethrelay",
  "ethrelay-client-api",
+ "ethrelay-core",
  "psibase",
  "psibase_client_plugin",
  "psio",

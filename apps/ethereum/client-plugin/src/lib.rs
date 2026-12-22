@@ -15,8 +15,10 @@
 //! A proof of what happened on Ethereum (finality, a deposit, a batch's
 //! execution) is published by `prove`: one transaction of the bridge's
 //! action WITH ITS EVIDENCE, the claim checked by the relay's validator
-//! (`ethrelay+255`). The plugin is handed the proof; it has no source of
-//! one.
+//! (`ethrelay+255`). The validator is the relay's, so THE RELAY'S PLUGIN
+//! ATTACHES THE EVIDENCE to the transaction this plugin opens and hands
+//! it (gofractally/psibase#2954): this plugin adds its own action and
+//! submits. The plugin is handed the proof; it has no source of one.
 //!
 //! FOR THE BRIDGE it sends nothing to Ethereum: see
 //! `ethereum_client_api::EthCall`.
@@ -202,6 +204,47 @@ async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
     }
 }
 
+/// PUBLISHES ONE PROOF STEP: one transaction of this service's one action
+/// with the evidence that action requires, WHICH THE RELAY'S PLUGIN
+/// ATTACHES. The evidence is for the relay's validator, and a host takes
+/// that account in evidence from the relay's own plugin and from no
+/// other: so this plugin opens the transaction, adds its action, hands
+/// the transaction to the relay's plugin with the fact and its proof,
+/// and submits. Evidence adds no action, so nobody is asked: every action
+/// is this app's own, asked for by this app's own view. The claim the
+/// relay's plugin attached is held to the one this plugin's action will
+/// look for; anything else and the transaction is dropped unsent. A host
+/// that carries no evidence, or refuses the relay's, refuses in its own
+/// words, and that is this call's failure.
+async fn publish(proof: logic::Proof) -> Result<host::Applied> {
+    let transaction = host::open_transaction().await?;
+    let attached: Result<()> = async {
+        transaction.add(proof.method, proof.args).await?;
+        // (Nobody is asked a question for evidence, so the call keeps the
+        // runtime's own limit: past it the transaction is dropped below.)
+        let relay = ethrelay_client_api::api::Proxy(Remote::new(live::RELAY));
+        let claim = relay
+            .attach(transaction.handle(), proof.fact, proof.proof)
+            .await?;
+        if claim != proof.claim {
+            return Err(Error::new(
+                "the relay's plugin attached a claim that is not this fact's: nothing was published",
+            ));
+        }
+        Ok(())
+    }
+    .await;
+    match attached {
+        Ok(()) => transaction.submit().await,
+        Err(error) => {
+            // (Nothing was sent; the transaction ends with this request
+            // in any case.)
+            let _ = transaction.drop().await;
+            Err(error)
+        }
+    }
+}
+
 impl ApiHandler for Bridge {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         // Another account: every open query is answered for who is signed
@@ -375,16 +418,9 @@ impl ApiHandler for Bridge {
         let mut ids = Vec::with_capacity(count);
         let mut failure = None;
         for (n, proof) in proofs.into_iter().enumerate() {
-            // One transaction of this service's one action, with the
-            // evidence that action requires. The host says which verify
-            // services are this app's (from the chain) and holds the
-            // bounds; a host that carries no evidence refuses here, in
-            // its own words. A step waits for the one before it to be
-            // applied: a header is relayed onto what the last one made known.
-            let mut transaction = host::transaction();
-            transaction.add(proof.method, proof.args);
-            transaction.evidence(logic::VERIFY_SERVICE, proof.claim, proof.proof);
-            match transaction.submit().await {
+            // A step waits for the one before it to be applied: a header
+            // is relayed onto what the last one made known.
+            match publish(proof).await {
                 Ok(applied) => ids.push(applied.id),
                 Err(error) => {
                     // The same kind of failure, saying where it stopped.

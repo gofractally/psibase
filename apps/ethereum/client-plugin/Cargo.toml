@@ -22,6 +22,10 @@ ethbridge = { path = "../service" }
 # of its fact, computed by the same code. (A witness is checked on the
 # chain, by the validator, not here.)
 ethrelay-core = { path = "../../eth-relay/core" }
+# The relay's client plugin is ASKED to attach a proof to this plugin's
+# transaction (its `attach`): the evidence is for the relay's validator,
+# which a host takes from the relay's own plugin and from no other.
+ethrelay-client-api = { path = "../../eth-relay/client-plugin/api" }
 # The account's own Ethereum wallet: an address from a public key the vault
 # gave, and the `v` of a signature the vault made (it is recovered with
 # both ids). The same library, with the same features, that the bridge's
