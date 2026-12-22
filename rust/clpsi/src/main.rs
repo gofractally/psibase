@@ -538,6 +538,7 @@ fn new_passphrase() -> Result<String> {
 }
 
 /// The signed-in account is signed out of this home ([`keep::sign_out`]):
+/// the vault forgets it (its key roots and its unlocked signing key),
 /// the passphrase clpsi kept for its key is removed, and the key it
 /// opened, which nobody can open any more, is deleted from the vault. A
 /// key under a passphrase the user typed stays, as before. What REMAINS
@@ -555,8 +556,8 @@ impl keep::Keys for VaultClient {
     fn opens(&self, name: &str, secret: &str) -> bool {
         VaultClient::opens(self, name, secret)
     }
-    fn put_aside(&self, name: &str) -> Result<std::path::PathBuf> {
-        VaultClient::put_aside(self, name)
+    fn forget(&self, name: &str, aside: bool) -> Result<Option<std::path::PathBuf>> {
+        VaultClient::forget(self, name, aside)
     }
     fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
         VaultClient::discard(self, name, aside)

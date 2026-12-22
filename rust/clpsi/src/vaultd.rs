@@ -58,7 +58,10 @@ pub(crate) struct Ask {
     /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
     /// no items; answers a public key). `put_aside` forgets them and the
     /// account's unlocked signing key (the roots are made again from the
-    /// passkey at the next sign-in through the browser).
+    /// passkey at the next sign-in through the browser). `forget` is THE
+    /// SIGN-OUT (`name`: the account): the same two are forgotten and the
+    /// key's file stays; with `text` `aside` the file is put aside too,
+    /// and its new name is answered.
     ///
     /// THE LOCK. Answered while locked: `status` (a packed [`Status`]),
     /// `unlock_vault` (`passphrase`: the vault's password), `set_password`
@@ -143,6 +146,7 @@ pub(crate) const OPS: &[&str] = &[
     "import",
     "put_aside",
     "discard",
+    "forget",
     "take_in",
     "has_roots",
     "app_decap",
@@ -291,7 +295,9 @@ impl Wasm {
 /// WHAT THE VAULT PROCESS AND clpsi SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
 /// vault's password every time; 3: `put_aside` forgets the account's
-/// unlocked signing key too). The process outlives the program that
+/// unlocked signing key too, and `forget` is new, which a process from
+/// before does not know: the sign-out then says that the vault did not
+/// forget the account). The process outlives the program that
 /// started it, so after clpsi is replaced an older process may still run,
 /// with the older rules. clpsi does not talk to it: every answer carries
 /// the number, and another number is refused IN WORDS that say what to do
@@ -649,6 +655,36 @@ impl Server {
         })
     }
 
+    /// THE SIGN-OUT: what the process holds of the account `name` goes.
+    /// The box of its key roots is dropped, so that no unlock brings them
+    /// back, and the module forgets its unlocked signing key and its
+    /// roots. With `text` `aside` the key's file is put aside too, as
+    /// `put_aside` does (no such file: nothing to put aside, and that is
+    /// no refusal). NOTHING IS OPENED OR READ, no password and no
+    /// passphrase is taken, and nothing is answered but the new name of
+    /// that file.
+    fn forget(&mut self, ask: &Ask) -> Result<Answer> {
+        let aside = match ask.text.as_str() {
+            "" => false,
+            "aside" => true,
+            _ => bail!("forget takes `aside` or nothing"),
+        };
+        // What is held goes first: whatever becomes of the file, the roots and the key are gone.
+        self.lock.boxes.remove(&ask.name);
+        self.module(Request {
+            method: method::FORGET.to_string(),
+            name: ask.name.clone(),
+            ..Request::default()
+        })?;
+        Ok(Answer {
+            text: match aside && self.key_path(&ask.name)?.exists() {
+                true => set_aside(&self.home, &ask.name)?,
+                false => String::new(),
+            },
+            ..Answer::default()
+        })
+    }
+
     fn key_path(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty()
             || !name
@@ -738,6 +774,7 @@ impl Server {
                 return Ok(Answer::default());
             }
             "take_in" => self.take_in(ask)?,
+            "forget" => self.forget(ask)?,
             "set_idle" => {
                 let seconds: u64 = ask
                     .text
@@ -1600,6 +1637,17 @@ impl VaultClient {
             .home
             .path("keys")
             .join(self.ask(Self::named("put_aside", name))?.text))
+    }
+    /// THE SIGN-OUT (`forget`): the vault process forgets the account,
+    /// its key roots and its unlocked signing key, and with `aside` its
+    /// key's file is put aside too (where it is now; none: the vault has
+    /// no such file). Nothing is opened and nobody is asked anything.
+    pub fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>> {
+        let answer = self.ask(Ask {
+            text: if aside { "aside" } else { "" }.to_string(),
+            ..Self::named("forget", name)
+        })?;
+        Ok((!answer.text.is_empty()).then(|| self.home.path("keys").join(answer.text)))
     }
     /// Whether a passphrase opens a key. Nothing is unlocked by asking.
     pub fn opens(&self, name: &str, passphrase: &str) -> bool {
@@ -2483,8 +2531,9 @@ mod tests {
                 },
                 true,
             ),
-            // (Last: it forgets the roots.)
+            // (Last: they forget the roots.)
             (named("put_aside"), true),
+            (named("forget"), true),
         ];
         let mut asked = std::collections::BTreeSet::new();
         for (ask, answered) in asks {
@@ -3040,6 +3089,137 @@ mod tests {
         tidy(&dir);
     }
 
+    /// The vault process a test's client asks ([`super::VaultClient::within`]), to ask it directly.
+    fn inside(client: &super::VaultClient) -> std::sync::MutexGuard<'_, super::Server> {
+        client.within.as_ref().unwrap().lock().unwrap()
+    }
+
+    /// The vault locks and is unlocked again: what it holds then is what its boxes held.
+    fn locked_and_unlocked(server: &mut super::Server) {
+        for (op, passphrase) in [("lock_now", ""), ("unlock_vault", PASSWORD)] {
+            server
+                .handle(super::Ask {
+                    op: op.into(),
+                    passphrase: passphrase.into(),
+                    ..super::Ask::default()
+                })
+                .unwrap();
+        }
+    }
+
+    /// `forget`, THE OPERATION: of one account, by a name that is a key's name, with its key's file or
+    /// without it.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): a text that is neither `aside`
+    /// nor nothing taken for nothing; the module taking what is no name; the file put aside unasked; the
+    /// file left where it was asked aside; an account with no file refused.
+    #[test]
+    fn forget_is_of_one_account_by_its_name_with_its_keys_file_or_without() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-forget-{}", std::process::id()));
+        let (mut server, _, bobs, _) = with_alice_and_bob(&dir);
+        let forget = |server: &mut super::Server, name: &str, text: &str| {
+            server.handle(super::Ask {
+                op: "forget".into(),
+                name: name.into(),
+                text: text.into(),
+                ..super::Ask::default()
+            })
+        };
+        let both = vec!["alice".to_string(), "bob".to_string()];
+        let bob = answered_for(&mut server, "bob", &bobs);
+        // What is no name, and a word that is neither `aside` nor nothing: refused, nothing forgotten or moved.
+        for (name, text, why) in [
+            ("", "", "a key's name is"),
+            ("../bob", "", "a key's name is"),
+            ("bob.key", "", "a key's name is"),
+            ("bob", "all", "forget takes `aside` or nothing"),
+        ] {
+            let said = refusal(forget(&mut server, name, text));
+            assert!(said.starts_with(why), "{name:?} {text:?}: {said}");
+        }
+        assert_eq!(
+            (answered_for(&mut server, "bob", &bobs), server.names()),
+            (bob, both.clone())
+        );
+        // Without its file: the file stays where it is, and nothing is answered.
+        let answer = forget(&mut server, "alice", "").unwrap();
+        assert_eq!((answer.text.as_str(), server.names()), ("", both));
+        // With it: the file is put aside, and its new name is the answer.
+        let answer = forget(&mut server, "bob", "aside").unwrap();
+        assert_eq!(
+            (answer.text, server.names()),
+            (
+                format!("bob.aside-{}", std::process::id()),
+                vec!["alice".to_string()]
+            )
+        );
+        // An account the vault has no file of: nothing to put aside, and that is no refusal.
+        assert_eq!(refusal(forget(&mut server, "carol", "aside")), "ANSWERED");
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT, THE KEY UNDER A PASSPHRASE THE PERSON TYPED (clpsi keeps nothing for it): the key's file
+    /// is the person's own and stays, and the vault forgets the account all the same. Every request that
+    /// needs her roots or her signing key is answered as on a home she never signed in on, at once and
+    /// after the vault locked and was unlocked again; nothing is said, for nothing remains; and the other
+    /// account is answered as before.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the sign-out telling the vault
+    /// only where a key goes aside, as before; `forget` leaving the roots' box (the unlock brings them
+    /// back); not telling the module; dropping every account's box; putting the file aside unasked.
+    #[test]
+    fn signing_out_forgets_the_account_where_its_key_is_the_persons_own_and_stays() {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-out-typed-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("typed", "alice", &alices);
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        assert!(said.is_empty(), "{said:?}");
+        let mut server = inside(&client);
+        assert_eq!(answered_for(&mut server, "alice", &alices), never);
+        assert_eq!(
+            (answered_for(&mut server, "bob", &bobs), server.names()),
+            (bob.clone(), vec!["alice".to_string(), "bob".to_string()])
+        );
+        // (Locked, the module forgot every signing key: of bob, what his roots answer is compared.)
+        locked_and_unlocked(&mut server);
+        assert_eq!(answered_for(&mut server, "alice", &alices), never);
+        assert_eq!(answered_for(&mut server, "bob", &bobs)[3..], bob[3..]);
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT, THE KEY UNDER A PASSPHRASE clpsi MADE AND KEPT: the vault forgets the account and puts
+    /// its key aside in the one operation, and with the passphrase confirmed gone that file is deleted:
+    /// nothing of the key remains, and nothing is said.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `forget` leaving the file where
+    /// it was asked aside; the sign-out asking it without the file.
+    #[test]
+    fn signing_out_deletes_the_key_clpsi_kept_a_passphrase_for_and_the_vault_forgets_the_account() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-out-kept-{}", std::process::id()));
+        let (server, alices, _, _) = with_alice_and_bob(&dir);
+        let never = never_answered_for("kept", "alice", &alices);
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        keep.keep("alice", "correct horse").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        assert!(said.is_empty(), "{said:?}");
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir.join("keys"), &dir.join("keys"), &mut left);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["bob.key"]);
+        assert_eq!(answered_for(&mut inside(&client), "alice", &alices), never);
+        // (Asked aside once more, there is no file of hers: the client reads no name as no file.)
+        assert_eq!(
+            client
+                .forget("alice", true)
+                .map_err(|error| format!("{error:#}")),
+            Ok(None)
+        );
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
     // ------------------------------------------------------------------
     // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
     // seen to fail with (planted with the operations unchanged, then taken out).
@@ -3374,12 +3554,13 @@ mod tests {
             "lock_now",
             "stop",
         ];
-        const REFUSED: [&str; 20] = [
+        const REFUSED: [&str; 21] = [
             "names",
             "generate",
             "import",
             "put_aside",
             "discard",
+            "forget",
             "has_roots",
             "app_decap",
             "app_sign",
