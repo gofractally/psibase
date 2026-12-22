@@ -60,6 +60,7 @@ import type { ChangedKey } from "./hooks";
 import { asked, known as always, mapped } from "./watch";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
+import { hostRelayOf } from "./host-relay";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
@@ -571,6 +572,27 @@ connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, p
 const peerReady = () => !!who && !!carry && apart === undefined && device === who;
 /** This network's own origin (the dock's host less its first label): the provider an account that names none is asked at. */
 const ownProvider = () => `${here.protocol}//${here.host.slice(here.host.indexOf(".") + 1)}`;
+// THE SERVERS A CONNECTION MAY TRY (host-relay.ts), handed to an app's page that asks `dock.peer.iceServers()`: the
+// relay of the account's own host, and what the person configured themselves. Asked only when an app asks.
+const hostRelay = hostRelayOf({
+    // (The hosts the account lists as its own: the Hosts registry's own plugin, asked as that app's view; the dock's hooks.)
+    hosts: () => hooks.myHosts(),
+    // NOT BUILT: THE DOCK HAS NO WAY TO A HOST. This page may contact no host itself (its content policy; XFILES.md
+    // "Reaching a host: one path"), and the dock's own client plugin has no call that opens the dock's session at the
+    // account's host and asks its `GET /v1/ice` in the envelope. Until it has one, an account that lists a host is
+    // answered `unreachable` (its host was not asked), never "no relay". What comes here then is that call's answer:
+    // the host's status, its state word and its body, as they are.
+    ask: () => Promise.reject(new Error("the dock has no way to a host yet")),
+    // (psio, which unpacks the host's record: loaded when a host first answers.)
+    read: (body) => import("./host-relay-codec").then((m) => m.iceOf(body)),
+    // NOT BUILT: the person's own servers, a setting of Home's (gofractally/psibase#3024, part 3). None.
+    own: () => ({ stun: [], turn: [] }),
+    now: () => Date.now(),
+    later: (run, ms) => {
+        const timer = window.setTimeout(run, ms);
+        return () => window.clearTimeout(timer);
+    },
+});
 const peer = peerRouter({
     who: () => (peerReady() ? who : null),
     tell: (id, message) => {
@@ -600,6 +622,7 @@ const peer = peerRouter({
         now: () => Date.now(),
         warn: (text) => console.warn(text),
     }),
+    relay: hostRelay,
     link: (provider, delivery, opened) => {
         const as = who ?? "";
         return introLink({
