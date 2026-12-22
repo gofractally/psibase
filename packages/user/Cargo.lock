@@ -4103,6 +4103,7 @@ dependencies = [
  "psibase_macros",
  "psibase_service",
  "psio",
+ "r-ipfs",
  "serde",
  "serde_json",
 ]
