@@ -1148,8 +1148,9 @@ function Show() {
  * token is one of its two (`market`), and Spot alone, plain, where it is not. Never a choice of three.
  * THE TOKEN IS THE AMOUNT'S UNIT, and nothing in the dialog names it again: between the wallet and Spot, the token it
  * was opened for; with a margin account as a place, chosen at the amount from the market's two.
- * Under the amount, what the From place has of it ("Available": of the wallet or Spot, the balance to its last digit;
- * of the margin account, the most that can leave now), and Max, which fills the amount with it. WHAT THE WALLET HAS IS THE WALLET'S TO SAY: where it has not let this app
+ * Under the amount, what the From place has of it ("Available": of the wallet or Spot, the balance; of the margin
+ * account, the most that can leave now; each to its last digit, for a figure rounded for reading could say more than
+ * is there), and Max, which fills the amount with it. WHAT THE WALLET HAS IS THE WALLET'S TO SAY: where it has not let this app
  * read, "Show" stands for the figure (the wallet's one question) and a transfer goes for the wallet to answer. "SHOW"
  * STANDS ONLY THERE: a wallet that was read and has no line of the token has none of it, and the figure is 0.
  * What a transfer of a margin account repays, what is owed after it, the most that can leave and why it would be
@@ -1274,7 +1275,7 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
                 </div>
                 {from === "WALLET" && wallet === null && !unknown && !asking
                     ? <div className="avail" id="mv-r-avail"><span>Available</span><Show /></div>
-                    : (available !== null || unknown || asking) && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{available === null ? "—" : from === "MARGIN" ? read(available, t) : exact(available, t.precision)}</b><button type="button" className="mini" id="mv-max" disabled={!available} onClick={() => setText(fieldText(available ?? 0n, t.precision))}>Max</button></div>}
+                    : (available !== null || unknown || asking) && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{available === null ? "—" : exact(available, t.precision)}</b><button type="button" className="mini" id="mv-max" disabled={!available} onClick={() => setText(fieldText(available ?? 0n, t.precision))}>Max</button></div>}
             </div>
             {margin && m && (
                 <div className="sum">

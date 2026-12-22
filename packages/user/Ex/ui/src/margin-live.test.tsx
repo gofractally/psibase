@@ -1250,7 +1250,8 @@ describe("a transfer, on a network", () => {
         calls = await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2));
         await type("#mv-amt", "5000");
         await settle();
-        expect([text("#mv-avail"), asked]).toEqual([figure(out.most!, 2), [1, 2, 500_000n, "MARGIN", "SPOT"]]);
+        // (what may leave is said to the last unit, as the exchange balance and the wallet are: a figure rounded for reading could say more than is there)
+        expect([text("#mv-avail"), text("#mv-avail") === figure(out.most!, 2), asked]).toEqual([amount(out.most!, 2), false, [1, 2, 500_000n, "MARGIN", "SPOT"]]);
         await press("#ok");
         await settle();
         await press('#mv-place [data-v="WALLET"]');
@@ -1283,7 +1284,7 @@ describe("a transfer, on a network", () => {
         expect([ok().disabled, text("#dmsg")]).toEqual([true, ""]);
         await type("#mv-amt", "189000");
         await settle();
-        expect([ok().disabled, text("#dmsg"), text("#mv-avail")]).toEqual([true, "Your collateral is backing your loan", figure(held.most!, 2)]);
+        expect([ok().disabled, text("#dmsg"), text("#mv-avail")]).toEqual([true, "Your collateral is backing your loan", amount(held.most!, 2)]);
         await press("#ok");
         expect(calls).toEqual([]);
         // (more than the wallet has: the wallet's own figure is the judge, not the move's quote)
