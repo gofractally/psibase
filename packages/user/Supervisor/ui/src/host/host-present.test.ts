@@ -176,10 +176,14 @@ describe("present, for a request the app's own page started", () => {
 });
 
 describe("present, for a request made through THE DOCK (gofractally/psibase#2444)", () => {
-    /** A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin). */
+    /**
+     * A page of `app` in the dock: its channel is the dock's (the frame said so from the page's origin), and A PAGE
+     * (`Channel.page`, as the frame makes the channel of a page the dock carries). Only such a channel has another
+     * app's page put over it; the dock's own channel to an app's plugin has not (host-reads-only.test.ts).
+     */
     const docked = (h: ReturnType<typeof made>, app: string) => {
         const got: Payload[] = [];
-        const channel: Channel = { app, shell: "home", send: (payload) => void got.push(payload) };
+        const channel: Channel = { app, shell: "home", page: true, send: (payload) => void got.push(payload) };
         h.inner.channels.add(channel);
         return { channel, got };
     };
@@ -237,102 +241,44 @@ describe("present, for a request made through THE DOCK (gofractally/psibase#2444
     });
 });
 
-describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and back (WHO-NAVIGATES.md)", () => {
-    const outside = (inReplyTo: number, text: string): Outcome => ({ log: [], outside: [{ to: "shop/view", inReplyTo, method: "error", json: JSON.stringify(text) }], hostCalls: [], error: null, request: 0 }) as unknown as Outcome;
+describe("ON A PAGE AT AN ADDRESS OF ITS OWN: another app's question is not shown, and the page is sent nowhere", () => {
+    // (The trip from such a page to the owning app's approval sheet at the top of the tab, and back, is gone with
+    // gofractally/psibase#2892: an app is used in Home, where the question is shown and the call held. A page that
+    // keeps an address of its own gets the plugin's refusal in the plugin's own words, and that is all.)
     const refusal = `needs-user: tokens ${ID}: shop asks to move 1.0000 psi: that is yours to decide, in tokens`;
-    const asking = () => {
+    const refused = (inReplyTo: number, hostCalls: object[] = []): Outcome => ({ log: [], outside: [{ to: "shop/view", inReplyTo, method: "error", json: JSON.stringify(refusal) }], hostCalls, error: null, request: 0 }) as unknown as Outcome;
+    const hint = { kind: "event", session: 7, name: REQUEST_WAITING, json: JSON.stringify({ route: "request", request: ID, asker: "shop", origin: "shop" }) };
+
+    it("ONE OUTCOME carries the refusal and the `present`, as the broker hands them out: the page gets the plugin's words and nothing rides on them", () => {
+        const h = made();
+        const shop = h.page("shop");
+        const wallet = h.page("tokens");
+        h.inner.open.set(5, { channel: shop.channel, id: 1 });
+        h.inner.process(refused(5, [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false }]));
+        // The whole of what the asking page is sent: one reply, the plugin's own sentence; no token, no address.
+        expect(shop.got).toEqual([{ kind: "reply", id: 1, ok: false, source: "plugin", message: refusal }]);
+        // The `present` itself was carried out in its turn: an open page of the asked app is told that a request waits.
+        expect(wallet.got).toEqual([hint]);
+        expect(h.answers).toEqual([]);
+    });
+
+    it("the `present` in an outcome of its own, ahead of the refusal: the same reply, and the page is told nothing in between", () => {
         const h = made();
         const shop = h.page("shop");
         h.inner.open.set(5, { channel: shop.channel, id: 1 });
-        // The broker told of the wallet's `present` on this chain (not shown: a notification), then the call ended.
         h.call("present", ACROSS, presentation(ID), { notification: true });
-        h.inner.process(outside(5, refusal));
-        const reply = shop.got.at(-1) as Extract<Payload, { kind: "reply"; ok: false }>;
-        return { h, shop, reply };
-    };
-    it("ONE OUTCOME carries both, the reply first and the `present` after it, as the broker hands them out: the hop is offered all the same", () => {
-        // (What the broker does: the plugin's `present` is a host call of the same pump that answers the asking
-        // call with its `needs-user`. A host that answered the reply before it looked at the host calls offered no
-        // hop, and the page showed the raw refusal with no button.)
-        const h = made();
-        const shop = h.page("shop");
-        h.inner.open.set(5, { channel: shop.channel, id: 1 });
-        const both = {
-            log: [],
-            outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }],
-            hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false }],
-            error: null,
-            request: 0,
-        } as unknown as Outcome;
-        h.inner.process(both);
-        const reply = shop.got.find((p) => p.kind === "reply") as Extract<Payload, { kind: "reply"; ok: false }>;
-        expect(reply.message).toBe(refusal);
-        expect(reply.needsUser?.app).toBe("tokens");
-        expect(reply.needsUser?.hop).toMatch(/^[0-9a-f]{32}$/);
-        // And the hop leads where it should.
-        h.host.proceed(shop.channel, reply.needsUser!.hop);
-        expect(shop.got.at(-1)).toEqual({ kind: "go", app: "tokens", path: `/approve.html?request=${ID}&user=alice` });
-        // The `present` itself was still carried out in its turn (the hint to open pages of the asked app), once,
-        // and left nothing behind for a request that is over.
-        expect((h.inner as unknown as { refused: Map<number, unknown> }).refused.size).toBe(0);
+        expect(shop.got).toEqual([]);
+        h.inner.process(refused(5));
+        expect(shop.got).toEqual([{ kind: "reply", id: 1, ok: false, source: "plugin", message: refusal }]);
     });
-    it("in one outcome, only a `present` that was not shown is noted: one handed out to be answered, one for the app's own page, one for a request that is not open, are not", () => {
-        const h = made();
-        const shop = h.page("shop");
-        h.inner.open.set(5, { channel: shop.channel, id: 1 });
-        const outcome = (call: object) =>
-            ({ log: [], outside: [{ to: "shop/view", inReplyTo: 5, method: "error", json: JSON.stringify(refusal) }], hostCalls: [{ id: 0, from: "tokens", app: "tokens", origin: "shop", root: 5, method: "present", json: JSON.stringify(presentation(ID)), notification: true, confirm: false, ...call }], error: null, request: 0 }) as unknown as Outcome;
-        for (const call of [{ origin: "tokens" }, { root: 99 }, { method: "dismiss" }, { json: "not json" }, { json: JSON.stringify(presentation("a b")) }]) {
-            h.inner.open.set(5, { channel: shop.channel, id: 1 });
-            shop.got.length = 0;
-            h.inner.process(outcome(call));
-            const reply = shop.got.find((p) => p.kind === "reply") as { needsUser?: unknown };
-            expect(reply.needsUser, JSON.stringify(call)).toBeUndefined();
-        }
-    });
-    it("the refusal carries the owning app (the broker's stamp) and a token; nothing of the request's id or of an address", () => {
-        const { reply } = asking();
-        expect(reply.ok).toBe(false);
-        expect(reply.message).toBe(refusal);
-        expect(reply.needsUser?.app).toBe("tokens");
-        expect(reply.needsUser?.hop).toMatch(/^[0-9a-f]{32}$/);
-        expect(reply.needsUser?.hop).not.toBe(ID);
-    });
-    it("nothing is offered for a refusal the host saw no `present` for, for another request's id, or for a failure that is not needs-user", () => {
-        const h = made();
-        const shop = h.page("shop");
-        h.inner.open.set(5, { channel: shop.channel, id: 1 });
-        h.inner.process(outside(5, refusal));
-        expect((shop.got[0] as { needsUser?: unknown }).needsUser).toBeUndefined();
-        h.inner.open.set(6, { channel: shop.channel, id: 2 });
-        h.call("present", { ...ACROSS, root: 6 }, presentation(ID), { notification: true });
-        h.inner.process(outside(6, `needs-user: tokens ${"f".repeat(32)}: another`));
-        expect((shop.got[1] as { needsUser?: unknown }).needsUser).toBeUndefined();
-        h.inner.open.set(7, { channel: shop.channel, id: 3 });
-        h.call("present", { ...ACROSS, root: 7 }, presentation(ID), { notification: true });
-        h.inner.process(outside(7, "declined: no"));
-        expect((shop.got[2] as { needsUser?: unknown }).needsUser).toBeUndefined();
-    });
-    it("proceed: only the page it was offered to, once; it is told the owning app, a fixed path, that plugin's id and the host's user", () => {
-        const { h, shop, reply } = asking();
-        const other = h.page("symbol");
-        h.host.proceed(other.channel, reply.needsUser!.hop);
-        expect(other.got).toEqual([]);
-        h.host.proceed(shop.channel, "0".repeat(32));
-        expect(shop.got.filter((p) => p.kind === "go")).toEqual([]);
-        h.host.proceed(shop.channel, reply.needsUser!.hop);
-        expect(shop.got.at(-1)).toEqual({ kind: "go", app: "tokens", path: `/approve.html?request=${ID}&user=alice` });
-        const before = shop.got.length;
-        h.host.proceed(shop.channel, reply.needsUser!.hop);
-        expect(shop.got).toHaveLength(before);
-    });
-    it("dismiss_to: taken on a chain the owning app's own page started; an app's name and a path, and nothing else", () => {
+
+    it("dismiss_to: taken on a chain the owning app's own page started, as an app's name and a path; answered, and NO PAGE IS TOLD where to go", () => {
         const h = made();
         const wallet = h.page("tokens");
         h.inner.open.set(6, { channel: wallet.channel, id: 1 });
         const ok = h.call("dismiss_to", OWN, { request: ID, asker: "shop", back: "/cart?from=approve" });
-        expect(h.answerTo(ok)[0].method).toBe("ok");
-        expect(wallet.got).toEqual([{ kind: "go", app: "shop", path: "/cart?from=approve" }]);
+        expect(h.answerTo(ok)).toEqual([{ id: ok, method: "ok", json: "null" }]);
+        expect(wallet.got).toEqual([]);
         for (const bad of [
             { asker: "shop", back: "//evil.example/x" },
             { asker: "shop", back: "https://evil.example/x" },
@@ -345,14 +291,14 @@ describe("ON A PAGE OF ITS OWN: the hop to the owning app's approval page, and b
             expect(h.answerTo(h.call("dismiss_to", OWN, { request: ID, ...bad }))[0].method, JSON.stringify(bad)).toBe("error");
         // On a chain another app's page started: refused.
         expect(h.answerTo(h.call("dismiss_to", ACROSS, { request: ID, asker: "shop", back: "/" }))[0].method).toBe("error");
-        expect(wallet.got).toHaveLength(1);
-        // In the dock nobody navigates: answered, and the page is told nothing.
+        // In Home: answered the same, and the page is told nothing.
         const docked: Payload[] = [];
         const channel: Channel = { app: "tokens", shell: "home", send: (payload) => void docked.push(payload) };
         h.inner.channels.add(channel);
         h.inner.open.set(8, { channel, id: 1 });
         expect(h.answerTo(h.call("dismiss_to", { ...OWN, root: 8 }, { request: ID, asker: "shop", back: "/" }))[0].method).toBe("ok");
         expect(docked).toEqual([]);
+        expect(wallet.got).toEqual([]);
     });
 });
 

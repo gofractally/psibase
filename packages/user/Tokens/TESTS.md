@@ -318,6 +318,16 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
   What was run for the layout: the client plugin's tests (`tests/groups.rs`, the
   shared `groups` and `figures` cases), the terminal view's screen tests and the
   page's `src/components/balance-groups.test.tsx`, each drawing every shared case.
+- `packages/user/Tokens/ui/e2e/own-list.mjs`: the person's own list of their tokens
+  (gofractally/psibase#2848, stage A) in Chromium, at the wallet's own address, at a
+  desk's width and at a phone's: no count, no line of zeros, a name of one's own (a
+  hidden character refused), the box to find a token in, Arrange (arrows, and a row
+  dragged with a mouse), By issuer (fold, no fold on what a search found, a group
+  moved), a second tab following the first. `PSIBASE_HOST=<host>
+  NODE_EXTRA_CA_CERTS=<ca.pem> node own-list.mjs <port>` from a directory holding
+  `node_modules/playwright-core`; `HASHED_USER=1` for an account, and so an issuer,
+  whose name is hashed. Not walked by it: a finger's drag, the list kept for each
+  account apart (`client-plugin/tests/own_list.rs` holds that), WebKit.
 - `packages/user/Tokens/ui/e2e/chain-cli.mjs`: a helper for the two above, not a test.
 - `packages/user/Tokens/ui/e2e/groups.mjs`: the selectors of a token's three groups
   for every browser suite; not a test.

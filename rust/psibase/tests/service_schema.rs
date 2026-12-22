@@ -450,6 +450,259 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
     }
 }
 
+/// A DECIMAL (an amount with its decimal places) is its decimal number
+/// through a schema, as typed code writes it: `"12.5000"`, never the record
+/// under the id.
+///
+/// THE FAULT this keeps out: no table knew the id `Decimal`, so a reader
+/// that has only a schema and bytes (the terminal's host and the browser's
+/// for a compiled answer, the node's text door for every page and script)
+/// wrote `{"quantity":{"value":125000},"precision":4}` where the typed
+/// reader has `"12.5000"`.
+///
+/// One value, three readers: the same record, bytes and text are in the C++
+/// test of `psibase_types()` (libraries/psibase/common/tests/
+/// rust_twins.cpp, over the fixture's decimals) and in the browser host's
+/// test (packages/user/Supervisor/ui/src/host/pql.test.ts, which has the
+/// schema this test derives, as `psio::to_ijson` writes it).
+#[test]
+fn a_decimal_is_its_decimal_number_through_a_schema() {
+    use psibase::services::token_types::{Decimal, Precision, Quantity};
+
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
+    struct Priced {
+        nothing: Decimal,
+        small: Decimal,
+        price: Decimal,
+        most: Decimal,
+    }
+    let decimal = |quantity: u64, places: u8| {
+        Decimal::new(Quantity::new(quantity), Precision::new(places).unwrap())
+    };
+    // Nothing; fewer digits than places (zeros after the point that the
+    // quantity does not have); a fraction that ends in zeros; the largest
+    // quantity at the most places.
+    let value = Priced {
+        nothing: decimal(0, 0),
+        small: decimal(5, 4),
+        price: decimal(12_5000, 4),
+        most: decimal(u64::MAX, 8),
+    };
+    const TEXT: &str =
+        r#"{"nothing":"0","small":"0.0005","price":"12.5000","most":"184467440737.09551615"}"#;
+    let typed = psio::to_ijson(&value);
+    assert_eq!(typed, TEXT);
+    assert_eq!(psio::from_ijson::<Priced>(&typed).unwrap(), value);
+    assert_eq!(psio::to_json(&value), typed);
+
+    let (schema, root) = psio::pssz::schema_ir::schema_for::<Priced>().unwrap();
+    let handlers = psibase::schema_handlers();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let bytes = psio::to_pssz(&value);
+    assert_eq!(hex(&bytes), PRICED_PSSZ);
+    // (The schema the pages' tests hold: `PRICED` in pql.test.ts and
+    // action-arguments.test.ts.)
+    assert_eq!(psio::to_ijson(&schema), PRICED_SCHEMA);
+    let by_schema = |bytes: &[u8]| {
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, bytes, &handlers)
+            .map(|(text, _)| text)
+    };
+    let to_bytes = |text: &str| {
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema, &root, text.as_bytes(), &handlers)
+    };
+    assert_eq!(by_schema(&bytes).unwrap(), typed);
+    assert_eq!(to_bytes(&typed).unwrap(), bytes);
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::Json>(&schema, &root, &bytes, &handlers)
+            .unwrap()
+            .0,
+        typed
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::Json>(&schema, &root, typed.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+    // Without the handler it is the record: what every reader had.
+    let mut without = psibase::schema_handlers();
+    assert!(without.contains("Decimal"));
+    without = psio::pssz::dynamic::json::CustomHandlers::new();
+    let record = dynamic::pssz_to_json_with::<psio::IJson>(&schema, &root, &bytes, &without)
+        .unwrap()
+        .0;
+    assert!(
+        record.contains(r#""price":{"quantity":{"value":125000},"precision":4}"#),
+        "{record}"
+    );
+
+    // Every spelling `FromStr` reads is read by the schema, to the same
+    // bytes: a missing whole part, a trailing point, leading zeros. The
+    // digits after the point are the places.
+    let with = |to: &str| typed.replacen(r#""12.5000""#, to, 1);
+    for (spelled, quantity, places) in [
+        (".5", 5, 1),
+        ("5.", 5, 0),
+        ("007", 7, 0),
+        ("01.50", 150, 2),
+        ("12.5", 125, 1),
+    ] {
+        let text = with(&format!(r#""{spelled}""#));
+        let read = psio::from_ijson::<Priced>(&text).unwrap();
+        assert_eq!(read.price, decimal(quantity, places), "{spelled}");
+        assert_eq!(to_bytes(&text).unwrap(), psio::to_pssz(&read), "{spelled}");
+    }
+
+    // What is no decimal number is no value, by the schema as for the type:
+    // an empty text, a point alone, two points, a sign, a space, an
+    // exponent, hex, a letter, digits of another script, a ninth place, and
+    // one more than a quantity holds (at no places and at eight).
+    for bad in [
+        "",
+        ".",
+        "1.2.3",
+        "+1",
+        "-1",
+        " 1",
+        "1 ",
+        "1e3",
+        "0x10",
+        "1a",
+        "\u{0661}",
+        "0.123456789",
+        "18446744073709551616",
+        "184467440737.09551616",
+    ] {
+        let text = with(&format!(r#""{bad}""#));
+        assert!(psio::from_ijson::<Priced>(&text).is_err(), "typed: {bad:?}");
+        assert!(to_bytes(&text).is_err(), "by schema: {bad:?}");
+    }
+    // The record under the id, and a bare number, are not the value either.
+    for bad in [r#"{"quantity":{"value":125000},"precision":4}"#, "125000"] {
+        let text = with(bad);
+        assert!(psio::from_ijson::<Priced>(&text).is_err(), "typed: {bad}");
+        assert!(to_bytes(&text).is_err(), "by schema: {bad}");
+    }
+
+    // More places than 8 are no decimal: the bytes are refused, typed and by
+    // the schema, in the words of `Precision`'s invariant (C++ has the same).
+    let one = psio::to_pssz(&decimal(15, 1));
+    assert_eq!(hex(&one), "020201080f00000000000000");
+    let mut nine = one.clone();
+    nine[2] = 9;
+    let (alone, alone_root) = psio::pssz::schema_ir::schema_for::<Decimal>().unwrap();
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::IJson>(&alone, &alone_root, &one, &handlers)
+            .unwrap()
+            .0,
+        r#""1.5""#
+    );
+    assert!(psio::from_pssz::<Decimal>(&nine).is_err());
+    let refused = dynamic::pssz_to_json_with::<psio::IJson>(&alone, &alone_root, &nine, &handlers)
+        .unwrap_err();
+    assert!(
+        refused
+            .what()
+            .contains("Value 9 outside allowed Precision range: 0 to 8"),
+        "{}",
+        refused.what()
+    );
+}
+
+/// A service with an amount among the members of an event.
+mod shop {
+    #[psibase::service(name = "shop", dispatch = false)]
+    #[allow(unused_variables)]
+    pub mod service {
+        use psibase::services::token_types::Decimal;
+        use psibase::AccountNumber;
+
+        #[action]
+        fn init() {
+            unimplemented!()
+        }
+
+        #[event(history)]
+        fn sold(buyer: AccountNumber, price: Decimal) {}
+    }
+}
+
+/// AN AMOUNT AMONG AN EVENT'S MEMBERS is its decimal number too, wherever an
+/// event is read by its schema with the type table (the Events service and
+/// traces in C++, the terminal's host in Rust): one spelling of a decimal for
+/// every reader of the table.
+///
+/// THE FAULT this keeps out, besides the record in place of the number: no
+/// Rust service could declare such an event at all. An event's record
+/// derives `Debug` and `Clone`, and `Decimal` had neither.
+///
+/// The C++ twin declares the same event on a service and reads the same
+/// bytes through `psibase_types()`: "A Decimal among an event's members" in
+/// libraries/psibase/common/tests/rust_twins.cpp.
+#[test]
+fn a_decimal_among_an_events_members_is_its_decimal_number() {
+    use psibase::services::token_types::{Decimal, Precision, Quantity};
+    use shop::service::{event_structs::history::sold, Wrapper};
+
+    let schema = Wrapper::schema();
+    let event = &schema.history["sold"].r#type;
+    let handlers = psibase::schema_handlers();
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+
+    let value = sold {
+        buyer: "alice".parse().unwrap(),
+        price: Decimal::new(Quantity::new(12_5000), Precision::new(4).unwrap()),
+    };
+    let bytes = psio::to_pssz(&value);
+    assert_eq!(hex(&bytes), SOLD_PSSZ);
+    const TEXT: &str = r#"{"buyer":"alice","price":"12.5000"}"#;
+    // Typed, the record writes the same text; and says what it holds.
+    assert_eq!(psio::to_ijson(&value), TEXT);
+    let said = format!("{:?}", value.clone());
+    assert!(
+        said.ends_with("price: Decimal(12.5000, precision 4) }"),
+        "{said}"
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema.types, event, &bytes, &handlers)
+            .unwrap()
+            .0,
+        TEXT
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema.types, event, TEXT.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::Json>(&schema.types, event, &bytes, &handlers)
+            .unwrap()
+            .0,
+        TEXT
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::Json>(&schema.types, event, TEXT.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+}
+
+/// The bytes of the event above: the record's header and where its price
+/// is, the buyer, then the decimal.
+const SOLD_PSSZ: &str = "0900000000008f1709090202040848e8010000000000";
+
+/// The bytes of `Priced` in the test above: the record's header and where
+/// each of its four members is, then each decimal (its own header, where its
+/// quantity is, its places, the quantity's header and number).
+const PRICED_PSSZ: &str = "0404101c280202000800000000000000000202040805000000000000000202040848e801000000000002020808ffffffffffffffff";
+
+/// The schema Rust derives for `Priced`, as `psio::to_ijson` writes it. The
+/// places are a custom type of their own (`Precision`) under `Decimal`: no
+/// table has it, and none needs it, since the handler of `Decimal` reads the
+/// whole record.
+const PRICED_SCHEMA: &str = r#"{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Priced","type":{"value":{"Object":{"members":[{"name":"nothing","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"small","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"price","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"most","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Decimal","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"quantity","type":{"value":{"Type":{"type":"Quantity"}}},"attributes":[]},{"name":"precision","type":{"value":{"Type":{"type":"Precision"}}},"attributes":[]}],"attributes":[]}}},"id":"Decimal"}}},"attributes":[]},{"name":"Quantity","type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@3"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"@3","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"Precision","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":8,"isSigned":false}}},"id":"Precision"}}},"attributes":[]}],"ir_version":1}"#;
+
 /// An amount, a volume and a tag through `schema_handlers()`: each is its
 /// decimal digits in a string, as the Rust type writes it, and reads back
 /// to the same bytes; what the type's reader refuses, the schema's refuses.

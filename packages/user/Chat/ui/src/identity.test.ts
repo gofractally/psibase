@@ -105,9 +105,9 @@ describe("bootstrap", () => {
     it("hands on Files' question when the file may not be written yet, and gives the plugin no seed", async () => {
         const { plugin, state } = pluginOf(null);
         const { store } = storeOf([{ kind: "none" }], () => {
-            throw new SeedNotSaved("needs-user", false, { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h1" });
+            throw new SeedNotSaved("needs-user", false, { sentence: "Let Chat keep up to 64 KB in your files?" });
         });
-        expect(await bootstrap(plugin, store, { setup: true }, random)).toEqual({ kind: "grant", grant: { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h1" } });
+        expect(await bootstrap(plugin, store, { setup: true }, random)).toEqual({ kind: "grant", grant: { sentence: "Let Chat keep up to 64 KB in your files?" } });
         expect(state.calls).toEqual(["status", "make_seed_needed"]);
     });
 
@@ -203,25 +203,27 @@ describe("the seed's file (openSettings over the vault and the plugin's file)", 
         vault.locked = false;
         // A file sealed for somebody else: not opened, and not taken for "no file".
         expect(await vaultSeedStore(plugin, vault, "bob").read()).toEqual({ kind: "unreadable", text: "not sealed for this app, account and name" });
-        // Files asks the person first: the sentence and what the button hands back.
+        // Files asks the person first, and they put the question off: THE SENTENCE AND NOTHING ELSE (which app and
+        // which request of its own the refusal names is not the person's, and nothing leads anywhere). It is the
+        // same screen, not "Chat could not start" (seen on the scratch chain).
         const call = plugin.call.bind(plugin);
         plugin.file = null;
-        plugin.call = ((method: string, args: never) =>
-            method === "settings_write"
-                ? Promise.reject(Object.assign(new Error("needs-user: ipfs 7: Let Chat keep up to 64 KB in your files?"), { needs: { app: "ipfs", hop: "h7" } }))
-                : call(method as "status", args)) as typeof plugin.call;
-        await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: { sentence: "Let Chat keep up to 64 KB in your files?", hop: "h7" } });
-        // IN THE DOCK the dock showed Files' question and the person put it off: the same refusal, with no hop
-        // (seen on the scratch chain). It is the same screen, not "Chat could not start".
-        plugin.call = ((method: string, args: never) =>
-            method === "settings_write"
-                ? Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files"))
-                : call(method as "status", args)) as typeof plugin.call;
+        const refused = (message: string) =>
+            ((method: string, args: never) => (method === "settings_write" ? Promise.reject(new Error(message)) : call(method as "status", args))) as typeof plugin.call;
+        const notSaved = (store: ReturnType<typeof vaultSeedStore>) =>
+            store.save(SEED_B).then(
+                () => undefined,
+                (e: SeedNotSaved) => ({ locked: e.locked, grant: e.grant }),
+            );
+        plugin.call = refused("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files");
         const store = vaultSeedStore(plugin, vault, "alice");
-        await expect(store.save(SEED_B)).rejects.toMatchObject({ locked: false, grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
+        expect(await notSaved(store)).toEqual({ locked: false, grant: { sentence: "whether chat may keep files for you is yours to decide, in Files" } });
         plugin.chainSeed = null;
         plugin.keyVersion = 0;
-        expect(await bootstrap(plugin, store, { setup: true }, () => new Uint8Array(32).fill(7))).toEqual({ kind: "grant", grant: { sentence: "whether chat may keep files for you is yours to decide, in Files", hop: "" } });
+        expect(await bootstrap(plugin, store, { setup: true }, () => new Uint8Array(32).fill(7))).toEqual({ kind: "grant", grant: { sentence: "whether chat may keep files for you is yours to decide, in Files" } });
+        // A refusal that names no app and no request is its sentence as it stands, a colon in it included.
+        plugin.call = refused("needs-user: Use your passkey first: then try again.");
+        expect(await notSaved(vaultSeedStore(plugin, vault, "alice"))).toEqual({ locked: false, grant: { sentence: "Use your passkey first: then try again." } });
         // Any other failure of the write is still said as it is.
         plugin.call = ((method: string, args: never) => (method === "settings_write" ? Promise.reject(new Error("no fuel")) : call(method as "status", args))) as typeof plugin.call;
         await expect(vaultSeedStore(plugin, vault, "alice").save(SEED_B)).rejects.toMatchObject({ locked: false, grant: undefined });

@@ -43,6 +43,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
+import { MAY_ONLY_READ } from "./failure";
 import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
@@ -77,21 +78,7 @@ export type Payload =
           source: "plugin" | "host";
           code?: HostErrorCode;
           message: string;
-          /**
-           * The call ended in another app's `needs-user` (WHO-NAVIGATES.md): `app` is that app, by the broker's
-           * stamp; `hop` an opaque token of this host's for this page and this request. The page shows the
-           * message and one button, and the button asks to `proceed` with the token. Not sent to the dock (there
-           * the request is shown and the call held).
-           */
-          needsUser?: { app: string; hop: string };
       }
-    /**
-     * WHERE A TOP-LEVEL PAGE GOES NEXT, at the host's word: to `app`'s own site at `path`. Sent after the page's own
-     * `proceed` (to the owning app's approval page), and to the owning app's page when its plugin said the request
-     * is decided and where the asker wanted the person back (`dismiss_to`). The frame makes the address from the
-     * app's name; no origin and no whole address is ever a plugin's or a page's word.
-     */
-    | { kind: "go"; app: string; path: string }
     /** One answer of the page's live query `id` (`live`): `answer` is BYTES, as the plugin evaluated them. */
     | { kind: "live"; id: number; block: number; pending: boolean; followed: boolean; answer: Uint8Array }
     /** The page's live query `id` is over. `message`: why, in words; none: its plugin ended it. */
@@ -345,7 +332,7 @@ export type HostDeps = {
      * failed (supervisor.ts `hostSubmit`; background.ts `leftThisBrowser`).
      */
     submit(request: SubmitRequest): Promise<Submitted>;
-    socket: Omit<EventSocketDeps, "token" | "setTimeout">;
+    socket: Omit<EventSocketDeps, "token" | "setTimeout" | "now">;
     tables: TableStore;
     /** The user's list of outside hosts (outside-store.ts). */
     outsideStore: OutsideStore;
@@ -443,10 +430,14 @@ export const validApp = (name: string) => appNamePattern.test(name) && !name.sta
 /** The `block` of an event a page is sent: the page view's floor as it is then; none where it has none. */
 export const eventBlock = (floor: number | undefined): { block?: number } => (blockNumber(floor) ? { block: floor as number } : {});
 
-export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, root: number, origin: string): Channel | string => {
+export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel; reads?: true }>, root: number, origin: string): Channel | string => {
     if (!root) return `no page asked for this transaction`;
     const asked = open.get(root);
     if (!asked) return `the call this transaction answers is no longer open`;
+    // THE CALL AT THE ROOT ONLY READS (`Open.reads`): nobody asked for anything to be done. Said HERE, the one place
+    // every path that acts for the page that asked comes through (a transaction on every branch of the check; an
+    // outside host; the app's own keys; an answer made with the person's key; the file chooser).
+    if (asked.reads) return MAY_ONLY_READ;
     if (asked.channel.app !== origin) return `a page of ${asked.channel.app} asked, and the transaction is said to start at ${origin}`;
     return asked.channel;
 };
@@ -459,6 +450,8 @@ type Sub = {
     told: number;
     /** When its query was answered (the host's clock). */
     at?: number;
+    /** What its plugin asked for, as the plugin made the request (`sameAs`): how the same query asked again is known. */
+    request: string;
     /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */
     compiled?: Compiled;
     /** Messages queued behind a directory lookup on this subscription. */
@@ -468,6 +461,25 @@ type Sub = {
 
 /** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
 export const KEPT_MS = 1000;
+/**
+ * HOW MANY subscriptions in a row an app's plugin may let go of as soon as each was answered, each for another query,
+ * before the app's next ones are held WHATEVER they ask (`letGo`): the eighth holds them. A page that opens asks part
+ * by part, and each part replaces the subscription before it; a plugin that changes its query in every turn would
+ * otherwise ask the node in every turn. One that was kept (`KEPT_MS`) ends the row.
+ */
+export const SHORT_ROW = 8;
+/**
+ * A plugin's request to subscribe, AS THE PLUGIN MADE IT: its content type and its body, compared exactly. Two
+ * requests of an app are the same query when these are equal. (What this host makes of a request, the query compiled
+ * for a service that takes pql, is known only after it was decided whether the request is held, and follows from
+ * the text and the service's schema: it tells no more apart.)
+ */
+export const sameAs = (request: { content_type: string; body: string }): string => `${request.content_type}\n${request.body}`;
+/**
+ * WHY a page is told "not live" while a subscription of its app's is held (`saysHeld`), in the words a page puts
+ * after its own ("What is shown is not being kept current: ...").
+ */
+export const HELD_REASON = "updates are on hold until your next action here";
 /** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
 export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
 
@@ -486,8 +498,29 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
     if (block > sub.told) sub.told = block;
     return true;
 };
-/** `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop. */
-type Open = { channel: Channel; id: number; live?: true };
+/**
+ * `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop.
+ * `reads`: THE CALL ONLY READS (../../../DOCK-APPS.md, section 14). The dock's page asks an app's plugin for itself on a
+ * channel of its own (`dock/<app>`), which this host takes as that app's own view calling its plugin; a plugin that
+ * is merely asked for a figure would so have its own service's actions signed as the person, use their key, reach an
+ * outside host or put a page before them, with no press of theirs. Which calls only read is THE FRAME's word, where
+ * the channel is known (frame.ts `onlyReads`: on the dock's own channel every live query, and every call the dock
+ * does not say a press is behind); it is kept here with the open call, for as long as the call is open, and every
+ * host call a plugin makes in the chain that call began is held to it:
+ *   - NOTHING IS SIGNED, on any branch of the check (own, standing, joined, the app's folder): `pageThatAsked`, which
+ *     `submit` asks before anything else. (A transaction no call is at the root of is not in such a chain: the
+ *     background rule is its own, and needs a page of the app that the dock carries.)
+ *   - NO KEY OF THE PERSON'S IS USED: `app_decap`, `app_sign`, `app_publish` (`refusedForRead`), `vault_*` and
+ *     `key_answer` (`pageThatAsked`).
+ *   - NO OUTSIDE HOST IS REACHED: `outside` (`pageThatAsked`).
+ *   - NOBODY IS SHOWN OR ASKED ANYTHING: `present`, `ask`, `background_ask` (`refusedForRead`); the file chooser
+ *     (`pageThatAsked`).
+ * Each is refused in the host's own words (./failure.ts `MAY_ONLY_READ`), before anything is read or anybody told.
+ * WHAT SUCH A CALL STILL DOES: read (`query`, `read`, `subscribe`), call other plugins, keep its tables, tell events,
+ * read public keys (`app_pub`, `app_xpub`), and what `key_ask`, `key_answer_open`, `dismiss`, `dismiss_to`,
+ * `wake_at` do, which sign nothing and tell nobody.
+ */
+type Open = { channel: Channel; id: number; live?: true; reads?: true };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
 
@@ -542,17 +575,15 @@ export class ClientHost {
     private lives = new Map<Channel, Map<number, number | undefined>>();
     /** THE DOCK: `<app>\n<request>` of a request whose approval page the dock was told to show → the channel of the page that asked. */
     private shown = new Map<string, Channel>();
-    /**
-     * ON A PAGE OF ITS OWN: the request at the root of a chain → the app whose plugin asked for its view and that
-     * plugin's id for its own record, noted when the broker told of the `present` that was not shown.
-     */
-    private refused = new Map<number, { app: string; request: string }>();
-    /** A hop offered to a page: its token → the page, where it leads, and until when. */
-    private hops = new Map<string, { channel: Channel; app: string; request: string; until: number }>();
     private subs = new Map<number, Sub>();
     private nextSub = 0;
     private socket: EventSocket | undefined;
     private socketState: SocketState | undefined;
+    /**
+     * Whether the event socket has said what came of a connection (the node subscribed it, or it was lost) since
+     * this host began. Until it has, its FIRST connection is not asked for yet, or under way (`socketWord`).
+     */
+    private socketSpoke = false;
     private head = 0;
     /** The event socket's connection was lost since it last spoke (see `events`, the state handler). */
     private wasLost = false;
@@ -563,8 +594,30 @@ export class ClientHost {
     private listing = new Set<string>();
     /** The apps whose plugin has subscribed to its service in this host. */
     private subscribers = new Set<string>();
-    /** Subscriptions that came to nothing, by app: how many, and when last. */
-    private failedSubs = new Map<string, { count: number; at: number }>();
+    /**
+     * Subscriptions that came to nothing, by app: how many in a row (`count`), when the last one did, and (`passed`)
+     * whether a moment of the app's has come since, after the wait (`passOn`). Until one has, subscriptions of the
+     * app's are HELD (`due`): ALL of them, or, where `same` is there, ONLY THOSE THAT ASK ONE OF THESE REQUESTS AGAIN
+     * (each a request the plugin let go of as soon as it was answered: `letGo`, `sameAs`). `short`: how many of the
+     * row were answered and let go of at once (`SHORT_ROW`).
+     */
+    private failedSubs = new Map<string, { count: number; at: number; passed?: true; short: number; same?: Set<string> }>();
+    /**
+     * THE SUBSCRIPTIONS THAT ARE HELD (`due`): a plugin's `subscribe` call that is open and was not passed on → its
+     * app, and what passes it on. One is here until a moment of its app passes it on (`passOn`), its plugin lets go
+     * of it (`cancelled`), or the host ends: an app holds at most what its plugin has open, and nothing is scheduled.
+     */
+    private held = new Map<number, { app: string; pass: () => void }>();
+    /**
+     * THE SUBSCRIPTIONS THAT WERE HELD, ARE PASSED ON AND ARE NOT ANSWERED YET (the call → its app): from the moment
+     * that passed one on (`passOn`) until the host answers its call, with the node's answer or with a failure
+     * (`answer`), or its plugin lets go of it. Nothing of the app is followed until then: `saysHeld`.
+     */
+    private passedOn = new Map<number, string>();
+    /** The apps whose pages were last told that a subscription of theirs is held (`saysHeld`). */
+    private saidHeld = new Set<string>();
+    /** How deep in `process` this host is: what `saysHeld` tells is told when the turn is over, once. */
+    private depth = 0;
     /** The network's name and the block it is as of: asked once, and again after the socket is made again. */
     private network: Promise<{ name: string; block: number }> | undefined;
     /** (Without the vault's door: it is `ownDoor`, and a plugin's call has it from `keysFor` alone.) */
@@ -609,11 +662,77 @@ export class ClientHost {
         return true;
     }
 
+    /**
+     * THE CALL AT THE ROOT OF THIS CHAIN ONLY READS (`Open.reads`): true, and the plugin's call is answered the
+     * refusal (a notification is answered nothing, and dropped). Asked FIRST by every host call that would use the
+     * person's key, show a page or put a question WITHOUT a page having to be at the root (so that `pageThatAsked`,
+     * which says the same, is not on its way): `app_decap`, `app_sign`, `app_publish`, `present`, `ask`,
+     * `background_ask`. Whose chain a host call belongs to is the broker's stamp (`root`), never a plugin's word.
+     */
+    private refusedForRead(call: HostCall): boolean {
+        if (!this.open.get(call.root)?.reads) return false;
+        if (!call.notification) this.fail(call.id, failure("host", `${call.method}: ${MAY_ONLY_READ}`));
+        return true;
+    }
+
     // ----------------------------------------------------------- pages
+
+    /**
+     * A PERSON'S MOMENT, as far as this host sees one, and THE APP IT IS OF (`app`: the app of the page's channel,
+     * which every one of these knows): a page connected (`attach`: a navigation; `page`), a page called its app's
+     * plugin (`call`: an action) or opened a live query on it (`live`: a view was built, or its "Try again"
+     * pressed), or a page's window came to the front (`pageFront`: the frame's word). A plugin's own call
+     * (`hostCall`) is none, whatever it asks. What waits for one, with no timer in its place:
+     *   - THE APP'S SUBSCRIPTIONS THAT ARE HELD since one of its came to nothing (`passOn`): a moment of THAT app,
+     *     not sooner than the wait, passes them on. A moment of another app's page does nothing for them; but see
+     *     `momentFor`, for an app that has no channel here.
+     *   - THE EVENT SOCKET, for every app together: where the node said it has no place for this host (1013), it
+     *     is asked its queries again THEN (events.ts `moment`), and no timer asks them (the socket's one timer
+     *     there makes a bare probe, which asks nothing until the node keeps it): at once for a page that connected,
+     *     which has nothing to show yet; for the others, which would only ask again what was asked, not within the
+     *     socket's floor.
+     * This host cannot see a press: a page that calls of its own accord is taken for one, and the wait and the
+     * floor bound what that can cause.
+     */
+    private moment(app: string, page = false) {
+        for (const one of this.momentFor(app)) this.passOn(one);
+        this.socket?.moment(page);
+    }
+
+    /**
+     * THE APPS A MOMENT OF `app`'s PAGE IS ONE FOR: `app`, and EVERY APP THAT HAS NO CHANNEL OF ITS OWN IN THIS HOST
+     * (no page of it, and not the dock's channel to its plugin) and has something waiting for a moment.
+     *
+     * Such an app's plugin runs here because ANOTHER app's plugin addressed it (`load_plugin`: the names another
+     * app's plugin asks it for, the balances an exchange reads): a person uses it through the pages of the apps
+     * that do, and no moment is ever its own. Held for its own, its subscription was never asked for again after it
+     * failed once, and what it gives was stale for as long as the host lived. WHICH app's plugin addressed it the
+     * host cannot see: the broker routes a plugin's call to another inside itself, and tells the host only of host
+     * calls, of what goes to a page, and of its log (`Outcome`); the addressed plugin is seen only when it makes a
+     * host call of its own in that chain, and one that answers from what it holds makes none. So a moment of ANY
+     * page here is taken for it, and its own wait bounds that as ever. An app that HAS a channel here is passed on
+     * by a moment on a channel of its own and by no other.
+     */
+    private momentFor(app: string): string[] {
+        const waiting = new Set([...this.failedSubs.keys(), ...Array.from(this.held.values(), (held) => held.app)]);
+        waiting.delete(app);
+        for (const channel of this.channels) waiting.delete(channel.app);
+        return [app, ...waiting];
+    }
+
+    /**
+     * THE WINDOW OF THE PAGE `channel` CAME TO THE FRONT (the frame saw its document become visible: frame.ts). A
+     * person looks at it again: a moment, held under the socket's floor like a call, for what the page shows was
+     * asked before. Only for a page that is attached here.
+     */
+    pageFront(channel: Channel) {
+        if (this.channels.has(channel)) this.moment(channel.app);
+    }
 
     /** A page of `channel.app` is there: its plugin is started if it is not. */
     attach(channel: Channel) {
         this.channels.add(channel);
+        this.moment(channel.app, true);
         // A new page view has no floor: it takes the node's head from its first answer (floor.ts).
         if (!this.floors.has(channel)) this.floors.set(channel, 0);
         this.serve(channel);
@@ -640,7 +759,7 @@ export class ClientHost {
                 });
             this.unstarted.delete(channel);
             this.broker!.listen(channel.app);
-            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+            channel.send({ kind: "state", state: this.stateTo(channel) });
         }, (e) => {
             if (mine()) this.unstarted.add(channel);
             // The plugin could not be started (its file could not be had, or it
@@ -675,12 +794,7 @@ export class ClientHost {
                 this.open.delete(request);
                 if (this.broker && !this.ended) this.process(this.broker.cancel(channel.app, request, this.deps.now()));
             }
-        for (const [request, open] of this.open)
-            if (open.channel === channel) {
-                this.open.delete(request);
-                this.refused.delete(request);
-            }
-        for (const [token, hop] of this.hops) if (hop.channel === channel) this.hops.delete(token);
+        for (const [request, open] of this.open) if (open.channel === channel) this.open.delete(request);
         // What the dock was showing for this page's requests is nobody's to decide any more.
         for (const [key, asked] of this.shown)
             if (asked === channel) {
@@ -711,41 +825,17 @@ export class ClientHost {
         if (outcome) this.process(outcome);
     }
 
-    /** A hop for `channel`'s page to `need.app`'s approval page: its token, good once, for five minutes. */
-    private offer(channel: Channel, need: { app: string; request: string }): string | undefined {
-        // (Not for the dock, where the request is shown; nor for the terminal page, which has its own way.)
-        if (channel.shell !== undefined) return undefined;
-        const now = this.deps.now();
-        for (const [token, hop] of this.hops) if (hop.until < now || hop.channel === channel) this.hops.delete(token);
-        const bytes = new Uint8Array(16);
-        crypto.getRandomValues(bytes);
-        const token = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-        this.hops.set(token, { channel, ...need, until: now + 5 * 60_000 });
-        return token;
-    }
-
-    /**
-     * THE PERSON PRESSED: the page asks to go where its refusal pointed. Only the page the hop was offered to,
-     * once, in time. It is told the owning app's approval page: that app (the broker's stamp), a fixed path, the
-     * request's id (that app's plugin's own) and the account this host runs as. Nothing of it is the page's.
-     */
-    proceed(channel: Channel, token: string) {
-        const hop = this.hops.get(token);
-        if (!hop || hop.channel !== channel) return;
-        this.hops.delete(token);
-        if (hop.until < this.deps.now() || !this.channels.has(channel)) return;
-        channel.send({ kind: "go", app: hop.app, path: `/approve.html?${new URLSearchParams({ request: hop.request, user: this.deps.user })}` });
-    }
-
     /**
      * A page calls its own app's plugin. Answered by a `reply` with `id`. `beside`: the call's BYTE VALUES, as the
      * page gave them (common-lib messaging, THE BYTE VALUES OF A CALL AND OF ITS RESULT): they are passed to the
      * broker as bytes, and the reply's come back beside its JSON. Without: the call and its reply are JSON alone.
+     * `reads`: THE CALL ONLY READS, by the frame's word (`Open.reads`): kept with the open call.
      */
-    call(channel: Channel, id: number, method: string, args: string, beside?: Beside) {
+    call(channel: Channel, id: number, method: string, args: string, beside?: Beside, reads?: true) {
         const fail = (code: HostErrorCode, message: string) =>
             channel.send({ kind: "reply", id, ok: false, source: "host", code, message });
         if (beside !== undefined && !isBeside(beside)) return fail("bad-arguments", `the byte values of a call are bytes, at most ${CALL_BYTES_MAX} of them together (8 MiB)`);
+        this.moment(channel.app);
         void this.plugin(channel.app).then(
             (there) => {
                 if (this.ended) return fail("session-ended", "the session ended");
@@ -761,7 +851,7 @@ export class ClientHost {
                     const none = /no method|has no method|unknown method/i.test(outcome.error);
                     fail(none ? "no-method" : "bad-arguments", outcome.error);
                 } else {
-                    this.open.set(outcome.request, { channel, id });
+                    this.open.set(outcome.request, { channel, id, ...(reads === true ? { reads } : {}) });
                     this.underWay.add(outcome.request);
                 }
                 this.process(outcome);
@@ -808,8 +898,9 @@ export class ClientHost {
      * page names no app). `query` is bytes and is passed as they are. Every answer is a `live` with `id`, until a
      * `live-end` with it. The rule of who may ask is the call's: the broker is asked as the app's own view. At most
      * `MAX_LIVE_PER_PAGE` are open for a page; a number of the page's that is open is not opened again.
+     * `reads`: THE QUERY ONLY READS, by the frame's word (`Open.reads`): kept for as long as it is open.
      */
-    live(channel: Channel, id: number, query: Uint8Array) {
+    live(channel: Channel, id: number, query: Uint8Array, reads?: true) {
         const end = (message: string) => channel.send({ kind: "live-end", id, message });
         let mine = this.lives.get(channel);
         if (mine?.has(id)) return;
@@ -817,6 +908,7 @@ export class ClientHost {
         if ((mine?.size ?? 0) >= MAX_LIVE_PER_PAGE) return end(`too many live queries are open on this page (${MAX_LIVE_PER_PAGE}): stop one first`);
         if (!mine) this.lives.set(channel, (mine = new Map()));
         mine.set(id, undefined);
+        this.moment(channel.app);
         /** Whether the page still wants it: not stopped, and not gone, while its plugin was started. */
         const wanted = () => this.lives.get(channel) === mine && mine!.has(id) && mine!.get(id) === undefined;
         const fail = (message: string) => {
@@ -833,7 +925,7 @@ export class ClientHost {
                 if (outcome.error !== null) fail(outcome.error);
                 else {
                     mine!.set(id, outcome.request);
-                    this.open.set(outcome.request, { channel, id, live: true });
+                    this.open.set(outcome.request, { channel, id, live: true, ...(reads === true ? { reads } : {}) });
                 }
                 this.process(outcome);
             },
@@ -896,6 +988,10 @@ export class ClientHost {
     end() {
         this.ended = true;
         this.socket?.stop();
+        // (The subscriptions that are held are dropped: no moment passes one on after this.)
+        this.held.clear();
+        this.passedOn.clear();
+        this.saidHeld.clear();
         this.deps.clearTimeout(this.timer);
         for (const { channel, id, live } of this.open.values())
             channel.send(live ? { kind: "live-end", id, message: "the session ended" } : { kind: "reply", id, ok: false, source: "host", code: "session-ended", message: "the session ended" });
@@ -979,23 +1075,87 @@ export class ClientHost {
 
     // ------------------------------------------------- what comes out
 
+    /**
+     * WHAT THE EVENT SOCKET'S STATE IS TO A PAGE whose plugin runs.
+     *   - No socket yet (no plugin follows anything), or its FIRST connection under way: "live". The plugin runs,
+     *     and nothing it follows is behind, for nothing was followed before. The first connection is not a
+     *     connection made AGAIN, so it is no "starting": a page that was told "live" when its plugin started is told
+     *     nothing until something comes of it, and then only what is new to it ("not live", "stale"; the node's
+     *     word that the socket is subscribed is "live", which it was told).
+     *   - A LATER connection under way (after a drop, or for a new token): "starting", until it is subscribed.
+     *   - Otherwise the socket's own word.
+     */
+    private socketWord(): Pick<HostState, "status" | "reason"> {
+        const s = this.socketState;
+        if (!s || s.status === "live" || (s.status === "connecting" && !this.socketSpoke)) return { status: "live", reason: "" };
+        if (s.status === "connecting") return { status: "starting", reason: "" };
+        return { status: s.status, reason: s.reason };
+    }
+
     private stateFor(app: string, loaded: boolean): HostState {
         const base = { user: this.deps.told ?? this.deps.user, service: app, session: this.deps.session };
         if (!loaded) return { ...base, status: "starting", reason: "" };
-        const s = this.socketState;
-        if (!s || s.status === "live") return { ...base, status: "live", reason: "" };
-        if (s.status === "connecting") return { ...base, status: "starting", reason: "" };
-        return { ...base, status: s.status, reason: s.reason };
+        return { ...base, ...this.socketWord() };
     }
 
+    /**
+     * WHAT A CHANNEL WHOSE APP'S PLUGIN RUNS IS TOLD: the socket's word; and A PAGE of an app of which a subscription
+     * is held, where the socket's word is "live", that what it shows is NOT LIVE (`saysHeld`).
+     */
+    private stateTo(channel: Channel): HostState {
+        const state = this.stateFor(channel.app, true);
+        return state.status === "live" && channel.page === true && this.quiet().has(channel.app) ? { ...state, status: "not live", reason: HELD_REASON } : state;
+    }
+
+    /** The apps of which a subscription is held, or was held and is not answered yet (`saysHeld`). None for a guest. */
+    private quiet(): Set<string> {
+        return new Set(this.deps.user ? [...Array.from(this.held.values(), (held) => held.app), ...this.passedOn.values()] : []);
+    }
+
+    /**
+     * A HELD SUBSCRIPTION IS SAID, NOT KEPT SILENT. While a subscription of an app's is held (`due`) nothing of the
+     * app is followed: what its plugin holds is as of its last answer, and nobody asks for more until a person's
+     * moment. The plugin is told nothing new (its call stays open), so a page that shows what its plugin says went
+     * on saying that it is live (seen on a node, 2026-12-21: an exchange's page, for a minute, while nothing was
+     * asked for it). So THE HOST SAYS IT, in the state it tells the app's PAGES: "not live", with `HELD_REASON`,
+     * from the hold until the subscription is passed on AND ANSWERED (`passedOn`: until its answer nothing is
+     * followed yet; one the node refuses again is held again, and nothing new is said); then "live" again.
+     *   - A page is told when that CHANGED for its app, once: this is called wherever it may have, and tells at the
+     *     end of the host's turn (`depth`), so a subscription let go of and another held in one turn say nothing.
+     *   - ONLY PAGES (`Channel.page`), not the dock's own channel to an app's plugin: the dock takes "not live"
+     *     there for a host that lost the network (it ends that channel's live queries and shows what it had, without
+     *     the reason and the "Try again" of a query that failed). A held subscription is not that.
+     *   - NOT A GUEST'S: nothing of a service is followed for a guest at all, and its plugin was told so
+     *     (`not-signed-in`).
+     *   - While the socket's own word is not "live", that word is what a page was told and is told (`stateTo`).
+     * No timer is set for it: it is said when it happens, at a hold, a moment, an answer or a let-go.
+     */
+    private saysHeld() {
+        if (this.depth > 0 || (this.held.size === 0 && this.passedOn.size === 0 && this.saidHeld.size === 0)) return;
+        const quiet = this.quiet();
+        for (const app of new Set([...quiet, ...this.saidHeld])) {
+            if (quiet.has(app) === this.saidHeld.has(app)) continue;
+            if (quiet.has(app)) this.saidHeld.add(app);
+            else this.saidHeld.delete(app);
+            if (this.socketWord().status !== "live") continue;
+            for (const channel of this.channels)
+                if (channel.app === app && channel.page === true && this.plugins.has(app)) channel.send({ kind: "state", state: this.stateTo(channel) });
+        }
+    }
+
+    /** An outcome of the broker's is carried out (`carryOut`); what the turn changed for pages is told when it is over (`saysHeld`). */
     private process(outcome: Outcome) {
+        ++this.depth;
+        try {
+            this.carryOut(outcome);
+        } finally {
+            --this.depth;
+        }
+        this.saysHeld();
+    }
+
+    private carryOut(outcome: Outcome) {
         for (const line of outcome.log) this.deps.log(`[broker] ${line}`);
-        // BEFORE THIS OUTCOME'S REPLIES ARE ANSWERED: which requests ended because another app's plugin asked for
-        // its view and was not shown. The broker hands out that plugin's `present` (a notification) and the asking
-        // call's `needs-user` refusal IN THE SAME OUTCOME, the host call after the reply; the reply is what offers
-        // the page the hop to that app's approval page, so what it needs is noted first. Nothing else of a host
-        // call is done out of its turn: each is still carried out below, after the replies, as before.
-        for (const call of outcome.hostCalls) this.noteRefused(call);
         const answered: number[] = [];
         for (const message of outcome.outside) {
             const app = message.to.split("/")[0];
@@ -1029,7 +1189,6 @@ export class ClientHost {
                 if (message.method === "next") {
                     // A CALL IS ANSWERED ONCE. What answers more than once is opened as a live query; the plugin
                     // that began to answer this one so is told that nobody waits.
-                    this.refused.delete(message.inReplyTo);
                     asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "host", message: `${app}'s plugin answers this more than once: a page opens it as a live query` });
                     if (this.broker && !this.ended) this.process(this.broker.cancel(app, message.inReplyTo, this.deps.now()));
                     continue;
@@ -1042,24 +1201,10 @@ export class ClientHost {
                         text = message.json;
                     }
                     const timeout = text === "timeout" || text.startsWith("unknown-outcome");
-                    // ANOTHER APP'S `needs-user` ended this call, and this host saw that app's plugin ask for its
-                    // view on this very chain: the page is offered the hop to that app's approval page. Whose page
-                    // and which request are the broker's stamp and that plugin's own id, noted then; nothing is
-                    // read out of the message.
-                    const need = this.refused.get(message.inReplyTo);
-                    this.refused.delete(message.inReplyTo);
-                    const hop = need && text.startsWith(`needs-user: ${need.app} ${need.request}: `) ? this.offer(asked.channel, need) : undefined;
-                    asked.channel.send({
-                        kind: "reply",
-                        id: asked.id,
-                        ok: false,
-                        source: "plugin",
-                        ...(timeout ? { code: "timeout" as const } : {}),
-                        message: text,
-                        ...(hop ? { needsUser: { app: need!.app, hop } } : {}),
-                    });
+                    // (A `needs-user` refusal is the plugin's words and nothing more: the page says them, and is
+                    // sent nowhere. Another app's question is shown in Home, where the call is held: `present`.)
+                    asked.channel.send({ kind: "reply", id: asked.id, ok: false, source: "plugin", ...(timeout ? { code: "timeout" as const } : {}), message: text });
                 } else {
-                    this.refused.delete(message.inReplyTo);
                     const body = this.deps.pql?.displayAccounts(app, message.json, this.floorOf([asked.channel])) ?? message.json;
                     // (The result's byte values, where the call was made with its own beside it, go with the JSON.)
                     const beside = message.beside ? { beside: message.beside } : {};
@@ -1127,7 +1272,10 @@ export class ClientHost {
     private burstReset: unknown;
     private answer(id: number, method: "ok" | "next" | "error", json: string) {
         const give = () => {
-            if (!this.ended) this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
+            if (this.ended) return;
+            // (A subscription that was held and passed on is answered now, or failed: `saysHeld`, when this turn is over.)
+            this.passedOn.delete(id);
+            this.process(this.broker!.hostReply(id, method, json, this.deps.now()));
         };
         if (this.burstReset === undefined)
             this.burstReset = this.deps.setTimeout(() => {
@@ -1146,23 +1294,6 @@ export class ClientHost {
 
     // ---------------------------------------------- the host's services
 
-    /**
-     * ANOTHER APP'S PLUGIN asked for its view on a chain this host will not show it for (a `present` that is a
-     * notification, for a request of another app's page): noted by the request at the root, for the hop the
-     * refusal then offers (`process`, `offer`). The app is the broker's stamp; the request is that plugin's own id
-     * for its record, taken only in the form of one. Nothing is noted for a request that is no longer open.
-     */
-    private noteRefused(call: HostCall) {
-        if (call.method !== "present" || !call.notification || call.origin === call.app || !this.open.has(call.root)) return;
-        let request: unknown;
-        try {
-            request = (JSON.parse(call.json) as { request?: unknown } | null)?.request;
-        } catch {
-            return;
-        }
-        if (typeof request === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(request)) this.refused.set(call.root, { app: call.app, request });
-    }
-
     private hostCall(call: HostCall) {
         const id = call.id;
         if ((globalThis as any).HOST_TRACE) this.deps.log(`host call ${id} ${call.app} ${call.method} ${call.json.slice(0, 200)}`);
@@ -1171,6 +1302,10 @@ export class ClientHost {
         // here, before the arguments are looked at. (Looked at after them it was never heard: a subscription a
         // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
         if (call.method === "cancelled") {
+            // (One that is HELD was not asked for, and now never is: `due`. One that was passed on and is not answered
+            // is waited for no more. What that changes for the app's pages is told when this turn is over: `saysHeld`.)
+            this.held.delete(id);
+            this.passedOn.delete(id);
             for (const [sub, entry] of this.subs)
                 if (entry.call === id) {
                     this.subs.delete(sub);
@@ -1384,6 +1519,8 @@ export class ClientHost {
             // app's own) and that the kind is one of the two: the app is its word, never an argument.
             case "app_publish": {
                 if (call.notification) return;
+                // (FOR A CALL THAT ONLY READS: refused. The key would ride the person's next transaction in the app.)
+                if (this.refusedForRead(call)) return;
                 // (IN A ROLE: refused. It would write the PERSON's key in the app beside what the role sends.)
                 if (this.refusedInRole(call)) return;
                 if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
@@ -1394,6 +1531,8 @@ export class ClientHost {
             case "app_pub":
             case "app_xpub": {
                 if (call.notification) return;
+                // (FOR A CALL THAT ONLY READS the person's key opens nothing and signs nothing; the public keys are said as ever.)
+                if ((call.method === "app_decap" || call.method === "app_sign") && this.refusedForRead(call)) return;
                 const door = this.keysFor(call);
                 if (!door) return;
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
@@ -1422,6 +1561,8 @@ export class ClientHost {
                 const door = this.keysFor(call, call.method === "vault_status" ? "status" : undefined);
                 if (!door) return;
                 const page = pageThatAsked(this.open, call.root, call.origin);
+                // (THE CALL AT THE ROOT ONLY READS: said as that, for the status too.)
+                if (page === MAY_ONLY_READ) return this.fail(id, failure("host", `${call.method}: ${page}`));
                 if (call.from !== call.app || call.own !== true || typeof page === "string" || page.app !== call.app)
                     return this.fail(id, failure("host", `${call.method}: an app's keys are used only by its own plugin, for what its own page asked`));
                 if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
@@ -1448,6 +1589,7 @@ export class ClientHost {
                 if (names.other === this.deps.user) return this.fail(id, failure("host", `${method}: nobody asks themselves`));
                 if (method === "key_answer") {
                     const page = pageThatAsked(this.open, call.root, call.origin);
+                    if (page === MAY_ONLY_READ) return this.fail(id, failure("host", `${method}: ${page}`));
                     if (typeof page === "string" || page.app !== names.app)
                         return this.fail(id, failure("host", `${method}: an answer is made when the person does something in a page of ${names.app}, not when a message arrives`));
                 }
@@ -1547,7 +1689,8 @@ export class ClientHost {
                 return void settle(backgroundStore.get(chain, user, call.app).then((row) => row?.on === true));
             }
             case "background_ask":
-                return call.notification ? undefined : this.backgroundAsk(call, args);
+                // (A QUESTION RAISED INSIDE A CALL THAT ONLY READS: refused before anybody is asked.)
+                return call.notification || this.refusedForRead(call) ? undefined : this.backgroundAsk(call, args);
             case "wake_at":
                 return call.notification ? undefined : this.wakeAt(call, args);
             // WHAT ACCOUNTS ARE CALLED (`psibase_client_plugin::host::account_names`, `account_of`; the rule is stated
@@ -1578,6 +1721,11 @@ export class ClientHost {
             case "table_apply":
                 return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
             case "present": {
+                // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
+                // is put on top, no page of the app is told to show its request or that one waits, and no way to
+                // the approval page is offered. The plugin's `present` fails, and its `needs-user` is the answer
+                // of whoever asked. (Its own record of the request is its own.)
+                if (this.refusedForRead(call)) return;
                 // WHOSE CHAIN: the broker's stamps on the call itself, never a word of the
                 // plugin's. `call.app` is the app whose plugin asks for its view; `call.origin`
                 // is the app whose PAGE made the call at the root of this chain of requests.
@@ -1587,8 +1735,11 @@ export class ClientHost {
                 // made on a dock's channel is). The dock is told, on that page's own channel, whose approval
                 // page to put on top; the caller stays held until that app's plugin says the decision is made
                 // (`dismiss`), or the dock says the person closed it (`undecided`).
+                // ONLY A PAGE HAS ANOTHER PAGE PUT OVER IT (`Channel.page`): the dock's own channel to an app's plugin
+                // (`dock/<app>`) is no page, the dock's carrier shows nothing for it, and a `present` answered "ok"
+                // there would hold the caller for a decision nobody is shown. There it is refused below, at once.
                 const asked = call.origin !== call.app && !call.notification ? this.open.get(call.root)?.channel : undefined;
-                if (asked && isDocked(asked) && this.channels.has(asked)) {
+                if (asked && isDocked(asked) && asked.page === true && this.channels.has(asked)) {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
                     this.shown.set(`${call.app}\n${request}`, asked);
@@ -1596,15 +1747,11 @@ export class ClientHost {
                     return this.reply(id, "ok", null);
                 }
                 if (call.origin !== call.app) {
-                    // (Noted for the page that asked, when its call ends in this plugin's `needs-user`: `noteRefused`,
-                    // which `process` runs before it answers the same outcome's replies. Here too, for a `present`
-                    // that comes in an outcome of its own, ahead of the refusal.)
-                    this.noteRefused(call);
-                    // ANOTHER APP'S PAGE STARTED THIS, and the user is looking at that page:
-                    // NOT PRESENTED, always, whether or not a page of the asked app is open.
-                    // The plugin's `present` fails, its `needs-user` with the request's id is
-                    // the asking page's answer at once, and that page sends the user to the
-                    // asked app's own page. Nothing waits on a tab nobody is looking at.
+                    // ANOTHER APP'S PAGE STARTED THIS, and it is not a page Home carries (a page at an address of
+                    // its own, the terminal page): NOT PRESENTED, always, whether or not a page of the asked app
+                    // is open. The plugin's `present` fails, and its `needs-user` is the asking page's answer at
+                    // once, in the plugin's own words; the page is sent nowhere. Nothing waits on a tab nobody
+                    // is looking at.
                     // (This tree's broker never hands such a call out to be answered, by any
                     // answer: it is a notification, `Broker::set_presents_own_only`. An older
                     // broker's is answered here in the same sense.)
@@ -1639,11 +1786,10 @@ export class ClientHost {
                     : this.fail(id, failure("host", `no page of ${args.app} is open to decide this`));
             }
             case "dismiss_to": {
-                // WHERE THE PERSON GOES BACK TO, said by the owning app's plugin from its own record. Taken only
-                // on a chain that app's OWN page started; the page is told only if it is a page of its own (in the
-                // dock nobody navigates: the dock took the page down at `dismiss`). An app's name and a path, and
-                // nothing else: the frame makes the address.
-                const page = this.open.get(call.root)?.channel;
+                // WHERE THE ASKER WANTED THE PERSON BACK, said by the owning app's plugin from its own record. Taken
+                // only on a chain that app's OWN page started, as an app's name and a path and nothing else, and
+                // answered. NO PAGE IS TOLD: nobody is sent from page to page (Home took the question down at
+                // `dismiss`, and the person is where they asked).
                 const asker: unknown = args.asker;
                 const back: unknown = args.back;
                 // eslint-disable-next-line no-control-regex
@@ -1651,7 +1797,6 @@ export class ClientHost {
                 if (call.origin !== call.app) return call.notification || this.fail(id, failure("host", "where to go back to is said on a request the app's own page made"));
                 if (typeof asker !== "string" || !appNamePattern.test(asker) || !isPath)
                     return call.notification || this.fail(id, failure("host", "where to go back to is an app's name and a path on its site"));
-                if (page && page.app === call.app && page.shell === undefined && this.channels.has(page)) page.send({ kind: "go", app: asker, path: back as string });
                 return call.notification || this.reply(id, "ok", null);
             }
             case "dismiss": {
@@ -1729,6 +1874,9 @@ export class ClientHost {
                 );
             }
             case "ask":
+                // (INSIDE A CALL THAT ONLY READS nobody is asked: said first and by name, so that whoever gives this
+                // host its question finds the refusal already here.)
+                if (this.refusedForRead(call)) return;
                 // The host's own question to the user: this host has no
                 // surface of its own to ask on yet, and never asks through
                 // a page. Unanswered is declined.
@@ -2369,9 +2517,10 @@ export class ClientHost {
 
     private events(): EventSocket {
         return (this.socket ??= createEventSocket(
-            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout },
+            { ...this.deps.socket, token: this.deps.token, setTimeout: this.deps.setTimeout, now: () => this.deps.now() },
             {
                 state: (state) => {
+                    const before = this.socketWord();
                     // The socket was lost and is being made again: the name is asked again by whoever asks next.
                     if (state.status !== "live" && this.socketState?.status === "live") this.network = undefined;
                     // The connection was LOST and speaks again: the node behind it may be another, or the
@@ -2386,10 +2535,16 @@ export class ClientHost {
                         );
                     }
                     this.socketState = state;
+                    if (state.status !== "connecting") this.socketSpoke = true;
                     if (state.status !== "live") this.head = 0;
+                    // THE PAGES ARE TOLD WHAT CHANGED FOR THEM, and nothing twice: not the first connection being made,
+                    // and not "live" when it is subscribed (`socketWord`). (Told both, a page saw "starting, live" a
+                    // second time at every load, and whoever asks once at each "live" asked twice.)
+                    const now = this.socketWord();
+                    if (now.status === before.status && now.reason === before.reason) return;
                     for (const channel of this.channels)
                         if (this.plugins.has(channel.app))
-                            channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
+                            channel.send({ kind: "state", state: this.stateTo(channel) });
                 },
                 head: (block) => {
                     this.head = block;
@@ -2466,29 +2621,119 @@ export class ClientHost {
     }
 
     /**
-     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) came to nothing
-     * as much as one the node refused: the service answered, and the answer was no use to the plugin (a GraphQL
-     * answer that carries the service's refusal has status 200). It counts as failed, so that the plugin's next
-     * subscription waits (`retryAfter`) like any other that keeps failing. Without this a plugin that keeps its
+     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) says ONE thing:
+     * THAT QUERY's answer was not what the plugin keeps. So THE SAME QUERY, asked again by that app, is held (`due`,
+     * `sameAs`) like the next subscription after one the node refused: without this a plugin that keeps its
      * subscription up asked again at once, for ever, with a request to the node and an event to its pages in each
-     * turn (seen 2026-12-14: a wallet's query that its service refuses). One that was kept is the end of the count.
+     * turn (seen 2026-12-14: a wallet's query that its service refuses inside a GraphQL answer, status 200).
+     *
+     * A DIFFERENT QUERY IS NOT HELD FOR IT: it is another question, and is passed on at once. A plugin that keeps
+     * ONE subscription for all it follows opens it anew, wider, each time a view asks for one more part, and lets go
+     * of the one before, answered a moment ago and of use. SEEN ON A NODE, 2026-12-21, as an exchange's page opened:
+     * four subscribe calls within 0.2 s (its list of markets; that and the person's orders; those and the first
+     * market; those and the market the address named), each replacing the one before. The second was answered and
+     * let go of at once; held for that, the third and the fourth never reached the node, and the page stood still,
+     * said to be live, until the person's next action a minute later. The answer was no failure: nothing was refused.
+     *
+     * THE ROW HAS A BOUND, so that a plugin which changes its query in every turn does not ask the node in every
+     * turn: at `SHORT_ROW` in a row (the eighth) the app's next subscriptions are held whatever they ask, like after
+     * a refusal, until a moment after the wait. One that was KEPT is the end of the row and of the count. (While a
+     * failure that holds every query of the app's still waits for its moment, this one changes nothing of that.)
+     *
+     * THE WAIT (`retryAfter`) GROWS WITH WHAT WAS HELD AND CAME TO NOTHING AGAIN: the first of a row counts, and so
+     * does a query let go of that was let go of before in this row (the loop: 2 s, 4 s, ... as ever), and one after
+     * a failure that held them all. A replacement by a query not yet let go of in the row does not lengthen it: so
+     * the same query asked again waits 2 s whatever was replaced meanwhile, and so does the first hold at the bound.
      */
     private letGo(sub: Sub) {
         if (sub.head || sub.at === undefined) return;
-        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
-        else this.subFailed(sub.app);
+        if (keptLong(sub, this.deps.now())) return void this.failedSubs.delete(sub.app);
+        const before = this.failedSubs.get(sub.app);
+        const short = (before?.short ?? 0) + 1;
+        const all = short >= SHORT_ROW || (before !== undefined && !before.passed && before.same === undefined);
+        const grows = before === undefined || before.same === undefined || before.same.has(sub.request);
+        this.failedSubs.set(sub.app, {
+            count: (before?.count ?? 0) + (grows ? 1 : 0),
+            at: this.deps.now(),
+            short,
+            ...(all ? {} : { same: new Set(before?.same).add(sub.request) }),
+        });
     }
 
+    /**
+     * A subscription of `app`'s came to nothing that its plugin did not let go of itself (the node refused it; its
+     * query could not be made ready; nobody is signed in): counted, and from now EVERY subscription of the app's is
+     * held (`due`), whatever it asks.
+     */
     private subFailed(app: string) {
         const before = this.failedSubs.get(app);
-        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now() });
+        this.failedSubs.set(app, { count: (before?.count ?? 0) + 1, at: this.deps.now(), short: before?.short ?? 0 });
     }
-    /** How long before an app whose subscriptions keep failing is asked for again. */
+    /**
+     * THE WAIT of an app whose subscriptions keep coming to nothing: how long from now before a moment of the app
+     * passes its subscriptions on (2 s after one, doubling, a minute at most, from the last). A BOUND on what
+     * moments cause, not a timer: nothing is scheduled for it, and nothing happens when it is over.
+     */
     private retryAfter(app: string) {
         const failed = this.failedSubs.get(app);
         if (!failed) return 0;
         const wait = Math.min(60_000, 1000 * 2 ** Math.min(failed.count, 6));
         return Math.max(0, wait - (this.deps.now() - failed.at));
+    }
+
+    /**
+     * `call` IS A SUBSCRIPTION OF ITS APP'S, `request` what it asks (`sameAs`), and `pass` passes it on (has it asked
+     * for). AT ONCE; but AFTER ONE OF THE APP'S CAME TO NOTHING IT IS HELD, until a moment of the app that comes
+     * after the wait (`passOn`):
+     *   - after one the node refused, one whose query could not be made ready, a guest's, and at the bound of a row
+     *     of short-lived ones (`SHORT_ROW`): WHATEVER IT ASKS;
+     *   - after one its plugin let go of as soon as it was answered (`letGo`): ONLY IF IT ASKS THE SAME AGAIN. A
+     *     different query is another question and goes on at once (the exchange's page of 2026-12-21, at `letGo`:
+     *     its plugin's wider subscription, held for the narrower one it replaced, was never asked for).
+     *
+     * AN APP WHOSE SUBSCRIPTION FAILED IS NOT ASKED FOR AGAIN BECAUSE TIME PASSED. A plugin that keeps its
+     * subscription up subscribes again the moment one ends (or after a pause of its own). The host used to pass that
+     * next one on by a timer (`retryAfter`: 2 s, doubling to a minute), so the node, or the compiler, was asked again
+     * and again for as long as the page was open, whatever the refusal was: a poll (seen on a node: a wallet told
+     * "permission denied", asked again 2 s, 4 s, 8 s later). So it is held instead: its call stays open, its plugin
+     * is told nothing new (what its pages show from the failure stands), and no timer is set. It is passed on when a
+     * person is there for the answer, and the wait is the least time between two such askings.
+     *
+     * HELD FROM THE FAILURE ON, whenever the next one comes: also one a plugin makes after the wait is over, on a
+     * pause of its own, for the clock alone passes nothing on. THE TWO LOOPS the wait was put in for do not turn: a
+     * subscription that fails before it reaches the socket (the query could not be made ready: seen 2026-12-10,
+     * pql.ts `ask`, a request in every turn, as fast as the browser could turn), and one that is answered and let go
+     * of at once (`letGo`). Each is failed, its plugin subscribes again at once, and that one is held: one turn.
+     */
+    private due(call: HostCall, request: string, pass: () => void) {
+        const failed = this.failedSubs.get(call.app);
+        if (failed && !failed.passed && (failed.same === undefined || failed.same.has(request))) {
+            this.held.set(call.id, { app: call.app, pass });
+            this.saysHeld();
+        } else pass();
+    }
+
+    /**
+     * A MOMENT OF `app` (`moment`). Where a subscription of the app's came to nothing and THE WAIT SINCE IS OVER, its
+     * subscriptions that are held are passed on, and from here they are no longer held (the next that comes to
+     * nothing holds them again): so what this moment causes is asked for too (a plugin that subscribes when its page
+     * calls, or when a live query is opened on it). A MOMENT INSIDE THE WAIT does nothing, and schedules nothing: the
+     * next moment after the wait does. (Nothing failed, and some are held from before one was kept: passed on.)
+     */
+    private passOn(app: string) {
+        const failed = this.failedSubs.get(app);
+        if (failed && !failed.passed) {
+            if (this.retryAfter(app) > 0) return;
+            failed.passed = true;
+        }
+        // (Those held NOW, each if it still is when its turn comes: a plugin that is answered may let go of another in the same turn.)
+        // (Each is not answered yet, and nothing of the app is followed until it is: `passedOn`, `saysHeld`.)
+        for (const [id, held] of [...this.held])
+            if (held.app === app && this.held.delete(id)) {
+                this.passedOn.set(id, app);
+                held.pass();
+            }
+        this.saysHeld();
     }
 
     private subscribe(call: HostCall, request: { content_type: string; body: string }) {
@@ -2497,17 +2742,19 @@ export class ClientHost {
             // The chain's head, which is on the socket for everybody:
             // nothing is asked of the node for it.
             this.events().start();
-            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head, request: "" });
             return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
         }
+        const asks = sameAs(request);
         if (!this.deps.user) {
-            // The node tells a guest of blocks only, and closes the socket
-            // of one that asks a service's query. So it is not sent.
-            this.subFailed(call.app);
-            return void this.deps.setTimeout(
-                () => this.fail(call.id, failure("not-signed-in", "sign in to follow this live: the network tells a guest of blocks only")),
-                Math.max(1000, this.retryAfter(call.app)),
-            );
+            // The node tells a guest of blocks only, and closes the socket of one that asks a service's query. So
+            // it is not sent: it is failed here, AT ONCE the first time, and that is a subscription that came to
+            // nothing. So the next one of a plugin that asks again at once is HELD like any other (`due`: it does
+            // not spin, and no timer is set for it), and failed in the same words when a moment passes it on.
+            return this.due(call, asks, () => {
+                this.subFailed(call.app);
+                this.fail(call.id, failure("not-signed-in", "sign in to follow this live: the network tells a guest of blocks only"));
+            });
         }
         // GraphQL text for the service's `/graphql`; a pql request, as the bytes it is, for its `/pql`
         // (door.ts). Nothing else is carried, and what is fetched (the pql schema) is not subscribed to.
@@ -2519,21 +2766,16 @@ export class ClientHost {
         // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
         // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
         let compiled: Compiled | undefined;
-        const start = () => this.subscribeWith(call, sub, query, queryDoor, compiled);
+        const start = () => this.subscribeWith(call, sub, asks, query, queryDoor, compiled);
         if (!to && this.deps.pql) {
             const text = query as string;
             const pql = this.deps.pql;
-            // AN APP WHOSE SUBSCRIPTIONS KEEP FAILING WAITS HERE TOO, before anything is asked for it
-            // (`retryAfter`). A subscription that fails before it reaches the socket (the query could
-            // not be made ready) is failed at once, and a plugin that keeps its subscription up
-            // subscribes again at once: without this wait that was a loop with a request in it, as
-            // fast as the browser could turn (seen 2026-12-10: pql.ts, `ask`).
-            const ready = (run: () => void) => {
-                const wait = this.retryAfter(call.app);
-                if (wait) this.deps.setTimeout(() => !this.ended && run(), wait);
-                else run();
-            };
-            return void ready(() => void pql.compile(call.app, text).then(
+            // AN APP WHOSE SUBSCRIPTION CAME TO NOTHING IS HELD HERE TOO, before anything is asked for it
+            // (`due`). A subscription that fails before it reaches the socket (the query could not be
+            // made ready) is failed at once, and a plugin that keeps its subscription up subscribes
+            // again at once: not held, that was a loop with a request in it, as fast as the browser
+            // could turn (seen 2026-12-10: pql.ts, `ask`).
+            return this.due(call, asks, () => void pql.compile(call.app, text).then(
                 (made) => {
                     if (this.ended) return;
                     if (made) {
@@ -2553,7 +2795,7 @@ export class ClientHost {
         start();
     }
 
-    private subscribeWith(call: HostCall, sub: number, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
+    private subscribeWith(call: HostCall, sub: number, asks: string, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
         // Remembered for the next time this app's plugin is started (see `plugin`).
         if (this.deps.user && !this.subscribers.has(call.app)) {
             this.subscribers.add(call.app);
@@ -2561,15 +2803,12 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
-            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, ...(compiled ? { compiled } : {}) });
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, request: asks, ...(compiled ? { compiled } : {}) });
             if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
             else this.events().subscribe(sub, call.app, query as string);
         };
-        const begin = () => {
-            const wait = this.retryAfter(call.app);
-            if (wait) this.deps.setTimeout(send, wait);
-            else send();
-        };
+        // (Held, and on no timer, after a subscription of the app's came to nothing: `due`.)
+        const begin = () => this.due(call, asks, send);
         // The floor holds for a subscription as for a read: its first answer is the state as of the node's
         // head, so it is not asked for while the head is below the block of the user's last transaction
         // (a host started right after one: the answer would be the state before the user's own write, and

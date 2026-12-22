@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "Favor",
+    "Favor/core",
     "Favor/service",
     "Favor/query-service",
     "Favor/client-plugin",
@@ -129,6 +130,10 @@ members = [
     "../local/XFiles/service",
     "../local/XFiles/client",
     "../local/XFiles/client/api",
+    "../local/XNotify/wire",
+    "../local/XNotify/service",
+    "../local/XNotify/test",
+    "../local/XNotify/test/app",
     "Hosts/service",
     "Hosts/query-service",
     "Mail",
@@ -238,6 +243,7 @@ exclude = [
     "Explorer/plugin",
     "Host/plugin/accounts",
     "Host/plugin/auth",
+    "Host/plugin/login",
     "Host/plugin/crypto",
     "Host/plugin/vault",
     "Host/plugin/client",

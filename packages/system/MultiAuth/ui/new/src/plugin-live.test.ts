@@ -17,7 +17,7 @@ const lib = vi.hoisted(() => {
     const posted: unknown[] = [];
     /** What the dock was asked to go to (`dock.go`), and the sentence it refuses with ("": it goes). */
     const went: string[] = [];
-    return { opened, stateHandlers, sessionHandlers, calls, posted, went, refuses: "", state: { status: "live", user: "alice", reason: "" } };
+    return { opened, stateHandlers, sessionHandlers, calls, posted, went, refuses: "", state: { status: "live", user: "alice", reason: "" }, made: 0, madeAtLoad: -1 };
 });
 vi.mock("@psibase/common-lib", () => ({
     account: { links: { signIn: () => {} } },
@@ -29,6 +29,7 @@ vi.mock("@psibase/common-lib", () => ({
         },
     },
     clientPlugin: () => ({
+        made: ++lib.made,
         state: () => lib.state,
         onState: (handler: (state: State) => void) => {
             lib.stateHandlers.add(handler);
@@ -61,6 +62,9 @@ import { createArgs } from "./plugin-live";
 import { openProposal, proposalPage } from "./review";
 import { askSwitch } from "./switch-ask";
 
+// (Read before any test asks anything: how many times the plugin was made by loading the files.)
+lib.madeAtLoad = lib.made;
+
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const setState = (state: State, session = false) => {
     lib.state = state;
@@ -79,6 +83,16 @@ beforeEach(() => {
     lib.stateHandlers.clear();
     lib.sessionHandlers.clear();
     lib.state = { status: "live", user: "alice", reason: "" };
+});
+
+describe("the live hooks, loaded", () => {
+    // THE FAULT THIS HOLDS OFF: the page's entry loads these files BEFORE it asks whether the tab stays (main.ts); a
+    // plugin made as a file loads is a supervisor's frame made at the app's own address.
+    it("make no plugin by being loaded: the plugin is made when a hook first asks it", () => {
+        expect(lib.madeAtLoad).toBe(0);
+        hooks.session();
+        expect(lib.made).toBeGreaterThan(0);
+    });
 });
 
 describe("the live hooks", () => {
@@ -224,6 +238,14 @@ describe("the live hooks", () => {
         expect(() => createArgs("alice", { name: "ourteam12", people: ["bob"], needed: 1 })).toThrow();
         await hooks.making!.create({ name: "ourteam12", people: ["alice", "bob"], needed: 2 });
         expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 2, control: 2, invited: [{ person: "bob", level: "approve" }] }]]);
+    });
+
+    // "Why can't it be 1 of 1?" It can: the maker alone asks the plugin for 1 for a send, 1 for a change of who is
+    // in it, and nobody invited.
+    it("make a shared account of the maker alone as one call for 1 of 1, with nobody invited", async () => {
+        expect(createArgs("alice", { name: "ourteam12", people: ["alice"], needed: 1 })).toEqual({ name: "ourteam12", needed: 1, control: 1, invited: [] });
+        await hooks.making!.create({ name: "ourteam12", people: ["alice"], needed: 1 });
+        expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 1, control: 1, invited: [] }]]);
     });
 
     it("ask the dock to go on only as an account this page made, naming the account and nothing else", async () => {

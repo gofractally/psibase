@@ -14,12 +14,17 @@
 //! number is [`crate::rt::user_number`]; the number of a name a person
 //! typed is [`crate::host::account_of`].
 //!
+//! THE NAMES A PLUGIN WORDS ITS ANSWERS WITH are asked, checked and kept
+//! in one place for every plugin: [`kept`].
+//!
 //! The first half of this file is a plugin's. The second half
 //! ([`Directory`], [`typed_number`], [`account_of_answer`]) is WHAT EVERY
 //! HOST DOES with the two calls, in one place: the terminal's driver and a
 //! played host answer by it, and the browser's host does the same in
 //! TypeScript (`packages/shared-ui/lib/account-resolver.ts`). One file of
 //! vectors holds them all to it (`tests/data/host-account-names.json`).
+
+pub mod kept;
 
 use crate::account_number as codec;
 use crate::{failure, kind};
@@ -363,6 +368,8 @@ pub mod testing {
         rows: HashMap<u64, String>,
         /// Every request the node was made: (the asking app, the numbers asked).
         pub requests: Vec<(String, Vec<u64>)>,
+        /// What the HOST ITSELF answers for a number, whatever the rule says.
+        host_says: HashMap<u64, String>,
     }
 
     impl Played {
@@ -384,6 +391,17 @@ pub mod testing {
             match said {
                 Some(said) => self.rows.insert(number, said.to_string()),
                 None => self.rows.remove(&number),
+            };
+        }
+
+        /// A HOST THAT DOES NOT KEEP THE RULE: from now on `account_names`
+        /// answers `said` for `number`, unchecked (another account's name,
+        /// text that is no name); none: it answers by the rule again. For
+        /// the test of a plugin that must not believe its host.
+        pub fn host_says(&mut self, number: u64, said: Option<&str>) {
+            match said {
+                Some(said) => self.host_says.insert(number, said.to_string()),
+                None => self.host_says.remove(&number),
             };
         }
 
@@ -416,7 +434,12 @@ pub mod testing {
                             self.read(app, &unknown)
                         }
                     };
-                    let names = self.directory.answer(app, asked, &said)?;
+                    let mut names = self.directory.answer(app, asked, &said)?;
+                    for (number, name) in a.numbers.iter().zip(names.iter_mut()) {
+                        if let Some(said) = self.host_says.get(number) {
+                            name.clone_from(said);
+                        }
+                    }
                     Ok(psio::to_pssz(&names))
                 })()),
                 "account_of" => Some((|| {

@@ -1,7 +1,7 @@
 # One transaction that two apps' plugins add to: when the host signs it
 
 gofractally/psibase#2463. This is the rule that makes step 7 of "Asking another
-app for something" (`.claude/skills/psibase-app/SKILL.md`) work in a browser,
+app for something" (`.agents/skills/psibase-app/references/asking-another-app.md`) work in a browser,
 what it rests on, and what is left open.
 
 The owner's sentences it makes true: "bridge asks supervisor to ask
@@ -227,5 +227,8 @@ app's page.
   is added with the word and never plainly; `Once` after an approval,
   `Standing` under a permission; nothing is added before the user decided.
 - Live, `packages/user/Supervisor/ui/e2e/client-host.mjs`, steps APPROVE: the
-  shop asks, the user approves on the wallet's page, and back at the shop ONE
-  transaction of the wallet's transfer and the shop's own action is applied.
+  shop asks, the request is approved by the wallet's plugin's own call (the
+  one its question sheet makes), and the shop's next call is ONE transaction
+  of the wallet's transfer and the shop's own action, applied. With a person
+  approving on the wallet's sheet, in Home over the shop:
+  `packages/user/Home/ui/e2e/home.mjs`.

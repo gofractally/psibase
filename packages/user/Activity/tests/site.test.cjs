@@ -100,7 +100,17 @@ test("nothing from the log is put on the page as markup, and nothing is read on 
     const links = [...page.matchAll(/href: (`[^`]*`|"[^"]*")/g)].map((m) => m[1].slice(1, -1));
     assert.ok(links.length >= 5);
     for (const link of links) assert.ok(link.startsWith("#/"), link);
-    assert.equal((page.match(/\bhref\b/g) || []).length, links.length);
+    // (And one more `href`: where the page reads the address of the link that was pressed, below.)
+    assert.equal((page.match(/\bhref\b/g) || []).length, links.length + 1);
+    // A PLACE IS GONE TO BY THE PAGE, never by a move of the frame (in WebKit a frame fires `load` for a move inside
+    // one document, and Home covers a page whose frame loads twice: gofractally/psibase#2723): one listener for a
+    // press anywhere on the page, which asks `ways.placeOf`, stops the browser's own following and writes the
+    // address; and nothing else moves the page. (The page's other listener of a press closes an open "i".)
+    assert.deepEqual(page.match(/document\.addEventListener\("click", \([a-z]+\) =>/g), ['document.addEventListener("click", (event) =>', 'document.addEventListener("click", (press) =>']);
+    assert.ok(page.includes('document.addEventListener("click", (event) => !event.target.closest(".tip") && closeTips());'));
+    assert.match(page, /const place = link && ways\.placeOf\(press, link\.getAttribute\("href"\), location\.hash\);\s+if \(!place\) return;\s+press\.preventDefault\(\);\s+if \(!place\.same\) history\.pushState\(null, "", place\.to\);\s+draw\(\);/);
+    assert.match(page, /window\.addEventListener\("popstate", draw\);\s+window\.addEventListener\("hashchange", draw\);/);
+    assert.ok(!/location\.(hash|href|pathname|search)\s*=[^=]|location\.(assign|replace|reload)\(|history\.(back|forward|go|replaceState)\(|\.click\(\)/.test(page), "the page moves itself another way");
     // Words are set as text, and attributes by `setAttribute`, in the one place elements are made.
     assert.equal((page.match(/createElement\(/g) || []).length, 1);
     assert.equal((page.match(/\.textContent = /g) || []).length, 1);

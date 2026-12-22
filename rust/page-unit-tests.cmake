@@ -56,6 +56,8 @@ add_page_unit_tests(Www-ui-tests           user/Www/ui)
 add_page_unit_tests(Explorer-ui-tests      user/Explorer/ui)
 add_page_unit_tests(Evaluations-ui-tests   user/Evaluations/ui)
 add_page_unit_tests(Workshop-ui-tests      user/Workshop/ui)
+# The old prompt's body (packages/user/Host/LoginPrompt/ui): node's own test of its entry, likewise.
+add_page_unit_tests(HostLoginPrompt-ui-tests user/Host/LoginPrompt/ui)
 
 # The sign-up page and Favor's page are outside the yarn project.
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
@@ -72,3 +74,7 @@ add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")
 add_page_node_tests(KeyNotes-ui-tests user/KeyNotes --test "test/*.test.mjs")
 # The account page (packages/system/AuthSig/ui/site): plain files; the test is of its first script.
 add_page_node_tests(AuthSig-ui-tests  system/AuthSig/ui --test "test/*.test.mjs")
+# The shared account's pages (packages/system/MultiAuth/ui/site) and Union Vote's (packages/user/UnionVote/site):
+# plain files; the tests are of each document's first script.
+add_page_node_tests(MultiAuth-site-tests system/MultiAuth/ui --test "test/*.test.mjs")
+add_page_node_tests(UnionVote-site-tests user/UnionVote      --test "test/*.test.mjs")

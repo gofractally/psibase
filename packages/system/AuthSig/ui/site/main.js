@@ -16,7 +16,7 @@
 // service's line about its own action) are shown set apart, in quotes, under the name of whoever wrote them
 // (`theirs`), and are never a title. The approving controls stay in the window however long the description is
 // (`.decide`); what must be known before approving is in view beside them.
-import { account, ownsTab } from "/common/common-lib.js";
+import { account, leaveField, ownsTab, quietField } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
 // WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
 // in (auth-sig) or about a shared account named in the address (auth-multi: #/<account>/<tab>).
@@ -113,6 +113,9 @@ const at = (tab, id) => `#/${config.shared ? `${tabNow().role}/` : ""}${tab}${id
 
 const shell = (body, sample) => {
     const { tab } = tabNow();
+    // (What was drawn goes, and a field the person was in with it: the field is left first, so that a list a browser
+    // drew over it goes too. The library's `leaveField`.)
+    leaveField();
     const badge = () => waitingCount > 0 && h("span", { class: "n", text: String(waitingCount) });
     const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => (location.hash = at(k)) }, label, k === "waiting" && badge())));
     const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => (location.hash = at(k)) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
@@ -334,6 +337,13 @@ const PRESETS = [
     ["shared", "Shared account", "Pick the people. 2 of 3 is a good start."],
     ["public", "Public account", "Just me acting; anyone signed in can see all of it."],
 ];
+/**
+ * WHO TO ADD is typed into a field that takes an account's name and is NOBODY'S SIGN-IN. What such a field says to a
+ * browser and a password manager is the library's (`quietField`): an example for a placeholder, never a description
+ * ("account name" is read as a sign-in's first field, and the manager lays its saved accounts over the page), no
+ * `name`, and none of a manager's words in its id or in what a screen reader is told.
+ */
+const ADD_WORDS = { example: "frank", id: "add-person", label: "Add a person" };
 let peopleEdit; // what the person changed on the People tab and has not saved
 const drawPeople = async () => {
     const asked = me, who = subject();
@@ -396,7 +406,7 @@ const drawPeople = async () => {
         );
     body.push(h("div", { class: "list" }, rows, waiting));
     if (mayChange) {
-        const input = h("input", { class: "plain-input", type: "text", maxlength: "18", autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "Add person: account name", "aria-label": "Add person: account name" });
+        const input = quietField(h("input", { class: "plain-input", maxlength: "18" }), ADD_WORDS);
         const add = () => {
             const name = input.value.trim().toLowerCase();
             if (!ACCOUNT_NAME.test(name)) return say("That is not an account name.", true);
@@ -753,6 +763,8 @@ const openProposal = (p, told, who, maySend) => {
 // --------------------------------------------------------------------- start
 
 const draw = async () => {
+    // (Another tab, another account or another person: the field the person was in is left.)
+    leaveField();
     said = undefined;
     const next = sayNext;
     sayNext = undefined;

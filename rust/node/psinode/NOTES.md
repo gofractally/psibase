@@ -25,9 +25,9 @@ database's `../psinode-native/NOTES.md`, the peer link's
 `../psinode-net/NOTES.md`.
 
 "Verified" means compared with the C++ `psinode` 0.29.0 of
-`/Users/dlarimer/psibase-cpp-reference` (run in place, never written to),
+`<home>/psibase-cpp-reference` (run in place, never written to),
 live or through recordings of what it did. **That directory is a frozen
-copy** of the build tree `/Users/dlarimer/psibase-cpp-reference`, taken
+copy** of the build tree `<home>/psibase-cpp-reference`, taken
 2026-12-02 14:48 (`REFERENCE.txt` in it; its `psinode` was built 12:18 that
 day). Every result in this document dated before that was obtained against
 the live tree as it was at the time of the run, which other sessions were
@@ -2021,7 +2021,7 @@ Per connection (`blocknet.rs`, `ConnectionState`):
 
 Added after the first milestone, on branch `rust-node-snapshot`. Everything
 below was compared with the C++ `psinode` and `psibase` 0.29.0 of
-`/Users/dlarimer/psibase-cpp-reference`, live or through the capture of
+`<home>/psibase-cpp-reference`, live or through the capture of
 `../psinode-difftest` (`/tmp/psinode-rs-fixtures-full`), unless it says
 "from reading".
 
@@ -3984,14 +3984,14 @@ peer's end of stream (Beast's teardown; without it a C++ peer logged
 side stops when no connection is open or after 1 s. Measured: 0.13 to
 1.09 s from SIGTERM to exit (33 stops in the final runs).
 
-### Results (2026-12-02; `live/sync_live.py`, C++ reference `/Users/dlarimer/psibase-cpp-reference`)
+### Results (2026-12-02; `live/sync_live.py`, C++ reference `<home>/psibase-cpp-reference`)
 
 Commands (from the repository root; each run in a new scratch directory;
 the binaries of a run are a copy in `/tmp/psinode-rs-peers-build/bin`, so
 that a rebuild cannot change them under a run):
 
 ```sh
-B=/Users/dlarimer/psibase-cpp-reference
+B=<home>/psibase-cpp-reference
 SD=/tmp/psinode-rs-peers-build/state-dump.wasm     # as in "How to run"
 BIN=/tmp/psinode-rs-peers-build/bin                # psinode-rs, psinode-rs-load-snapshot, ws-relay
 L="python3 rust/node/psinode/live/sync_live.py --build $B --state-dump $SD --psinode-rs $BIN/psinode-rs --tools $BIN"
@@ -4523,7 +4523,7 @@ names rb's and rc's connection and no other.
 ### The live phases of the merge
 
 All in `live/sync_live.py`, C++ reference
-`/Users/dlarimer/psibase-cpp-reference`, Rust nodes debug builds with the
+`<home>/psibase-cpp-reference`, Rust nodes debug builds with the
 node-local services of the reference, started through the C++ test
 harness's `Node` class like the C++ nodes.
 
@@ -4597,7 +4597,7 @@ Commands (from the repository root; a copy of the binaries in
 time; the wrapper is `/tmp/psinode-rs-merge2-build/live.sh`):
 
 ```sh
-B=/Users/dlarimer/psibase-cpp-reference
+B=<home>/psibase-cpp-reference
 D=/tmp/psinode-rs-merge2-build     # bin/{psinode-rs,psinode-rs-load-snapshot,psinode-replay,ws-relay}, state-dump.wasm
 L="python3 rust/node/psinode/live/sync_live.py --build $B --state-dump $D/state-dump.wasm --psinode-rs $D/bin/psinode-rs --tools $D/bin --keep --time-limit 1450"
 perl -e 'alarm 1500; exec @ARGV' $L --phase produce-peers    --work /tmp/psinode-rs-merge2-A-produce-peers

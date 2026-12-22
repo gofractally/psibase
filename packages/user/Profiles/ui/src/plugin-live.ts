@@ -26,7 +26,12 @@ export type Methods = {
     answer_request: { args: { id: string; allow: boolean }; result: null };
 };
 
-export const plugin = clientPlugin<Methods, Record<string, never>>();
+/**
+ * The pages' plugin, made when it is first asked and not when this file is loaded: a page's entry loads this file
+ * before it knows whether it stays (main.ts, welcome.ts: at this app's own address the tab goes to Home and nothing
+ * is made). `clientPlugin` hands back the one connection each time.
+ */
+export const livePlugin = () => clientPlugin<Methods, Record<string, never>>();
 
 // What each query's answer is, as its reader hands it over (the names are the schema's).
 type MeData = {
@@ -74,7 +79,7 @@ const watch = <Variables extends object, Data, T>(artifact: PqlArtifact, values:
     let user: string | undefined;
     const open = () => {
         stop?.();
-        stop = plugin.live(
+        stop = livePlugin().live(
             prepared.request(values),
             (item) => {
                 let answer;
@@ -106,9 +111,9 @@ const watch = <Variables extends object, Data, T>(artifact: PqlArtifact, values:
     asksAgain.add(again);
     const stops = [
         () => void asksAgain.delete(again),
-        plugin.onState(follow),
+        livePlugin().onState(follow),
         // The plugin was started again, or the account changed: what was read is void, and it is asked anew.
-        plugin.onSession((state) => {
+        livePlugin().onSession((state) => {
             user = undefined;
             follow(state);
         }),

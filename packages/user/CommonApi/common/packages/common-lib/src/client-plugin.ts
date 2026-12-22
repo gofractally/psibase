@@ -212,7 +212,6 @@ import {
     isBytes,
     isClientHostReady,
     isClientPluginMessage,
-    goExpected,
     isLiveItem,
     LIVE_QUERY_MAX_BYTES,
     packBeside,
@@ -242,11 +241,6 @@ export class ClientPluginError extends Error {
         message: string,
         /** Set when `source` is "host". */
         readonly code?: ClientPluginErrorCode,
-        /**
-         * Set when the call ended because ANOTHER APP needs the person's decision first, on a page of its own:
-         * see `needsUser`. Never set in the dock, where that app's page is shown and the call waits.
-         */
-        readonly needs?: { app: string; hop: string },
     ) {
         super(message);
         this.name = "ClientPluginError";
@@ -254,21 +248,18 @@ export class ClientPluginError extends Error {
 }
 
 /**
- * ANOTHER APP NEEDS THE PERSON'S DECISION before what this page asked can be done, and this page is at the top of
- * its own host (packages/user/Supervisor/DOCK-APPS.md, section 5). `app`: whose decision it is, by the
- * supervisor's word. `sentence`: that app's own words for what is asked, to show beside ONE button. `hop`: what
- * the button hands to `plugin.proceed`. Null for every other failure.
- *
- * The page never builds the address and never reads an id out of the message: the supervisor says where to go,
- * after the person pressed.
+ * THE PERSON IS NEEDED before what this page asked can be done (a failure that begins `needs-user: `): `sentence`
+ * is what to say, as the refusal words it. Null for every other failure. It leads nowhere: the page says the
+ * sentence, and the same press asks again (packages/user/Supervisor/DOCK-APPS.md, section 5).
  */
-export type NeedsUser = { app: string; sentence: string; hop: string };
+export type NeedsUser = { sentence: string };
+const NEEDS_USER = "needs-user: ";
+/** `<app> <request>: ` before the sentence, where another app's plugin worded the refusal: which request of its own it is. Not for the person. */
+const NEEDS_USER_OF = /^[a-z][a-z0-9-]* [A-Za-z0-9_-]{1,64}: /;
 export const needsUser = (error: unknown): NeedsUser | null => {
     const e = error as Partial<ClientPluginError> | null;
-    if (!e || e.name !== "ClientPluginError" || !e.needs || typeof e.message !== "string") return null;
-    // `needs-user: <app> <id>: <the app's sentence>`: only the sentence is shown.
-    const at = e.message.indexOf(": ", "needs-user: ".length);
-    return { app: e.needs.app, hop: e.needs.hop, sentence: at < 0 ? e.message : e.message.slice(at + 2) };
+    if (!e || e.name !== "ClientPluginError" || typeof e.message !== "string" || !e.message.startsWith(NEEDS_USER)) return null;
+    return { sentence: e.message.slice(NEEDS_USER.length).replace(NEEDS_USER_OF, "") };
 };
 
 /** A plugin's methods: for each, its arguments by name and its result. */
@@ -290,12 +281,6 @@ export interface ClientPlugin<
     M extends MethodMap = MethodMap,
     E extends EventMap = EventMap,
 > {
-    /**
-     * THE PERSON PRESSED the one button shown for a `needsUser` refusal: the supervisor is asked where to go, and
-     * this page goes there (another app's approval page). Call it from the press. Nothing happens in the dock,
-     * where no such refusal is given.
-     */
-    proceed(need: { hop: string }): void;
     /** One request; its result, or a `ClientPluginError` thrown. */
     call<K extends keyof M & string>(
         method: K,
@@ -481,10 +466,6 @@ const connect = (): ClientPlugin => {
     };
     let lastId = 0;
     const waiting = new Map<number, Waiting>();
-    /** This page asked the supervisor to proceed to another app's approval page: a `go` is expected. */
-    let proceeding = false;
-    /** When a call of this page's was last answered: for a little while after, a `go` back to the asking app is expected. */
-    let answeredAt = 0;
     const handlers = new Map<string, Set<(args: any, of: ClientPluginEventOf) => void>>();
     const stateHandlers = new Set<(state: ClientPluginState) => void>();
     const sessionHandlers = new Set<(state: ClientPluginState) => void>();
@@ -582,16 +563,7 @@ const connect = (): ClientPlugin => {
                 } catch (e) {
                     call.reject(new ClientPluginError("host", (e as Error).message, "unavailable"));
                 }
-            } else
-                call.reject(
-                    new ClientPluginError(
-                        payload.source,
-                        payload.message,
-                        payload.code,
-                        payload.needsUser && typeof payload.needsUser.app === "string" && typeof payload.needsUser.hop === "string" ? payload.needsUser : undefined,
-                    ),
-                );
-            answeredAt = Date.now();
+            } else call.reject(new ClientPluginError(payload.source, payload.message, payload.code));
         } else if (payload.kind === "live") {
             const id = payload.id;
             const query = lives.get(id);
@@ -605,27 +577,6 @@ const connect = (): ClientPlugin => {
             safely(() => query.onItem({ block, pending, followed, answer }));
         } else if (payload.kind === "live-end") {
             endLive(payload.id, typeof payload.message === "string" ? payload.message : undefined);
-        } else if (payload.kind === "go") {
-            // THE SUPERVISOR SAYS WHERE THIS PAGE GOES NEXT (to another app's approval page after the person
-            // pressed, or back to the app that asked after they decided). It came from the supervisor's frame at
-            // the supervisor's origin (`onMessage`, above: nothing else is heard). Followed only by a page at
-            // the top of its own host, only while one is expected (this page asked to proceed, a call of its own
-            // is still open, or one was just answered: `goExpected`), and only to an app's host of this network.
-            // (`waiting` is this document's own table of calls sent and not answered: another page's calls are
-            // in that page's.)
-            if (window.top !== window) return;
-            const expected = goExpected({ proceeding, openCalls: waiting.size, answeredAt, now: Date.now() });
-            proceeding = false;
-            if (!expected || typeof payload.to !== "string") return;
-            let to: URL;
-            try {
-                to = new URL(payload.to);
-            } catch {
-                return;
-            }
-            const root = window.location.host.slice(window.location.host.indexOf(".") + 1);
-            if (to.protocol !== window.location.protocol || !to.host.endsWith(`.${root}`) || to.host.slice(0, -root.length - 1).includes(".")) return;
-            window.location.assign(to.href);
         } else if (payload.kind === "event") {
             if (payload.session !== state.session) return;
             const args = JSON.parse(payload.json);
@@ -689,17 +640,19 @@ const connect = (): ClientPlugin => {
                 };
             });
 
-    // THE FRAME. A page that uses only `clientPlugin()` gets the HOST-ONLY
-    // frame (`/host.html` of the supervisor's origin): the host of client
-    // plugins without the legacy supervisor's startup. A page that also
-    // uses the legacy supervisor (it asked for it before this ran, or its
-    // frame is in the document) shares that frame, as before. If the
-    // host-only frame does not say it is ready, or says it speaks other
-    // messages (an older or newer supervisor), it is removed and the legacy
-    // frame is used: a page never fails for it.
-    // (A page that asks for the legacy supervisor only AFTER this ran gets
-    // both frames. It works; it pays for both. Ask for the supervisor
-    // first.)
+    // THE FRAME. IN THE DOCK, WHERE THE DOCK CARRIES, the page's requests go
+    // to the dock, WHATEVER ELSE THE PAGE USES (`dockTarget` and `opened`,
+    // below). Everywhere else: a page that uses only `clientPlugin()` gets
+    // the HOST-ONLY frame (`/host.html` of the supervisor's origin): the
+    // host of client plugins without the legacy supervisor's startup. A
+    // page that also uses the legacy supervisor (it asked for it before
+    // this ran, or its frame is in the document) shares that frame, as
+    // before. If the host-only frame does not say it is ready, or says it
+    // speaks other messages (an older or newer supervisor), it is removed
+    // and the legacy frame is used: a page never fails for it.
+    // (Outside the dock, a page that asks for the legacy supervisor only
+    // AFTER this ran gets both frames. It works; it pays for both. Ask for
+    // the supervisor first.)
     const hostOnlyFrame = (): Promise<Target | undefined> =>
         new Promise((resolve) => {
             const origin = new URL(siblingUrl(undefined, "supervisor")).origin;
@@ -794,9 +747,21 @@ const connect = (): ClientPlugin => {
 
     const usesLegacy = () =>
         supervisorInUse() || !!document.getElementById(SUPERVISOR_FRAME);
+    // A PAGE THAT ALSO USES THE LEGACY SUPERVISOR IS CARRIED BY THE DOCK ALL THE SAME (gofractally/psibase#2931). A
+    // client plugin's channel at the legacy frame knows of no role (that frame asks the dock who its page acts as
+    // only for a call of the legacy kind): sharing it in the dock, the page's client plugin ran as the PERSON while
+    // they acted as another account (Union Vote's motion page asks the legacy supervisor what a motion does before
+    // it asks its client plugin whose union this is: it said "You are not a member" and drew no vote). So A FRAMED
+    // PAGE ASKS THE DOCK FIRST, whatever else it uses, and shares the legacy frame only where the dock does not
+    // carry; what the page asks of the legacy supervisor itself still goes to that frame.
+    // A PAGE OF ITS OWN shares the legacy frame at once, as before: nothing is waited for there. A framed page that
+    // is not in the dock waits for nothing either where the browser lists its ancestors (`dock.ready` is answered as
+    // it is asked); where it lists none, the dock's silence is waited out (dock.ts), as it is for a framed page that
+    // uses only its client plugin.
+    const sharedFrame = (): Promise<Target> => (window.parent === window ? legacyFrame() : dockTarget().then((found) => found ?? legacyFrame()));
     const opened: Promise<void> = (
         usesLegacy()
-            ? legacyFrame()
+            ? sharedFrame()
             : ownFrame().then((found) => found ?? legacyFrame())
     ).then((found) => {
         target = found;
@@ -825,8 +790,7 @@ const connect = (): ClientPlugin => {
             | { action: "switch-intent"; id: number; account: string; n: string }
             | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
             | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
-            | { action: "user-preferences"; id: number }
-            | { action: "proceed"; hop: string },
+            | { action: "user-preferences"; id: number },
     ) =>
         target!.frame.postMessage(
             { type: CLIENT_PLUGIN_REQUEST, channel, ...request },
@@ -1032,11 +996,6 @@ const connect = (): ClientPlugin => {
         },
         onSession: (handler) => listen(sessionHandlers, handler),
         onPresent: (handler) => listen(presentHandlers, handler),
-        proceed: (need) => {
-            if (!need || typeof need.hop !== "string") return;
-            proceeding = true;
-            post({ action: "proceed", hop: need.hop });
-        },
         session: async () => {
             const answer = await ask<
                 | { user: string | null; accounts: string[]; unavailable?: undefined }

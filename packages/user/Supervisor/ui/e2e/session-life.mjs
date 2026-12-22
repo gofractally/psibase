@@ -364,8 +364,8 @@ try {
     if (stopAt >= 6)
         await step(one, `6. ONE transaction, signed in the browser with no prompt: "＋ New account", the name ${OWNED}, "Create account"; the chain says it is ${A}'s`, async () => {
             const frame = await fromAccountMenu(one, "#me-make-owned", "auth-delg", 'the account menu: "＋ New account"');
-            await frame.locator("#new-account #name").waitFor({ state: "visible", timeout: T });
-            await type(one, page(), frame, "#name", OWNED, "New account: the name");
+            await frame.locator("#new-account #handle").waitFor({ state: "visible", timeout: T });
+            await type(one, page(), frame, "#handle", OWNED, "New account: the name");
             await frame.locator("#create:not([disabled])").waitFor({ state: "visible", timeout: T });
             check((await reads("accounts", "exists", { name: OWNED })) === false, `${OWNED} exists before it is made`);
             const before = counted(one);

@@ -1,5 +1,8 @@
 // THE PAGES' WALK, ON DUMMY HOOKS. Union Vote's site (../site) in a headless browser, with the network played by
-// this script: nothing is listened on and nothing leaves the machine (every request of the page is answered here,
+// this script, AND ENTERED BY HOME: an app is used in Home, never at its own address (gofractally/psibase#2892), so
+// the walk's own Home (`HOME_PAGE`: a frame of the app for the place its address names, as Home's page makes one)
+// is where every page is opened, and what is pressed and read is in that frame (../../Home/ui/e2e/in-home.mjs).
+// The network is played by this script: nothing is listened on and nothing leaves the machine (every request of the page is answered here,
 // by `route`). What the query service and the plugin would answer comes from a small model below that keeps the
 // service's own rule (yes votes x 2 > all votes). It checks what the pages DRAW and SEND; the service, the query
 // service and the plugin are checked by their own tests, and a live node by a later walk.
@@ -21,13 +24,17 @@
 //
 //   cd <a directory with node_modules/playwright-core> && node <this file> [site-dir]
 //   SHOTS=<dir> for the pictures; CHROME=<path> for another browser; CODEC=<path> for the names coder
-//   (packages/shared-ui/lib/account-codec.ts), where this file is not run from its place in the tree.
+//   (packages/shared-ui/lib/account-codec.ts) and QUIET=<path> for the library's field that is nobody's sign-in
+//   (packages/user/CommonApi/common/packages/common-lib/src/quiet-field.ts), where this file is not run from its
+//   place in the tree.
 import fs from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
+
+import { appIn } from "../../Home/ui/e2e/in-home.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SITE = path.resolve(process.argv[2] ?? path.join(here, "../site"));
@@ -40,6 +47,9 @@ const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-pla
 /** The names coder: the tree's own, which the network's library exports to a page (node runs it as it is; a page is served it with its types taken out). */
 const CODEC = path.resolve(process.env.CODEC ?? path.join(here, "../../../shared-ui/lib/account-codec.ts"));
 const { accountName, accountNumber } = await import(pathToFileURL(CODEC).href);
+/** A field that is nobody's sign-in: the library's own source, which a page is served with its types taken out; what such a field says, and the words a password manager reads. */
+const QUIET = path.resolve(process.env.QUIET ?? path.join(here, "../../CommonApi/common/packages/common-lib/src/quiet-field.ts"));
+const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import(pathToFileURL(QUIET).href);
 
 // ---------------------------------------------------------------- the model
 
@@ -152,7 +162,17 @@ const client = ({ method, args, user }) => {
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const HOME_PAGE = `<!doctype html><meta charset="utf-8"><title>Home (the walk's)</title><body style="margin:0;background:#222">
-<iframe id="ask" style="width:100%;height:100vh;border:0"></iframe><script>
+<div id="stage"></div><iframe id="ask" style="width:100%;height:100vh;border:0"></iframe><script>
+// THE APP'S PLACE THIS ADDRESS NAMES (/@union-vote<path>, as Home's own page reads it): the app's page there, in a
+// frame of the stage. Any other address of Home's: no app, and the ask window's frame, which \`show\` fills.
+const place = /^\\/@union-vote(\\/.*)?$/.exec(location.pathname);
+if (place) {
+  const app = document.createElement("iframe");
+  app.dataset.app = "union-vote"; app.style = "width:100%;height:100vh;border:0";
+  app.src = "${APP}" + (place[1] ?? "/") + location.search + location.hash;
+  document.getElementById("stage").append(app);
+  document.getElementById("ask").remove();
+}
 const frame = document.getElementById("ask"); window.heard = [];
 addEventListener("message", (e) => {
   if (e.origin !== "${APP}" || e.data?.dock !== 1) return;
@@ -204,15 +224,19 @@ const visitor = async ({ width, scheme }) => {
         if (url.pathname === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(path.join(here, "stub-common-lib.js")) });
         // (The names coder and the files beside it that it imports: the tree's own, the types taken out.)
         if (/^\/common\/account-[a-z]+\.ts$/.test(url.pathname) && fs.existsSync(path.join(path.dirname(CODEC), path.basename(url.pathname)))) return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(path.join(path.dirname(CODEC), path.basename(url.pathname)), "utf8")) });
+        if (url.pathname === "/common/quiet-field.ts") return route.fulfill({ contentType: "text/javascript", body: stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8")) });
         if (url.pathname === "/common/preferences.js") return route.fulfill({ contentType: "text/javascript", body: "" });
         const file = path.join(SITE, url.pathname === "/" ? "index.html" : url.pathname);
         if (!file.startsWith(SITE) || !fs.existsSync(file)) return problems.push(`not in the site: ${url.pathname}`), route.fulfill({ status: 404, body: "" });
         return route.fulfill({ contentType: TYPES[path.extname(file)] ?? "application/octet-stream", body: fs.readFileSync(file), headers: { "Content-Security-Policy": fs.readFileSync(path.join(SITE, "_csp"), "utf8").trim().replaceAll("{{root}}", ROOT) } });
     });
-    const page = await context.newPage();
-    page.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
-    page.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
-    return { page, problems, close: () => context.close() };
+    const tab = await context.newPage();
+    tab.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+    tab.on("console", (m) => m.type() === "error" && problems.push(`console: ${m.text()}`));
+    // `page`: the tab, answering as the app's document while Home shows it (in-home.mjs `asPage`). `tab`: the tab
+    // itself, for what is Home's own (the ask window's frame, what Home heard).
+    const app = appIn(tab, "union-vote", ROOT);
+    return { page: app.asPage(), tab, app, problems, close: () => context.close() };
 };
 
 let failed = 0;
@@ -228,9 +252,37 @@ const step = async (name, run) => {
 const is = (got, want, what) => {
     if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
 };
-const go = async (v, as, query) => ((model.user = as), await v.page.goto(`${APP}/${query}`), await v.page.waitForSelector(".uv-body"));
+/** A place of the app, opened in Home (`/@union-vote/<query>`), signed in as `as`: returns when the app's page has drawn there. */
+const go = async (v, as, query) => ((model.user = as), await v.tab.goto(`${HOME}/@union-vote/${query}`), await v.app.shown(), await v.page.waitForSelector(".uv-body"));
 const shot = (v, name, look) => v.page.screenshot({ path: path.join(SHOTS, `social-unionvote-${name}-${look}.png`), fullPage: true });
 const text = (v) => v.page.locator("#page").innerText();
+// EVERY TEXT FIELD OF THE START PAGE IS NOBODY'S SIGN-IN, as the engine has it: what the library has such a field
+// say (its attributes), no `name`, none of a password manager's words in its id, its placeholder or what labels it,
+// and the rule that keeps Safari's own two buttons out of it among the page's styles. (The list a password manager
+// draws is not something a headless engine has, and this engine is not Safari: what is held is what a manager reads.)
+const loud = (v) =>
+    v.page.evaluate(
+        ({ attributes, words }) => {
+            const reads = new RegExp(words, "i");
+            const faults = [];
+            const fields = [...document.querySelectorAll("#page input, #page textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
+            for (const field of fields) {
+                const what = field.id || field.tagName;
+                for (const [name, value] of Object.entries(attributes)) if (field.getAttribute(name) !== value) faults.push(`${what}: ${name} is ${field.getAttribute(name)}`);
+                if (field.hasAttribute("name")) faults.push(`${what}: has a name`);
+                if (field.type !== "text") faults.push(`${what}: is of type ${field.type}`);
+                const said = { id: field.id, placeholder: field.placeholder, "aria-label": field.getAttribute("aria-label") ?? "", title: field.title, label: [...(field.labels ?? [])].map((label) => label.textContent).join(" ") };
+                for (const [where, text] of Object.entries(said)) if (reads.test(text)) faults.push(`${what}: its ${where} says "${text}"`);
+                if (!said["aria-label"].trim()) faults.push(`${what}: nothing is said to a screen reader`);
+                if (!field.placeholder) faults.push(`${what}: no example`);
+            }
+            if (fields.length !== 1) faults.push(`${fields.length} text fields, not 1`);
+            const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.selectorText ?? "");
+            for (const button of ["credentials-auto-fill-button", "contacts-auto-fill-button"]) if (!rules.some((selector) => selector.includes(`input[data-form-type="other"]::-webkit-${button}`))) faults.push(`no style rule keeps Safari's ${button} out of a field`);
+            return faults;
+        },
+        { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source },
+    );
 /** Words that are the plumbing's: shown only inside Details. */
 const PLUMBING = /auth service|rawData|checkAuthSys|runAs|pssz|00ff|::/i;
 
@@ -243,6 +295,20 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     const old = open("erin", "Rent the hall for May", [["dave", true], ["erin", true]], 86400 * 5);
     (old.state = "executed"), (old.ended = NOW() - 86400 * 4);
     const pay = open("dave", "Strike leaflets for Saturday", [], 3600);
+
+    await step(`${look}: the app's own address typed into the tab is not where it is used: the tab is Home's, at the same place, with the union's page in Home's frame; and the ask page's own address leads to Home with the app's front page`, async () => {
+        model.user = "dave";
+        await v.tab.goto(`${APP}/?union=tradeunion`).catch(() => null);
+        await v.tab.waitForURL(`${HOME}/@union-vote/?union=tradeunion`);
+        await v.app.shown();
+        is(v.app.where(), "home", "where the app's page is");
+        is(`${v.app.at().pathname}${v.app.at().search}`, "/?union=tradeunion", "the app's own address in Home's frame");
+        await v.page.waitForSelector(".uv-body");
+        await v.tab.goto(`${APP}/ask.html?account=tradeunion`).catch(() => null);
+        await v.tab.waitForURL(`${HOME}/@union-vote/`);
+        await v.app.shown();
+        is(`${v.app.at().pathname}${v.app.at().search}`, "/", "the app's own address in Home's frame, from the ask page's");
+    });
 
     await step(`${look}: the union page shows members, votes held, the rule and its motions`, async () => {
         await go(v, "dave", "?union=tradeunion");
@@ -364,13 +430,13 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         is(await votesShown(), "17", "erin's votes after another account's change (the page was not read again)");
         is(await v.page.evaluate(() => window.__sinceLoad), 1, "the page was not loaded again");
         await go(v, "erin", "");
-        await v.page.locator('input[name="union"]').fill("trade");
+        await v.page.locator("#find-union").fill("trade");
         await v.page.evaluate(() => (document.querySelector(".uv-body").dataset.kept = "1"));
         await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
         await v.page.waitForTimeout(500);
-        is(await v.page.locator('input[name="union"]').inputValue(), "trade", "what was being typed");
+        is(await v.page.locator("#find-union").inputValue(), "trade", "what was being typed");
         is(await v.page.locator(".uv-body").getAttribute("data-kept"), "1", "the start page under typing was left alone");
-        await v.page.locator('input[name="union"]').fill("");
+        await v.page.locator("#find-union").fill("");
         await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
         await v.page.waitForFunction(() => document.querySelector(".uv-body") && !document.querySelector(".uv-body").dataset.kept, null, { timeout: 5000 });
         } finally {
@@ -378,6 +444,41 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
             erin.votes = 16;
             behind.on = false;
         }
+    });
+
+    await step(`${look}: the field that takes a union to open is nobody's sign-in to the engine, opens the union its own example names, and is left before its page goes`, async () => {
+        for (const as of ["erin", null]) {
+            // (Signed in, and as a visitor: the start page has the one field either way.)
+            await go(v, as, "");
+            is(await loud(v), [], `what a password manager would read as a sign-in's (${as ?? "nobody signed in"})`);
+            await shot(v, as ? "start" : "start-visitor", look);
+        }
+        await go(v, "erin", "");
+        const find = v.page.locator("#find-union");
+        // (The page is drawn again with the field in use and nothing typed: the page leaves the field first. What is
+        // counted is the page itself taking the focus away: an engine's own blur of a field that is taken out of the
+        // page, which Chromium has and Safari has not, is not the page leaving it.)
+        await find.click();
+        await find.evaluate((one) => {
+            window.__leftByPage = 0;
+            one.blur = () => (window.__leftByPage++, HTMLElement.prototype.blur.call(one));
+        });
+        await v.page.evaluate(() => (document.querySelector(".uv-body").dataset.kept = "1"));
+        await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "tradeunion" }));
+        await v.page.waitForFunction(() => document.querySelector(".uv-body") && !document.querySelector(".uv-body").dataset.kept, null, { timeout: 5000 });
+        is(await v.page.evaluate(() => window.__leftByPage), 1, "times the page left the field as the start page was drawn again");
+        // (Its example, typed as a person types it, and Enter: the union's page. As this page goes, the field is no longer the one in use.)
+        const example = await v.page.locator("#find-union").getAttribute("placeholder");
+        await v.page.locator("#find-union").click();
+        await v.page.locator("#find-union").pressSequentially(example);
+        await v.page.evaluate(() => {
+            sessionStorage.removeItem("in-field-as-it-went");
+            window.addEventListener("pagehide", () => sessionStorage.setItem("in-field-as-it-went", String(document.activeElement?.id === "find-union")));
+        });
+        await v.page.locator("#find-union").press("Enter");
+        await v.page.waitForSelector(".uv-top h1");
+        is([new URL(v.page.url()).search, await v.page.locator(".uv-top h1").innerText()], [`?union=${example}`, example], "where Open went with the field's own example");
+        is(await v.page.evaluate(() => sessionStorage.getItem("in-field-as-it-went")), "false", "whether the field was still the one in use as its page went");
     });
 
     await step(`${look}: in a role a send that became a proposal is said calmly as waiting, never as done or as refused, and nothing on the page moves`, async () => {
@@ -422,9 +523,9 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     });
 
     await step(`${look}: the ask page shows the whole transaction in its owner's words, the period and the member's votes, and hands back what was typed`, async () => {
-        await v.page.goto(`${HOME}/`);
-        await v.page.evaluate(() => window.show("larimerllc"));
-        const ask = v.page.frameLocator("#ask");
+        await v.tab.goto(`${HOME}/`);
+        await v.tab.evaluate(() => window.show("larimerllc"));
+        const ask = v.tab.frameLocator("#ask");
         await ask.locator("form.uv-body").waitFor();
         is(await ask.locator(".uv-askhead b").innerText(), "New motion for tradeunion", "the head");
         is(await ask.locator(".uv-says > div").first().evaluate((d) => d.firstChild.textContent), "Pay 500 psi to printer", "the whole transaction");
@@ -435,8 +536,8 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await ask.locator("#title").fill("Strike leaflets for Saturday");
         await shot(v, "ask", look);
         await ask.locator("button[data-act=continue]").click();
-        await v.page.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said"));
-        const heard = await v.page.evaluate(() => window.heard);
+        await v.tab.waitForFunction(() => window.heard.some((m) => m.type === "wrap-said"));
+        const heard = await v.tab.evaluate(() => window.heard);
         is(heard.map((m) => m.type), ["wrap-ready", "render-action", "wrap-said"], "what the page told Home, in order");
         const back = JSON.parse(Buffer.from(heard.at(-1).said, "hex").toString());
         is(back, { title: "Strike leaflets for Saturday", voteYes: true }, "what it handed back");
@@ -549,9 +650,9 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
 
         await step(`${under}: the ask page tells a member whose name is hashed the votes its yes goes with, as it tells one whose name reads back; and somebody who is not a member that it is not one`, async () => {
             const asked = async (parent) => {
-                await v.page.goto(`${HOME}/`);
-                await v.page.evaluate((p) => window.show(p), parent);
-                const ask = v.page.frameLocator("#ask");
+                await v.tab.goto(`${HOME}/`);
+                await v.tab.evaluate((p) => window.show(p), parent);
+                const ask = v.tab.frameLocator("#ask");
                 await ask.locator("form.uv-body").waitFor();
                 return [await ask.locator(".uv-check").innerText(), await ask.locator(".uv-fee").innerText()];
             };

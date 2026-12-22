@@ -6,11 +6,11 @@
 [5/22] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator.cpp.o
 [6/22] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator_session.cpp.o
 [7/22] Linking CXX static library storage-deps/sal/libsal.a
-[8/22] Building CXX object CMakeFiles/psibase_cpu_clock.dir/Users/dlarimer/psibase-foundation-psitri/libraries/psibase/native/src/Watchdog.cpp.o
+[8/22] Building CXX object CMakeFiles/psibase_cpu_clock.dir<home>/psibase-foundation-psitri/libraries/psibase/native/src/Watchdog.cpp.o
 [9/22] Building CXX object CMakeFiles/storage_contract.dir/storage_contract.cpp.o
 [10/22] Linking CXX static library libpsibase_cpu_clock.a
 [11/22] Building CXX object CMakeFiles/serialized_contract.dir/serialized_contract.cpp.o
-[12/22] Building CXX object CMakeFiles/psibase_storage.dir/Users/dlarimer/psibase-foundation-psitri/libraries/psibase/native/src/psitriStorage.cpp.o
+[12/22] Building CXX object CMakeFiles/psibase_storage.dir<home>/psibase-foundation-psitri/libraries/psibase/native/src/psitriStorage.cpp.o
 [13/22] Linking CXX static library libpsibase_storage.a
 [14/22] Linking CXX executable storage_contract
 [15/22] Building CXX object CMakeFiles/cpu_accounting_contract.dir/cpu_accounting_contract.cpp.o
