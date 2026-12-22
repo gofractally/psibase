@@ -14,8 +14,9 @@ The plugin holds what the host and the other apps' plugins give it, and one
 thing from its own service (`../service`): which of the network's apps are
 installed (`apps`, gofractally/psibase#2438), for the page's apps section. The view asks the CLIENT, not the
 plugin, for what is the client's: which apps it can open (`apps`), opening one
-(`open`), and signing in, out or as somebody else (`sign_in`, `sign_out`): a
-view draws no sign-in.
+(`open`), signing in, out or as somebody else (`sign_in`, `sign_out`): a
+view draws no sign-in; and the person's settings (`settings`, the key `t`):
+the client's own screen, of which the view is told nothing.
 
 Not here: the network's name and words from `branding` (that needs a client
 plugin for branding; the page shows the node's host), and creating an account.
