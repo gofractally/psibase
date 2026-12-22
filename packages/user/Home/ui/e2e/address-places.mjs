@@ -4,8 +4,9 @@
 //
 //   const { home, app, settings, seen, frameOf } = places(page, { names, draws });
 //
-// `names`: what the bar calls each app the walk goes to ({ tokens: "Wallet" }). `draws(frame)`, where the walk knows the
-// app's page: the place THE PAGE DRAWS that it is at (a page whose address moved and whose view did not is not there).
+// `names`: what the bar calls each app the walk goes to ({ tokens: "Wallet" }). `draws(frame, app)`, where the walk knows
+// the app's page: the place THE PAGE DRAWS that it is at (a page whose address moved and whose view did not is not
+// there); nothing (undefined) for a page the walk does not know: its own address is then all that is read.
 
 /** What Home's page draws now, as a person would read it: the bar's word for where they are, and what the stage shows. */
 export const seen = (page) =>
@@ -49,7 +50,9 @@ export const places = (page, { names, draws }) => {
             if (now.home || now.settings || now.cover || now.frames.length !== 1 || now.frames[0] !== name || !now.bar.endsWith(names[name])) return false;
             const frame = await frameOf(name);
             if (!frame || (await frame.evaluate(() => `${location.pathname}${location.search}${location.hash}`)) !== place) return false;
-            return !draws || (await draws(frame)) === place;
+            if (!draws) return true;
+            const drawn = await draws(frame, name);
+            return drawn === undefined || drawn === place;
         },
     });
     /**

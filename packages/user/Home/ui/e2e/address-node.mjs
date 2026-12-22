@@ -25,17 +25,25 @@
 //   e  an app whose page corrects its first address (Files: its own folder in place of "/"): the press, a reload,
 //      Back (the home screen, and it stays: nothing sends the tab forward again), Forward
 //   f  Settings from the account's menu, then one section of it: each the press, a reload, Back, Forward
+//   g  A PAGE WHOSE ROUTER IS react-router's (the Wallet: no `dock.onRoute`, so what it hears of Back is the `popstate`
+//      the page library dispatches): its own link to a second place (Activity, /history: nothing is sent), Back (its
+//      first place, DRAWN, and the page not loaded again), Forward, a reload there, Back
+//
+// "IN FRONT", for the two pages the walk moves within, is what THE PAGE DRAWS, not only its frame's address: the
+// store's front or its page of one app, and the place the Wallet's own navigation marks as shown. (A page whose
+// address was written and whose router was not told draws the place it was at.)
 //
 // "Back", "Forward" and the reload are the browser's own, asked of the tab as a person's buttons ask them.
 //
 //   [ENGINE=webkit] [ONLY=a,c] node address-node.mjs
 //
-// WHAT IT NEEDS OF THE CHAIN: the pages it moves within (the App Store's) built with the page library of the same
-// tree as Home. A page built with an older library keeps entries of its own in the tab's history: they are gone when
-// the tab is loaded again, and Back then does nothing once for each (parts b and c say so, as a FAIL). The person is
-// signed out by the account menu's row at the end, whatever failed.
+// WHAT IT NEEDS OF THE CHAIN: the pages it moves within (the App Store's and the Wallet's) built with the page library
+// of the same tree as Home. A page built with an older library keeps entries of its own in the tab's history: they
+// are gone when the tab is loaded again, and Back then does nothing once for each (parts b, c and g say so, as a
+// FAIL). The person is signed out by the account menu's row at the end, whatever failed.
 //
-// NOT WALKED HERE: a page that takes its routes from the dock (`dock.onRoute`: Favor, Chat); a phone's width.
+// NOT WALKED HERE: a page that takes its routes from the dock (`dock.onRoute`: Chat, Favor, Psi; Chat's router is
+// not there before Chat is set up, which is a chain write of the person's); a phone's width.
 import {
     ENGINE, HOME, T, accountMenu, closeBrowser, counts, freeName, homeScreen, hostOf, person, press, reds, signUp, step, tally, until,
 } from "../../../../system/MultiAuth/ui/e2e/walk-lib.mjs"; // prettier-ignore
@@ -50,6 +58,28 @@ const STORE = "appstore";
 const NAMES = { [WALLET]: "Wallet", [FILES]: "Files", [STORE]: "App Store" };
 /** What a person presses in the store's page to go to its page of one app: a card of its front. */
 const CARD = '[data-testid="app-card"]';
+/** In the Wallet's page, its own link to a second place of it (react-router's `NavLink`): nothing is sent by going there. */
+const WALLET_SECOND = "/history";
+const WALLET_LINK = `[data-testid="tabbar"] a[href="${WALLET_SECOND}"]:visible`;
+/**
+ * THE PLACE A PAGE DRAWS THAT IT IS AT, for the pages the walk moves within. The store: its page of one app (which
+ * app), or its front (the cards, or its line that there are none). The Wallet: the place its own navigation marks as
+ * the one shown.
+ */
+const DRAWS = {
+    [STORE]: (frame) =>
+        frame.evaluate(() => {
+            const drawn = (el) => !!el && el.getClientRects().length > 0;
+            const one = document.querySelector('[data-testid="app-page"][data-app]');
+            if (drawn(one)) return `/app/${one.dataset.app}`;
+            return [...document.querySelectorAll('[data-testid="cards"], [data-testid="no-apps"]')].some(drawn) ? "/" : "(neither the store's front nor its page of one app is drawn)";
+        }),
+    [WALLET]: (frame) =>
+        frame.evaluate(() => {
+            const marked = [...document.querySelectorAll('[data-testid="tabbar"] a[aria-current="page"]')].find((a) => a.getClientRects().length > 0);
+            return marked?.getAttribute("href") ?? "(the Wallet's navigation marks no place as shown)";
+        }),
+};
 /** A section of Settings other than the one its bare address shows. */
 const SECTION = "apps";
 const ONLY = process.env.ONLY ? new Set(process.env.ONLY.split(",")) : null;
@@ -77,7 +107,7 @@ try {
     tag = one.tag;
     await step(one, `0. ${ONE} signs up by passkey from the front page and is in Home`, () => signUp(one, ONE));
     const { page } = one;
-    const { home, app, settings, seen, frameOf } = places(page, { names: NAMES });
+    const { home, app, settings, seen, frameOf } = places(page, { names: NAMES, draws: (frame, name) => DRAWS[name]?.(frame) });
     const trip = roundTrips({ page, check, need, wait: WAIT });
     /** A press on an icon of the home screen, where it is drawn. */
     const icon = (name) => press(one, page, page, `#track .slot[data-key="${name}"] .launch`, `the home screen: the icon of ${NAMES[name]}`);
@@ -205,6 +235,25 @@ try {
         });
         if (!opened) return;
         await trip.round(`f: Settings' section "${SECTION}"`, { from: first, to: settings(SECTION), open: () => press(one, page, page, `#settings [data-settings-go="${SECTION}"]:visible`, `Settings: the row of its section "${SECTION}"`) });
+    });
+
+    await part("g", "a page with react-router's router (the Wallet): a second place inside it, Back, Forward, a reload there, Back", async () => {
+        // (Getting there is no check of this part: the icon is part a's, and a move inside a page is part c's.)
+        await icon(WALLET);
+        if (!need(await trip.reaches(app(WALLET)), "g: the Wallet's icon did not bring the Wallet's first place to the front")) return;
+        const inner = app(WALLET, WALLET_SECOND);
+        await inPage(WALLET, WALLET_LINK, "the Wallet's page: its own link to Activity");
+        if (!need(await trip.reaches(inner), "g: the Wallet's own link did not bring its second place to the front")) return;
+        await (await frameOf(WALLET)).evaluate(() => void (document.body.dataset.walk = "the same document"));
+        await trip.back();
+        await trip.at("g: then Back", app(WALLET));
+        check((await (await frameOf(WALLET))?.evaluate(() => document.body.dataset.walk)) === "the same document", "g: then Back: the Wallet's page was not loaded again");
+        await trip.forward();
+        await trip.at("g: then Forward", inner);
+        await trip.reload();
+        await trip.at("g: the second place's address, loaded by itself (a reload)", inner);
+        await trip.back();
+        await trip.at("g: after the reload, Back", app(WALLET));
     });
 
     // (Signed out by the account menu's row, as a person does.)
