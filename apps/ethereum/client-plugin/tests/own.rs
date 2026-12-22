@@ -257,6 +257,11 @@ impl Devnode {
     /// The root of the test committee of `period`, as the beacon chain's
     /// update of the period before names it.
     fn committee_root(&self, period: u64) -> String {
+        // (No update names the first period's committee: a relay set up
+        // in it was given the committee by its operator.)
+        if period == 0 {
+            return "0c".repeat(32);
+        }
         let before = self.get(&format!("{UPDATES}?start_period={}&count=1", period - 1));
         let named = &before[0]["data"]["next_sync_committee"];
         let plain = |value: &Value| value.as_str().unwrap().trim_start_matches("0x").to_string();
@@ -369,6 +374,13 @@ struct Model {
     named_next: Vec<bool>,
     /// How often the bridge's query service was asked what is credited.
     proving_reads: u32,
+    /// What the bridge's query service answers wrongly, where a test has
+    /// it do so: `short` (one deposit fewer than it was asked about),
+    /// `network` (a relay whose network is no JSON), `refuses`.
+    garbled: &'static str,
+    /// How many of its headers the relay's plugin lists (the newest it
+    /// took); None: all.
+    listed: Option<usize>,
 }
 
 fn refusal(why: &str) -> String {
@@ -404,6 +416,8 @@ impl Model {
             checked: Vec::new(),
             named_next: Vec::new(),
             proving_reads: 0,
+            garbled: "",
+            listed: None,
         }
     }
 
@@ -668,12 +682,26 @@ impl Network for Shared {
             .split(',')
             .filter_map(|id| id.trim().parse().ok())
             .collect();
-        let credited: Vec<String> = ids
+        // (The query service's own bound, in its words.)
+        if ids.len() > 32 {
+            return Some(Err("at most 32 deposits at a time".to_string()));
+        }
+        if model.garbled == "refuses" {
+            return Some(Err("the query service is not there".to_string()));
+        }
+        let mut credited: Vec<String> = ids
             .iter()
             .map(|id| model.credited.contains(id).to_string())
             .collect();
+        if model.garbled == "short" {
+            credited.pop();
+        }
+        let network = match model.garbled {
+            "network" => "{".to_string(),
+            _ => serde_json::to_string(&model.network).unwrap(),
+        };
         let relay = json!({
-            "network": serde_json::to_string(&model.network).unwrap(),
+            "network": network,
             "period": model.period,
             "current": model.current,
             "next": model.next,
@@ -702,6 +730,7 @@ impl Network for Shared {
                 headers: model
                     .headers
                     .iter()
+                    .take(model.listed.unwrap_or(usize::MAX))
                     .map(|held| (held.number, held.hash.clone()))
                     .collect(),
             },
@@ -2432,6 +2461,18 @@ fn what_her_ethereum_node_answers_that_cannot_be_read_is_said_of_it() {
     );
     assert!(rig.bring(&deposit.hash).is_err());
     assert!(rig.host.submitted.is_empty());
+
+    // A TRANSACTION THAT FAILED IN ITS BLOCK (her node's word of a deposit
+    // she named: of one this wallet sent, see the move in).
+    let (lie, _) = the_receipt_asked_for_by_its_hash_changed(|r| r["status"] = json!("0x0"));
+    rig.host.tamper = Some(lie);
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::NOTHING, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        "This transaction failed in its block: nothing was deposited."
+    );
 }
 
 /// A DEPOSIT OF A COIN THE BRIDGE DOES NOT HAVE HERE is nothing to bring
@@ -2644,6 +2685,321 @@ fn an_update_on_the_way_that_does_not_hold_is_not_offered() {
         said(&row_now),
         format!(
             "In Ethereum block {}. {BEACON}'s finality update is not one the relay takes: it is signed by another committee than the relay holds for that period: the beacon node is of another network, or does not tell the truth.",
+            deposit.block
+        )
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// WHAT THE BRIDGE ANSWERS THAT CANNOT BE READ IS SAID OF THE READ, and
+/// what was read before is still shown: an answer of fewer deposits than
+/// it was asked about, a relay whose network is no JSON, a refusal.
+///
+/// The fault this catches: an answer of another length read by place (a
+/// deposit taken for uncredited that was never answered for).
+#[test]
+fn what_the_bridge_answers_that_cannot_be_read_is_said_of_the_read() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let ready = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&ready), move_state::READY, "{ready}");
+    for (garbled, words) in [
+        ("short", "the bridge's answer could not be read."),
+        ("network", "the relay's network could not be read."),
+        ("refuses", "The bridge could not be read: "),
+    ] {
+        rig.model.borrow_mut().garbled = garbled;
+        rig.read().unwrap();
+        let all = moves(&mut shown, &mut rig.host);
+        let read_said = all["said"].as_str().unwrap();
+        match garbled {
+            "refuses" => assert!(
+                read_said.starts_with(words)
+                    && read_said.contains("the query service is not there"),
+                "{read_said}"
+            ),
+            _ => assert_eq!(read_said, words, "{garbled}"),
+        }
+        assert_eq!(
+            row(&mut shown, &mut rig.host, &deposit.hash),
+            ready,
+            "{garbled}"
+        );
+    }
+    rig.model.borrow_mut().garbled = "";
+    rig.read().unwrap();
+    assert_eq!(moves(&mut shown, &mut rig.host)["said"], json!(""));
+}
+
+/// EVERY DEPOSIT OF A READ IS ASKED ABOUT, 32 AT A TIME (the bridge's
+/// query service says of at most 32 whether it credited them), and A
+/// TRANSACTION THAT MADE MORE THAN 32 IS NOT BROUGHT OVER FROM AN APP.
+/// (No transaction of the development node makes two deposits: her node
+/// names more for hers, in the one answer no proof is built of.)
+/// - 33 for one transaction: its row says so, the bridge is not asked,
+///   and her other deposit in the same read has its proof;
+/// - 20 for each of two, 19 of each credited: 40 deposits are asked about
+///   in two reads, each row's proof is of her own deposit alone, and the
+///   press credits it.
+///
+/// The fault this catches: deposits beyond the 32nd taken for uncredited
+/// without being asked about (a proof of one the bridge has credited is
+/// refused, at her cost); or all of them asked about at once, which the
+/// query service refuses, so that one transaction of many deposits stops
+/// every other deposit's read.
+#[test]
+fn every_deposit_of_a_read_is_asked_about_and_a_transaction_of_too_many_is_said() {
+    let mut rig = Rig::start(&[1]);
+    let all = rig.node.deposits();
+    let first = all[0].clone();
+    let second = all
+        .iter()
+        .find(|deposit| deposit.hash != first.hash)
+        .expect("a second deposit of the evidence's")
+        .clone();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&first.hash).unwrap();
+    rig.add(&second.hash).unwrap();
+    for deposit in [&first, &second] {
+        let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+        assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    }
+    // Her node names `more` further deposits for the transaction `of`
+    // (every transaction where `of` is empty): the numbers a thousand
+    // times its own, and on.
+    let named = |of: String, more: u64| {
+        the_receipt_asked_for_by_its_hash_changed(move |receipt| {
+            let hash = receipt["transactionHash"].as_str().unwrap()[2..].to_string();
+            if !(of.is_empty() || of == hash) {
+                return;
+            }
+            let logs = receipt["logs"].as_array_mut().unwrap();
+            let hers = logs
+                .iter()
+                .position(|log| evm::data(&log["data"]).is_some_and(|data| data.len() == 128))
+                .expect("the vault's event");
+            let data = evm::data(&logs[hers]["data"]).unwrap();
+            let id = u64::from_be_bytes(data[24..32].try_into().unwrap());
+            for n in 1..=more {
+                let mut other = logs[hers].clone();
+                let mut data = data.clone();
+                data[24..32].copy_from_slice(&(id * 1000 + n).to_be_bytes());
+                other["data"] = json!(evm::data_text(&data));
+                logs.push(other);
+            }
+        })
+    };
+
+    // 33 FOR ONE TRANSACTION.
+    let (lie, lied) = named(second.hash.clone(), 32);
+    rig.host.tamper = Some(lie);
+    let reads = rig.model.borrow().proving_reads;
+    rig.read().unwrap();
+    assert_eq!(
+        *lied.borrow(),
+        2,
+        "the one answer, which holds both receipts"
+    );
+    let row_now = row(&mut shown, &mut rig.host, &second.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "In Ethereum block {}. This transaction made 33 deposits: more than a proof from an app brings over at once (32). A relayer can bring them over.",
+            second.block
+        )
+    );
+    assert!(rig.bring(&second.hash).is_err());
+    let row_now = row(&mut shown, &mut rig.host, &first.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(rig.model.borrow().proving_reads, reads + 1);
+
+    // 20 FOR EACH OF TWO, 19 of each credited.
+    for deposit in [&first, &second] {
+        for n in 1..=19 {
+            rig.model
+                .borrow_mut()
+                .credited
+                .insert(deposit.id * 1000 + n);
+        }
+    }
+    let (lie, lied) = named(String::new(), 19);
+    rig.host.tamper = Some(lie);
+    let reads = rig.model.borrow().proving_reads;
+    rig.read().unwrap();
+    assert_eq!(*lied.borrow(), 2, "both receipts, in the one answer");
+    assert_eq!(rig.model.borrow().proving_reads, reads + 2);
+    for deposit in [&first, &second] {
+        let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+        assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+        assert!(
+            said(&row_now).ends_with(" This transaction made 20 deposits: the row shows its first, and the press brings over each one the bridge has not credited yet."),
+            "{row_now}"
+        );
+    }
+    rig.bring(&first.hash).unwrap();
+    assert!(rig.model.borrow().credited.contains(&first.id));
+    assert_eq!(rig.model.borrow().stopped, None);
+}
+
+/// THE LIST HOLDS TWENTY, AND THE OLDEST THAT IS OVER MAKES WAY. Twenty
+/// deposits are on their way: a twenty-first is refused in words (one
+/// that is on the list already is read again, and not refused). With one
+/// of them over (here a transaction that is no deposit), a new one takes
+/// its place.
+///
+/// The fault this catches: a list with no bound (every read asks her
+/// node about every one of them), or a deposit on its way pushed off the
+/// list to make room.
+#[test]
+fn the_list_holds_twenty_and_one_that_is_over_makes_way() {
+    let mut rig = Rig::start(&[1]);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let unknown = |n: u64| format!("{:064x}", 0xa000 + n);
+    let listed = |shown: &mut Shown, host: &mut Played| -> Vec<String> {
+        moves(shown, host)["deposits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["hash"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for n in 0..20 {
+        rig.add(&unknown(n)).unwrap();
+    }
+    assert_eq!(listed(&mut shown, &mut rig.host).len(), 20);
+    assert_eq!(
+        rig.add(&unknown(20)).unwrap_err(),
+        "20 deposits are on their way already: bring one over, or take one off the list"
+    );
+    rig.add(&unknown(0)).unwrap();
+    assert_eq!(listed(&mut shown, &mut rig.host).len(), 20);
+
+    // ONE THAT IS OVER MAKES WAY.
+    rig.forget(&unknown(19)).unwrap();
+    let deposits: BTreeSet<String> = rig
+        .node
+        .deposits()
+        .into_iter()
+        .map(|deposit| deposit.hash)
+        .collect();
+    let no_deposit = (1..=rig.node.head())
+        .flat_map(|number| {
+            rig.node.block(number)["transactions"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .map(|hash| hash.as_str().unwrap()[2..].to_string())
+        .find(|hash| !deposits.contains(hash))
+        .expect("a transaction that is no deposit");
+    rig.add(&no_deposit).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &no_deposit)),
+        move_state::NOTHING
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host).len(), 20);
+    rig.add(&unknown(20)).unwrap();
+    let now = listed(&mut shown, &mut rig.host);
+    assert_eq!(now.len(), 20);
+    assert!(now.contains(&unknown(20)), "{now:?}");
+    assert!(!now.contains(&no_deposit), "{now:?}");
+    assert!((0..19).all(|n| now.contains(&unknown(n))), "{now:?}");
+}
+
+/// A HEADER THE RELAY WILL LET GO OF IS NOT WALKED BACK FROM. The relay
+/// keeps so many headers; one more, where it is full, takes the place of
+/// the one it took first. A finality update brings it one more: so where
+/// a proof begins with a finality, the header the relay took first is not
+/// one to walk back from, unless the relay has room, or holds headers
+/// beyond those its plugin lists (which make way before the listed).
+/// - Full, both headers listed: the walk is from the finalized block
+///   (finality, a header, the receipt);
+/// - room for one more: from the held block (finality, the receipt);
+/// - full, with one header that is not listed: the same.
+///
+/// The fault this catches: a proof that names a block the relay has let
+/// go of by the time the receipt is read ("not held by the relay"), in a
+/// transaction she paid for.
+#[test]
+fn a_header_the_relay_will_let_go_of_is_not_walked_back_from() {
+    for (holds, capacity, listed, kinds) in [
+        (
+            &[1u64, 2][..],
+            2,
+            None,
+            &["Update", "Header", "Receipt"][..],
+        ),
+        (&[1, 2][..], 3, None, &["Update", "Receipt"][..]),
+        (&[1, 2, 3][..], 3, Some(2), &["Update", "Receipt"][..]),
+    ] {
+        let mut rig = Rig::start(holds);
+        {
+            let mut model = rig.model.borrow_mut();
+            model.capacity = capacity;
+            model.listed = listed;
+            model.stale_at = T0 / 1000 - 1;
+        }
+        let deposit = rig.eth_deposit();
+        assert_eq!(deposit.block, 2);
+        let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+        rig.add(&deposit.hash).unwrap();
+        let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+        assert_eq!(state(&row_now), move_state::READY, "{holds:?}: {row_now}");
+        assert_eq!(n(&row_now["steps"]) as usize, kinds.len(), "{holds:?}");
+        rig.bring(&deposit.hash)
+            .unwrap_or_else(|why| panic!("{holds:?}, capacity {capacity}: {why}"));
+        let model = rig.model.borrow();
+        assert_eq!(model.checked, kinds, "{holds:?}");
+        assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+    }
+}
+
+/// WITH NO BEACON NODE SET, AND FOR A RELAY IN ETHEREUM'S FIRST PERIOD, a
+/// proof that needs finality is not made, and the row says why.
+///
+/// The fault this catches: a read that ends with nothing said, or with
+/// the words of a failure that is not the one.
+#[test]
+fn with_no_beacon_node_or_a_relay_in_the_first_period_it_is_said() {
+    // NO BEACON NODE: her Ethereum node is named, and no beacon node.
+    let node = Devnode::start(9000);
+    let model = Rc::new(RefCell::new(Model::new(&node, 8990, &[1])));
+    let mut host = Played::start(USER, 1337);
+    host.outside
+        .insert(NODE.to_string(), Outside::Devnode(node.port));
+    host.allowed.insert(NODE.to_string());
+    host.network = Some(Box::new(Shared(model.clone())));
+    host.own(OWN).unwrap();
+    let mut rig = Rig { node, model, host };
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "In Ethereum block {}. No beacon node is set for this network. Give your own in Settings.",
+            deposit.block
+        )
+    );
+
+    // THE FIRST PERIOD: no update names its committee.
+    let mut rig = Rig::at(900, 890, &[1]);
+    assert_eq!(rig.model.borrow().period, 0);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "In Ethereum block {}. The relay is in Ethereum's first sync-committee period, whose committee no update names: a proof from an app cannot bring it finality.",
             deposit.block
         )
     );

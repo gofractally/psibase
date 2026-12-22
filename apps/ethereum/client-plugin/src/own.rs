@@ -616,7 +616,7 @@ impl Asking {
         let committee = |period: u64| -> Said<ethrelay_core::Committee> {
             match period.checked_sub(1) {
                 Some(before) => evidence::next_committee(of_period(before)?).map_err(failing),
-                None => Err("the relay is in Ethereum's first period".to_string()),
+                None => Err("The relay is in Ethereum's first sync-committee period, whose committee no update names: a proof from an app cannot bring it finality.".to_string()),
             }
         };
         // Which updates, in order: the relay's own period's where it has
@@ -1377,35 +1377,56 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             },
         ));
     }
+    // (The bridge says of at most so many deposits at a time whether it
+    // credited them. A transaction that made more is not brought over
+    // from an app: what is not known to be uncredited is not proven.)
+    let (in_block, many): (Vec<_>, Vec<_>) = in_block
+        .into_iter()
+        .partition(|(_, found)| found.deposits.len() <= queries::MAX_CREDITED);
+    for (at, found) in many {
+        learned[at].said = format!(
+            "In Ethereum block {}. This transaction made {} deposits: more than a proof from an app brings over at once ({}). A relayer can bring them over.",
+            found.number,
+            found.deposits.len(),
+            queries::MAX_CREDITED
+        );
+    }
     if in_block.is_empty() {
         return Ok(Ok((learned, note)));
     }
     // 2. The bridge: which of them it has credited, and what the relay
-    // holds that a proof of finality must agree with. One read.
+    // holds that a proof of finality must agree with. One read for every
+    // `MAX_CREDITED` deposits: every one of them is asked about.
     let ids: Vec<u64> = in_block
         .iter()
         .flat_map(|(_, found)| found.deposits.iter().map(|deposit| deposit.id))
-        .take(queries::MAX_CREDITED)
         .collect();
-    let answered = match asked_bridge(queries::proving_query(&ids)).await {
-        Ok(text) => text,
-        Err(error) => {
-            wallet::still(user)?;
-            return Ok(Err(format!(
-                "The bridge could not be read: {}.",
-                error.text()
-            )));
+    let mut credited: Vec<bool> = Vec::with_capacity(ids.len());
+    let mut relay = None;
+    for some in ids.chunks(queries::MAX_CREDITED) {
+        let answered = match asked_bridge(queries::proving_query(some)).await {
+            Ok(text) => text,
+            Err(error) => {
+                wallet::still(user)?;
+                return Ok(Err(format!(
+                    "The bridge could not be read: {}.",
+                    error.text()
+                )));
+            }
+        };
+        wallet::still(user)?;
+        match (
+            queries::credited_of(&answered),
+            queries::relay_of(&answered),
+        ) {
+            (Ok(said), Ok(held)) if said.len() == some.len() => {
+                credited.extend(said);
+                relay = held;
+            }
+            (Err(why), _) | (_, Err(why)) => return Ok(Err(format!("{why}."))),
+            _ => return Ok(Err("the bridge's answer could not be read.".to_string())),
         }
-    };
-    wallet::still(user)?;
-    let (credited, relay) = match (
-        queries::credited_of(&answered),
-        queries::relay_of(&answered),
-    ) {
-        (Ok(credited), Ok(relay)) if credited.len() == ids.len() => (credited, relay),
-        (Err(why), _) | (_, Err(why)) => return Ok(Err(format!("{why}."))),
-        _ => return Ok(Err("the bridge's answer could not be read.".to_string())),
-    };
+    }
     let is_credited = |id: u64| {
         ids.iter()
             .position(|known| *known == id)
