@@ -16,6 +16,9 @@
 //   "KEEP LESS" AND "NOT NOW" ARE NOT TAKEN FOR A MOMENT after the question comes into view (`SIGNED_HOLD_MS`, the
 //   same moment as Home's other question), counted while the sheet is in view and from when it came into view
 //   (`seen`). Closing the sheet is taken at once, and is a no.
+//   A YES THE SUPERVISOR TOOK LEAVES THE SHEET UP until the supervisor says what came of it. It works the figures out
+//   again: where more would go than the sheet showed it asks once more, and THE SAME SHEET STAYS, with the new
+//   figures in it; where not, it changes the settings and the question is over, and the sheet goes then.
 //   A YES THE SUPERVISOR DID NOT TAKE is said in the sheet, in Home's own words, until the person closes it; refused
 //   as too soon, the question stays to be pressed again. A no is never waited for: nothing changes by it.
 //
@@ -118,8 +121,12 @@ const same = (a: Pick<SignedKeepAsked, "session" | "ask">, b: Pick<SignedKeepAsk
 const noAnswer = (): SignedSaid => ({ ok: false, why: "no-answer" });
 /** The refusals that say the supervisor has no such question any more: closing the sheet that says so tells it nothing. */
 const GONE: readonly SignedWhy[] = ["not-asked", "not-a-page"];
-/** One app's question in the line: the question as it is shown (its newest figures), and why its yes was not taken, where it was not. */
-type Entry = { shown: SignedKeepAsked; refused?: SignedWhy };
+/**
+ * One app's question in the line: the question as it is shown (its newest figures); why its yes was not taken, where
+ * it was not; and `taken`: the supervisor took its yes, and has not said since what came of it (the same question
+ * with other figures, or that it is over).
+ */
+type Entry = { shown: SignedKeepAsked; refused?: SignedWhy; taken?: true };
 
 /**
  * The questions, for one person signed in. `now`: a clock in ms (read, never waited on). `start` opens the hooks'
@@ -161,8 +168,11 @@ export const keepQuestions = (hooks: SignedKeepHooks, now: () => number) => {
         // THE QUESTION IS THE APP'S, ABOUT ONE ACCOUNT'S SETTINGS: one that comes again while it is up or waits takes
         // its place, with the new figures. (Not one whose yes was refused: that one is done with.)
         const had = line.find((entry) => entry.shown.app === event.app && entry.shown.account === event.account && entry.refused === undefined);
-        if (had) had.shown = event;
-        else line = [...line, { shown: event }];
+        if (had) {
+            had.shown = event;
+            // (Asked once more after a yes that was taken: THE SAME SHEET, with the new figures, to be answered anew.)
+            delete had.taken;
+        } else line = [...line, { shown: event }];
         drawn();
     };
     return {
@@ -192,13 +202,23 @@ export const keepQuestions = (hooks: SignedKeepHooks, now: () => number) => {
          *   changes by a no, so its answer is not waited for. Closing the sheet that says a yes was refused tells it no
          *   as well (the app's page is still waiting for an answer), but where the refusal said that the question is
          *   open no longer.
-         *   "Keep less": the supervisor is told yes, with how long the question had been in view, and the sheet goes
-         *   when it has taken it. Refused as too soon: the question stays, to be pressed again. Refused for anything
-         *   else: the sheet says why, in Home's words, until it is closed.
+         *   "Keep less": the supervisor is told yes, with how long the question had been in view. ONCE IT HAS TAKEN
+         *   THE YES THE SHEET STAYS, taking no answer, until the supervisor says what came of it: the same question
+         *   once more with other figures (the sheet's words change, and its answers have their moment anew), or that
+         *   the question is over (the sheet goes). Closing the sheet meanwhile takes it away and tells the supervisor
+         *   nothing: the yes is given. Refused as too soon: the question stays, to be pressed again. Refused for
+         *   anything else: the sheet says why, in Home's words, until it is closed.
          */
         answer(press: KeepPress): boolean {
             const entry = line[0];
-            if (!entry || sending) return false;
+            if (!entry) return false;
+            if (entry.taken) {
+                if (press !== "closed") return false;
+                line = line.filter((one) => one !== entry);
+                drawn();
+                return true;
+            }
+            if (sending) return false;
             const asked = entry.shown;
             const shown = inView ? Math.round(now() - since) : 0;
             const no = () => {
@@ -215,9 +235,10 @@ export const keepQuestions = (hooks: SignedKeepHooks, now: () => number) => {
             const said = (word: SignedSaid) => {
                 // (Over meanwhile, or asked again with other figures: this answer was to a question that is up no longer.)
                 if (line[0] !== entry || entry.shown !== asked) return;
+                // (Taken: nothing more is taken of this question until the supervisor's next word on it. `heard`.)
+                if (word.ok) return void (entry.taken = true);
                 sending = false;
-                if (word.ok) line = line.filter((one) => one !== entry);
-                else if (word.why !== "too-soon") entry.refused = word.why;
+                if (word.why !== "too-soon") entry.refused = word.why;
                 drawn();
             };
             void hooks.signedKeepAnswer(asked, true, shown).catch(noAnswer).then(said);

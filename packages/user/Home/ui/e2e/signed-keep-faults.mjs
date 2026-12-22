@@ -34,16 +34,16 @@ const SHEET_GROUND = "padding: 16px 14px 0; background: var(--bar); color: var(-
 const HELD = "            if (entry.refused !== undefined || shown < SIGNED_HOLD_MS) return false;\n            if (press === \"no\") return no();";
 const YES = "void hooks.signedKeepAnswer(asked, true, shown).catch(noAnswer).then(said);";
 const NO_GOES = "                line = line.filter((one) => one !== entry);\n                drawn();\n                if (entry.refused === undefined || !GONE.includes(entry.refused)) void hooks.signedKeepAnswer(asked, false, shown).catch(() => undefined);\n                return true;";
-const TOOK = "                if (word.ok) line = line.filter((one) => one !== entry);\n                else if (word.why !== \"too-soon\") entry.refused = word.why;";
+const TOOK = "                if (word.ok) return void (entry.taken = true);\n                sending = false;\n                if (word.why !== \"too-soon\") entry.refused = word.why;";
 const OVER = "line = line.filter((entry) => !(same(entry.shown, event) && entry.refused === undefined));";
-const NEW_ONE = "        else line = [...line, { shown: event }];\n        drawn();\n    };";
+const NEW_ONE = "        } else line = [...line, { shown: event }];\n        drawn();\n    };";
 const FIRST_CHANGED = "        if (first?.shown !== view.up) {\n            sending = false;\n            if (first) hold();\n        }";
 const DAYS = "(days === 0 ? NO_LIMIT : days === 1 ? \"1 day\" : `${countOf(days)} days`)";
 const DAYS_LINE = `...(asked.keepDays !== was.keepDays ? [{ id: "days" as const, to: KEEP_WORDS.days(asked.keepDays), now: KEEP_WORDS.now(daysOf(was.keepDays)) }] : []),`;
 const SPACE_LINE = `...(asked.quota !== was.quota ? [{ id: "space" as const, to: KEEP_WORDS.space(asked.quota), now: KEEP_WORDS.now(spaceOf(was.quota)) }] : []),`;
 const NOTHING = "if (!shorter && !dates) return bytes ? `Today that would free ${sizeOf(bytes)}.` : KEEP_WORDS.nothing;";
 // ---- the dummy (hooks-dummy.ts) ----
-const AGAIN_OR_WRITE = "                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));\n                else data.keep = { ...up.asked };";
+const AGAIN_OR_WRITE = "                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));\n                else {\n                    data.keep = { ...up.asked };";
 // ---- the page (launcher-mock.tsx) ----
 
 const FAULTS = [
@@ -99,11 +99,14 @@ const FAULTS = [
     // ---- the question comes again ----
     { name: "where more would go the settings are written all the same", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("if (more) afterAnswer", "if (more && !up) afterAnswer") },
     { name: "the question that is put again is not marked", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("more, true)", "more, false)") },
+    // ---- the sheet stays when the question comes again: only what it says changes ----
+    { name: "the sheet goes as soon as the supervisor has taken the yes, and comes down anew", file: CORE, find: TOOK, put: TOOK.replace("if (word.ok) return void (entry.taken = true);", "if (word.ok) {\n                    sending = false;\n                    line = line.filter((one) => one !== entry);\n                    return drawn();\n                }") },
+    { name: "the sheet is drawn anew for each number of the question", file: TSX, find: `<section id="signed-ask" data-asks="keep"`, put: `<section key={which} id="signed-ask" data-asks="keep"` },
     { name: "the question comes again at every yes", file: DUMMY, find: "                keepThen.delete(up.app);\n", put: "" },
     { name: "the page's hand cannot put the question as it comes again", file: DUMMY, find: "how.again === true);", put: "false);" },
     { name: "a question that comes again does not say so", file: TSX, find: "{up.again ? (", put: "{up.again && !up.ask ? (" },
     // ---- a yes that was not taken ----
-    { name: "a refused yes leaves the question as it was", file: CORE, find: TOOK, put: TOOK.replace("else if (word.why !== \"too-soon\") entry.refused = word.why;", "else void 0;") },
+    { name: "a refused yes leaves the question as it was", file: CORE, find: TOOK, put: TOOK.replace("if (word.why !== \"too-soon\") entry.refused = word.why;", "void 0;") },
     { name: "a yes not taken is said as a failure with no word on the history", file: CORE, find: `notKept: "Your history is kept as it was.",`, put: `notKept: "That did not work.",` },
     { name: "that a yes was not taken is not read out", file: TSX, find: `<p id="signed-keep-refused" role="alert">`, put: `<p id="signed-keep-refused">` },
     { name: "\"Close\" is drawn quiet", file: TSX, find: `<button id="signed-keep-done" className="press"`, put: `<button id="signed-keep-done" className="press quiet"` },

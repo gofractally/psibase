@@ -320,6 +320,11 @@ sheet `signed-keep.tsx`, its words and its line of questions `signed-keep-core.t
   is up, with its figures. Where the person had said yes to that very change and the frame
   had taken the yes and not yet answered the page, the sheet says that the figures changed
   and that nothing has been removed.
+- A YES THE FRAME TOOK LEAVES THE SHEET WHERE IT IS until the frame's next word on that
+  channel: the question once more (the same sheet stays, only what it says changes, and both
+  answers have their 1.2 seconds anew), or its answer to the page (the settings are written:
+  the sheet goes then). Meanwhile the sheet takes no answer; the × and Escape take it down
+  and send nothing, for the yes is given.
 - A question of a frame that was replaced (another `session`) is over when the next frame
   asks. `dock-signed-keep-over`, a closed channel and a page that is gone take the sheet down.
 - A REFUSED YES LEAVES A TRUE PICTURE. `too-soon`: the question stays, to be answered again.

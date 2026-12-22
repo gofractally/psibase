@@ -384,12 +384,22 @@ async function comesAgain(t) {
     await upIs(page);
     const before = await sheetNow(page);
     await whole(page);
+    // (The sheet that is up, and anything of it that starts to slide down from here on, are noted by the page.)
+    await page.evaluate((keep) => {
+        const sheet = document.querySelector(keep);
+        window.walkSheet = { parts: [sheet, sheet?.querySelector("header"), sheet?.querySelector("#signed-ask-body")], slid: [] };
+        document.addEventListener("animationstart", (event) => event.animationName === "signed-sheet-down" && window.walkSheet.slid.push(event.target.id || event.target.tagName.toLowerCase()), true);
+    }, KEEP);
     await pressOn(t, "#signed-keep-yes", `"${YES}"`);
     const came = await todayIs(page, MORE_TODAY);
-    // (The sheet with the new figures comes down anew. Its answer is pressed once it has come down, where a person can
-    // press it: not on its way, half under the stage's top edge. Should it never come down, the press that follows
-    // comes after the moment and says so.)
+    // (Had the sheet come down anew, its answer would be pressed once it has come down, where a person can press it.)
     await upIs(page);
+    const stays = await page.evaluate((keep) => {
+        const sheet = document.querySelector(keep);
+        const now = [sheet, sheet?.querySelector("header"), sheet?.querySelector("#signed-ask-body")];
+        return { same: now.every((part, n) => part instanceof Element && part === window.walkSheet.parts[n]), slid: window.walkSheet.slid };
+    }, KEEP);
+    check(stays.same && stays.slid.length === 0, `the sheet stays where it is when the question comes again: its title bar and its ground are the ones that were there and nothing of it slides down anew, only what it says changes (${JSON.stringify(stays)})`);
     const drawnDim = await dim(page);
     let said = await told(page);
     const kept = await holds(page);

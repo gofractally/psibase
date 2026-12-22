@@ -25,14 +25,16 @@ const WHY = `const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-
 // ---- signed-keep-core.ts: the keeper ----
 const OVER = "line = line.filter((entry) => !(same(entry.shown, event) && entry.refused === undefined));";
 const HAD = "const had = line.find((entry) => entry.shown.app === event.app && entry.shown.account === event.account && entry.refused === undefined);";
-const NEW_ONE = "        else line = [...line, { shown: event }];\n        drawn();\n    };";
+const NEW_ONE = "        } else line = [...line, { shown: event }];\n        drawn();\n    };";
 const FIRST_CHANGED = "        if (first?.shown !== view.up) {\n            sending = false;\n            if (first) hold();\n        }";
 const SEEN = "            if (visible === inView) return;\n            inView = visible;\n            if (!visible || !line[0]) return;\n            hold();\n            drawn();";
 const SHOWN = "const shown = inView ? Math.round(now() - since) : 0;";
 const NO_GOES = "                line = line.filter((one) => one !== entry);\n                drawn();\n                if (entry.refused === undefined || !GONE.includes(entry.refused)) void hooks.signedKeepAnswer(asked, false, shown).catch(() => undefined);\n                return true;";
 const HELD = "            if (entry.refused !== undefined || shown < SIGNED_HOLD_MS) return false;\n            if (press === \"no\") return no();";
 const STALE = "if (line[0] !== entry || entry.shown !== asked) return;";
-const TOOK = "                if (word.ok) line = line.filter((one) => one !== entry);\n                else if (word.why !== \"too-soon\") entry.refused = word.why;";
+const TOOK = "                if (word.ok) return void (entry.taken = true);\n                sending = false;\n                if (word.why !== \"too-soon\") entry.refused = word.why;";
+/** The sheet whose yes was taken: only closing it is taken, and that tells the supervisor nothing. */
+const TAKEN_CLOSED = "            if (entry.taken) {\n                if (press !== \"closed\") return false;\n                line = line.filter((one) => one !== entry);\n                drawn();\n                return true;\n            }";
 const YES = "void hooks.signedKeepAnswer(asked, true, shown).catch(noAnswer).then(said);";
 
 const CORE_FAULTS = [
@@ -82,7 +84,7 @@ const CORE_FAULTS = [
     ["a question that is open no longer is said in the other question's words", CORE, WHY, "const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why };"],
     ["a browser that keeps nothing is said in words of this file's own", CORE, WHY, WHY.replace("{ ...SIGNED_WORDS.why,", `{ ...SIGNED_WORDS.why, unavailable: "It could not be kept.",`)],
     // ---- the keeper ----
-    ["a question that comes is kept and the view is not told", CORE, NEW_ONE, "        else line = [...line, { shown: event }];\n    };"],
+    ["a question that comes is kept and the view is not told", CORE, NEW_ONE, "        } else line = [...line, { shown: event }];\n    };"],
     ["a yes is taken the moment the question comes", CORE, HELD, HELD.replace("entry.refused !== undefined || shown < SIGNED_HOLD_MS", "entry.refused !== undefined")],
     ["a no is taken the moment the question comes", CORE, HELD, "            if (press === \"no\" && entry.refused === undefined) return no();\n            if (entry.refused !== undefined || shown < SIGNED_HOLD_MS) return false;"],
     ["the moment is one millisecond longer than the supervisor's", CORE, HELD, HELD.replace("shown < SIGNED_HOLD_MS", "shown <= SIGNED_HOLD_MS")],
@@ -91,14 +93,21 @@ const CORE_FAULTS = [
     ["the time in view is told with its fraction", CORE, SHOWN, "const shown = inView ? now() - since : 0;"],
     ["a press out of view is taken", CORE, SHOWN, "const shown = Math.round(now() - since);"],
     ["the sheet goes before the supervisor has answered the yes", CORE, "            sending = true;\n", "            sending = true;\n            line = line.filter((one) => one !== entry);\n            drawn();\n"],
-    ["while a yes is on its way another press is taken", CORE, "if (!entry || sending) return false;", "if (!entry) return false;"],
-    ["a yes that was taken leaves the sheet up", CORE, TOOK, TOOK.replace("if (word.ok) line = line.filter((one) => one !== entry);", "if (word.ok) void 0;")],
+    ["while a yes is on its way another press is taken", CORE, "            if (sending) return false;\n", ""],
+    // ---- a yes the supervisor took: the sheet stays until its next word ----
+    ["the sheet goes as soon as the supervisor has taken the yes", CORE, TOOK, TOOK.replace("if (word.ok) return void (entry.taken = true);", "if (word.ok) {\n                    sending = false;\n                    line = line.filter((one) => one !== entry);\n                    return drawn();\n                }")],
+    ["a question whose yes was taken takes another yes", CORE, TOOK, TOOK.replace("if (word.ok) return void (entry.taken = true);", "if (word.ok) return void (sending = false);")],
+    ["a question whose yes was taken takes a no", CORE, TAKEN_CLOSED, TAKEN_CLOSED.replace(`if (press !== \"closed\") return false;`, `if (press === \"yes\") return false;`)],
+    ["the supervisor's word that it is over leaves a sheet up whose yes was taken", CORE, OVER, OVER.replace("entry.refused === undefined", "entry.refused === undefined && !entry.taken")],
+    ["the question that comes once more after a yes cannot be answered", CORE, "            delete had.taken;\n", ""],
+    ["a sheet whose yes was taken cannot be closed", CORE, TAKEN_CLOSED, "            if (entry.taken) return false;"],
+    ["closing a sheet whose yes was taken tells the supervisor no", CORE, TAKEN_CLOSED, TAKEN_CLOSED.replace("                line = line.filter((one) => one !== entry);", "                void hooks.signedKeepAnswer(entry.shown, false, 0).catch(() => undefined);\n                line = line.filter((one) => one !== entry);")],
     ["a no leaves the sheet up", CORE, NO_GOES, NO_GOES.replace("                line = line.filter((one) => one !== entry);\n", "")],
     ["a no is told to nobody", CORE, NO_GOES, NO_GOES.replace("                if (entry.refused === undefined || !GONE.includes(entry.refused)) void hooks.signedKeepAnswer(asked, false, shown).catch(() => undefined);\n", "")],
     ["closing is not taken before the moment", CORE, `if (press === "closed") return no();`, `if (press === "closed" && shown >= SIGNED_HOLD_MS) return no();`],
     ["a no that is refused or unanswered puts the sheet back", CORE, NO_GOES, NO_GOES.replace(".catch(() => undefined);", ".then((word) => word.ok || ((entry.refused = word.why), (line = [entry, ...line]), drawn()), () => ((entry.refused = \"no-answer\"), (line = [entry, ...line]), drawn()));")],
-    ["refused as too soon, the sheet says a refusal", CORE, TOOK, TOOK.replace("else if (word.why !== \"too-soon\") entry.refused = word.why;", "else entry.refused = word.why;")],
-    ["a refused yes leaves the question as it was", CORE, TOOK, TOOK.replace("else if (word.why !== \"too-soon\") entry.refused = word.why;", "else void 0;")],
+    ["refused as too soon, the sheet says a refusal", CORE, TOOK, TOOK.replace("if (word.why !== \"too-soon\") entry.refused = word.why;", "entry.refused = word.why;")],
+    ["a refused yes leaves the question as it was", CORE, TOOK, TOOK.replace("if (word.why !== \"too-soon\") entry.refused = word.why;", "void 0;")],
     ["the sheet that says a yes was refused takes a yes again", CORE, HELD, HELD.replace("entry.refused !== undefined || shown < SIGNED_HOLD_MS", "shown < SIGNED_HOLD_MS")],
     ["closing the sheet that says a yes was refused tells the supervisor nothing", CORE, NO_GOES, NO_GOES.replace("entry.refused === undefined || !GONE.includes(entry.refused)", "entry.refused === undefined")],
     ["closing tells the supervisor no where it said the question is not asked", CORE, `const GONE: readonly SignedWhy[] = ["not-asked", "not-a-page"];`, `const GONE: readonly SignedWhy[] = ["not-a-page"];`],
@@ -113,10 +122,10 @@ const CORE_FAULTS = [
     ["the next question's moment is not started when it comes up", CORE, FIRST_CHANGED, FIRST_CHANGED.replace("if (first) hold();", "if (first && !view.up) hold();")],
     ["a yes on its way to the question before holds the new one's press", CORE, FIRST_CHANGED, FIRST_CHANGED.replace("            sending = false;\n", "")],
     ["the same app's question about another account's settings takes this one's place", CORE, HAD, HAD.replace(" && entry.shown.account === event.account", "")],
-    ["a question that comes again stands in the line a second time", CORE, "if (had) had.shown = event;", "if (had && false) had.shown = event;"],
-    ["a question that comes again is shown with the figures of before", CORE, "if (had) had.shown = event;", "if (had) void event;"],
-    ["a question that comes again keeps the moment of the one before", CORE, "if (had) had.shown = event;", "if (had) {\n            had.shown = event;\n            if (had === line[0]) view = { ...view, up: event };\n        }"],
-    ["a question that comes again has the supervisor told no to the one before", CORE, "if (had) had.shown = event;", "if (had) {\n            void hooks.signedKeepAnswer(had.shown, false, 0).catch(() => undefined);\n            had.shown = event;\n        }"],
+    ["a question that comes again stands in the line a second time", CORE, "        if (had) {\n            had.shown = event;", "        if (had && false) {\n            had.shown = event;"],
+    ["a question that comes again is shown with the figures of before", CORE, "            had.shown = event;\n", "            void event;\n"],
+    ["a question that comes again keeps the moment of the one before", CORE, "            had.shown = event;\n", "            had.shown = event;\n            if (had === line[0]) view = { ...view, up: event };\n"],
+    ["a question that comes again has the supervisor told no to the one before", CORE, "            had.shown = event;\n", "            void hooks.signedKeepAnswer(had.shown, false, 0).catch(() => undefined);\n            had.shown = event;\n"],
     ["the answer to the question before takes the new one down", CORE, STALE, "if (line[0] !== entry) return;"],
     ["a question for an app whose refusal is shown takes the refusal's place", CORE, HAD, HAD.replace(" && entry.refused === undefined", "")],
     ["back in view, the moment goes on from before", CORE, SEEN, SEEN.replace("            hold();\n", "")],
@@ -225,7 +234,9 @@ const IN_ORDER = `                if (yes && shown_ms < SHOWN_AT_LEAST_MS) retur
                 if (!up) return "not-asked";
 `;
 const UP_NO_MORE = "                keepAsks = keepAsks.filter((one) => one !== up);\n                // (A no changes nothing.)\n                if (!yes) return undefined;\n";
-const AGAIN_OR_WRITE = "                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));\n                else data.keep = { ...up.asked };";
+const AGAIN_OR_WRITE = "                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));\n                else {\n                    data.keep = { ...up.asked };";
+/** After a yes that writes the settings, the question is said to be over, once the answer was had. */
+const WRITTEN_OVER = `afterAnswer(() => tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask: up.ask }));`;
 const NOTED = `turned("signedKeepAnswer", { session: of.session, ask: of.ask, yes, shown_ms }, () => {`;
 const DUMMY_FAULTS = [
     ["the question does not say the settings that hold", DUMMY, "return putKeep(app, { ...data.keep }, asked, removes, how.again === true);", "return putKeep(app, { keepDays: 0, quota: 0 }, asked, removes, how.again === true);"],
@@ -237,7 +248,10 @@ const DUMMY_FAULTS = [
     ["a question that is over is over in silence", DUMMY, OVER_TOLD, "            keepAsks = keepAsks.filter((one) => one !== up);"],
     ["started anew, the questions that were up are over in silence", DUMMY, "            for (const one of wereKeep) tellKeep({ kind: \"dock-signed-keep-over\", session: one.session, ask: one.ask });\n", ""],
     ["started anew, the questions that were up stay up", DUMMY, "            const wereKeep = keepAsks;\n            keepAsks = [];", "            const wereKeep = keepAsks;"],
-    ["a yes writes nothing", DUMMY, AGAIN_OR_WRITE, AGAIN_OR_WRITE.replace("else data.keep = { ...up.asked };", "else void 0;")],
+    ["a yes writes nothing", DUMMY, AGAIN_OR_WRITE, AGAIN_OR_WRITE.replace("data.keep = { ...up.asked };", "void 0;")],
+    ["a yes that writes the settings is not said to be over", DUMMY, WRITTEN_OVER, "void 0;"],
+    ["a yes that writes the settings is said to be over before it is answered", DUMMY, WRITTEN_OVER, `tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask: up.ask });`],
+    ["a yes where more would go is said to be over before the question comes again", DUMMY, AGAIN_OR_WRITE, AGAIN_OR_WRITE.replace("afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));", `afterAnswer(() => (tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask: up.ask }), void putKeep(up.app, up.was, up.asked, more, true)));`)],
     ["a yes is taken however soon it came", DUMMY, IN_ORDER, IN_ORDER.replace(`                if (yes && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";\n`, "")],
     ["whether the question is up is looked at before how soon the yes came", DUMMY, IN_ORDER, `                const up = keepAsks.find((one) => one.session === of.session && one.ask === of.ask);
                 if (!up) return "not-asked";

@@ -372,7 +372,12 @@ export const hooksDummy = () => {
                 const more = keepThen.get(up.app);
                 keepThen.delete(up.app);
                 if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));
-                else data.keep = { ...up.asked };
+                else {
+                    data.keep = { ...up.asked };
+                    // (The settings are written: the question the yes was given to is over, said after this answer, as
+                    // the dock's door says it when the supervisor has answered the app's page.)
+                    afterAnswer(() => tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask: up.ask }));
+                }
                 return undefined;
             }),
     };

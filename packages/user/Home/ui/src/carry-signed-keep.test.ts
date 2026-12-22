@@ -59,6 +59,8 @@ const NO_LIMITS = { keepDays: 0, quota: 0 };
 const LESS = { keepDays: 90, quota: 50 * MB };
 const GOES = { toPruned: 12, toRemembered: 3, bytes: 4_404_019 };
 const MORE_GOES = { toPruned: 14, toRemembered: 5, bytes: 7_130_317 };
+/** What the frame answers a page whose change of the settings it has made. */
+const SPACE_KEPT = { bytes: 0, rowBytes: 0, whole: 0, pruned: 0, remembered: 0, lines: 0, oldest: 0, keepDays: 90, quota: 50 * MB, ceiling: 0 };
 /** The frame's question, as it puts it. */
 const asks = (app: string, ask = 1, more: Partial<SignedKeepAsked> = {}): SignedKeepAsked => ({ kind: "dock-signed-keep", session: SESSION, ask, app, account: "alice1", was: NO_LIMITS, asked: LESS, removes: GOES, ...more });
 const over = (ask = 1, session = SESSION) => ({ kind: "dock-signed-keep-over", session, ask });
@@ -494,6 +496,40 @@ describe("asked once more after a yes: the dock's own mark, `again`", () => {
         says(channel, asks("activity", 2, { removes: MORE_GOES }));
         expect(heard.at(-1)).toEqual(asks("activity", 2, { removes: MORE_GOES }));
     });
+
+    // ---- WHEN THE QUESTION A YES WAS GIVEN TO IS OVER: the frame says nothing more of it, so the carry does ----
+    it("the frame took the yes: while the page's change waits for it, nothing is said to be over", () => {
+        const { heard } = yesTaken();
+        expect(heard).toEqual([asks("activity")]);
+    });
+    it("the frame has answered the page's change: the question the yes was given to is said to be over", () => {
+        const { heard, says, channel } = yesTaken();
+        says(channel, { kind: "signed", id: 9, ok: true, space: SPACE_KEPT });
+        expect(heard).toEqual([asks("activity"), over()]);
+    });
+    it("asked once more: the one the yes was given to is not said to be over, the question comes in its place", () => {
+        const { heard, says, channel } = yesTaken();
+        says(channel, asks("activity", 2, { removes: MORE_GOES }));
+        expect(heard).toEqual([asks("activity"), AGAIN]);
+    });
+    it("another change is put on that channel: the one the yes was given to is over first", () => {
+        const { heard, says, channel } = yesTaken();
+        says(channel, asks("activity", 2, { asked: { keepDays: 30, quota: 50 * MB } }));
+        expect(heard).toEqual([asks("activity"), over(), asks("activity", 2, { asked: { keepDays: 30, quota: 50 * MB } })]);
+    });
+    it("the page closes its channel: the one the yes was given to is over", () => {
+        const { carry, heard } = yesTaken();
+        carry.from(3, "activity", { type: REQUEST, channel: "c1", action: "close" });
+        expect(heard).toEqual([asks("activity"), over()]);
+    });
+    it("a yes the frame took where no change of the page's waits on that channel: over at once", () => {
+        const c = made();
+        const channel = c.opens(3, "activity");
+        c.says(channel, asks("activity"));
+        void c.carry.signedKeepAnswer({ session: SESSION, ask: 1 }, true, 2000);
+        c.answers(channel, { id: (c.posted.at(-1) as { id: number }).id, ok: true });
+        expect(c.heard).toEqual([asks("activity"), over()]);
+    });
 });
 
 // ---------------------------------------------------------------------------------------------------------
@@ -518,8 +554,9 @@ describe("from the frame's word to what the person has before them", () => {
         };
         return { ...c, hooks, questions, stop, channel, taken, later: (ms: number) => void (clock += ms), last: () => c.posted.at(-1) as { id: number; action: string; ask: number; shown_ms?: number } };
     };
-    it("the question comes up with the frame's figures; a yes after its moment is sent with how long it was in view, and the sheet goes when the frame has taken it", async () => {
-        const { questions, says, answers, channel, taken, later, last } = home();
+    it("the question comes up with the frame's figures; a yes after its moment is sent with how long it was in view; the sheet stays when the frame has taken it, and goes when the frame has answered the app's page", async () => {
+        const { questions, reads, says, answers, channel, taken, later, last } = home();
+        reads(3, "activity", 9, { keep: LESS });
         says(channel, asks("activity", 4));
         expect(questions.snapshot().up).toEqual(asks("activity", 4));
         later(1700);
@@ -528,6 +565,8 @@ describe("from the frame's word to what the person has before them", () => {
         expect(questions.snapshot().up).toEqual(asks("activity", 4));
         answers(channel, { id: last().id, ok: true });
         await taken();
+        expect(questions.snapshot().up).toEqual(asks("activity", 4));
+        says(channel, { kind: "signed", id: 9, ok: true, space: SPACE_KEPT });
         expect(questions.snapshot().up).toBeUndefined();
     });
     it("a yes before its moment is not sent at all", () => {
@@ -554,7 +593,7 @@ describe("from the frame's word to what the person has before them", () => {
             [channel, 2, false],
         ]);
     });
-    it("asked once more after the yes: the sheet comes again with the new figures, and is marked as asked again (it then says that the figures changed)", async () => {
+    it("asked once more after the yes: the sheet that is up has the new figures, and is marked as asked again (it then says that the figures changed)", async () => {
         const { questions, reads, says, answers, channel, taken, later, last } = home();
         reads(3, "activity", 9, { keep: LESS });
         says(channel, asks("activity", 1));
@@ -564,6 +603,19 @@ describe("from the frame's word to what the person has before them", () => {
         await taken();
         says(channel, asks("activity", 2, { removes: MORE_GOES }));
         expect(questions.snapshot().up).toEqual({ ...asks("activity", 2, { removes: MORE_GOES }), again: true });
+    });
+    it("from the yes to the question that comes once more the sheet is never down: every drawing of it has a question", async () => {
+        const { questions, reads, says, answers, channel, taken, later, last } = home();
+        reads(3, "activity", 9, { keep: LESS });
+        says(channel, asks("activity", 1));
+        later(1300);
+        const drawn: (number | undefined)[] = [];
+        questions.subscribe(() => void drawn.push(questions.snapshot().up?.ask));
+        questions.answer("yes");
+        answers(channel, { id: last().id, ok: true });
+        await taken();
+        says(channel, asks("activity", 2, { removes: MORE_GOES }));
+        expect(drawn).toEqual([2]);
     });
     it("`dock-signed-keep-over` takes the sheet down, and nothing is answered", () => {
         const { questions, sent, says, channel } = home();

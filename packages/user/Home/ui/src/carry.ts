@@ -402,6 +402,10 @@ export interface Carrier {
      *   than one that is up, that one is over, and is said to be.
      *   IT IS OVER (`dock-signed-keep-over`) at the frame's word on that same channel (nobody answered in its time);
      *   and, said here in the frame's place, when that channel is closed: the frame says nothing of a question then.
+     *   A QUESTION WHOSE YES THE FRAME TOOK IS SAID TO BE OVER HERE TOO, since the frame says nothing more of it: when
+     *   the frame has answered the page's change (the settings are written, or it was refused), when another question
+     *   comes on that channel, when the channel is closed, or at once where no change of the page's waits there. NOT
+     *   where the same change is asked again: whoever hears takes that for the same question, with other figures.
      */
     signedKeepHeard(onEvent: (event: SignedKeepAsked | SignedKeepOver) => void): () => void;
     /**
@@ -767,9 +771,16 @@ export const carrier = (deps: {
     /** The ids of the changes of the settings (a page's `signed` with `keep`) carried on a channel that the frame has not answered yet. */
     const keepAsked = new Map<string, Set<number>>();
     const sameKeep = (a: SignedKeep, b: SignedKeep) => a.keepDays === b.keepDays && a.quota === b.quota;
+    /** The yes the frame took on `channel` is used up, or its page is gone: that question is over, and whoever hears is told. */
+    const keepYesOver = (channel: string) => {
+        const yes = keepYes.get(channel);
+        if (!yes) return;
+        keepYes.delete(channel);
+        tellKeep({ kind: "dock-signed-keep-over", session: yes.session, ask: yes.ask });
+    };
     /** The questions that came on `channel` are over, and whoever hears is told; nothing is kept of what was asked or answered there. */
     const keepOver = (channel: string) => {
-        keepYes.delete(channel);
+        keepYesOver(channel);
         keepAsked.delete(channel);
         for (const [key, up] of [...keepUp]) {
             if (up.channel !== channel) continue;
@@ -783,7 +794,7 @@ export const carrier = (deps: {
         if (typeof id !== "number" || !ids?.delete(id)) return;
         if (!ids.size) {
             keepAsked.delete(channel);
-            keepYes.delete(channel);
+            keepYesOver(channel);
         }
     };
     /** The question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
@@ -817,8 +828,11 @@ export const carrier = (deps: {
         // (THE PERSON SAID YES TO THIS VERY CHANGE, the frame took the yes, and it has not answered the page since: it
         // asks once more because more would go than was shown.)
         const yes = keepYes.get(name);
-        keepYes.delete(name);
         const again = yes !== undefined && yes.account === asked.account && sameKeep(yes.was, asked.was) && sameKeep(yes.asked, asked.asked);
+        // (Asked once more: whoever hears takes this one for the one the yes was given to, which is not said to be
+        // over. Another question on the channel: the one the yes was given to is over.)
+        if (again) keepYes.delete(name);
+        else keepYesOver(name);
         keepUp.set(upKey(asked), { channel: name, asked });
         tellKeep(again ? { ...asked, again: true } : asked);
     };
@@ -1006,12 +1020,16 @@ export const carrier = (deps: {
             // (An id under zero: no id of the page's own library is there. The question's number is the frame's own.)
             return signedPost(up.channel, --answerId, yes ? { action: "signed-keep-yes", ask: up.asked.ask, shown_ms } : { action: "signed-keep-no", ask: up.asked.ask }, undefined, (said) => {
                 // (An answer the frame took: that question is answered, and is up no longer. A yes it took is kept until
-                // the frame answers the page, for where it asks the same once more. Refused because the frame has no
-                // such question any more (`not-asked`): up no longer here either, and nothing is said of it, whoever
-                // answered has the word. Refused for anything else: the question is as it was.)
+                // the frame answers the page, for where it asks the same once more: WHOEVER HEARS IS TOLD THAT THE
+                // QUESTION IS OVER ONLY THEN (`keepYesOver`), or is told the question once more. Refused because the
+                // frame has no such question any more (`not-asked`): up no longer here either, and nothing is said of
+                // it, whoever answered has the word. Refused for anything else: the question is as it was.)
                 if (keepUp.get(key) !== up || !(said.ok || said.why === "not-asked")) return;
                 keepUp.delete(key);
-                if (said.ok && yes) keepYes.set(up.channel, up.asked);
+                if (!said.ok || !yes) return;
+                keepYes.set(up.channel, up.asked);
+                // (No change of the page's waits for the frame on that channel: nothing more comes of this yes.)
+                if (!keepAsked.get(up.channel)?.size) keepYesOver(up.channel);
             });
         },
         signedList(onSaid) {

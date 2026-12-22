@@ -127,7 +127,22 @@ describe("at a yes the figures are worked out again", () => {
         await settled();
         await dummy.hooks.signedKeepAnswer({ session: 1, ask: ask + 1 }, true, 1200);
         await settled();
-        expect([dummy.data.keep, events.length, dummy.signedKeepAsking]).toEqual([LESS, 2, []]);
+        expect([dummy.data.keep, events.filter((event) => event.kind === "dock-signed-keep").length, dummy.signedKeepAsking]).toEqual([LESS, 2, []]);
+    });
+    it("a yes that writes the settings: the question is said to be over, after the answer", async () => {
+        const { dummy, events } = listening();
+        const ask = dummy.signedKeepAsk("activity", LESS, GOES)!;
+        const said = await dummy.hooks.signedKeepAnswer({ session: 1, ask }, true, 1200);
+        const before = events.length;
+        await settled();
+        expect([said, before, events[1]]).toEqual([{ ok: true }, 1, { kind: "dock-signed-keep-over", session: 1, ask }]);
+    });
+    it("a yes where more would go is not said to be over: the question comes again in its place", async () => {
+        const { dummy, events } = listening();
+        const ask = dummy.signedKeepAsk("activity", LESS, GOES, { then: MORE })!;
+        await dummy.hooks.signedKeepAnswer({ session: 1, ask }, true, 1200);
+        await settled();
+        expect(events.map((event) => event.kind)).toEqual(["dock-signed-keep", "dock-signed-keep"]);
     });
     it("a no to the first asking: it does not come again", async () => {
         const { dummy, events } = listening();

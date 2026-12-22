@@ -33,11 +33,18 @@ const OTHER_APP = "if (asked.app !== channel.app) return deps.dropped?.(`a quest
 const TWICE = "        if (keepUp.has(upKey(asked))) return;\n";
 const REPLACED_FRAME = "if (up.asked.session !== asked.session) {";
 const REPLACED = "else if (up.channel === name && up.asked.account === asked.account) keepUp.delete(key);";
-const YES_READ = "        const yes = keepYes.get(name);\n        keepYes.delete(name);\n";
+const YES_READ = "        const yes = keepYes.get(name);\n";
+/** Asked once more: the yes is used up in silence. Another question: the one the yes was given to is over. */
+const YES_USED = "        if (again) keepYes.delete(name);\n        else keepYesOver(name);\n";
 const AGAIN = "const again = yes !== undefined && yes.account === asked.account && sameKeep(yes.was, asked.was) && sameKeep(yes.asked, asked.asked);";
 const UP = "        keepUp.set(upKey(asked), { channel: name, asked });\n";
 const TOLD = "tellKeep(again ? { ...asked, again: true } : asked);";
-const OVER_CHANNEL = "    const keepOver = (channel: string) => {\n        keepYes.delete(channel);\n        keepAsked.delete(channel);\n";
+const OVER_CHANNEL = "    const keepOver = (channel: string) => {\n        keepYesOver(channel);\n        keepAsked.delete(channel);\n";
+/** The frame answered the last change of the page's that waited on the channel: the yes given there is used up, and its question over. */
+const ANSWERED_OVER = "            keepAsked.delete(channel);\n            keepYesOver(channel);\n        }\n    };";
+/** A yes the frame took where no change of the page's waits: over at once. */
+const NOTHING_WAITS = "                if (!keepAsked.get(up.channel)?.size) keepYesOver(up.channel);\n";
+const YES_OVER_TOLD = `tellKeep({ kind: "dock-signed-keep-over", session: yes.session, ask: yes.ask });`;
 const OVER_TOLD = `            keepUp.delete(key);\n            tellKeep({ kind: "dock-signed-keep-over", session: up.asked.session, ask: up.asked.ask });\n        }\n    };`;
 const USED_UP = `        if (typeof id !== "number" || !ids?.delete(id)) return;\n        if (!ids.size) {`;
 const CLOSED = `            } else {\n                channels.delete(channel);\n                deps.post({ type: REQUEST, channel, action: "close" });\n                backgroundOver(channel);\n                signedOver(channel);\n                keepOver(channel);\n`;
@@ -48,7 +55,7 @@ const NOT_UP_WHY = "            // (Never asked, over, asked again with other fi
 const NOT_UP = `${NOT_UP_WHY}            if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });`;
 const KEY = "            const key = upKey(up.asked);\n";
 const SENT = `return signedPost(up.channel, --answerId, yes ? { action: "signed-keep-yes", ask: up.asked.ask, shown_ms } : { action: "signed-keep-no", ask: up.asked.ask }, undefined, (said) => {`;
-const TAKEN = `                if (keepUp.get(key) !== up || !(said.ok || said.why === "not-asked")) return;\n                keepUp.delete(key);\n                if (said.ok && yes) keepYes.set(up.channel, up.asked);\n`;
+const TAKEN = `                if (keepUp.get(key) !== up || !(said.ok || said.why === "not-asked")) return;\n                keepUp.delete(key);\n                if (!said.ok || !yes) return;\n`;
 const WORD = "        waits.heard?.(said);\n        waits.resolve(said);\n        return true;\n";
 const WORD_CHANNEL = "        const waits = signedWaits.get(id);\n        if (!waits || waits.channel !== channel) return false;";
 const NO_WORD = `                signedWaits.delete(id);\n                resolve({ ok: false, why: "no-answer" });\n            }, ASK_WAIT_MS);`;
@@ -62,7 +69,8 @@ const LIVE_UNHEARD = "            keepUnheard?.();\n";
 const LIVE_STOPS = "return () => void keepHearers.delete(onEvent);";
 // ---- the keeper of the sheet's question (signed-keep-core.ts) ----
 const HOLD = "if (entry.refused !== undefined || shown < SIGNED_HOLD_MS) return false;";
-const REFUSED = `else if (word.why !== "too-soon") entry.refused = word.why;`;
+const REFUSED = `                if (word.why !== "too-soon") entry.refused = word.why;`;
+const YES_TAKEN = "if (word.ok) return void (entry.taken = true);";
 const CLOSING = "if (entry.refused === undefined || !GONE.includes(entry.refused)) void hooks.signedKeepAnswer(asked, false, shown).catch(() => undefined);";
 const SAME_APP = "const had = line.find((entry) => entry.shown.app === event.app && entry.shown.account === event.account && entry.refused === undefined);";
 
@@ -141,8 +149,8 @@ const FAULTS = [
     // ---- asked again ----
     ["a question that comes once more after a yes is not marked", CARRY, TOLD, "tellKeep(asked);"],
     ["every question is marked as asked again", CARRY, AGAIN, "const again = true;"],
-    ["a yes marks every later question on that channel, not the next one only", CARRY, YES_READ, "        const yes = keepYes.get(name);\n"],
-    ["a no marks the next question as asked again", CARRY, TAKEN, TAKEN.replace("if (said.ok && yes) keepYes.set", "if (said.ok) keepYes.set")],
+    ["a yes marks every later question on that channel, not the next one only", CARRY, YES_USED, "        if (!again) keepYesOver(name);\n"],
+    ["a no marks the next question as asked again", CARRY, TAKEN, TAKEN.replace("if (!said.ok || !yes) return;", "if (!said.ok) return;")],
     ["a yes marks the next question when it is sent, taken or not", CARRY, KEY, `${KEY}            if (yes) keepYes.set(up.channel, up.asked);\n`],
     ["a question for other settings than the yes was given to is marked", CARRY, AGAIN, AGAIN.replace(" && sameKeep(yes.asked, asked.asked)", "")],
     ["a question from other settings than the yes was given at is marked", CARRY, AGAIN, AGAIN.replace(" && sameKeep(yes.was, asked.was)", "")],
@@ -151,8 +159,16 @@ const FAULTS = [
     ["the word that the request waits uses the yes up", CARRY, ANSWERED, ANSWERED.replace("(m.payload as { asking?: unknown }).asking !== true", "true")],
     ["the frame's answer to any request of that page's uses the yes up", CARRY, USED_UP, `        if (typeof id !== "number") return;\n        ids?.delete(id);\n        if (true) {`],
     ["the answer to one change uses up the yes given to another that still waits", CARRY, USED_UP, `        if (typeof id !== "number" || !ids?.delete(id)) return;\n        if (true) {`],
-    ["a yes given on one page's channel marks the question on another's", CARRY, YES_READ, "        const yes = keepYes.get(name) ?? [...keepYes.values()][0];\n        keepYes.delete(name);\n"],
-    ["a yes outlives the channel it was given on", CARRY, OVER_CHANNEL, OVER_CHANNEL.replace("        keepYes.delete(channel);\n", "")],
+    ["a yes given on one page's channel marks the question on another's", CARRY, YES_READ, "        const yes = keepYes.get(name) ?? [...keepYes.values()][0];\n"],
+    ["a yes outlives the channel it was given on", CARRY, OVER_CHANNEL, OVER_CHANNEL.replace("        keepYesOver(channel);\n", "")],
+    // ---- when the question a yes was given to is over ----
+    ["the question a yes was given to is said to be over at once, though the page's change waits", CARRY, NOTHING_WAITS, "                keepYesOver(up.channel);\n"],
+    ["a yes the frame took where nothing waits is never said to be over", CARRY, NOTHING_WAITS, ""],
+    ["the frame's answer to the page's change uses the yes up without a word", CARRY, ANSWERED_OVER, ANSWERED_OVER.replace("keepYesOver(channel);", "keepYes.delete(channel);")],
+    ["the question that comes once more is said to be over first", CARRY, YES_USED, "        keepYesOver(name);\n"],
+    ["another change on the channel leaves the question the yes was given to up", CARRY, YES_USED, "        keepYes.delete(name);\n"],
+    ["the yes is forgotten with its channel, without a word", CARRY, OVER_CHANNEL, OVER_CHANNEL.replace("keepYesOver(channel);", "keepYes.delete(channel);")],
+    ["the question said to be over after a yes is another than the yes was given to", CARRY, YES_OVER_TOLD, YES_OVER_TOLD.replace("ask: yes.ask", "ask: yes.ask + 1")],
     ["the changes a channel had not been answered outlive it", CARRY, OVER_CHANNEL, OVER_CHANNEL.replace("        keepAsked.delete(channel);\n", "")],
     // ---- the live hooks ----
     ["the live hooks send the answer with no time in view", LIVE, LIVE_ANSWER, LIVE_ANSWER.replace("door.signedKeepAnswer(of, yes, shown_ms)", "door.signedKeepAnswer(of, yes, 0)")],
@@ -163,8 +179,9 @@ const FAULTS = [
     ["whoever stopped hearing the live hooks still hears", LIVE, LIVE_STOPS, "return () => undefined;"],
     // ---- the keeper of the sheet's question, on the way from the frame's word to the sheet ----
     ["a yes is taken before the question was in view for its moment", KEEPER, HOLD, "if (entry.refused !== undefined) return false;"],
-    ["a refusal as too soon is shown as a yes that was not taken", KEEPER, REFUSED, "else entry.refused = word.why;"],
-    ["a refusal is not shown: the question stays as if nothing was said", KEEPER, REFUSED, "else void 0;"],
+    ["a refusal as too soon is shown as a yes that was not taken", KEEPER, REFUSED, "                entry.refused = word.why;"],
+    ["a refusal is not shown: the question stays as if nothing was said", KEEPER, REFUSED, "                void 0;"],
+    ["the sheet goes as soon as the frame has taken the yes", KEEPER, YES_TAKEN, "if (word.ok) {\n                    sending = false;\n                    line = line.filter((one) => one !== entry);\n                    return drawn();\n                }"],
     ["closing the sheet that says a yes was not taken tells the frame nothing", KEEPER, CLOSING, "if (entry.refused === undefined) void hooks.signedKeepAnswer(asked, false, shown).catch(() => undefined);"],
     ["another app's question takes the place of the one that is up", KEEPER, SAME_APP, "const had = line.find((entry) => entry.refused === undefined);"],
 ];

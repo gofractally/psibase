@@ -196,7 +196,11 @@ export type SignedRemoves = { toPruned: number; toRemembered: number; bytes: num
  * the supervisor asks once more because more would go than Home had shown.
  */
 export type SignedKeepAsked = { kind: "dock-signed-keep"; session: number; ask: number; app: string; account: string; was: SignedKeep; asked: SignedKeep; removes: SignedRemoves; again?: true };
-/** That question is over (`dock-signed-keep-over`: nobody answered it in the supervisor's time; or, said by Home's own carry, the page it came on is gone): it is taken down. */
+/**
+ * That question is over (`dock-signed-keep-over`): it is taken down. Nobody answered it in the supervisor's time; or,
+ * said by Home's own carry, the page it came on is gone, or the supervisor took its yes and has now answered the
+ * app's page (carry.ts `signedKeepHeard`).
+ */
 export type SignedKeepOver = { kind: "dock-signed-keep-over"; session: number; ask: number };
 
 /**

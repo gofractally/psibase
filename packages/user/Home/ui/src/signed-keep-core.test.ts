@@ -196,15 +196,6 @@ describe("the question, and when a press on it is taken", () => {
         t.questions.answer("yes");
         expect([t.questions.answer("yes"), t.questions.answer("no"), t.questions.answer("closed"), t.told().length]).toEqual([false, false, false, 1]);
     });
-    it("the supervisor took the yes: the sheet goes", async () => {
-        const t = late();
-        t.asks(question(4, "activity"));
-        t.pass(2000);
-        t.questions.answer("yes");
-        t.sent[0].say({ ok: true });
-        await settled();
-        expect(t.up()).toBeUndefined();
-    });
     it("\"Not now\" before the moment is not taken", () => {
         const t = late();
         t.asks(question(4, "activity"));
@@ -277,6 +268,66 @@ describe("the question, and when a press on it is taken", () => {
         t.sent[0].fail(new Error("lost"));
         await settled();
         expect(t.questions.snapshot().refused).toBe("no-answer");
+    });
+});
+
+describe("a yes the supervisor took: the sheet stays until its next word", () => {
+    const MORE: SignedRemoves = { toPruned: 14, toRemembered: 5, bytes: 7_130_317 };
+    /** The question numbered 4 is up, the person said yes after its moment, and the supervisor took it. */
+    const taken = async () => {
+        const t = late();
+        t.asks(question(4, "activity"));
+        t.pass(2000);
+        t.questions.answer("yes");
+        t.sent[0].say({ ok: true });
+        await settled();
+        return t;
+    };
+    it("the same question is still up", async () => {
+        const t = await taken();
+        expect(t.up()).toEqual(question(4, "activity"));
+    });
+    it("it takes no answer then, however long it has been up: not a yes, not a no", async () => {
+        const t = await taken();
+        t.pass(5000);
+        expect([t.questions.answer("yes"), t.questions.answer("no"), t.told().length]).toEqual([false, false, 1]);
+    });
+    it("the supervisor says it is over: the sheet goes", async () => {
+        const t = await taken();
+        t.ends(4);
+        expect(t.up()).toBeUndefined();
+    });
+    it("the same question comes once more: the sheet that is up has the new figures", async () => {
+        const t = await taken();
+        t.asks(question(6, "activity", { removes: MORE, again: true }));
+        expect(t.up()).toEqual(question(6, "activity", { removes: MORE, again: true }));
+    });
+    it("and it is answered anew: a yes after its moment is told for the new question", async () => {
+        const t = await taken();
+        t.asks(question(6, "activity", { removes: MORE, again: true }));
+        t.pass(SIGNED_HOLD_MS);
+        expect([t.questions.answer("yes"), t.told()[1]]).toEqual([true, { session: 1, ask: 6, yes: true, shown_ms: 1200 }]);
+    });
+    it("closed meanwhile: the sheet goes at that press", async () => {
+        const t = await taken();
+        expect([t.questions.answer("closed"), t.up()]).toEqual([true, undefined]);
+    });
+    it("closing it then tells the supervisor nothing: the yes is given, and no no follows it", async () => {
+        const t = await taken();
+        t.questions.answer("closed");
+        expect(t.told()).toEqual([{ session: 1, ask: 4, yes: true, shown_ms: 2000 }]);
+    });
+    it("another app's question waits behind it, and is up when it is over", async () => {
+        const t = late();
+        t.asks(question(4, "activity"));
+        t.asks(question(5, "mail"));
+        t.pass(2000);
+        t.questions.answer("yes");
+        t.sent[0].say({ ok: true });
+        await settled();
+        const while_ = t.up()?.ask;
+        t.ends(4);
+        expect([while_, t.up()?.ask]).toEqual([4, 5]);
     });
 });
 
@@ -409,6 +460,17 @@ describe("the question comes again, with new figures", () => {
         t.asks(question(6, "activity", { removes: MORE }));
         t.pass(SIGNED_HOLD_MS);
         expect([t.questions.answer("yes"), t.told()[1]]).toEqual([true, { session: 1, ask: 6, yes: true, shown_ms: 1200 }]);
+    });
+    it("the answer to the yes that was on its way, come after the new one, is not the new one's: that one is answered anew", async () => {
+        const t = late();
+        t.asks(question(4, "activity"));
+        t.pass(2000);
+        t.questions.answer("yes");
+        t.asks(question(6, "activity", { removes: MORE }));
+        t.sent[0].say({ ok: true });
+        await settled();
+        t.pass(SIGNED_HOLD_MS);
+        expect([t.up()?.ask, t.questions.answer("yes"), t.told()[1]]).toEqual([6, true, { session: 1, ask: 6, yes: true, shown_ms: 1200 }]);
     });
     it("for an app whose refused yes is still said: a question of its own, after that sheet is closed", async () => {
         const t = late();
