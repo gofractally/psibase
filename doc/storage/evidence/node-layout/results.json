@@ -4,7 +4,7 @@
   "runs": [
     {
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/psinode",
+        "<home>/psibase-foundation-psitri/build-native-psitri/psinode",
         "/tmp/psitri-node-ptesdec6/node",
         "--listen",
         "/tmp/psitri-node-ptesdec6/socket"
@@ -32,7 +32,7 @@
     },
     {
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/psinode",
+        "<home>/psibase-foundation-psitri/build-native-psitri/psinode",
         "/tmp/psitri-node-ptesdec6/node",
         "--listen",
         "/tmp/psitri-node-ptesdec6/socket"

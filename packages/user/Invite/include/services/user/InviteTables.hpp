@@ -84,7 +84,9 @@ namespace UserService
          Quantity gift;
 
          /// The favor shown, as the `favor` service records it: `fuel + gift`
-         /// in favor's own unit (8 decimal places), in the denomination `PSI`
+         /// in the smallest steps of favor's unit `PSI`, which has the network
+         /// token's own 4 decimal places (`Invite::favorDecimals`): 200 PSI is
+         /// 2,000,000
          uint64_t favor;
 
          /// From when on the invite cannot be used

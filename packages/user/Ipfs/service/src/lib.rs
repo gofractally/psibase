@@ -81,7 +81,8 @@ pub const UI_FILES_CHANGED: u8 = 0;
 
 /// The index of the UI event "this account's site changed": its data is
 /// the account (u64, little-endian) and then the 32 bytes of the new site
-/// folder's hash (`SiteSet::folder`). It goes to that account only.
+/// folder's hash (`SiteSet::folder`). It goes to everybody, whoever's site
+/// it is (gofractally/psibase#2705; why: `store::site_changed`).
 pub const UI_SITE_CHANGED: u8 = 1;
 
 /// THE MERKLE EVENT OF A CHANGE OF AN ACCOUNT'S SITE

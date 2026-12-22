@@ -2,7 +2,7 @@
 
 Measured 2026-12-02 on one machine (Apple M5 Max, 18 cores, 128 GB, macOS
 26.3.1), Rust node at `34c7969e9`, C++ node the frozen reference build
-`/Users/dlarimer/psibase-cpp-reference` (psinode 0.29.0, source `1d0510b10`).
+`<home>/psibase-cpp-reference` (psinode 0.29.0, source `1d0510b10`).
 Nothing was optimised; this is the measurement.
 
 **Every number in this file predates the run queue's workers** (2026-12-05,

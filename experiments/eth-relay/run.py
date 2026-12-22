@@ -10,9 +10,10 @@ def run(args, **kwargs):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--psitest',type=Path,default=ROOT/'build/psitest')
-    p.add_argument('--wasi-sdk',type=Path,default=Path('/Users/dlarimer/psibase/build/wasi-sdk-prefix/src/wasi-sdk'))
+    p.add_argument('--wasi-sdk',type=Path,default=os.environ.get('WASI_SDK_PREFIX'),help='the WASI SDK (default: WASI_SDK_PREFIX of the environment); required')
     p.add_argument('--repeats',type=int,default=3,choices=range(1,11))
     args=p.parse_args()
+    if args.wasi_sdk is None: p.error('no WASI SDK: give --wasi-sdk <directory> or set WASI_SDK_PREFIX')
     env=os.environ.copy()
     env.update(CC_wasm32_wasip1=str(args.wasi_sdk/'bin/clang'),AR_wasm32_wasip1=str(args.wasi_sdk/'bin/llvm-ar'))
     manifest=HERE/'Cargo.toml'

@@ -9,6 +9,10 @@
 #                       core/fixtures/vault-fixture.json (offchain/fixtures
 #                       runs the checked-in vault in an EVM) and, from it,
 #                       the relay's core/fixtures/relay-fixture.json
+#   ./build.sh devnode  build the development Ethereum node, a TEST TOOL
+#                       (offchain/devnode): the wallet's tests and walk
+#                       run against it. Nothing else builds it, and it is
+#                       no part of ethereum.app/. It says where it is.
 #
 # It needs, on PATH: cargo (with the targets wasm32-wasip1 and wasm32-unknown-unknown), Node.js 22 (with npm,
 # and corepack's yarn: the repository's pages are one yarn project, whose
@@ -77,6 +81,12 @@ test)
     # generator writes now, and the vault's code hash is its code's. Native,
     # in a workspace of its own (the EVM is linked into nothing else).
     (cd offchain/fixtures && cargo test)
+    # The development node (a TEST TOOL, in that same workspace): its
+    # JSON-RPC, the two test coins and the two commands. Its tests build
+    # the program, which the client plugin's tests then send to.
+    (cd offchain/devnode && cargo test)
+    ETH_DEVNODE=$(pwd)/offchain/fixtures/target/debug/eth-devnode
+    export ETH_DEVNODE
     # The client plugin: plain Rust tests, run on this computer. They play
     # the node, the wallet's plugin and the relay's plugin, hold the
     # published schema to what the plugin answers, and keep the answers the
@@ -99,6 +109,11 @@ test)
 fixtures)
     (cd offchain/fixtures && cargo run)
     ../eth-relay/build.sh fixture
+    exit 0
+    ;;
+devnode)
+    (cd offchain/devnode && cargo build --release)
+    echo "$(pwd)/offchain/fixtures/target/release/eth-devnode"
     exit 0
     ;;
 esac
