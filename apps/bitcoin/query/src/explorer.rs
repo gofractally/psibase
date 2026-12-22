@@ -165,6 +165,11 @@ fn kept_from() -> u64 {
 fn being_cleaned(b: &Batch, kept_from: u64) -> bool {
     b.settled != 0 && b.settled < kept_from
 }
+/// What a read fails with, in words, if a batch that is not being cleaned up has no row for the
+/// revision it shows. That cannot be: only the clean-up removes a revision, and only of a batch
+/// that is expired at its own block's time, which is never after the time a read is answered at.
+/// The words are for the day that is broken: the read then fails saying so, not with a bare trap.
+const NO_REVISION: &str = "A batch that is not being cleaned up has no row for its revision";
 /// A batch that is being cleaned up, as the detail and the lists answer it.
 fn cleaned(b: &Batch) -> Value {
     json!({"batch":b,"cleaning":true})
@@ -177,7 +182,7 @@ fn batch_summary(b: &Batch, kept_from: u64) -> Value {
         &RevisionTable::read()
             .get_index_pk()
             .get(&(b.id, displayed_revision(b)))
-            .unwrap(),
+            .expect(NO_REVISION),
     );
     let revisions: Vec<_> = (0..=b.current_revision)
         .filter_map(|n| RevisionTable::read().get_index_pk().get(&(b.id, n)))
@@ -201,7 +206,7 @@ fn batch_detail(id: u32) -> Result<Value, String> {
     let revision = RevisionTable::read()
         .get_index_pk()
         .get(&(id, active_revision))
-        .unwrap();
+        .expect(NO_REVISION);
     let plan: btcbridge_core::Plan = serde_json::from_str(&revision.plan).unwrap();
     let links: Vec<_> = SigningLinkTable::read()
         .get_index_pk()
