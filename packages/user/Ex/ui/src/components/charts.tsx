@@ -6,7 +6,7 @@ import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 
 import type { Candle, Level, Market, Order, PoolPoint, Price } from "../hooks";
-import { timeAt, timeTicks } from "../lib/axis";
+import { TAG_HALF, priceWritten, timeAt, timeTicks } from "../lib/axis";
 import { about, dayText, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
@@ -105,7 +105,8 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
                             {[0, 1, 2, 3, 4].map((i) => {
                                 const p = lo - pad + ((hi - lo + 2 * pad) * i) / 4;
-                                return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} /><text x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text></g>; // prettier-ignore
+                                // (the axis price the last price's tag would cover gives way: lib/axis.ts)
+                                return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} />{priceWritten(y(p), ly) && <text className="ap" x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text>}</g>; // prettier-ignore
                             })}
                             {ticks.map((i) => <text key={i} className="tm" x={timeAt(i, slot)} y={H - 5} textAnchor="middle">{tickText(t0 + i * interval, interval)}</text>)} {/* prettier-ignore */}
                             {rows.map((c) => {
@@ -121,8 +122,8 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                                 );
                             })}
                             <line className="cross" x1="0" x2={W - R} y1={ly} y2={ly} />
-                            <rect x={W - R + 1} y={ly - 9} width={R - 3} height="18" rx="4" fill="var(--ink)" />
-                            <text x={W - R + 6} y={ly + 4} style={{ fill: "var(--bg)", fontWeight: 600 }}>{px.text(lp)}</text> {/* prettier-ignore */}
+                            <rect className="ptag" x={W - R + 1} y={ly - TAG_HALF} width={R - 3} height={2 * TAG_HALF} rx="4" fill="var(--ink)" />
+                            <text className="ptagt" x={W - R + 6} y={ly + 4} style={{ fill: "var(--bg)", fontWeight: 600 }}>{px.text(lp)}</text> {/* prettier-ignore */}
                             <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
                             {hover && <line className="cross" x1={xOf(hover.start)} x2={xOf(hover.start)} y1="0" y2={H - Bm} />}
                         </svg>,

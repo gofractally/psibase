@@ -2,7 +2,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> EX_SERVE=<file> node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
-//   EX_FILE=<another build of the page>
+//   EX_FILE=<another build of the page>   EX_WALKS=young,states  (only the walks whose name has one of these words)
 //
 // TWO THINGS OF THE MACHINE IT RUNS ON ARE TOLD TO IT, and neither is guessed:
 //   EX_PLAYWRIGHT   the node_modules folder that holds playwright-core
@@ -40,6 +40,7 @@ const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
 const SIZES = (process.env.EX_SIZES ?? "1280x800,390x844").split(",").map((s) => s.split("x").map(Number));
 const SCHEMES = (process.env.EX_SCHEMES ?? "light,dark").split(",");
 const SHOTS = process.env.EX_SHOTS ?? "";
+const WALKS = process.env.EX_WALKS ? process.env.EX_WALKS.split(",") : null;
 const BASE = `https://127.0.0.1:${PORT}/`;
 // THE DEVICE'S ZONE: one where neither the hour nor the minute is UTC's. Every time on the page is this device's.
 const ZONE = "Asia/Kolkata";
@@ -1237,7 +1238,11 @@ async function tokens(context, narrow, scheme, tag) {
 // A YOUNG MARKET (one candle, two, three, five, nine): the times under its candles never stand over one another,
 // and none is cut off at the chart's edge; there is always one. (One candle stands 16 px from the edge: its time is
 // wider than twice that.)
+// THE PRICES AT ITS RIGHT AND THE TAG OF THE LAST PRICE: the tag stands on the axis at the last price's height. No axis
+// price is written under it or against it: the one it would cover gives way (its grid line stays), and a price of a
+// line the tag is not at is written. Among these charts the tag takes a price in some and none in others.
 async function young(context, narrow, tag) {
+    const gaveWay = [];
     for (const candles of [1, 2, 3, 5, 9, 120]) {
         const w = await open(context, `tick=off&candles=${candles}`, narrow);
         await w.section("chart");
@@ -1251,9 +1256,23 @@ async function young(context, narrow, tag) {
         ok(drawn.times.length >= 1, `a chart of ${candles} candles has no time under it`);
         ok(drawn.times.every((t) => t.left >= -0.5), `a chart of ${candles} candles: a time is cut off at the left edge: ${says}`);
         ok(drawn.times.every((t, i) => i === 0 || t.left >= drawn.times[i - 1].right + 2), `a chart of ${candles} candles: its times stand over one another: ${says}`);
+        const axis = await w.page.evaluate(() => {
+            const svg = document.querySelector("#plot svg"), plot = svg.getBoundingClientRect(), box = (e) => { const b = e.getBoundingClientRect(); return { top: b.top - plot.top, bottom: b.bottom - plot.top }; }; // prettier-ignore
+            const mark = svg.querySelector("rect.ptag");
+            return { lines: [...svg.querySelectorAll("line.grid")].map((l) => box(l).top), prices: [...svg.querySelectorAll("text.ap")].map((t) => ({ text: t.textContent, ...box(t) })), tag: mark && box(mark), last: svg.querySelector("text.ptagt")?.textContent ?? null };
+        }); // prettier-ignore
+        const stands = `the tag ${axis.tag ? `${axis.tag.top.toFixed(0)}-${axis.tag.bottom.toFixed(0)}` : "none"}; ${axis.prices.map((p) => `${p.text} ${p.top.toFixed(0)}-${p.bottom.toFixed(0)}`).join(", ")}`;
+        ok(!!axis.tag && axis.tag.bottom - axis.tag.top >= 16 && !!axis.last && axis.lines.length === 5, `a chart of ${candles} candles has not its five grid lines and the tag of the last price: ${axis.lines.length} lines; ${stands}`);
+        // (a pixel of air at the least between the tag and a price that is written)
+        ok(axis.prices.every((p) => p.bottom <= axis.tag.top - 1 || p.top >= axis.tag.bottom + 1), `a chart of ${candles} candles: an axis price is written under the last price's tag or against it: ${stands}`);
+        // (a line 20 px or more from the tag's middle is not one the tag is at: its price is written, at the line)
+        const middle = (axis.tag.top + axis.tag.bottom) / 2, written = (y) => axis.prices.some((p) => Math.abs((p.top + p.bottom) / 2 - y) <= 3); // prettier-ignore
+        ok(axis.lines.filter((y) => Math.abs(y - middle) >= 20).every(written), `a chart of ${candles} candles: a grid line the tag is not at has no price written: lines ${axis.lines.map((y) => y.toFixed(0)).join(" ")}; ${stands}`);
+        gaveWay.push(5 - axis.prices.length);
         if (candles === 2) await shot(w, `${tag} two candles`);
         await done(w, `${tag} young ${candles}`);
     }
+    ok(gaveWay.includes(1) && gaveWay.includes(0) && gaveWay.every((n) => n <= 1), `the young charts do not show both a price that gives way to the tag and a chart whose five prices are all written: prices not written ${gaveWay.join(" ")}`);
 }
 
 // ------------------------------------------------ a press that failed
@@ -1602,6 +1621,7 @@ try {
         for (const [width, height, pool] of sizes) {
             const narrow = width <= 700;
             const run = async (name, device, walk, touch = false) => {
+                if (WALKS && !WALKS.some((word) => name.includes(word))) return;
                 const context = await browser.newContext({ viewport: { width, height }, ignoreHTTPSErrors: true, colorScheme: device, hasTouch: touch, timezoneId: ZONE, locale: "en-US" });
                 const start = Date.now(), at = checks; // prettier-ignore
                 try {
