@@ -312,6 +312,41 @@ describe("an app the store does not list (gofractally/psibase#3172)", () => {
         expect(now()).toEqual({ at: "/", line: null, cards: FRONT });
     });
 
+    // THE FAULT THIS CATCHES: the answer about ONE app read as the answer about the NEXT (the last answer kept
+    // while the next is on its way): after an app the store does not list, an app that IS listed would be said
+    // not to be, and the person taken off its page.
+    it("is not what the answer about another app says: a listed app opened next is shown, while its answer is on its way and after", async () => {
+        const plugin = store();
+        await show(plugin, "/app/minewasm");
+        expect(now().line).toBe("minewasm is not in the store.");
+        plugin.hold = true;
+        await press(card("chat"));
+        expect({ ...now(), reading: document.body.textContent?.includes("Reading") }).toEqual({ at: "/app/chat", line: null, cards: [], reading: true });
+        plugin.hold = false;
+        await act(async () => plugin.tell());
+        await settle();
+        expect({ ...now(), page: said("add-app") }).toEqual({ at: "/app/chat", line: null, cards: [], page: "Add app" });
+    });
+
+    // THE FAULT THIS CATCHES: the same, between two apps the store does not list: the second named before the
+    // store had answered about it, or the line left naming the first.
+    it("names the app asked for last: a second unlisted app is named once the store has answered about it", async () => {
+        const plugin = store();
+        await show(plugin, "/app/minewasm");
+        plugin.hold = true;
+        // (Asked for by its address: a link, or Back and Forward.)
+        await act(async () => {
+            window.history.pushState(null, "", "/app/oldgame");
+            window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+        await settle();
+        expect({ ...now(), reading: document.body.textContent?.includes("Reading") }).toEqual({ at: "/app/oldgame", line: null, cards: [], reading: true });
+        plugin.hold = false;
+        await act(async () => plugin.tell());
+        await settle();
+        expect(now()).toEqual({ at: "/", line: "oldgame is not in the store.", cards: FRONT });
+    });
+
     // THE FAULT THIS CATCHES: a read the store REFUSED taken for "not listed" (the answer's `app: null` read
     // without its error): an app that is in the store would be said not to be, and the person taken off its page.
     it("is not what a refused read says: the person stays at the app's page, with the reason", async () => {

@@ -89,6 +89,10 @@ if (PHASE === "gone") {
         check((await words(a.store.locator('[data-testid="not-in-store"]'))) === `${BARE} is not in the store.`, `the line does not name ${BARE}`);
         await until("the cards under the line", async () => (await cardOf(a.store, APP).count()) === 1);
         await shot(a, "21-page-of-app-without-site");
+        // (An app that IS listed, opened next, has its page: the answer about the one before is not taken for it.)
+        await cardOf(a.store, APP).click();
+        await a.store.waitForSelector('[data-testid="app-page"]', { timeout: T });
+        check((await a.store.locator('[data-testid="not-in-store"]').count()) === 0, `${APP}'s page is under the line about ${BARE}`);
         const icon = await a.store.evaluate((app) => fetch(`/listing/${app}/icon`).then((r) => r.status), BARE);
         check(icon === 404, `the picture door still answers ${icon} for ${BARE}`);
     });
