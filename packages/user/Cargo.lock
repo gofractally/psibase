@@ -3560,6 +3560,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "name-market"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "genesis",
+ "name-market-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "name-market-pkg"
+version = "0.29.0"
+dependencies = [
+ "name-market",
+ "name-market-plugin",
+ "psibase-user-workspace-hack",
+ "r-name-market",
+]
+
+[[package]]
+name = "name-market-plugin"
+version = "0.29.0"
+dependencies = [
+ "name-market",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_plugin",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokens-core",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4861,6 +4902,20 @@ dependencies = [
  "async-graphql",
  "mining",
  "mining-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-name-market"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "name-market",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",

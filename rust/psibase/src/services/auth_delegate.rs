@@ -135,7 +135,7 @@ mod service {
         unimplemented!()
     }
 
-    /// Create a hash-backed primary account with its full spelling.
+    /// Create a primary account from its full spelling, whether reversible or hashed.
     #[action]
     fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
         unimplemented!()

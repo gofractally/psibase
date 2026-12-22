@@ -116,8 +116,8 @@ namespace SystemService
 
    bool AuthDelegate::newNamed(std::string name, psibase::AccountNumber owner, NewAccountMode mode)
    {
+      check(isAccountName(name), "invalid account name");
       auto id = AccountNumber{name};
-      check(isAccountName(name) && id.isHashed(), "expected a hashed account name");
       return createAccount(id, std::move(name), owner, mode);
    }
 

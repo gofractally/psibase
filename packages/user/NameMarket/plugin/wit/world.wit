@@ -1,0 +1,19 @@
+package namemarket:plugin;
+
+interface user {
+    use host:types/types.{error};
+
+    /// Buy the name NFT at the quoted price, up to max-cost (a decimal
+    /// string in the quoted token). Returns the chosen NFT id.
+    buy: func(name: string, max-cost: string) -> result<u32, error>;
+
+    /// Give the name NFT to the market to activate the name.
+    claim: func(nft-id: u32) -> result<_, error>;
+
+    /// Buy and claim in one transaction. Returns the NFT id used.
+    buy-and-activate: func(name: string, max-cost: string) -> result<u32, error>;
+}
+
+world imports {
+    import user;
+}

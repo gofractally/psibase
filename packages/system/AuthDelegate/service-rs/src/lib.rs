@@ -177,10 +177,10 @@ pub mod service {
     #[action]
     fn newNamed(name: String, owner: AccountNumber, mode: NewAccountMode) -> bool {
         let _entered = enter();
-        let id = AccountNumber::from_exact(&name).unwrap_or_default();
-        if !is_account_name(&name) || !id.is_hashed() {
-            abort_message("expected a hashed account name");
+        if !is_account_name(&name) {
+            abort_message("invalid account name");
         }
+        let id = AccountNumber::from_exact(&name).expect("invalid account name");
         create_account(id, Some(name), owner, mode)
     }
 
