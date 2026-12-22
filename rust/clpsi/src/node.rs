@@ -844,6 +844,22 @@ impl Node {
         }
     }
 
+    /// RETIRES `token` at the node (`POST /logout` at transact, with it
+    /// as the bearer): the node takes it for nobody's from then on. For a
+    /// token this client was given and does not keep.
+    pub async fn retire(&self, token: &str) -> Result<()> {
+        let reply = self
+            .client
+            .post(self.url("transact", "/logout")?)
+            .bearer_auth(token)
+            .send()
+            .await?;
+        if !reply.status().is_success() {
+            bail!("the node answered {}", reply.status());
+        }
+        Ok(())
+    }
+
     /// Pushes a signed transaction and returns the node's reply once the
     /// transaction is in a published block, or cannot be (see `PushReply`).
     ///

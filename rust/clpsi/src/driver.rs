@@ -866,6 +866,20 @@ const HELD_REASON: &str = "updates are on hold until your next action here";
 /// `not-signed-in`.
 pub const NOT_TAKEN: &str = "the network no longer takes this sign-in";
 
+/// THE TOKEN OF A TRIAL SIGN-IN IS RETIRED AT ONCE. A trial asks the node
+/// for a sign-in only to learn whether the key is the account's, and keeps
+/// nothing of it ([`Driver::try_sign_in`], [`Driver::check_key`]): the
+/// token it was given would stay good for its thirty days with nobody
+/// holding it. A retiring that fails changes nothing for the trial: what
+/// is returned then is the line for the developer's log (`$CLPSI_LOG`).
+async fn retire_trial(node: &Node, attempt: &Result<String>) -> Option<String> {
+    let token = attempt.as_ref().ok()?;
+    let error = node.retire(token).await.err()?;
+    Some(format!(
+        "a trial sign-in's token could not be retired: {error:#}"
+    ))
+}
+
 /// A PLUGIN'S READ IS OVER: its answer, or why there is none, goes to the
 /// driver for the plugin's call `id`. A NODE THAT REFUSED SOMEBODY SIGNED
 /// IN THE READ (401, 403) NO LONGER TAKES THEIR SIGN-IN, and the driver is
@@ -2483,7 +2497,8 @@ impl Driver {
 
     /// Whether `account` can sign in with the key `key` of the vault: the
     /// node is asked for a token for a sign-in that key signs, as
-    /// `clpsi login` does, and the token is thrown away. The key must be
+    /// `clpsi login` does, and the token is handed back to the node at
+    /// once ([`retire_trial`]). The key must be
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
@@ -2509,6 +2524,9 @@ impl Driver {
                 ))
             })
             .await;
+        if let Some(line) = retire_trial(&node, &attempt).await {
+            crate::dev_log(&line);
+        }
         attempt
             .map(|_| ())
             .map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
@@ -2557,6 +2575,9 @@ impl Driver {
                     vault.sign_digest(&key, &call.digest)?,
                 ))
             }));
+            if let Some(line) = runtime.block_on(retire_trial(&node, &attempt)) {
+                crate::dev_log(&line);
+            }
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
             let refused = attempt.as_ref().err().map_or(false, |error| {
@@ -11720,6 +11741,86 @@ pub(crate) mod tests {
         m.driver.check_token();
         m.hears(&asked).await;
         assert_eq!(asked.lock().unwrap().len(), 0, "no token");
+    }
+
+    /// The node, played, for a trial sign-in: a sign-in is answered with
+    /// the token "the-trials-token", and a request to retire a token with
+    /// the status `logout`.
+    async fn a_node_signing_in(logout: &'static str) -> (crate::node::Node, Asked, Whole) {
+        crate::node::tests::node_playing(move |line, _| {
+            if line.starts_with("POST /login ") {
+                let token = br#"{"access_token":"the-trials-token"}"#.to_vec();
+                ("200 OK", String::new(), token)
+            } else if line.starts_with("POST /logout ") {
+                (logout, String::new(), b"{}".to_vec())
+            } else {
+                ("404 Not Found", String::new(), Vec::new())
+            }
+        })
+        .await
+    }
+
+    /// THE TOKEN OF A TRIAL SIGN-IN IS RETIRED AT ONCE: the trial of the
+    /// sign-in screen ([`Driver::try_sign_in`]) and the trial at a
+    /// terminal's opening ([`Driver::check_key`]) each ask the node for a
+    /// sign-in to learn whether the key is the account's, keep nothing of
+    /// it, and hand the token back (`POST /logout` at transact, with it as
+    /// the bearer). (It was dropped, and good for its thirty days.)
+    ///
+    /// FAULTS CAUGHT: the token of either trial dropped as it was; the
+    /// request made at another host, or without the trial's token.
+    #[tokio::test]
+    async fn the_token_of_a_trial_sign_in_is_retired_at_once() {
+        const BOTH: [&str; 2] = ["POST /login HTTP/1.1", "POST /logout HTTP/1.1"];
+        let (node, asked, whole) = a_node_signing_in("200 OK").await;
+        let (mut driver, _plugin, home) = a_driver("trial-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node;
+        driver.try_sign_in("alice", "alice").await.unwrap();
+        assert_eq!(asked.lock().unwrap().as_slice(), BOTH);
+        let logout = String::from_utf8_lossy(&whole.lock().unwrap()[1]).to_lowercase();
+        assert!(
+            logout.contains("host: transact.psibase.localhost"),
+            "{logout}"
+        );
+        assert!(
+            logout.contains("authorization: bearer the-trials-token"),
+            "{logout}"
+        );
+
+        let (node, asked, _) = a_node_signing_in("200 OK").await;
+        let (mut driver, _plugin, home) = a_driver("opening-trial-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node;
+        driver.check_key();
+        for _ in 0..150 {
+            if asked.lock().unwrap().len() > 1 {
+                break;
+            }
+            driver.step(Duration::from_millis(20)).await;
+        }
+        assert_eq!(asked.lock().unwrap().as_slice(), BOTH);
+    }
+
+    /// A TRIAL WHOSE TOKEN COULD NOT BE RETIRED GOES ON AS IT WOULD HAVE:
+    /// the node took the key, and that is the trial's answer. What is
+    /// logged for the developer says that the token stayed.
+    ///
+    /// FAULTS CAUGHT: the trial failed with the retiring; nothing logged.
+    #[tokio::test]
+    async fn a_trial_whose_token_could_not_be_retired_goes_on_and_the_log_says_so() {
+        let (node, asked, _) = a_node_signing_in("500 Internal Server Error").await;
+        let (mut driver, _plugin, home) = a_driver("trial-not-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node.clone();
+        assert!(driver.try_sign_in("alice", "alice").await.is_ok());
+        // (A check of the stage: the node was asked to retire it.)
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        let logged = retire_trial(&node, &Ok("the-trials-token".to_string())).await;
+        assert_eq!(
+            logged.as_deref(),
+            Some("a trial sign-in's token could not be retired: the node answered 500 Internal Server Error")
+        );
     }
 
     /// ... AND ITS SOCKET DOES NOT KNOCK AGAIN. The driver's own event
