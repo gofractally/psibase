@@ -1,2 +1,2 @@
-pub use r_wasmpow;
-pub use wasmpow;
+pub use minewasm;
+pub use r_minewasm;

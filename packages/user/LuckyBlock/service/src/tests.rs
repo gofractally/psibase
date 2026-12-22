@@ -1,484 +1,1272 @@
-use crate::Wrapper;
-use psibase::services::tokens::Wrapper as Tokens;
-use psibase::{
-    account, AccountNumber, Chain, Claim, HttpHeader, HttpRequest, MicroSeconds, Push,
-    ServiceWrapper, SignedTransaction, Transaction, TransactionTrace,
-};
-use psio::pssz::Nested;
-use wasm_pow_proof::{
-    batch_fuel, computation_claim, decode_claim, program, reward_weight, summary, VERIFY_WASM_POW,
-    WEIGHT_SCALE,
-};
+//! The mining service on a simulated chain, with the real token and code
+//! services: a round opened and its program installed, wins found here
+//! with the reference and checked there by the program, who may install
+//! a program, a round's two windows, the refusals, what a pot pays and
+//! what is left in the tables.
 
-type Best = ([u8; 32], u64);
+#![allow(non_snake_case)]
 
-pub(super) fn mine(ticket: &[u8], count: usize) -> (Vec<u64>, u64, u64, Best) {
-    let mut best = ([255; 32], u64::MAX);
-    let ticket = decode_claim(ticket).unwrap();
-    let mut nonces = Vec::new();
-    let mut weight = 0;
-    let mut bad = None;
-    for nonce in 0..4096 {
-        match verify_wasm_pow::verify_ticket(&ticket, nonce) {
-            Ok(proof) if nonces.len() < count => {
-                nonces.push(nonce);
-                best = best.min((proof.digest, nonce));
-                weight += reward_weight(&proof.digest, ticket.difficulty);
-            }
-            Ok(_) => (),
-            Err("Wasm PoW share does not meet difficulty") => bad = Some(nonce),
-            Err(error) => panic!("cannot execute workload: {error}"),
-        }
-        if let Some(invalid) = bad {
-            if nonces.len() == count {
-                return (nonces, weight, invalid, best);
-            }
-        }
-    }
-    panic!("test ticket needs a full batch and an invalid nonce");
+use crate::tables::*;
+use crate::{program_account, Wrapper};
+use luckyblock_core::ui::LuckyUi;
+use luckyblock_core::{
+    share, weight, window_of, Hash, Ticket, MAX_BATCH, MAX_WEIGHT, MIN_DIFFICULTY, WEIGHT_SCALE,
+    WINDOW_SECONDS,
+};
+use luckyblock_generator::reference::Reference;
+use luckyblock_generator::{generate, MAX_INPUTS, OUTPUT_BYTES};
+use psibase::services::accounts::{self, NewAccountMode};
+use psibase::services::setcode;
+use psibase::services::token_types::Precision;
+use psibase::services::tokens::{self, Address};
+use psibase::*;
+use serde_json::{json, Value};
+
+const MINE: AccountNumber = Wrapper::SERVICE;
+const POT: u64 = 1_000_000;
+
+fn memo() -> Memo {
+    Memo::new(String::new()).unwrap()
 }
 
-pub(super) fn submit(
-    chain: &Chain,
-    sender: AccountNumber,
-    ticket: &[u8],
-    nonces: &[u64],
-    weight: u64,
-    best: Best,
-    action_digest: [u8; 32],
-    actions: usize,
-) -> TransactionTrace {
-    let code = program(&decode_claim(ticket).unwrap().seed);
-    submit_program(
-        chain,
-        sender,
-        ticket,
-        nonces,
-        weight,
-        best,
-        action_digest,
-        actions,
-        &code,
+fn err<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+    r: ChainResult<T>,
+) -> String {
+    r.trace.error_text().unwrap_or_default()
+}
+
+fn err0(r: ChainEmptyResult) -> String {
+    r.trace.error_text().unwrap_or_default()
+}
+
+type Said = (Option<Vec<AccountNumber>>, LuckyUi);
+
+struct T<'a> {
+    chain: &'a Chain,
+    token: u32,
+}
+
+impl T<'_> {
+    /// The window of the block being built: what the next action sees.
+    fn window(&self) -> u32 {
+        window_of(self.seconds())
+    }
+    fn seconds(&self) -> u32 {
+        self.chain
+            .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+            .unwrap()
+            .unwrap()
+            .current
+            .time
+            .ticks()
+    }
+    /// A block is started in the first second of the window after this one.
+    fn next_window(&self) -> u32 {
+        let next = self.window() + 1;
+        self.chain.start_block_after(MicroSeconds::from_ticks(
+            i64::from(next * WINDOW_SECONDS - self.seconds()) * 1_000_000,
+        ));
+        assert_eq!(self.window(), next);
+        next
+    }
+    fn state(&self) -> State {
+        self.chain
+            .open::<_, StateTable>()
+            .get_index_pk()
+            .get(&())
+            .unwrap()
+    }
+    fn round(&self, window: u32) -> Option<Round> {
+        self.chain
+            .open::<_, RoundTable>()
+            .get_index_pk()
+            .get(&window)
+    }
+    fn rounds(&self) -> Vec<u32> {
+        self.chain
+            .open::<_, RoundTable>()
+            .get_index_pk()
+            .iter()
+            .map(|round| round.window)
+            .collect()
+    }
+    fn held(&self, window: u32, account: AccountNumber) -> Option<Held> {
+        self.chain
+            .open::<_, HeldTable>()
+            .get_index_pk()
+            .get(&(window, account))
+    }
+    fn earned(&self, account: AccountNumber) -> u64 {
+        self.chain
+            .open::<_, EarnedTable>()
+            .get_index_pk()
+            .get(&account)
+            .map_or(0, |row| row.amount)
+    }
+    fn owed(&self) -> u64 {
+        self.chain
+            .open::<_, OwedTable>()
+            .get_index_pk()
+            .get(&self.token)
+            .map_or(0, |row| row.amount)
+    }
+    fn balance(&self, account: AccountNumber) -> u64 {
+        tokens::Wrapper::push_from(self.chain, account)
+            .getBalance(self.token, account)
+            .get()
+            .unwrap()
+            .value
+    }
+    /// The hash of the code an account runs, if it runs any.
+    fn code(&self, account: AccountNumber) -> Option<Hash> {
+        self.chain
+            .kv_get::<CodeRow, _>(CodeRow::DB, &code_key(account))
+            .unwrap()
+            .map(|row| row.codeHash)
+            .filter(|hash| *hash != [0; 32])
+    }
+    /// `sender` opens the round of this window: the window, and its row.
+    fn open(&self, sender: AccountNumber) -> Round {
+        let window = Wrapper::push_from(self.chain, sender).open().get().unwrap();
+        self.round(window).unwrap()
+    }
+    /// The first `count` wins of `account` in a round from nonce `from`
+    /// on, found with the reference: the nonces, and each one's weight.
+    fn wins(
+        &self,
+        round: &Round,
+        account: AccountNumber,
+        from: u64,
+        count: usize,
+    ) -> Vec<(u64, u64)> {
+        let ticket = Ticket {
+            seed: round.seed,
+            difficulty: round.difficulty,
+            owner: account.value,
+        };
+        let mut reference = Reference::new(&round.seed, psibase::sha256);
+        (from..)
+            .filter_map(|nonce| {
+                let (low, high) = reference.run(ticket.input(nonce));
+                let won = weight(&ticket.digest(nonce, low, high), round.difficulty);
+                (won != 0).then_some((nonce, won))
+            })
+            .take(count)
+            .collect()
+    }
+    /// A nonce of `account` from `from` on that is no win in the round.
+    fn miss(&self, round: &Round, account: AccountNumber, from: u64) -> u64 {
+        let ticket = Ticket {
+            seed: round.seed,
+            difficulty: round.difficulty,
+            owner: account.value,
+        };
+        let mut reference = Reference::new(&round.seed, psibase::sha256);
+        (from..)
+            .find(|nonce| {
+                let (low, high) = reference.run(ticket.input(*nonce));
+                weight(&ticket.digest(*nonce, low, high), round.difficulty) == 0
+            })
+            .unwrap()
+    }
+    /// `sender` sends nonces as its wins: the weight added, or the refusal.
+    fn submit(&self, sender: AccountNumber, window: u32, nonces: &[u64]) -> Result<u64, String> {
+        let r = Wrapper::push_from(self.chain, sender).submit(window, nonces.to_vec());
+        match r.trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(r.get().unwrap()),
+        }
+    }
+    /// Carol has a round credited to an account (anyone may): the refusal, or nothing.
+    fn credit(&self, window: u32, account: AccountNumber) -> String {
+        err0(Wrapper::push_from(self.chain, account!("carol")).credit(window, account))
+    }
+    fn claim(&self, account: AccountNumber) -> Result<u64, String> {
+        let r = Wrapper::push_from(self.chain, account).claim();
+        match r.trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(r.get().unwrap()),
+        }
+    }
+    /// The service's UI events since they were last taken: who is sent each, and what it says.
+    fn said(&self) -> Vec<Said> {
+        self.chain
+            .take_events()
+            .iter()
+            .filter(|e| e.service == MINE && e.kind == 0)
+            .map(|e| {
+                let event = unpack_event(&e.event).expect("a UI event");
+                (
+                    event.readers,
+                    LuckyUi::decode(event.r#type, &event.data).expect("a declared event"),
+                )
+            })
+            .collect()
+    }
+    /// What the query service answers anybody.
+    fn ask(&self, text: &str) -> Value {
+        self.chain.graphql(MINE, text).unwrap()
+    }
+    /// What it answers `user`, signed in to this app.
+    fn ask_as(&self, user: AccountNumber, text: &str) -> Value {
+        let token = self.chain.login(user, MINE).unwrap();
+        self.chain.graphql_auth(MINE, text, &token).unwrap()
+    }
+    /// One transaction of these actions, in this order.
+    fn push(&self, actions: Vec<Action>) -> TransactionTrace {
+        let mut trx = Transaction {
+            tapos: Default::default(),
+            actions,
+            claims: vec![],
+        };
+        self.chain.fill_tapos(&mut trx, 2);
+        self.chain.push(&SignedTransaction {
+            transaction: psio::pssz::Nested::new(&trx).unwrap(),
+            proofs: vec![],
+            subjectiveData: None,
+        })
+    }
+}
+
+/// Alice, bob and carol; a token the service holds ten pots of; mining
+/// started with that pot, the first round at `difficulty`. Alice and bob
+/// let the token land; carol does not.
+fn setup(chain: &Chain, difficulty: u8) -> Result<T<'_>, psibase::Error> {
+    let (alice, bob, carol, issuer) = (
+        account!("alice"),
+        account!("bob"),
+        account!("carol"),
+        account!("mint"),
+    );
+    for account in [alice, bob, carol, issuer] {
+        chain.new_account(account)?;
+    }
+    let t = tokens::Wrapper::push_from(chain, issuer);
+    let token = t
+        .create(Precision::new(4).unwrap(), (1_000 * POT).into())
+        .get()?;
+    t.mint(token, (100 * POT).into(), memo()).get()?;
+    for account in [MINE, alice, bob] {
+        let a = tokens::Wrapper::push_from(chain, account);
+        a.accept(token).get()?;
+        a.setState(token, 1).get()?;
+    }
+    t.transfer(
+        token,
+        Address::own(issuer),
+        Address::own(MINE),
+        (10 * POT).into(),
+        memo(),
+        vec![],
+        tokens::TransferFlags::NONE,
+        tokens::Terms::NONE,
+    )
+    .get()?;
+    Wrapper::push_from(chain, MINE)
+        .start(token, POT, difficulty)
+        .get()?;
+    let t = T { chain, token };
+    // A tester's chain begins in 1970, in the window numbered 0, which
+    // the service reads as no round at all: the tests run at a time a
+    // chain can have, from the first second of a window. (A time that
+    // is past whenever this runs: a tester's sign-in is dated by the
+    // machine's clock, and is good for a chain that is behind it.)
+    chain.start_block_after(MicroSeconds::from_ticks(1_700_000_000 * 1_000_000));
+    t.next_window();
+    t.said();
+    Ok(t)
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn a_win_is_checked_by_calling_the_rounds_program_and_paid_from_the_pot(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    assert_eq!(
+        err(Wrapper::push_from(&chain, alice).submit(1, vec![1])),
+        "no such round"
+    );
+
+    // Bob opens the round of this window. Its program is installed on a
+    // sub-account of the service that is no account of the chain's.
+    let round = t.open(bob);
+    let window = t.window();
+    let program = program_account(MINE, window);
+    assert_eq!(round.window, window);
+    assert_eq!(round.difficulty, MIN_DIFFICULTY);
+    assert_eq!(round.program, psibase::sha256(&generate(&round.seed)));
+    assert_eq!(t.code(program), Some(round.program));
+    assert_eq!(t.code(program_account(MINE, window + 1)), None);
+    assert!(!accounts::Wrapper::push_from(&chain, alice)
+        .exists(program)
+        .get()?);
+    assert_eq!((round.token, round.pot, round.wins), (t.token, POT, 0));
+    assert_eq!(
+        t.said(),
+        vec![(
+            None,
+            LuckyUi::Round {
+                window,
+                seed: round.seed,
+                difficulty: MIN_DIFFICULTY,
+                program: round.program,
+                token: t.token,
+                pot: POT,
+            }
+        )]
+    );
+    // Asked again, it does nothing.
+    assert_eq!(t.open(alice), round);
+    assert_eq!(t.said(), vec![]);
+
+    // Alice's first three wins, found here, are wins there.
+    let wins = t.wins(&round, alice, 0, 3);
+    let nonces: Vec<u64> = wins.iter().map(|(nonce, _)| *nonce).collect();
+    let gained: u64 = wins.iter().map(|(_, won)| *won).sum();
+    assert_eq!(
+        t.submit(alice, window, &nonces[..2]),
+        Ok(wins[0].1 + wins[1].1)
+    );
+    assert_eq!(t.submit(alice, window, &nonces[2..]), Ok(wins[2].1));
+    let after = t.round(window).unwrap();
+    assert_eq!(
+        (after.weight, after.wins, after.early, after.holders),
+        (gained, 3, 3, 1)
+    );
+    assert_eq!(after.finder, alice);
+    assert_eq!(
+        t.held(window, alice),
+        Some(Held {
+            window,
+            account: alice,
+            weight: gained,
+            next: nonces[2] + 1,
+        })
+    );
+    let said = t.said();
+    assert_eq!(said.len(), 4);
+    assert_eq!(
+        said[2],
+        (
+            Some(vec![alice]),
+            LuckyUi::Held {
+                window,
+                account: alice,
+                weight: gained,
+                next: nonces[2] + 1,
+                token: t.token,
+                pot: POT,
+                total: gained,
+            }
+        )
+    );
+    assert_eq!(
+        said[3],
+        (
+            None,
+            LuckyUi::Total {
+                window,
+                weight: gained,
+                wins: 3,
+                best: after.best,
+                finder: alice,
+            }
+        )
+    );
+
+    // A win is its account's: the same nonces are not bob's wins (the
+    // chance that all three are is one in 4,096).
+    assert_eq!(t.submit(bob, window, &nonces), Err("not a win".to_string()));
+    // And it is paid once.
+    assert_eq!(
+        t.submit(alice, window, &nonces[2..]),
+        Err("a nonce must be above the one before it".to_string())
+    );
+
+    // The round takes wins through the next window, and is shared after it.
+    assert_eq!(t.credit(window, alice), "the round still takes wins");
+    t.next_window();
+    assert_eq!(t.credit(window, alice), "the round still takes wins");
+    t.next_window();
+    let before = (t.balance(alice), t.balance(MINE));
+    assert_eq!(t.credit(window, alice), "");
+    // Alone in the round, alice is credited the whole pot; no token has moved.
+    assert_eq!((t.earned(alice), t.owed()), (POT, POT));
+    assert_eq!((t.balance(alice), t.balance(MINE)), before);
+    assert_eq!(t.held(window, alice), None);
+    assert_eq!(
+        t.said(),
+        vec![
+            (
+                Some(vec![alice]),
+                LuckyUi::Earned {
+                    account: alice,
+                    token: t.token,
+                    amount: POT,
+                }
+            ),
+            (
+                Some(vec![alice]),
+                LuckyUi::Held {
+                    window,
+                    account: alice,
+                    weight: 0,
+                    next: 0,
+                    token: 0,
+                    pot: 0,
+                    total: 0,
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        t.credit(window, alice),
+        "the account holds nothing in that round"
+    );
+    assert_eq!(
+        t.claim(bob),
+        Err("you have nothing earned to claim".to_string())
+    );
+    assert_eq!(t.claim(alice), Ok(POT));
+    assert_eq!(
+        (t.balance(alice), t.balance(MINE)),
+        (before.0 + POT, before.1 - POT)
+    );
+    assert_eq!((t.earned(alice), t.owed()), (0, 0));
+    assert_eq!(
+        t.said(),
+        vec![(
+            Some(vec![alice]),
+            LuckyUi::Earned {
+                account: alice,
+                token: t.token,
+                amount: 0,
+            }
+        )]
+    );
+    Ok(())
+}
+
+/// What each action of a transaction answered.
+fn answers(trace: &TransactionTrace) -> Vec<Vec<u8>> {
+    assert_eq!(trace.error_text(), None);
+    psio::from_pssz(&trace.action_traces.last().unwrap().raw_retval).unwrap()
+}
+
+/// The inputs of a call, and what the reference answers for them.
+fn question(seed: &Hash, inputs: &[u64]) -> (Vec<u8>, Vec<u8>) {
+    (
+        inputs
+            .iter()
+            .flat_map(|input| input.to_le_bytes())
+            .collect(),
+        Reference::new(seed, psibase::sha256).call(inputs),
     )
 }
 
-fn submit_program(
-    chain: &Chain,
-    sender: AccountNumber,
-    ticket: &[u8],
-    nonces: &[u64],
-    weight: u64,
-    best: Best,
-    action_digest: [u8; 32],
-    actions: usize,
-    code: &[u8],
-) -> TransactionTrace {
-    let mut input = ticket.to_vec();
-    input.extend(nonces.iter().flat_map(|n| n.to_le_bytes()));
-    let input_hash = psibase::sha256(&input);
-    let ticket = decode_claim(ticket).unwrap();
-    let summary = summary(nonces.len(), weight, best.1);
-    let claim = computation_claim(
-        &psibase::sha256(code),
-        &input_hash,
-        &ticket,
-        &summary,
-        &best.0,
-    );
-    let proof = psibase::verify_wasm::Request {
-        code,
-        input: &input,
-        fuel: batch_fuel(summary[0]),
-    }
-    .proof()
-    .unwrap();
-    let action = Wrapper::pack_from(sender).submit(action_digest, summary, input_hash);
-    let mut trx = Transaction {
-        tapos: Default::default(),
-        actions: vec![action; actions],
-        claims: vec![Claim {
-            service: VERIFY_WASM_POW,
-            rawData: claim.to_vec().into(),
-        }],
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn the_program_on_the_node_answers_as_the_reference(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let alice = account!("alice");
+    // Three rounds: three programs. Each is asked as anybody may ask it,
+    // by an action of a transaction, and answers the action's sender.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
     };
-    chain.fill_tapos(&mut trx, 20);
-    chain.push(&SignedTransaction {
-        transaction: Nested::new(&trx).unwrap(),
-        proofs: vec![proof.into()],
-        subjectiveData: None,
-    })
+    for _ in 0..3 {
+        t.next_window();
+        let round = t.open(alice);
+        let program = program_account(MINE, round.window);
+        let ask = |bytes: Vec<u8>| {
+            t.push(vec![Action {
+                sender: alice,
+                service: program,
+                method: MethodNumber::new(7),
+                rawData: bytes,
+            }])
+        };
+        // The ends of the range, then numbers of every size; one input,
+        // then as many as a call may carry.
+        let mut inputs = vec![0, u64::MAX, 1, 1 << 63];
+        inputs.extend((0..MAX_INPUTS - 4).map(|i| random() >> (i % 64)));
+        for count in [1, 2, MAX_INPUTS] {
+            let (bytes, expected) = question(&round.seed, &inputs[..count]);
+            assert_eq!(answers(&ask(bytes)), [expected.clone()]);
+            assert_eq!(expected.len(), count * OUTPUT_BYTES);
+        }
+        // NOTHING IS KEPT: twice in one transaction, and after another
+        // input, an answer is the same.
+        let (first, expected_first) = question(&round.seed, &inputs[4..6]);
+        let (second, expected_second) = question(&round.seed, &inputs[6..9]);
+        let action = |bytes: &Vec<u8>| Action {
+            sender: alice,
+            service: program,
+            method: MethodNumber::new(0),
+            rawData: bytes.clone(),
+        };
+        let trace = t.push(vec![
+            action(&first),
+            action(&second),
+            action(&first),
+            action(&first),
+        ]);
+        assert_eq!(
+            answers(&trace),
+            [
+                expected_first.clone(),
+                expected_second,
+                expected_first.clone(),
+                expected_first
+            ]
+        );
+        // What is no whole number of inputs is refused, and more than a
+        // call may carry.
+        for bad in [
+            vec![],
+            vec![0; 7],
+            vec![0; 12],
+            vec![0; (MAX_INPUTS + 1) * 8],
+        ] {
+            assert!(ask(bad).error.is_some());
+        }
+    }
+    Ok(())
 }
 
-#[psibase::test_case(packages("Tokens", "WasmPow"))]
-fn actual_work_claims_are_consumed_once_and_pay_100_pow(
-    chain: Chain,
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn only_the_service_installs_a_rounds_program(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let round = t.open(alice);
+    let window = round.window;
+    let program = program_account(MINE, window);
+    let wins = t.wins(&round, alice, 0, 2);
+
+    // A program that says every number wins is not hard to write: this
+    // one is the program of another seed, which is as good a stand-in.
+    let other = generate(&[9; 32]);
+    let other_hash = psibase::sha256(&other);
+    let consent = |sender, hash| setcode::Wrapper::pack_from(sender).authCode(program, hash, 0, 0);
+    let install = |sender, code: &Vec<u8>| {
+        setcode::Wrapper::pack_from(sender).setCode(program, 0, 0, code.clone())
+    };
+
+    // Bob cannot install it, cannot consent to it, and cannot use the
+    // service's consent to another program for it.
+    let no_consent = "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction";
+    let not_bobs =
+        "only the account itself, or the primary account of a sub-account, may authorise its code";
+    let refused = |actions| t.push(actions).error_text().unwrap_or_default();
+    assert_eq!(refused(vec![install(bob, &other)]), no_consent);
+    assert_eq!(refused(vec![consent(bob, other_hash)]), not_bobs);
+    assert_eq!(
+        refused(vec![consent(bob, other_hash), install(bob, &other)]),
+        not_bobs
+    );
+    assert_eq!(
+        refused(vec![consent(MINE, round.program), install(bob, &other)]),
+        no_consent
+    );
+    // Nor can he make the sub-account an account, to send as it.
+    assert_eq!(
+        refused(vec![accounts::Wrapper::pack_from(bob).newAccount(
+            program,
+            account!("auth-any"),
+            NewAccountMode::RequireNew
+        )]),
+        "Subaccounts can only be created by the primary account"
+    );
+    assert_eq!(t.code(program), Some(round.program));
+    assert_eq!(t.submit(alice, window, &[wins[0].0]), Ok(wins[0].1));
+
+    // THE HASH IS COMPARED. Whoever controls the service's own account
+    // can install anything there, as it can replace the service; a
+    // program that is not the round's is not asked.
+    assert_eq!(
+        t.push(vec![consent(MINE, other_hash), install(MINE, &other)])
+            .error_text(),
+        None
+    );
+    assert_eq!(t.code(program), Some(other_hash));
+    assert_eq!(
+        t.submit(alice, window, &[wins[1].0]),
+        Err("the round's program is not installed".to_string())
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn a_round_takes_wins_through_the_next_window_by_its_own_program(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let first = t.open(alice);
+    let w = first.window;
+    let early = t.wins(&first, alice, 0, 4);
+    assert_eq!(t.submit(alice, w, &[early[0].0]), Ok(early[0].1));
+
+    // The next window, before anybody opens its round: the round before
+    // still takes wins, and there is no round of this window to win in.
+    assert_eq!(t.next_window(), w + 1);
+    assert_eq!(t.submit(alice, w, &[early[1].0]), Ok(early[1].1));
+    assert_eq!(
+        t.submit(alice, w + 1, &[1]),
+        Err("no such round".to_string())
+    );
+
+    // Bob opens it. The two rounds' programs are on the two sub-accounts,
+    // and a win of each round is checked by its own.
+    let second = t.open(bob);
+    assert_eq!(second.window, w + 1);
+    assert_ne!(second.seed, first.seed);
+    assert_ne!(program_account(MINE, w), program_account(MINE, w + 1));
+    assert_eq!(t.code(program_account(MINE, w)), Some(first.program));
+    assert_eq!(t.code(program_account(MINE, w + 1)), Some(second.program));
+    let late = t.wins(&second, bob, 0, 2);
+    // In one transaction: alice's late win of the first round, bob's of the second.
+    assert_eq!(
+        t.push(vec![
+            Wrapper::pack_from(alice).submit(w, vec![early[2].0]),
+            Wrapper::pack_from(bob).submit(w + 1, vec![late[0].0]),
+        ])
+        .error_text(),
+        None
+    );
+    // A win of one round is none of the other (one chance in 16 that it
+    // is, so three of them are tried).
+    let strays: Vec<u64> = t
+        .wins(&second, alice, early[2].0 + 1, 3)
+        .iter()
+        .map(|win| win.0)
+        .collect();
+    assert_eq!(t.submit(alice, w, &strays), Err("not a win".to_string()));
+    let row = t.round(w).unwrap();
+    // Three wins, of which one came in the round's own window.
+    assert_eq!((row.wins, row.early), (3, 1));
+    assert_eq!(t.round(w + 1).unwrap().wins, 1);
+
+    // The window after: the first round is closed, whether or not the
+    // round of this window is open, and its program is replaced when it is.
+    assert_eq!(t.next_window(), w + 2);
+    assert_eq!(
+        t.submit(alice, w, &[early[3].0]),
+        Err("the round takes no more wins".to_string())
+    );
+    assert_eq!(t.submit(bob, w + 1, &[late[1].0]), Ok(late[1].1));
+    let third = t.open(alice);
+    assert_eq!(t.code(program_account(MINE, w + 2)), Some(third.program));
+    assert_eq!(program_account(MINE, w + 2), program_account(MINE, w));
+    assert_eq!(
+        t.submit(alice, w, &[early[3].0]),
+        Err("the round takes no more wins".to_string())
+    );
+    let more = t.wins(&second, bob, late[1].0 + 1, 1);
+    assert_eq!(t.submit(bob, w + 1, &[more[0].0]), Ok(more[0].1));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn what_is_no_win_is_refused_whole(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let alice = account!("alice");
+    let round = t.open(alice);
+    t.said();
+    let window = round.window;
+    let found = t.wins(&round, alice, 0, MAX_BATCH + 1);
+    let wins: Vec<u64> = found.iter().map(|win| win.0).collect();
+    let miss = t.miss(&round, alice, wins[1] + 1);
+    for (nonces, refusal) in [
+        (vec![], "1 to 16 wins an action"),
+        (wins.clone(), "1 to 16 wins an action"),
+        // Out of order, twice the same, and the one number that is no nonce.
+        (
+            vec![wins[1], wins[0]],
+            "a nonce must be above the one before it",
+        ),
+        (
+            vec![wins[0], wins[0]],
+            "a nonce must be above the one before it",
+        ),
+        (vec![u64::MAX], "a nonce must be above the one before it"),
+        // One miss among wins: nothing of the action counts.
+        (vec![wins[0], wins[1], miss], "not a win"),
+        (vec![miss], "not a win"),
+    ] {
+        assert_eq!(t.submit(alice, window, &nonces), Err(refusal.to_string()));
+    }
+    assert_eq!(t.held(window, alice), None);
+    assert_eq!(t.round(window).unwrap().wins, 0);
+    assert_eq!(t.said(), vec![]);
+    // Sixteen at once are taken.
+    let weights: u64 = found[..MAX_BATCH].iter().map(|win| win.1).sum();
+    assert_eq!(t.submit(alice, window, &wins[..MAX_BATCH]), Ok(weights));
+    assert!(weights >= MAX_BATCH as u64 * WEIGHT_SCALE);
+    assert!(weights <= MAX_BATCH as u64 * MAX_WEIGHT);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn a_pot_is_shared_by_weight_and_nothing_is_kept_of_a_paid_round(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob, carol) = (account!("alice"), account!("bob"), account!("carol"));
+    let round = t.open(alice);
+    let w = round.window;
+    t.said();
+    let mut weights = Vec::new();
+    for (account, count) in [(alice, 3), (bob, 2), (carol, 1)] {
+        let wins = t.wins(&round, account, 0, count);
+        let nonces: Vec<u64> = wins.iter().map(|win| win.0).collect();
+        let sum: u64 = wins.iter().map(|win| win.1).sum();
+        assert_eq!(t.submit(account, w, &nonces), Ok(sum));
+        weights.push(sum);
+        // The account is told what it holds, with the round's pot and
+        // the weight of everybody's wins so far: its share as it stands.
+        assert_eq!(
+            t.said()[0],
+            (
+                Some(vec![account]),
+                LuckyUi::Held {
+                    window: w,
+                    account,
+                    weight: sum,
+                    next: nonces[count - 1] + 1,
+                    token: t.token,
+                    pot: POT,
+                    total: weights.iter().sum(),
+                }
+            )
+        );
+    }
+    let total: u64 = weights.iter().sum();
+    let row = t.round(w).unwrap();
+    assert_eq!((row.weight, row.wins, row.holders), (total, 6, 3));
+    // The smallest digest of the six is the round's best, and its finder's.
+    assert_ne!(row.best, [0xff; 32]);
+    assert!([alice, bob, carol].contains(&row.finder));
+
+    // The pot is changed: the round keeps the one it opened with.
+    Wrapper::push_from(&chain, MINE)
+        .setPot(t.token, 3 * POT)
+        .get()?;
+    assert_eq!(
+        t.said(),
+        vec![(
+            None,
+            LuckyUi::Pot {
+                token: t.token,
+                pot: 3 * POT
+            }
+        )]
+    );
+    t.next_window();
+    let second = t.open(bob);
+    assert_eq!((second.pot, t.round(w).unwrap().pot), (3 * POT, POT));
+    t.next_window();
+    t.said();
+
+    let shares: Vec<u64> = weights.iter().map(|w| share(POT, *w, total)).collect();
+    assert!(shares.iter().sum::<u64>() <= POT && shares.iter().sum::<u64>() + 3 > POT);
+    assert_eq!(t.credit(w, alice), "");
+    assert_eq!(t.credit(w, bob), "");
+    assert_eq!((t.earned(alice), t.earned(bob)), (shares[0], shares[1]));
+    assert_eq!(t.owed(), shares[0] + shares[1]);
+    assert_eq!(t.round(w).unwrap().holders, 1);
+    // The last share credited, the round's row is gone; the newest round's stays.
+    assert_eq!(t.rounds(), vec![w, w + 1]);
+    // (Nobody but the two was told anything so far.)
+    assert!(t.said().iter().all(|(readers, _)| readers.is_some()));
+    assert_eq!(t.credit(w, carol), "");
+    assert_eq!(t.rounds(), vec![w + 1]);
+    // And everybody is told that the round is gone, after carol is told hers.
+    let said = t.said();
+    assert_eq!(said.len(), 3);
+    assert_eq!(said[2], (None, LuckyUi::Gone { window: w }));
+    assert_eq!(t.credit(w, carol), "no such round");
+
+    // Carol never let the token land: her claim is paid all the same,
+    // and its one transfer waits for her in the token service.
+    assert_eq!(t.claim(carol), Ok(shares[2]));
+    assert_eq!((t.balance(carol), t.earned(carol)), (0, 0));
+    assert_eq!(t.owed(), shares[0] + shares[1]);
+    // Bob turns the token away: his claim fails whole in the token
+    // service, what he earned is kept, and alice is not held up.
+    tokens::Wrapper::push_from(&chain, bob)
+        .setState(t.token, 2)
+        .get()?;
+    let before = (t.balance(bob), t.balance(MINE));
+    assert!(t.claim(bob).is_err());
+    assert_eq!(t.claim(alice), Ok(shares[0]));
+    assert_eq!(
+        (t.earned(bob), t.owed(), t.balance(bob), t.balance(MINE)),
+        (shares[1], shares[1], before.0, before.1 - shares[0])
+    );
+    tokens::Wrapper::push_from(&chain, bob)
+        .setState(t.token, 1)
+        .get()?;
+    assert_eq!(t.claim(bob), Ok(shares[1]));
+    assert_eq!((t.balance(bob) - before.0, t.owed()), (shares[1], 0));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn a_share_the_balance_does_not_cover_waits(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, issuer) = (account!("alice"), account!("mint"));
+    // A pot of more than the service holds.
+    let holds = t.balance(MINE);
+    Wrapper::push_from(&chain, MINE)
+        .setPot(t.token, holds + 5)
+        .get()?;
+    let round = t.open(alice);
+    let w = round.window;
+    let wins = t.wins(&round, alice, 0, 1);
+    assert_eq!(t.submit(alice, w, &[wins[0].0]), Ok(wins[0].1));
+    t.next_window();
+    t.next_window();
+    assert_eq!(
+        t.credit(w, alice),
+        "the pot does not hold this share: it is credited once the pot is filled"
+    );
+    assert_eq!((t.earned(alice), t.owed()), (0, 0));
+    assert!(t.held(w, alice).is_some());
+    tokens::Wrapper::push_from(&chain, issuer)
+        .transfer(
+            t.token,
+            Address::own(issuer),
+            Address::own(MINE),
+            5u64.into(),
+            memo(),
+            vec![],
+            tokens::TransferFlags::NONE,
+            tokens::Terms::NONE,
+        )
+        .get()?;
+    assert_eq!(t.credit(w, alice), "");
+    assert_eq!(t.claim(alice), Ok(holds + 5));
+    assert_eq!(t.balance(MINE), 0);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn a_rounds_difficulty_and_seed_come_from_the_round_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, 13)?;
+    let alice = account!("alice");
+    let first = t.open(alice);
+    let w = first.window;
+    assert_eq!(
+        (first.difficulty, t.state().newest, t.state().before),
+        (13, w, 0)
+    );
+    // Nobody wins in it: the next round is three bits easier.
+    t.next_window();
+    let second = t.open(alice);
+    assert_eq!(second.difficulty, 10);
+    assert_eq!((t.state().newest, t.state().before), (w + 1, w));
+    assert_eq!(t.rounds(), vec![w, w + 1]);
+    // Two windows in which no round is opened, then one: three bits
+    // easier for the round nobody won in, and a bit for each of the two.
+    t.next_window();
+    t.next_window();
+    t.next_window();
+    t.said();
+    let third = t.open(alice);
+    assert_eq!((third.window, third.difficulty), (w + 4, 5));
+    // The round nobody held anything in went when the round after the
+    // next was opened, and everybody is told so before the new round.
+    assert_eq!(t.rounds(), vec![w + 1, w + 4]);
+    let said = t.said();
+    assert_eq!(said.len(), 2);
+    assert_eq!(said[0], (None, LuckyUi::Gone { window: w }));
+    assert!(matches!(said[1], (None, LuckyUi::Round { window, .. }) if window == w + 4));
+
+    // More than half as many again as are wanted, in the round's own
+    // window: a bit harder. The round after is seeded by its best.
+    let wins: Vec<u64> = t
+        .wins(&third, alice, 0, 48)
+        .iter()
+        .map(|win| win.0)
+        .collect();
+    for batch in wins.chunks(MAX_BATCH) {
+        t.submit(alice, w + 4, batch).unwrap();
+    }
+    let third = t.round(w + 4).unwrap();
+    t.next_window();
+    // The newest block there is when the round is opened: the one before
+    // the block the opening is in.
+    let status = chain
+        .kv_get::<StatusRow, _>(StatusRow::DB, &status_key())
+        .unwrap()
+        .unwrap();
+    let fourth = t.open(alice);
+    assert_eq!(fourth.difficulty, 6);
+    assert_eq!(t.rounds(), vec![w + 4, w + 5]);
+    assert_eq!(
+        fourth.seed,
+        luckyblock_core::round_seed(
+            &status.chainId,
+            w + 5,
+            &status.head.unwrap().blockId,
+            &third.best
+        )
+    );
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn only_the_service_starts_mining_and_sets_the_pot(
+    chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let alice = account!("alice");
-    let bob = account!("bob");
     chain.new_account(alice)?;
-    chain.new_account(bob)?;
-    // Keep every action at the asserted timestamp at the round boundary.
-    let mut chain = chain;
-    chain.set_auto_block_start(false);
-    chain.start_block();
-    let query = |owner| {
-        Wrapper::push_from(&chain, owner)
-            .challenge(owner)
-            .get()
-            .unwrap()
-            .unwrap()
-    };
-    // Start at a known round boundary, lowering the difficulty for the
-    // 100-share end-to-end fixture by skipping empty rounds.
-    let initial = query(alice);
-    assert!(!initial.active);
-    let start = initial.expiresAt + 60;
-    let verify_seq = || {
-        psibase::services::setcode::Wrapper::push_from(&chain, alice)
-            .verifySeq()
-            .get()
-            .unwrap()
-    };
-    let initial_verify_seq = verify_seq();
-    let at = |sec: u64| {
-        chain.start_block_at(psibase::TimePointUSec::from_ticks((sec * 1_000_000) as i64))
-    };
-    at(start);
-    Wrapper::push_from(&chain, alice).tick().get()?;
-    let first = query(alice);
-    assert_eq!(first.expiresAt, start + 30);
-    assert_eq!(first.parent, [0; 32]);
-    assert_eq!(first.powHeight, 0);
-    assert_eq!(first.difficulty, crate::MIN_DIFFICULTY);
-    assert!(Wrapper::push_from(&chain, alice).powHead().get()?.is_none());
-    assert!(first.active);
-    assert_eq!(first.targetSharesPerBlock, 100);
-    assert!(first.difficulty > 0);
-    for owner in [alice, bob] {
-        let tokens = Tokens::push_from(&chain, owner);
-        tokens.accept(first.token).get()?;
-        tokens.setState(first.token, 1).get()?;
+    assert_eq!(
+        err(Wrapper::push_from(&chain, alice).open()),
+        "mining has not been started"
+    );
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, alice).start(1, POT, 12)),
+        "only the service's own account starts mining"
+    );
+    assert_eq!(
+        err(Wrapper::push_from(&chain, alice).startFaucet(POT, 12)),
+        "only the service's own account starts mining"
+    );
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, MINE).setPot(1, POT)),
+        "mining has not been started"
+    );
+    for difficulty in [0, 3, 65] {
+        assert_eq!(
+            err0(Wrapper::push_from(&chain, MINE).start(1, POT, difficulty)),
+            "a difficulty is 4 to 64"
+        );
     }
-    chain.finish_block();
-    let asset = |path: &str| {
-        chain.http(&HttpRequest {
-            host: format!("{}.psibase.io", Wrapper::SERVICE),
-            method: "GET".into(),
-            target: path.into(),
-            contentType: "".into(),
-            body: Vec::new().into(),
-            headers: vec![HttpHeader::new("Accept-Encoding", "identity")],
-        })
+    // This chain bills in no token: the package's own start did nothing, and says so.
+    assert!(!Wrapper::push_from(&chain, MINE)
+        .startFaucet(POT, 12)
+        .get()?);
+    let t = T {
+        chain: &chain,
+        token: 1,
     };
-    let page = asset("/")?;
-    assert_eq!(page.status, 200);
-    assert!(String::from_utf8(page.body)?.contains("LuckyBlock"));
-    for path in ["/pow.wasm", "/client/client-plugin.wasm"] {
-        let wasm = asset(path)?;
-        assert_eq!(wasm.status, 200, "{path}");
-        assert!(wasm.body.starts_with(b"\0asm"), "{path}");
-    }
-    let reply: serde_json::Value = chain.graphql(
-        Wrapper::SERVICE,
-        r#"{ challenge(owner: "alice") { active difficulty epoch ownerSequence targetSharesPerBlock ticket } }"#,
-    )?;
-    let web_challenge = &reply["data"]["challenge"];
-    let ticket: String = first.claimData.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(web_challenge["ticket"], ticket, "{reply}");
-    assert_eq!(web_challenge["targetSharesPerBlock"], 100);
-    assert_eq!(web_challenge["difficulty"], first.difficulty);
-    assert_eq!(web_challenge["active"], true);
-    chain.start_block();
-    let (nonces, weight, invalid, best) = mine(&first.claimData, 3);
-    assert!(weight >= 3 * WEIGHT_SCALE);
-    let batch = |sender, list: &[u64], total, actions| {
-        submit(
-            &chain,
-            sender,
-            &first.claimData,
-            list,
-            total,
-            best,
-            best.0,
-            actions,
-        )
-        .error_text()
-    };
-    // All-or-nothing. Neither a duplicated winner nor an overstated
-    // aggregate may earn anything or consume the account sequence.
-    let mut false_winner = best.0;
-    false_winner[31] ^= 1;
-    // The computation verifier is deliberately chain-agnostic. Even a
-    // genuine winning batch for an otherwise identical foreign round must
-    // fail in the app when only the chain ID used to derive its seed differs.
-    let status = chain
-        .kv_get::<psibase::StatusRow, _>(psibase::DbId::Native, &psibase::status_key())?
+    assert_eq!(t.said(), vec![]);
+    Wrapper::push_from(&chain, MINE).start(1, POT, 12).get()?;
+    // Everybody is told what a round shares, from the start and at each change.
+    assert_eq!(t.said(), vec![(None, LuckyUi::Pot { token: 1, pot: POT })]);
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, MINE).start(1, POT, 12)),
+        "mining has been started"
+    );
+    assert!(!Wrapper::push_from(&chain, MINE)
+        .startFaucet(POT, 12)
+        .get()?);
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, alice).setPot(1, 2 * POT)),
+        "only the service's own account sets the pot"
+    );
+    Wrapper::push_from(&chain, MINE).setPot(2, 2 * POT).get()?;
+    assert_eq!(
+        t.said(),
+        vec![(
+            None,
+            LuckyUi::Pot {
+                token: 2,
+                pot: 2 * POT
+            }
+        )]
+    );
+    let state = chain
+        .open::<_, StateTable>()
+        .get_index_pk()
+        .get(&())
         .unwrap();
-    let mut foreign_chain = status.chainId;
-    foreign_chain[0] ^= 1;
-    let mut foreign = decode_claim(&first.claimData).unwrap();
-    foreign.seed =
-        wasm_pow_proof::round_seed(&foreign_chain, &first.anchor, first.round, &first.parent);
-    assert_ne!(foreign.seed, first.seed);
-    let other = wasm_pow_proof::encode_claim(&foreign);
-    let (foreign_nonces, foreign_weight, _, foreign_best) = mine(&other, 1);
-    let replay = submit(
-        &chain,
-        alice,
-        &other,
-        &foreign_nonces,
-        foreign_weight,
-        foreign_best,
-        foreign_best.0,
-        1,
-    );
-    assert!(replay
-        .action_traces
-        .iter()
-        .any(|t| t.action.service == VERIFY_WASM_POW && t.error.is_none()));
-    assert!(replay
-        .error_text()
-        .unwrap()
-        .contains("batch does not match"));
-
-    // A valid computation for a different program cannot earn credit.
-    // A custom section changes the program hash while preserving its result.
-    let mut other_code = program(&first.seed);
-    other_code.extend_from_slice(&[0, 2, 1, b'x']);
-    let mismatch = submit_program(
-        &chain,
-        alice,
-        &first.claimData,
-        &nonces,
-        weight,
-        best,
-        best.0,
-        1,
-        &other_code,
-    );
-    assert!(mismatch
-        .action_traces
-        .iter()
-        .any(|t| t.action.service == VERIFY_WASM_POW && t.error.is_none()));
-    assert!(mismatch
-        .error_text()
-        .unwrap()
-        .contains("batch does not match"));
-    // A correct proof with a forged digest in the action fails on the serial path.
-    assert!(submit(
-        &chain,
-        alice,
-        &first.claimData,
-        &nonces,
-        weight,
-        best,
-        false_winner,
-        1
-    )
-    .error_text()
-    .is_some());
-    assert!(batch(alice, &nonces, weight + 1, 1).is_some());
-    assert!(batch(alice, &[nonces[0], nonces[0], nonces[2]], weight, 1).is_some());
-    assert!(batch(alice, &[invalid], WEIGHT_SCALE, 1).is_some());
-    assert!(batch(bob, &nonces, weight, 1).is_some());
-    assert!(batch(alice, &nonces, weight, 2).is_some());
-    chain.start_block();
-    assert_eq!(query(alice).ownerSequence, first.ownerSequence);
-    assert_eq!(batch(alice, &nonces, weight, 1), None);
-    chain.start_block();
-    assert!(batch(alice, &nonces, weight, 1).is_some());
-
-    let second = query(alice);
-    assert_eq!(second.ownerSequence, first.ownerSequence + 1);
-    let (valid, second_weight, _, second_best) = mine(&second.claimData, wasm_pow_proof::MAX_BATCH);
-    assert_eq!(valid.len(), 100);
-    let trace = submit(
-        &chain,
-        alice,
-        &second.claimData,
-        &valid,
-        second_weight,
-        second_best,
-        second_best.0,
-        1,
-    );
-    assert_eq!(trace.error_text(), None);
-    let verifier = trace
-        .action_traces
-        .iter()
-        .find(|t| t.action.service == VERIFY_WASM_POW)
-        .expect("missing verifySys trace");
-    assert!(verifier
-        .inner_traces
-        .iter()
-        .all(|t| !matches!(&t.inner, psibase::InnerTraceEnum::ActionTrace(_))));
-    println!(
-        "verify-wsm checked 100 shares in {} ns",
-        verifier.total_time.ticks()
-    );
-    let alice_weight = weight + second_weight;
-    let bob_ticket = query(bob);
-    let (valid, bob_weight, _, bob_best) = mine(&bob_ticket.claimData, 1);
     assert_eq!(
-        submit(
-            &chain,
-            bob,
-            &bob_ticket.claimData,
-            &valid,
-            bob_weight,
-            bob_best,
-            bob_best.0,
-            1
-        )
-        .error_text(),
-        None
+        state,
+        State {
+            token: 2,
+            pot: 2 * POT,
+            first: 12,
+            newest: 0,
+            before: 0,
+        }
     );
-    let total = alice_weight + bob_weight;
-    assert!(Wrapper::push_from(&chain, alice)
-        .claim(first.rewardEpoch)
-        .get()
-        .is_err());
+    Ok(())
+}
 
-    // Include every batch admitted up to the hard close. A later tick
-    // cannot change a parent once miners have its child challenge.
-    at(first.expiresAt - 1);
-    assert!(query(bob).active);
-    Wrapper::push_from(&chain, alice).tick().get()?;
-    assert!(Wrapper::push_from(&chain, alice).powHead().get()?.is_none());
-    at(first.expiresAt);
-    assert!(!query(alice).active);
-    Wrapper::push_from(&chain, alice).tick().get()?;
-    let head = Wrapper::push_from(&chain, alice).powHead().get()?.unwrap();
-    let expected = [
-        (best.0, alice.value, first.ownerSequence, best.1),
+/// A number of an answer: as a number, or as the digits a large one is written in.
+fn n(value: &Value) -> u64 {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|digits| digits.parse().ok()))
+        .unwrap_or_else(|| panic!("no number: {value}"))
+}
+
+/// The bytes of an answer: written as text, a list of their numbers.
+fn bytes(value: &Value) -> Vec<u8> {
+    value
+        .as_array()
+        .unwrap_or_else(|| panic!("no bytes: {value}"))
+        .iter()
+        .map(|byte| n(byte) as u8)
+        .collect()
+}
+
+const NOT_YOURS: &str = "this is answered to the account itself, signed in to LuckyBlock";
+
+/// THE QUERY SERVICE: what mining runs by and the rounds are answered to
+/// anybody, as the tables hold them; what an account holds and has
+/// earned is answered to that account, signed in to this app, and to
+/// nobody else: not to another account, not to nobody, and not to the
+/// account's session at another app, whose page asks through the node.
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let state = "query { state { token label precision pot newest before } }";
+    let answer = t.ask(state);
+    assert_eq!(
+        answer["data"]["state"],
+        json!({
+            "token": t.token,
+            "label": psibase::services::token_types::label(account!("mint"), None, t.token),
+            "precision": 4,
+            "pot": answer["data"]["state"]["pot"],
+            "newest": 0,
+            "before": 0,
+        }),
+        "{answer}"
+    );
+    assert_eq!(n(&answer["data"]["state"]["pot"]), POT);
+
+    let round = t.open(bob);
+    let w = round.window;
+    let mine = t.wins(&round, alice, 0, 2);
+    let theirs = t.wins(&round, bob, 0, 1);
+    let (mine_weight, their_weight) = (mine[0].1 + mine[1].1, theirs[0].1);
+    t.submit(alice, w, &[mine[0].0, mine[1].0]).unwrap();
+    t.submit(bob, w, &[theirs[0].0]).unwrap();
+    let row = t.round(w).unwrap();
+
+    let answer = t.ask(&format!(
+        "query {{ state {{ newest before }} rounds(windows: [{}, {w}]) {{ window seed difficulty program token pot weight wins best finder }} }}",
+        w + 1
+    ));
+    let data = &answer["data"];
+    assert_eq!(
+        data["state"],
+        json!({ "newest": w, "before": 0 }),
+        "{answer}"
+    );
+    // In the order asked; nothing where no round was opened.
+    assert_eq!(data["rounds"][0], Value::Null, "{answer}");
+    let said = &data["rounds"][1];
+    assert_eq!(
         (
-            second_best.0,
-            alice.value,
-            second.ownerSequence,
-            second_best.1,
+            n(&said["window"]),
+            bytes(&said["seed"]),
+            n(&said["difficulty"]),
+            bytes(&said["program"]),
+            n(&said["token"]),
+            n(&said["pot"]),
+            n(&said["weight"]),
+            n(&said["wins"]),
+            bytes(&said["best"]),
+            said["finder"].as_str().unwrap(),
         ),
-        (bob_best.0, bob.value, bob_ticket.ownerSequence, bob_best.1),
-    ]
-    .into_iter()
-    .min()
-    .unwrap();
-    assert_eq!(head.winner.rank(), expected);
-    assert_eq!(head.height, 1);
-    assert_eq!(head.round, first.round);
-    assert_eq!(head.seed, first.seed);
-    assert_eq!(head.anchor, first.anchor);
-    assert_eq!(head.parent, [0; 32]);
-    assert_eq!(
-        head.seed,
-        wasm_pow_proof::round_seed(&head.chainId, &head.anchor, head.round, &head.parent)
+        (
+            u64::from(w),
+            row.seed.to_vec(),
+            u64::from(row.difficulty),
+            row.program.to_vec(),
+            u64::from(t.token),
+            POT,
+            mine_weight + their_weight,
+            3,
+            row.best.to_vec(),
+            row.finder.to_string().as_str(),
+        ),
+        "{answer}"
     );
-    let replay =
-        verify_wasm_pow::verify_ticket(&decode_claim(&head.ticket()).unwrap(), head.winner.nonce)
-            .unwrap();
-    assert_eq!(replay.digest, head.winner.digest);
+    let many: Vec<String> = (0..17).map(|window| window.to_string()).collect();
+    let answer = t.ask(&format!(
+        "query {{ rounds(windows: [{}]) {{ window }} }}",
+        many.join(", ")
+    ));
+    assert_eq!(
+        answer["errors"][0]["message"], "at most 16 rounds are read in one query",
+        "{answer}"
+    );
 
-    let child = query(bob);
-    assert_eq!(child.parent, head.winner.digest);
-    assert_eq!(child.powHeight, 1);
-    assert_eq!(
-        child.seed,
-        wasm_pow_proof::round_seed(&head.chainId, &child.anchor, child.round, &child.parent)
-    );
-    // Let an empty round elapse. The next winner still points to the first.
-    at(child.expiresAt);
-    Wrapper::push_from(&chain, bob).tick().get()?;
-    let third = query(bob);
-    assert_eq!(third.parent, head.winner.digest);
-    assert_eq!(third.powHeight, 1);
-    assert_ne!(third.seed, child.seed);
-    // The new program is usable in the very same block as tick.
-    let (old_nonces, old_weight, _, old_best) = mine(&child.claimData, 1);
-    assert!(submit(
-        &chain,
-        bob,
-        &child.claimData,
-        &old_nonces,
-        old_weight,
-        old_best,
-        old_best.0,
-        1
-    )
-    .error_text()
-    .is_some());
-    let (child_nonces, child_weight, _, child_best) = mine(&third.claimData, 2);
-    assert_eq!(
-        submit(
-            &chain,
-            bob,
-            &third.claimData,
-            &child_nonces,
-            child_weight,
-            child_best,
-            child_best.0,
-            1
+    // An account's own.
+    let own = |of: &str, after: &str| {
+        format!(
+            r#"query {{ held(account: "{of}"{after}) {{ window weight next token pot total }} stakes(account: "{of}", windows: [{}, {w}]) {{ window weight next token pot total }} earned(account: "{of}") {{ token amount }} }}"#,
+            w + 1
         )
-        .error_text(),
-        None
-    );
-    let bonus = if third.rewardEpoch == first.rewardEpoch {
-        child_weight
-    } else {
-        0
     };
-    let total = total + bonus;
-    at(third.expiresAt);
-    Wrapper::push_from(&chain, bob).tick().get()?;
-    Wrapper::push_from(&chain, alice).tick().get()?;
-    let tip = Wrapper::push_from(&chain, bob).powHead().get()?.unwrap();
-    assert_eq!(verify_seq(), initial_verify_seq);
-    assert_eq!(tip.height, 2);
-    assert_eq!(tip.round, third.round);
-    assert_eq!(tip.parent, head.winner.digest);
-    assert_eq!(tip.winner.digest, child_best.0);
-    assert_eq!(tip.ticket().as_slice(), third.claimData);
-    chain.finish_block();
-    let history: serde_json::Value = chain.graphql(Wrapper::SERVICE,r#"{ powHead {height parent digest} first: powBlock(height:"1") {height round chainId anchor parent seed difficulty ticket nonce digest} second: powBlock(height:"2") {height round chainId anchor parent seed difficulty ticket nonce digest} }"#)?;
-    let data = &history["data"];
-    assert_eq!(data["powHead"]["height"], "2", "{history}");
-    assert_eq!(data["first"]["digest"], data["second"]["parent"]);
-    assert_eq!(data["powHead"]["digest"], data["second"]["digest"]);
-    assert_eq!(data["first"]["ticket"].as_str().unwrap().len(), 98);
-    println!(
-        "Replay blocks {}",
-        serde_json::json!([data["first"], data["second"]])
+    let answer = t.ask_as(alice, &own("alice", ""));
+    let held = answer["data"]["held"].as_array().expect("a list");
+    assert_eq!(held.len(), 1, "{answer}");
+    // By round, in the order asked: nothing where nothing is held.
+    assert_eq!(
+        answer["data"]["stakes"],
+        json!([Value::Null, held[0]]),
+        "{answer}"
+    );
+    assert_eq!(
+        (
+            n(&held[0]["window"]),
+            n(&held[0]["weight"]),
+            n(&held[0]["next"]),
+            n(&held[0]["token"]),
+            n(&held[0]["pot"]),
+            n(&held[0]["total"]),
+        ),
+        (
+            u64::from(w),
+            mine_weight,
+            mine[1].0 + 1,
+            u64::from(t.token),
+            POT,
+            mine_weight + their_weight
+        ),
+        "{answer}"
+    );
+    assert_eq!(n(&answer["data"]["earned"]["amount"]), 0, "{answer}");
+    // From the window after one: nothing more.
+    let answer = t.ask_as(alice, &own("alice", &format!(", after: {w}")));
+    assert_eq!(answer["data"]["held"], json!([]), "{answer}");
+    let answer = t.ask_as(
+        alice,
+        &format!(
+            r#"query {{ stakes(account: "alice", windows: [{}]) {{ window }} }}"#,
+            many.join(", ")
+        ),
+    );
+    assert_eq!(
+        answer["errors"][0]["message"], "at most 16 rounds are read in one query",
+        "{answer}"
     );
 
-    chain.start_block_after(MicroSeconds::from_ticks(301_000_000));
-    Wrapper::push_from(&chain, alice)
-        .claim(first.rewardEpoch)
-        .get()?;
-    Wrapper::push_from(&chain, bob)
-        .claim(first.rewardEpoch)
-        .get()?;
-    let balance = |owner| {
-        Tokens::push_from(&chain, owner)
-            .getBalance(first.token, owner)
-            .get()
-            .unwrap()
+    // Nobody else is told: another account, nobody, and another app.
+    let refused = |who: &str, answer: &Value| {
+        let errors = answer["errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{who} is answered: {answer}"));
+        assert_eq!(errors.len(), 3, "{who}: {answer}");
+        for error in errors {
+            assert_eq!(error["message"], NOT_YOURS, "{who}: {answer}");
+        }
+        assert!(
+            ["held", "stakes", "earned"]
+                .iter()
+                .all(|field| answer["data"][*field].is_null()),
+            "{who}: {answer}"
+        );
     };
-    let alice_units = crate::REWARD_UNITS * alice_weight / total;
-    assert_eq!(balance(alice).value, alice_units);
-    assert_eq!(balance(bob).value, crate::REWARD_UNITS - alice_units);
-    chain.finish_block();
-    let reply: serde_json::Value = chain.graphql(
-        Wrapper::SERVICE,
-        &format!(r#"{{ reward(owner: "alice", epoch: "{}") {{ claimed closed shares totalShares claimableUnits }} }}"#, first.rewardEpoch),
-    )?;
-    assert_eq!(
-        reply["data"]["reward"],
-        serde_json::json!({
-            "claimed": true, "closed": true, "shares": alice_weight.to_string(), "totalShares": total.to_string(), "claimableUnits": "0"
+    refused("another account", &t.ask_as(bob, &own("alice", "")));
+    refused("nobody", &t.ask(&own("alice", "")));
+    // Alice signed in at another app, whose page asks through the node
+    // (`/proxy/minewasm/...` at that app's host).
+    let elsewhere = account!("tokens");
+    let session = chain.login(alice, elsewhere).unwrap();
+    let body = HttpBody::graphql(&own("alice", ""));
+    let passed_on: Value = chain
+        .http(&HttpRequest {
+            host: format!("{elsewhere}.psibase.io"),
+            method: "POST".into(),
+            target: format!("/proxy/{MINE}/graphql").into(),
+            contentType: body.contentType,
+            body: body.body,
+            headers: vec![HttpHeader::new(
+                "Authorization",
+                &format!("Bearer {session}"),
+            )],
         })
+        .unwrap()
+        .json()
+        .unwrap();
+    refused("another app's page", &passed_on);
+
+    // Credited: nothing is held, and the share is earned.
+    t.next_window();
+    t.next_window();
+    assert_eq!(t.credit(w, alice), "");
+    let answer = t.ask_as(alice, &own("alice", ""));
+    assert_eq!(answer["data"]["held"], json!([]), "{answer}");
+    assert_eq!(
+        answer["data"]["stakes"],
+        json!([Value::Null, Value::Null]),
+        "{answer}"
     );
-    chain.start_block();
-    assert!(Wrapper::push_from(&chain, alice)
-        .claim(first.rewardEpoch)
-        .get()
-        .is_err());
+    assert_eq!(
+        (
+            n(&answer["data"]["earned"]["token"]),
+            n(&answer["data"]["earned"]["amount"])
+        ),
+        (
+            u64::from(t.token),
+            share(POT, mine_weight, mine_weight + their_weight)
+        ),
+        "{answer}"
+    );
+    Ok(())
+}
+
+/// NOT A RULE: figures a reviewer asks for, printed. The times are what
+/// this tester measured on the machine it ran on, a whole transaction
+/// each; nothing here says what a network bills for them.
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn what_the_actions_take_in_this_tester(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let alice = account!("alice");
+    let micros = |trace: &TransactionTrace| -> i64 {
+        assert_eq!(trace.error_text(), None);
+        trace
+            .action_traces
+            .iter()
+            .map(|action| action.total_time.ticks() / 1_000)
+            .sum()
+    };
+    for _ in 0..4 {
+        let opened = Wrapper::push_from(&chain, alice).open();
+        let round = t.round(opened.get()?).unwrap();
+        let wins: Vec<u64> = t
+            .wins(&round, alice, 0, 1 + MAX_BATCH)
+            .iter()
+            .map(|win| win.0)
+            .collect();
+        let one = Wrapper::push_from(&chain, alice).submit(round.window, wins[..1].to_vec());
+        let sixteen = Wrapper::push_from(&chain, alice).submit(round.window, wins[1..].to_vec());
+        println!(
+            "a round opened (its program made and installed, {} bytes): {} us; 1 win checked: {} us; 16 wins checked: {} us",
+            generate(&round.seed).len(),
+            micros(&opened.trace),
+            micros(&one.trace),
+            micros(&sixteen.trace),
+        );
+        t.next_window();
+    }
+    t.next_window();
+    let credited = Wrapper::push_from(&chain, alice).credit(t.state().newest, alice);
+    let claimed = Wrapper::push_from(&chain, alice).claim();
+    println!(
+        "a round credited: {} us; a claim paid: {} us",
+        micros(&credited.trace),
+        micros(&claimed.trace)
+    );
     Ok(())
 }

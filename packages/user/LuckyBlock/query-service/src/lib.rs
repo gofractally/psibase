@@ -1,134 +1,266 @@
-#[psibase::service(name = "wasmpow+1")]
+//! The `minewasm` service's queries.
+//!
+//! One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`:
+//! `POST /pql`, `GET /pql-schema`). No query text is parsed here.
+//!
+//! WHO IS ANSWERED. What mining runs by and the rounds: anybody. What an
+//! account holds in rounds and what it has earned (`held`, `earned`):
+//! the account itself, signed in to this app, and nobody else; that is
+//! who the service's events of them are sent to. A hash is bytes.
+//!
+//! A REQUEST ANOTHER APP'S PAGE PASSED ON (`/proxy/minewasm/...` at that
+//! app's host) HAS NO USER: the node's HTTP service hands it on as nobody
+//! and takes the mark `X-Psibase-Via` off whatever a client sent. That is
+//! where the guard lives. There is none here: no request reaches
+//! `serveSys` with both a user and another app's host or mark, so a check
+//! here would be a branch no test can fail. The service's tests ask
+//! through another app's host and hold the rule.
+//!
+//! Every field but two is read from the service's own tables, which only
+//! the service's actions change, each with a UI event that says the new
+//! values (`luckyblock_core::ui::LuckyUi`). No field depends on the time:
+//! which window is "now" is the asker's to work out. THE TWO: a token's
+//! `label` and `precision` are the token service's, where they never
+//! change.
+//!
+//! EVERY ANSWER IS BOUNDED: at most [`MAX_ROUNDS`] rounds (or what an
+//! account holds in as many), and a page of what an account holds is at
+//! most [`MAX_HELD`] rows.
+
+/// The folder of the app's files that holds its pages.
+pub const SITE_FOLDER: &str = "site";
+
+pub const MAX_ROUNDS: usize = 16;
+pub const MAX_HELD: usize = 32;
+
+pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to LuckyBlock";
+pub const TOO_MANY: &str = "at most 16 rounds are read in one query";
+
+#[psibase::service(name = "minewasm+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
-    use async_graphql::{Error, Object, Result, SimpleObject};
-    use psibase::{serve_graphql, AccountNumber, HttpReply, HttpRequest, ServiceWrapper};
+    use crate::{MAX_HELD, MAX_ROUNDS};
+    use minewasm::tables;
+    use psibase::services::http_server;
+    use psibase::services::tokens::Wrapper as Tokens;
+    use psibase::*;
 
-    #[derive(SimpleObject)]
-    struct Challenge {
-        ticket: String,
-        seed: String,
-        parent: String,
-        anchor: String,
-        pow_height: String,
-        difficulty: u8,
-        round: String,
-        expires_at: String,
-        active: bool,
-        epoch: String,
-        target_shares_per_block: u32,
+    const MINEWASM: AccountNumber = minewasm::SERVICE;
+
+    /// What a round opened from now on shares, and where the rounds
+    /// have got to.
+    #[derive(psio::GraphqlObject)]
+    struct State {
+        /// The token a pot is in, as the token service names it, and its
+        /// decimal places.
         token: u32,
-        owner_sequence: String,
-        block_num: u32,
+        label: String,
+        precision: u8,
+        /// The pot, in the token's smallest units.
+        pot: u64,
+        /// The window of the newest round, and of the one opened before
+        /// it. 0: none yet.
+        newest: u32,
+        before: u32,
     }
 
-    #[derive(SimpleObject)]
-    struct Reward {
-        epoch: String,
-        owner: AccountNumber,
-        shares: String,
-        total_shares: String,
-        closed: bool,
-        claimed: bool,
-        claimable_units: String,
-        token: u32,
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    #[derive(SimpleObject)]
-    struct PowBlock {
-        height: String,
-        round: String,
-        chain_id: String,
-        anchor: String,
-        parent: String,
-        seed: String,
+    #[derive(psio::GraphqlObject)]
+    struct Round {
+        window: u32,
+        seed: Vec<u8>,
         difficulty: u8,
-        ticket: String,
-        owner: AccountNumber,
-        sequence: String,
-        nonce: String,
-        digest: String,
+        /// The SHA-256 of the round's program.
+        program: Vec<u8>,
+        token: u32,
+        pot: u64,
+        /// The weight of every win taken, and their count.
+        weight: u64,
+        wins: u32,
+        /// The smallest digest of a win so far, and whose: all ones and
+        /// no account before the first.
+        best: Vec<u8>,
+        finder: AccountNumber,
     }
 
-    impl From<wasmpow::tables::PowBlock> for PowBlock {
-        fn from(block: wasmpow::tables::PowBlock) -> Self {
-            Self {
-                height: block.height.to_string(),
-                round: block.round.to_string(),
-                chain_id: hex(&block.chainId),
-                anchor: hex(&block.anchor),
-                parent: hex(&block.parent),
-                seed: hex(&block.seed),
-                difficulty: block.difficulty,
-                ticket: hex(&block.ticket()),
-                owner: block.winner.owner,
-                sequence: block.winner.sequence.to_string(),
-                nonce: block.winner.nonce.to_string(),
-                digest: hex(&block.winner.digest),
+    /// What an account holds in a round, and what its share is worked
+    /// out from: the round's token and pot, and the weight of all the
+    /// round's wins.
+    #[derive(psio::GraphqlObject)]
+    struct Held {
+        window: u32,
+        weight: u64,
+        /// The least nonce the account's next win in the round may have.
+        next: u64,
+        token: u32,
+        pot: u64,
+        total: u64,
+    }
+
+    /// What an account has earned and not claimed. No amount: nothing.
+    #[derive(psio::GraphqlObject)]
+    struct Earned {
+        token: u32,
+        amount: u64,
+    }
+
+    pub struct Query {
+        /// Whose session the request is of; none: nobody's.
+        pub user: Option<AccountNumber>,
+    }
+
+    impl Query {
+        fn own(&self, account: AccountNumber) -> Result<(), String> {
+            if self.user == Some(account) {
+                Ok(())
+            } else {
+                Err(crate::NOT_YOURS.to_string())
             }
         }
     }
 
-    struct Query;
+    /// (A round is kept while anybody holds something in it.)
+    fn held_of(rounds: &tables::RoundTable, h: tables::Held) -> Held {
+        let (token, pot, total) = rounds
+            .get_index_pk()
+            .get(&h.window)
+            .map_or((0, 0, 0), |r| (r.token, r.pot, r.weight));
+        Held {
+            window: h.window,
+            weight: h.weight,
+            next: h.next,
+            token,
+            pot,
+            total,
+        }
+    }
 
-    #[Object]
+    #[psio::graphql_object]
     impl Query {
-        async fn pow_head(&self) -> Option<PowBlock> {
-            wasmpow::Wrapper::call().powHead().map(Into::into)
-        }
-
-        async fn pow_block(&self, height: String) -> Result<Option<PowBlock>> {
-            let height = height
-                .parse::<u64>()
-                .map_err(|_| Error::new("invalid POW height"))?;
-            Ok(wasmpow::Wrapper::call().powBlock(height).map(Into::into))
-        }
-
-        async fn challenge(&self, owner: AccountNumber) -> Option<Challenge> {
-            let view = wasmpow::Wrapper::call().challenge(owner)?;
-            Some(Challenge {
-                ticket: hex(&view.claimData),
-                seed: hex(&view.seed),
-                parent: hex(&view.parent),
-                anchor: hex(&view.anchor),
-                pow_height: view.powHeight.to_string(),
-                difficulty: view.difficulty,
-                round: view.round.to_string(),
-                expires_at: view.expiresAt.to_string(),
-                active: view.active,
-                epoch: view.rewardEpoch.to_string(),
-                target_shares_per_block: view.targetSharesPerBlock,
-                token: view.token,
-                owner_sequence: view.ownerSequence.to_string(),
-                block_num: view.currentBlock,
+        /// Nothing before mining is started. Changed by `start` and
+        /// `setPot` (event `Pot`) and `open` (event `Round`).
+        fn state(&self) -> Option<State> {
+            let state = tables::StateTable::with_service(MINEWASM)
+                .get_index_pk()
+                .get(&())?;
+            let token = Tokens::call().getToken(state.token);
+            Some(State {
+                token: state.token,
+                label: token.as_ref().map_or(String::new(), |row| {
+                    psibase::services::tokens::label_of(state.token, row.issuer)
+                }),
+                precision: token.map_or(0, |row| row.precision),
+                pot: state.pot,
+                newest: state.newest,
+                before: state.before,
             })
         }
 
-        async fn reward(&self, owner: AccountNumber, epoch: String) -> Result<Option<Reward>> {
-            let epoch: u64 = epoch
-                .parse()
-                .map_err(|_| Error::new("invalid reward epoch"))?;
-            Ok(wasmpow::Wrapper::call()
-                .reward(owner, epoch)
-                .map(|view| Reward {
-                    epoch: view.epoch.to_string(),
-                    owner: view.owner,
-                    shares: view.shares.to_string(),
-                    total_shares: view.totalShares.to_string(),
-                    closed: view.closed,
-                    claimed: view.claimed,
-                    claimable_units: view.claimableUnits.to_string(),
-                    token: view.token,
-                }))
+        /// The rounds of these windows, in the order asked: nothing
+        /// where no round was opened or the round is paid and gone. At
+        /// most 16. Changed by `open` (event `Round`), `submit` (event
+        /// `Total`), and where a round's row goes, by `open` and
+        /// `credit` (event `Gone`).
+        fn rounds(&self, windows: Vec<u32>) -> Result<Vec<Option<Round>>, String> {
+            if windows.len() > MAX_ROUNDS {
+                return Err(crate::TOO_MANY.to_string());
+            }
+            let table = tables::RoundTable::with_service(MINEWASM);
+            Ok(windows
+                .iter()
+                .map(|window| {
+                    table.get_index_pk().get(window).map(|r| Round {
+                        window: r.window,
+                        seed: r.seed.to_vec(),
+                        difficulty: r.difficulty,
+                        program: r.program.to_vec(),
+                        token: r.token,
+                        pot: r.pot,
+                        weight: r.weight,
+                        wins: r.wins,
+                        best: r.best.to_vec(),
+                        finder: r.finder,
+                    })
+                })
+                .collect())
+        }
+
+        /// What an account holds and is not yet credited, oldest round
+        /// first, from the window after `after`: at most 32. To the
+        /// account itself. Changed by `submit` and `credit` (event
+        /// `Held`); `total` by anybody's `submit` in the round (event
+        /// `Total`).
+        fn held(&self, account: AccountNumber, after: Option<u32>) -> Result<Vec<Held>, String> {
+            self.own(account)?;
+            let from = after.map_or(0, |window| window.saturating_add(1));
+            let rounds = tables::RoundTable::with_service(MINEWASM);
+            Ok(tables::HeldTable::with_service(MINEWASM)
+                .get_index_by_account()
+                .range((account, from)..=(account, u32::MAX))
+                .take(MAX_HELD)
+                .map(|h| held_of(&rounds, h))
+                .collect())
+        }
+
+        /// What an account holds in the rounds of these windows, in the
+        /// order asked: nothing where it holds nothing. At most 16. To
+        /// the account itself. Changed as `held` is.
+        fn stakes(
+            &self,
+            account: AccountNumber,
+            windows: Vec<u32>,
+        ) -> Result<Vec<Option<Held>>, String> {
+            self.own(account)?;
+            if windows.len() > MAX_ROUNDS {
+                return Err(crate::TOO_MANY.to_string());
+            }
+            let rounds = tables::RoundTable::with_service(MINEWASM);
+            let table = tables::HeldTable::with_service(MINEWASM);
+            Ok(windows
+                .iter()
+                .map(|window| {
+                    table
+                        .get_index_pk()
+                        .get(&(*window, account))
+                        .map(|h| held_of(&rounds, h))
+                })
+                .collect())
+        }
+
+        /// What an account has earned and not claimed. To the account
+        /// itself. Changed by `credit` and `claim` (event `Earned`).
+        fn earned(&self, account: AccountNumber) -> Result<Earned, String> {
+            self.own(account)?;
+            Ok(tables::EarnedTable::with_service(MINEWASM)
+                .get_index_pk()
+                .get(&account)
+                .map_or(
+                    Earned {
+                        token: 0,
+                        amount: 0,
+                    },
+                    |row| Earned {
+                        token: row.token,
+                        amount: row.amount,
+                    },
+                ))
         }
     }
 
     #[action]
-    fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        serve_graphql(&request, Query).or_else(|| psibase::serve_site(&request, "site"))
+    #[allow(unused_variables)]
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
+        // (A request passed on from another app's page arrives with no user: the header comment.)
+        None.or_else(|| serve_pql(&request, &Query { user }))
+            // Everything else is a file of the site: the folder `site` of this app's files.
+            .or_else(|| serve_site(&request, crate::SITE_FOLDER))
     }
 }

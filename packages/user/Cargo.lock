@@ -3226,11 +3226,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "luckyblock-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+]
+
+[[package]]
 name = "luckyblock-generator"
 version = "0.29.0"
 dependencies = [
  "wasm-encoder",
  "wasmparser",
+]
+
+[[package]]
+name = "luckyblock-pkg"
+version = "0.29.0"
+dependencies = [
+ "minewasm",
+ "psibase-user-workspace-hack",
+ "r-minewasm",
 ]
 
 [[package]]
@@ -3436,6 +3455,24 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minewasm"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "luckyblock-core",
+ "luckyblock-generator",
+ "luckyblock-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens",
 ]
 
 [[package]]
@@ -4858,6 +4895,19 @@ dependencies = [
  "psibase_service",
  "psio",
  "relay-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-minewasm"
+version = "0.29.0"
+dependencies = [
+ "minewasm",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
  "serde",
  "serde_json",
 ]
