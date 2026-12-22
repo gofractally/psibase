@@ -8,7 +8,9 @@
 //! app's own view lists, grants and ends.
 
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::apps::{AppEntry, AppFolder, Folder, GrantRequest, Place, Usage};
+use ipfs_client_plugin::api::apps::{
+    self as files_api, AppEntry, AppFolder, File, Folder, GrantRequest, Place, Usage, WriteIf,
+};
 use ipfs_core::{self as core, Cid, Digest};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -318,14 +320,31 @@ impl Host {
                         chunks.insert(chunk.hash, chunk.data);
                     }
                 }
-                "setAppPath" => {
-                    let (app, path, id): (AccountNumber, String, String) =
-                        psio::from_pssz(&action.data).unwrap();
+                "setAppPath" | "setAppPathIf" => {
+                    // `Some(was)`: the conditional form, and what its writer said it read.
+                    let (app, path, id, was): (
+                        AccountNumber,
+                        String,
+                        String,
+                        Option<Option<String>>,
+                    ) = if action.method == "setAppPath" {
+                        let (app, path, id) = psio::from_pssz(&action.data).unwrap();
+                        (app, path, id, None)
+                    } else {
+                        let (app, path, id, was) = psio::from_pssz(&action.data).unwrap();
+                        (app, path, id, Some(was))
+                    };
                     let app = app.to_string();
                     let Some(quota) = grants.get(&app).or(self.defaults.get(&app)).copied() else {
                         return Err("chain: that app has no grant to store in your files".into());
                     };
                     let full = format!("/apps/{app}/{path}");
+                    if let Some(was) = &was {
+                        // As the service: the path is set only if what is there is what was read.
+                        if files.get(&full) != was.as_ref() {
+                            return Err(format!("chain: {}", core::CHANGED_SINCE_READ));
+                        }
+                    }
                     if id.is_empty() {
                         if files.remove(&full).is_none() {
                             return Err("chain: nothing is at that path".into());
@@ -665,6 +684,31 @@ impl Host {
             .iter()
             .filter(|query| query.contains(" ids("))
             .collect()
+    }
+    /// `app_file`: the bytes with the id they were read at.
+    fn file(&mut self, app: &str, path: &str) -> Option<File> {
+        psio::from_pssz(
+            &self
+                .app(app, "app_file", psio::to_pssz(&(path.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
+    }
+    /// `app_write_if`: its answer, or the failure as it travels.
+    fn write_if(
+        &mut self,
+        app: &str,
+        path: &str,
+        bytes: &[u8],
+        was: Option<[u8; 36]>,
+    ) -> Result<WriteIf, psibase_client_plugin::Error> {
+        self.app(
+            app,
+            "app_write_if",
+            psio::to_pssz(&(path.to_string(), bytes.to_vec(), was)),
+        )
+        .map(|answer| psio::from_pssz(&answer).unwrap())
+        .map_err(psibase_client_plugin::Error::new)
     }
     fn read(&mut self, app: &str, path: &str) -> Option<Vec<u8>> {
         psio::from_pssz(
@@ -2582,4 +2626,312 @@ fn a_grant_the_account_ended_does_not_come_back_by_itself_on_any_device_and_a_qu
         .unwrap_err()
         .starts_with("declined: "));
     assert!(host.submitted.is_empty());
+}
+
+/// gofractally/psibase#3098. Two writers of one file (the same app on two
+/// of a person's devices) read it at the same id. The first one's write is
+/// taken. The second one's is NOT, and it is answered `Changed` with the id
+/// stored now, by either way of arriving there: the plugin's own read
+/// before it sends anything, or THE CHAIN'S REFUSAL of the transaction
+/// where the other write came between that read and the transaction. It
+/// reads again, and its write is taken. Nothing is tried again by the plugin.
+#[test]
+fn of_two_writers_that_read_the_same_id_the_second_is_answered_changed_reads_again_and_succeeds() {
+    let mut host = Host::start();
+    host.grants.insert("shop".into(), 1000);
+    let path = "/apps/shop/settings.dat";
+    let id = files_api::id_of;
+
+    // Nothing is there, and each writer reads that. The first creates.
+    assert_eq!(host.file("shop", "settings.dat"), None);
+    assert_eq!(
+        host.write_if("shop", "settings.dat", b"as first written", None),
+        Ok(WriteIf::Written(id(b"as first written")))
+    );
+    assert_eq!(
+        host.submitted,
+        vec![(
+            true,
+            vec!["putChunks".to_string(), "setAppPathIf".to_string()]
+        )],
+        "one transaction under the grant: the bytes and the conditional write"
+    );
+    // The second, which says "none" too: not written, and told what is there.
+    assert_eq!(
+        host.write_if("shop", "settings.dat", b"a second first", None),
+        Ok(WriteIf::Changed(Some(id(b"as first written"))))
+    );
+    assert_eq!(
+        host.files[path],
+        Cid::of_chunk(b"as first written").to_string()
+    );
+
+    // BOTH READ THE SAME ID, with the bytes it names.
+    let one = host.file("shop", "settings.dat").unwrap();
+    let two = host.file("shop", "settings.dat").unwrap();
+    assert_eq!(one, two);
+    assert_eq!(
+        (one.id, one.bytes.as_slice()),
+        (id(b"as first written"), &b"as first written"[..])
+    );
+
+    // The first writes: taken, and the answer is the new file's id.
+    assert_eq!(
+        host.write_if(
+            "shop",
+            "settings.dat",
+            b"the first one's change",
+            Some(one.id)
+        ),
+        Ok(WriteIf::Written(id(b"the first one's change")))
+    );
+    assert_eq!(
+        host.read("shop", "settings.dat").as_deref(),
+        Some(&b"the first one's change"[..])
+    );
+
+    // THE SECOND, with the id both read. FOUND BY THE PLUGIN'S OWN READ: `Changed` with the first one's id,
+    // and NOTHING IS SENT (no transaction, no bytes stored).
+    let (chunks, sent) = (host.chunks.len(), host.submitted.len());
+    assert_eq!(
+        host.write_if(
+            "shop",
+            "settings.dat",
+            b"the second one's change",
+            Some(two.id)
+        ),
+        Ok(WriteIf::Changed(Some(id(b"the first one's change"))))
+    );
+    assert_eq!(host.submitted.len(), sent, "nothing was sent");
+    assert_eq!(host.chunks.len(), chunks);
+
+    // IT READS AGAIN (the first one's change, at its id), AND ITS WRITE IS TAKEN.
+    let again = host.file("shop", "settings.dat").unwrap();
+    assert_eq!(
+        (again.id, again.bytes.as_slice()),
+        (
+            id(b"the first one's change"),
+            &b"the first one's change"[..]
+        )
+    );
+    assert_eq!(
+        host.write_if(
+            "shop",
+            "settings.dat",
+            b"the second one's change",
+            Some(again.id)
+        ),
+        Ok(WriteIf::Written(id(b"the second one's change")))
+    );
+    assert_eq!(
+        host.read("shop", "settings.dat").as_deref(),
+        Some(&b"the second one's change"[..])
+    );
+
+    // FOUND BY THE CHAIN: the other write comes BETWEEN the plugin's read and its transaction (here: stored
+    // right after the plugin's first request is answered). The read passes, the transaction is sent, the chain
+    // refuses it in its one fixed refusal, and the answer is `Changed` with the id stored NOW, read after the
+    // refusal. One transaction was sent, none after it; nothing of it stays; the file is the other writer's.
+    let mine = host.file("shop", "settings.dat").unwrap();
+    let (chunks, sent) = (host.chunks.len(), host.submitted.len());
+    host.between = vec![("alice".into(), path.into(), b"stored meanwhile".to_vec())];
+    assert_eq!(
+        host.write_if("shop", "settings.dat", b"mine, too late", Some(mine.id)),
+        Ok(WriteIf::Changed(Some(id(b"stored meanwhile"))))
+    );
+    assert_eq!(
+        host.submitted[sent..],
+        [(
+            true,
+            vec!["putChunks".to_string(), "setAppPathIf".to_string()]
+        )],
+        "sent once, refused by the chain, and not tried again"
+    );
+    assert_eq!(
+        host.chunks.len(),
+        chunks + 1,
+        "only the other writer's bytes"
+    );
+    assert_eq!(
+        host.files[path],
+        Cid::of_chunk(b"stored meanwhile").to_string()
+    );
+    // The same race over a file that is taken away meanwhile is not a race the chain refuses differently:
+    // a writer that read "none" while another creates between its read and its transaction.
+    host.files.remove(path);
+    let sent = host.submitted.len();
+    host.between = vec![("alice".into(), path.into(), b"created meanwhile".to_vec())];
+    assert_eq!(
+        host.write_if("shop", "settings.dat", b"mine, too late", None),
+        Ok(WriteIf::Changed(Some(id(b"created meanwhile"))))
+    );
+    assert_eq!(host.submitted.len(), sent + 1);
+    // A file that is gone where the writer read one: `Changed`, with none.
+    let seen = host.file("shop", "settings.dat").unwrap();
+    host.files.remove(path);
+    assert_eq!(
+        host.write_if("shop", "settings.dat", b"x", Some(seen.id)),
+        Ok(WriteIf::Changed(None))
+    );
+    host.put_of("alice", path, b"created meanwhile");
+
+    // EVERY FAILURE IS A FAILURE, NOT `Changed`. Over the quota, said with the right id:
+    let refusal = host
+        .write_if("shop", "settings.dat", &[7u8; 2000], Some(seen.id))
+        .unwrap_err();
+    assert_eq!(refusal.kind(), psibase_client_plugin::kind::CHAIN);
+    assert!(refusal.text().contains("over the quota"), "{refusal}");
+    // An id that is none: refused here, and nothing is sent.
+    let sent = host.submitted.len();
+    let refusal = host
+        .write_if("shop", "settings.dat", b"x", Some([0u8; 36]))
+        .unwrap_err();
+    assert!(refusal.text().contains("not a content id"), "{refusal}");
+    // A path out of the app's folder; a page instead of the app's plugin.
+    let refusal = host
+        .write_if("shop", "../home/settings.dat", b"x", None)
+        .unwrap_err();
+    assert!(refusal.text().contains(". or .."), "{refusal}");
+    assert!(host
+        .call_from(
+            "shop/view",
+            "shop",
+            "app_write_if",
+            psio::to_pssz(&("x".to_string(), b"y".to_vec(), None::<[u8; 36]>)),
+        )
+        .unwrap_err()
+        .contains("that app's own plugin"));
+    assert!(host
+        .call_from(
+            "shop/view",
+            "shop",
+            "app_file",
+            psio::to_pssz(&("x".to_string(),))
+        )
+        .unwrap_err()
+        .contains("that app's own plugin"));
+    // No grant: the user is asked, as for `app_write`, and nothing is sent.
+    let refusal = host
+        .write_if("other", "settings.dat", b"x", None)
+        .unwrap_err();
+    assert_eq!(refusal.kind(), psibase_client_plugin::kind::NEEDS_USER);
+    assert_eq!(host.submitted.len(), sent);
+    assert_eq!(
+        host.files[path],
+        Cid::of_chunk(b"created meanwhile").to_string()
+    );
+
+    // Another app's file of the same name is another file: each writer's `was` is of its own folder.
+    host.grants.insert("thief".into(), 1000);
+    assert_eq!(host.file("thief", "settings.dat"), None);
+    assert_eq!(
+        host.write_if("thief", "settings.dat", b"its own", Some(seen.id)),
+        Ok(WriteIf::Changed(None))
+    );
+    assert_eq!(
+        host.write_if("thief", "settings.dat", b"its own", None),
+        Ok(WriteIf::Written(id(b"its own")))
+    );
+    assert_eq!(
+        host.files[path],
+        Cid::of_chunk(b"created meanwhile").to_string()
+    );
+
+    // THE UNCONDITIONAL WRITE is as it was: it says nothing of what was read and replaces what is there.
+    host.write("shop", "settings.dat", b"whoever writes last")
+        .unwrap();
+    assert_eq!(
+        host.submitted.last().unwrap(),
+        &(
+            true,
+            vec!["putChunks".to_string(), "setAppPath".to_string()]
+        )
+    );
+    assert_eq!(
+        host.read("shop", "settings.dat").as_deref(),
+        Some(&b"whoever writes last"[..])
+    );
+}
+
+/// gofractally/psibase#2624 with gofractally/psibase#3098: THE FIRST WRITE
+/// of an app the account added may be the conditional one. It is decided
+/// where every write is (`write_actions`): nobody is asked, the file
+/// store's own first grant leads the same transaction, and the write that
+/// ends it is `setAppPathIf`.
+#[test]
+fn the_first_write_of_an_added_app_may_be_the_conditional_one_and_carries_its_grant() {
+    let mut host = Host::start();
+    host.added.insert("chat".into());
+    assert_eq!(
+        host.write_if("chat", "settings", b"0123456789", None),
+        Ok(WriteIf::Written(files_api::id_of(b"0123456789")))
+    );
+    assert!(host.presented.is_empty());
+    assert_eq!(
+        host.submitted,
+        vec![(
+            true,
+            vec![
+                "grantFirst".to_string(),
+                "putChunks".to_string(),
+                "setAppPathIf".to_string()
+            ]
+        )]
+    );
+    assert_eq!(host.grants["chat"], ADDED);
+    assert_eq!(host.read("chat", "settings"), Some(b"0123456789".to_vec()));
+    assert_eq!(host.store_asked, vec!["chat".to_string()]);
+}
+
+/// THE BYTES THE HOST IS HANDED for `setAppPathIf`, as this plugin packs
+/// them (`apps::set_app_path_if_args`, the function the write itself
+/// uses), for one fixed example with `was` an id and with none: kept in a
+/// file beside the host's reader of those bytes, which is written in
+/// another language and has its own test over the same file (Supervisor
+/// `ui/src/host/set-app-path-if.vectors.json`, `consent.test.ts`). This
+/// test COMPARES the file with what is packed now, so neither side can
+/// change what it packs or reads without the other; with `UPDATE_VECTORS`
+/// set it writes the file instead.
+#[test]
+fn the_bytes_of_a_conditional_write_are_the_ones_the_hosts_reader_is_held_to() {
+    let app = "shop";
+    let path = "settings.dat";
+    let id = Cid::of_chunk(b"the file as it is written");
+    let was = Cid::of_chunk(b"the file as it was read");
+    let number = AccountNumber::from_exact(app).unwrap();
+    let hex = |bytes: Vec<u8>| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let some = hex(ipfs_client_plugin::apps::set_app_path_if_args(
+        number,
+        path,
+        &id,
+        Some(&was),
+    ));
+    let none = hex(ipfs_client_plugin::apps::set_app_path_if_args(
+        number, path, &id, None,
+    ));
+    assert_ne!(some, none);
+    let text = format!(
+        r#"{{
+ "_": "Packed by Rust: the arguments of ipfs.setAppPathIf(app, path, id, was) exactly as the Files client plugin sends them (packages/user/Ipfs/client-plugin/src/apps.rs, set_app_path_if_args). Written and compared by that crate's test tests/apps.rs (UPDATE_VECTORS=1 writes); read by consent.test.ts. Not edited by hand.",
+ "app": "{app}",
+ "path": "{path}",
+ "id": "{id}",
+ "some": {{ "was": "{was}", "hex": "{some}" }},
+ "none": {{ "was": null, "hex": "{none}" }}
+}}
+"#
+    );
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../Supervisor/ui/src/host/set-app-path-if.vectors.json"
+    );
+    if std::env::var("UPDATE_VECTORS").is_ok() {
+        std::fs::write(file, &text).unwrap();
+        return;
+    }
+    let kept = std::fs::read_to_string(file).expect("the vectors file is there");
+    assert_eq!(
+        kept, text,
+        "what the plugin packs for setAppPathIf is not what the host's reader is held to"
+    );
 }

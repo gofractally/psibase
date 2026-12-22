@@ -5,8 +5,8 @@ client-state pattern, from built artefacts only (the `.psi` packages of the buil
 prints one table and exits 1 when the result rule below is broken. `ctest -R '^client-state-audit$'`
 runs it on the build; `ctest -R '^client-state-audit-unit$'` runs the tool's own tests.
 
-The rules the checks serve are the skill `psibase-client-state` (`.claude/skills/psibase-client-state/SKILL.md`),
-each with the owner's words behind it. This file says what is built.
+The rules the checks serve are the skill `psibase-client-state` (`.agents/skills/psibase-client-state/SKILL.md`).
+This file says what is built.
 
 ## The checks
 

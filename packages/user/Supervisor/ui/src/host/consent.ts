@@ -161,12 +161,19 @@
 // that will be signed); and its verify service is on THE HOST'S list for
 // THE APP WHOSE PLUGIN ATTACHED IT (`by`; `stores.verifiers`: read from the
 // chain with nothing the plugin said; ./verifiers.ts) and is not one of the
-// chain's KEY VERIFIERS, whatever that list says. `by` is the page's own app
-// for the plugin's own `submit_with`; for a piece another app's plugin
-// attached to the page's app's shared transaction (`tx_prove`) it is that
-// plugin's app: it brings only what its own package's verify service
-// checks, into a transaction whose ACTIONS are still all the page's own app's
-// (OWN, judged as ever), or the page's and joined services' (JOINED). A
+// chain's KEY VERIFIERS, whatever that list says. WHAT A PIECE NAMES is an
+// account's literal name, or an app's name and `+255`: that app's VALIDATOR
+// (gofractally/psibase#2954; the broker's `valid_verifier`), no other
+// sub-account and no other spelling; and a validator is named only by ITS
+// OWN app's plugin (`by`), whatever a list says, as the broker holds it
+// (`anothers_validator`). The list's entry for it is that same text, the
+// app's name and `+255`, and the two are compared as texts. `by` is the
+// page's own app for the plugin's own `submit_with`; for a piece another
+// app's plugin attached to the page's app's shared transaction (`tx_prove`)
+// it is that plugin's app: it brings only what its own package's verify
+// service or its own validator checks, into a transaction whose ACTIONS are
+// still all the page's own app's (OWN, judged as ever), or the page's and
+// joined services' (JOINED). A
 // piece adds no action, so it changes nothing about whether the user is
 // asked. No list (it could not be read, or this place
 // has none): every evidence is refused. The claim and the proof are the
@@ -221,7 +228,11 @@
 // is held to a PINNED SHAPE, from the bytes alone, as fuel is:
 //   every non-fuel action is the file store's;
 //   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
-//     APP (an app's page reaches its own folder and no other app's);
+//     APP (an app's page reaches its own folder and no other app's), or
+//     `setAppPathIf(app, path, id, was)` with the same app: the same write,
+//     which the chain refuses besides where the file is not what the writer
+//     read (gofractally/psibase#3098): it writes nothing `setAppPath` could
+//     not, and less;
 //   FIRST, at most ONE `grantFirst(app)` with app = `p` (gofractally/
 //     psibase#2624: an app's first write carries its own first grant. The
 //     action names no amount: the chain gives its own figure, only where
@@ -284,7 +295,7 @@ import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
 import * as psio from "../../../../../../external/psio/js/src/index";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -355,6 +366,14 @@ export const KEY_VERIFIERS = [
     "verify-384",
 ] as const;
 const keyVerifier = (service: string) => (KEY_VERIFIERS as readonly string[]).includes(service);
+
+/**
+ * How an app's VALIDATOR is written after the app's name (gofractally/psibase#2954): an app folder's
+ * `server/validate.wasm` is the code of the app's sub-account 255, and a sub-account is its primary's name, `+` and
+ * its number. The broker's `VALIDATOR_SUFFIX` (rust/psibase_broker/src/broker.rs), to the letter: `<app>+255` is the
+ * text a plugin's piece names, and the text of the entry on the host's list (./verifiers.ts).
+ */
+export const VALIDATOR_SUFFIX = "+255";
 
 /** Why evidence is out of bounds, in the contract's words; undefined: within them. */
 export const evidenceOutOfBounds = (evidence: Evidence[]): string | undefined => {
@@ -537,9 +556,11 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
     if (rest.length < 1 || rest.length > APP_FOLDER_CHUNK_ACTIONS + 1) return `a write into an app's folder is at most ${APP_FOLDER_CHUNK_ACTIONS} putChunks and one setAppPath`;
     if (rest.some((a) => a.service !== files)) return "an action of another service is not a write into an app's folder";
     const last = rest[rest.length - 1];
-    if (last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
+    // The conditional form (`setAppPathIf`) is the same write, refused by the chain where the file changed: held to the same shape.
+    const conditional = last.method === methodNumber("setAppPathIf");
+    if (!conditional && last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
     if (rest.slice(0, -1).some((a) => a.method !== methodNumber("putChunks"))) return "before setAppPath a write into an app's folder only stores the file's bytes";
-    const write = setAppPathOf(last.data);
+    const write = conditional ? setAppPathIfOf(last.data) : setAppPathOf(last.data);
     if (!write) return "setAppPath's arguments are not a write into an app's folder";
     if (write.app !== app) return `a page of ${page} writes ${page}'s own folder, not another app's`;
     return undefined;
@@ -574,6 +595,19 @@ export const JOINABLE_GUARDED: ReadonlySet<string> = new Set(["accounts"]);
 /** A psibase account's name in the form an app has (host.ts `validApp`, the broker's `valid_app`). */
 const APP = appNamePattern;
 const isApp = (name: unknown): name is string => typeof name === "string" && APP.test(name) && !name.startsWith("x-");
+
+/**
+ * The NUMBER of what a piece of evidence names as its verify service: an account's literal name; or an app's name
+ * and exactly `+255`, that app's validator (the broker's `valid_verifier`). Undefined: neither. No other sub-account
+ * of an app and no other spelling of this one (a leading zero, a space, upper case, a second `+`), and never the `#`
+ * text of a number: what is signed for is what the piece says, to the letter.
+ */
+const verifierNumber = (name: string): bigint | undefined => {
+    if (!name.endsWith(VALIDATOR_SUFFIX)) return accountNumber(name);
+    return isApp(name.slice(0, -VALIDATOR_SUFFIX.length)) ? accountNumberFromString(name) || undefined : undefined;
+};
+/** Whether `service` (a `verifierNumber`) is a validator and NOT `app`'s own: by number, as every account is compared (the broker's `anothers_validator`). */
+const anothersValidator = (service: bigint, app: string) => (service & 0xffn) !== 0n && service - (service & 0xffn) !== accountNumber(app);
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 const no = (why: string): CheckResult => ({ ok: false, why });
@@ -821,7 +855,7 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (evidence.length === 0) return [];
             const out = evidenceOutOfBounds(evidence);
             if (out) return `evidence: ${out}`;
-            const services = evidence.map((piece) => accountNumber(piece.verifyService));
+            const services = evidence.map((piece) => verifierNumber(piece.verifyService));
             if (services.some((s) => s === undefined)) return "evidence: a verify service is not an account";
             if (evidence.some((piece) => keyVerifier(piece.verifyService))) return "evidence: a key verifier checks signatures, not evidence";
             // WHOSE LIST: the app whose plugin ATTACHED the piece (`by`), which is the page's own app for
@@ -829,7 +863,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             // bridge's page, bridge's action, relay's plugin attaching relay's own package's verifier). The
             // ACTIONS are judged apart, by the branch. Each list is read once.
             const lists = new Map<string, string[] | undefined>();
-            for (const piece of evidence) {
+            for (const [i, piece] of evidence.entries()) {
+                // A VALIDATOR IS NAMED ONLY BY ITS OWN APP'S PLUGIN, whatever a list says: another app's is no app's to
+                // name, though one package installed both. (Nothing is asked of the chain for it.)
+                if (anothersValidator(services[i]!, piece.by)) return `evidence: ${piece.verifyService} is not a verify service of ${piece.by}'s`;
                 if (!lists.has(piece.by)) {
                     const list = stores.verifiers ? await stores.verifiers(piece.by) : undefined;
                     lists.set(piece.by, Array.isArray(list) ? list : undefined);

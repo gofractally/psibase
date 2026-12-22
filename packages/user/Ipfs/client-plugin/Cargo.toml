@@ -20,6 +20,8 @@ ipfs = { path = "../service", version = "0.29.0" }
 # Whether the account added an app, and its adds that have not reached the chain: asked of the app store's plugin
 # (`appstore.files`) when an app first writes (src/apps.rs, gofractally/psibase#2624). The interface only.
 appstore-client-api = { path = "../../AppStore/client-plugin/api", version = "0.29.0" }
+# The service's events, as a subscriber is sent them (`follow`).
+event-wire = { path = "../../EventWire", version = "0.29.0" }
 # Files at a host (src/hosts.rs): the registry, the account's keys, and what x-files and its clients say to each other.
 hosts-client-api = { path = "../../Hosts/client-plugin/api", version = "0.29.0" }
 key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0.29.0" }

@@ -670,7 +670,7 @@ numbers are part of the private list.
 
 This example stops there. A full app would keep a record of the request and
 ask the person on a page of its own; the psibase repository describes that
-flow in `.claude/skills/psibase-app/SKILL.md`, "Asking another app for
+flow in `.agents/skills/psibase-app/references/asking-another-app.md`, "Asking another app for
 something".
 
 ## Common mistakes

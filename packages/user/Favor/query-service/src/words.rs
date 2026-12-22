@@ -3,14 +3,16 @@
 //!
 //! A favor is a non-binding accounting of good will or favors done; favors
 //! should balance out. The rows keep the names they were first written
-//! under (`Line`, its two limits and its signed balance; a receipt's
-//! `kind`); they are told in these words and in no others. Nothing here
-//! reads a table.
+//! under (`Line`, its two limits and its signed balance); a receipt's
+//! `kind` is the number of a `favor_core::entry::Kind`, written by the
+//! action that made it. They are told in these words and in no others.
+//! Nothing here reads a table, and nothing here reads a note.
 
-use favor::{capacity, Line, Receipt, INVITE_MEMO};
+use favor::{capacity, Line, Receipt};
+use favor_core::entry::{Kind, NO_SUCH_KIND};
 use psibase::AccountNumber;
 
-/// A tie between you and a peer in one symbol, in units (8 decimal places).
+/// A tie between you and a peer in one unit, in the unit's smallest steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Figures {
     pub peer: AccountNumber,
@@ -71,78 +73,78 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     }
 }
 
-/// The kinds of a history entry.
-pub mod kind {
-    /// You recorded a favor somebody showed you.
-    pub const SHOWN_TO_YOU: &str = "SHOWN_TO_YOU";
-    /// Somebody recorded a favor you showed them.
-    pub const SHOWN_BY_YOU: &str = "SHOWN_BY_YOU";
-    /// A favor between two others went by way of you.
-    pub const PASSED_ON: &str = "PASSED_ON";
-    /// You recorded that the peer returned a favor.
-    pub const RETURN_RECORDED: &str = "RETURN_RECORDED";
-    /// The peer recorded that you returned a favor.
-    pub const RETURNED: &str = "RETURNED";
-    /// Your inviter's favor: the fuel and the welcome gift your account began with.
-    pub const INVITE_SHOWN_TO_YOU: &str = "INVITE_SHOWN_TO_YOU";
-    /// The favor you showed an account you invited.
-    pub const INVITE_SHOWN_BY_YOU: &str = "INVITE_SHOWN_BY_YOU";
-    /// A row of a kind this code does not know (written by a later service).
-    pub const OTHER: &str = "OTHER";
-}
-
-/// The kind of a history entry, from what the receipt stores. An invite's
-/// favor is told apart by its note, which `pay` refuses: no other receipt
-/// of the kinds "sent" and "received" can carry it.
-pub fn entry_kind(stored: &str, memo: &str) -> &'static str {
-    match (stored, memo == INVITE_MEMO) {
-        ("sent", true) => kind::INVITE_SHOWN_TO_YOU,
-        ("received", true) => kind::INVITE_SHOWN_BY_YOU,
-        ("sent", false) => kind::SHOWN_TO_YOU,
-        ("received", false) => kind::SHOWN_BY_YOU,
-        ("routed", _) => kind::PASSED_ON,
-        ("repayment-recorded", _) => kind::RETURN_RECORDED,
-        ("repaid", _) => kind::RETURNED,
-        _ => kind::OTHER,
-    }
-}
-
-/// A history entry, in units.
+/// A history entry, in its unit's smallest steps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Told {
-    pub kind: &'static str,
+    pub kind: Kind,
     /// The one other person the entry is about; none for a favor passed
     /// on (it has two: `from` and `to`).
     pub peer: Option<AccountNumber>,
     /// The size of the favor the entry is about: what was shown, passed
-    /// on, or returned.
+    /// on, or returned. The same for both whom a favor is about: the one
+    /// who recorded it reads the favor's size, not what was put on their
+    /// side (that is the receipt's `sent`: the favor and what those on the
+    /// way kept).
     pub amount: u64,
     /// What you kept of a favor you passed on.
     pub earned: u64,
 }
 
-pub fn told(receipt: &Receipt) -> Told {
-    let kind = entry_kind(&receipt.kind, &receipt.memo);
+/// What the receipt says to its owner. Its kind is the one stored: the
+/// note has no part in it. A stored number that no kind has is an error
+/// ([`NO_SUCH_KIND`]): the service writes the seven kinds and no other,
+/// so such a row is not told as anything.
+pub fn told(receipt: &Receipt) -> Result<Told, &'static str> {
+    let kind = Kind::of_number(receipt.kind).ok_or(NO_SUCH_KIND)?;
     let (peer, amount) = match kind {
-        kind::SHOWN_TO_YOU | kind::INVITE_SHOWN_TO_YOU => (receipt.outgoing, receipt.sent),
-        kind::PASSED_ON => (None, receipt.sent),
-        kind::OTHER => (
-            receipt.incoming.or(receipt.outgoing),
-            receipt.received.max(receipt.sent),
-        ),
-        _ => (receipt.incoming, receipt.received),
+        // The one a favor was shown to has its size as what reached
+        // them, and what was put on their side as what went on.
+        Kind::ShownToYou | Kind::InviteShownToYou => (receipt.outgoing, receipt.received),
+        Kind::PassedOn => (None, receipt.sent),
+        Kind::ShownByYou | Kind::ReturnRecorded | Kind::Returned | Kind::InviteShownByYou => {
+            (receipt.incoming, receipt.received)
+        }
     };
-    let earned = if receipt.received > 0 && receipt.sent > 0 {
-        receipt.received.saturating_sub(receipt.sent)
-    } else {
-        0
+    // Only one a favor went by way of keeps a part of it. (The one who
+    // recorded it has both figures too, and kept nothing.)
+    let earned = match kind {
+        Kind::PassedOn if receipt.received > 0 && receipt.sent > 0 => {
+            receipt.received.saturating_sub(receipt.sent)
+        }
+        _ => 0,
     };
-    Told {
+    Ok(Told {
         kind,
         peer,
         amount,
         earned,
+    })
+}
+
+/// What is said where a row of Favor names an account the network keeps
+/// no spelling of.
+pub const NO_SUCH_ACCOUNT: &str = "A record of Favor names an account the network has no name for";
+
+/// An account's name as people write it. A number that spells its own
+/// name says it. One that does not (a name too long for a number: the
+/// number is a hash of it) is spelled by its row in Accounts, which
+/// `kept` reads; it is asked for no other number.
+///
+/// Every account a row of Favor names was an account when the row was
+/// written (the actions check it), and Accounts removes none. So a hashed
+/// number with no row, or with a row that spells nothing, is a record
+/// that is not as the service writes them: it is an error
+/// ([`NO_SUCH_ACCOUNT`]), and no empty name is answered for it.
+pub fn spelled(
+    id: AccountNumber,
+    kept: impl FnOnce(AccountNumber) -> Option<String>,
+) -> Result<String, &'static str> {
+    if !id.is_hashed() {
+        return Ok(id.to_string());
     }
+    kept(id)
+        .filter(|name| !name.is_empty())
+        .ok_or(NO_SUCH_ACCOUNT)
 }
 
 #[cfg(test)]
@@ -150,12 +152,13 @@ mod tests {
     use super::*;
     use psibase::account;
 
-    const UNIT: u64 = 100_000_000;
+    /// One `PSI` in its smallest steps (4 places).
+    const UNIT: u64 = 10_000;
 
     fn line(low_limit: u64, high_limit: u64, balance: i64) -> Line {
         Line {
             id: 1,
-            symbol: "PSI".into(),
+            unit: favor_core::PSI,
             low: account!("alice"),
             high: account!("bob"),
             low_limit,
@@ -259,26 +262,8 @@ mod tests {
         assert_eq!((seen.shown_to_you, seen.shown_by_you), (1 << 63, 0));
     }
 
-    #[test]
-    fn every_stored_kind_has_its_word() {
-        assert_eq!(entry_kind("sent", "lunch"), kind::SHOWN_TO_YOU);
-        assert_eq!(entry_kind("received", ""), kind::SHOWN_BY_YOU);
-        assert_eq!(entry_kind("routed", ""), kind::PASSED_ON);
-        assert_eq!(entry_kind("repayment-recorded", ""), kind::RETURN_RECORDED);
-        assert_eq!(entry_kind("repaid", ""), kind::RETURNED);
-        assert_eq!(entry_kind("sent", INVITE_MEMO), kind::INVITE_SHOWN_TO_YOU);
-        assert_eq!(
-            entry_kind("received", INVITE_MEMO),
-            kind::INVITE_SHOWN_BY_YOU
-        );
-        // The note makes an invite's entry of nothing but the two kinds it is written with.
-        assert_eq!(entry_kind("routed", INVITE_MEMO), kind::PASSED_ON);
-        assert_eq!(entry_kind("repaid", INVITE_MEMO), kind::RETURNED);
-        assert_eq!(entry_kind("something-new", ""), kind::OTHER);
-    }
-
     fn receipt(
-        kind: &str,
+        kind: Kind,
         incoming: Option<&str>,
         outgoing: Option<&str>,
         received: u64,
@@ -289,8 +274,8 @@ mod tests {
         Receipt {
             owner: account!("me"),
             id: 1,
-            kind: kind.into(),
-            symbol: "USD".into(),
+            kind: kind.number(),
+            unit: favor_core::USD,
             incoming: name(incoming),
             outgoing: name(outgoing),
             received,
@@ -303,20 +288,53 @@ mod tests {
     #[test]
     fn an_entry_names_the_other_person_and_the_favors_size() {
         let bob = Some(account!("bob"));
+        // Each of these is of one of the seven kinds: it is told.
+        let told = |receipt: &Receipt| super::told(receipt).expect("a kind");
         // As `pay` writes them: the one who records, the one shown to, one in between.
+        // The one who records has the favor's size as what reached them
+        // and, as what went on, what was put on their side: the favor and
+        // what those on the way kept. The favor's size is the favor's, for
+        // both whom the record is about; nothing was kept BY the recorder.
         assert_eq!(
-            told(&receipt("sent", None, Some("bob"), 0, 103, "lunch")),
+            told(&receipt(
+                Kind::ShownToYou,
+                None,
+                Some("bob"),
+                100,
+                103,
+                "lunch"
+            )),
             Told {
-                kind: kind::SHOWN_TO_YOU,
+                kind: Kind::ShownToYou,
                 peer: bob,
-                amount: 103,
+                amount: 100,
                 earned: 0
             }
         );
+        // Nobody on the way kept anything: the two are the same.
         assert_eq!(
-            told(&receipt("received", Some("bob"), None, 100, 0, "lunch")),
+            told(&receipt(
+                Kind::ShownToYou,
+                None,
+                Some("bob"),
+                100,
+                100,
+                "lunch"
+            ))
+            .amount,
+            100
+        );
+        assert_eq!(
+            told(&receipt(
+                Kind::ShownByYou,
+                Some("bob"),
+                None,
+                100,
+                0,
+                "lunch"
+            )),
             Told {
-                kind: kind::SHOWN_BY_YOU,
+                kind: Kind::ShownByYou,
                 peer: bob,
                 amount: 100,
                 earned: 0
@@ -324,7 +342,7 @@ mod tests {
         );
         assert_eq!(
             told(&receipt(
-                "routed",
+                Kind::PassedOn,
                 Some("alice"),
                 Some("carol"),
                 103,
@@ -332,7 +350,7 @@ mod tests {
                 ""
             )),
             Told {
-                kind: kind::PASSED_ON,
+                kind: Kind::PassedOn,
                 peer: None,
                 amount: 101,
                 earned: 2
@@ -340,41 +358,117 @@ mod tests {
         );
         // As `settle` writes them: both have the other as `incoming`.
         assert_eq!(
-            told(&receipt("repayment-recorded", Some("bob"), None, 5, 0, "")),
+            told(&receipt(Kind::ReturnRecorded, Some("bob"), None, 5, 0, "")),
             Told {
-                kind: kind::RETURN_RECORDED,
+                kind: Kind::ReturnRecorded,
                 peer: bob,
                 amount: 5,
                 earned: 0
             }
         );
         assert_eq!(
-            told(&receipt("repaid", Some("bob"), None, 5, 0, "")),
+            told(&receipt(Kind::Returned, Some("bob"), None, 5, 0, "")),
             Told {
-                kind: kind::RETURNED,
+                kind: Kind::Returned,
                 peer: bob,
                 amount: 5,
                 earned: 0
             }
         );
-        // As `invite_favor` writes them.
+        // As `invite_favor` writes them: kinds of their own, and no note.
         assert_eq!(
-            told(&receipt("sent", None, Some("bob"), 0, 200, INVITE_MEMO)),
+            told(&receipt(
+                Kind::InviteShownToYou,
+                None,
+                Some("bob"),
+                200,
+                200,
+                ""
+            )),
             Told {
-                kind: kind::INVITE_SHOWN_TO_YOU,
+                kind: Kind::InviteShownToYou,
                 peer: bob,
                 amount: 200,
                 earned: 0
             }
         );
         assert_eq!(
-            told(&receipt("received", Some("bob"), None, 200, 0, INVITE_MEMO)),
+            told(&receipt(
+                Kind::InviteShownByYou,
+                Some("bob"),
+                None,
+                200,
+                0,
+                ""
+            )),
             Told {
-                kind: kind::INVITE_SHOWN_BY_YOU,
+                kind: Kind::InviteShownByYou,
                 peer: bob,
                 amount: 200,
                 earned: 0
             }
+        );
+    }
+
+    /// A receipt whose kind is a number no kind has is an error, in
+    /// words: it is not told as an entry of some other kind.
+    #[test]
+    fn an_account_is_named_by_its_spelling_or_not_at_all() {
+        // A short name is its own number: nothing is looked up.
+        assert_eq!(
+            spelled(account!("alice"), |_| panic!("not asked")),
+            Ok("alice".to_string())
+        );
+        // A long one is a hash, and is spelled by the row Accounts keeps.
+        let long: psibase::AccountName = "abcdefghijklmnopqrstuvwx".parse().unwrap();
+        assert!(long.number().is_hashed());
+        assert_eq!(
+            spelled(long.number(), |id| {
+                assert_eq!(id, long.number());
+                Some("abcdefghijklmnopqrstuvwx".to_string())
+            }),
+            Ok("abcdefghijklmnopqrstuvwx".to_string())
+        );
+        // With no row, or a row that spells nothing, there is no name to
+        // give: that is said, and no empty name is answered.
+        assert_eq!(spelled(long.number(), |_| None), Err(NO_SUCH_ACCOUNT));
+        assert_eq!(
+            spelled(long.number(), |_| Some(String::new())),
+            Err(NO_SUCH_ACCOUNT)
+        );
+    }
+
+    #[test]
+    fn a_receipt_of_no_kind_is_an_error_and_not_an_entry() {
+        let mut odd = receipt(Kind::ShownToYou, Some("bob"), None, 9, 0, "");
+        for number in [0, 8, 200, 255] {
+            odd.kind = number;
+            assert_eq!(told(&odd), Err(NO_SUCH_KIND), "{number}");
+        }
+        // Each of the seven is told.
+        for kind in favor_core::entry::KINDS {
+            odd.kind = kind.number();
+            assert_eq!(told(&odd).map(|said| said.kind), Ok(kind));
+        }
+    }
+
+    #[test]
+    fn a_kind_is_the_stored_number_and_no_note_changes_it() {
+        // The words an invite's favor once carried as its note are an
+        // ordinary note: on a favor that `pay` recorded they make no
+        // invite's entry, on either side.
+        let words = "Invite: fuel and welcome gift";
+        assert_eq!(
+            told(&receipt(Kind::ShownToYou, None, Some("bob"), 7, 7, words))
+                .unwrap()
+                .kind,
+            Kind::ShownToYou
+        );
+        assert_eq!(
+            told(&receipt(Kind::ShownByYou, Some("bob"), None, 7, 0, words))
+                .unwrap()
+                .kind,
+            Kind::ShownByYou
         );
     }
 }

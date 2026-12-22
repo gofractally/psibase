@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { type NameRule, why } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, makeDummy } from "./hooks-dummy";
-import { cleanName, fits, marksOf, mount } from "./page";
+import { cleanName, fits, marksOf, mount, reasonOf } from "./page";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -17,7 +17,7 @@ const open = async (options: DummyOptions = {}) => {
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (typed: string) => {
-        const input = q<HTMLInputElement>("#name")!;
+        const input = q<HTMLInputElement>("#handle")!;
         input.value = typed;
         input.dispatchEvent(new Event("input", { bubbles: true }));
     };
@@ -57,7 +57,7 @@ describe("the name, as it is typed", () => {
     it("is changed in the field itself: the person fixes nothing", async () => {
         const page = await open();
         page.type("My Shop_12!");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("my-shop-12");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("my-shop-12");
     });
 });
 
@@ -94,6 +94,92 @@ describe("what a name still needs", () => {
     });
 });
 
+// A BUTTON THE PAGE KNOWS WOULD BE REFUSED IS OFF WITH THE REASON SHOWN, at the button. (Found with a name of 6
+// letters, "danllc": the button was off and the one thing that said why was a small grey mark under the field.)
+describe("why the button is off, said at the button", () => {
+    type Page = Awaited<ReturnType<typeof open>>;
+    const create = (page: Page) => page.q<HTMLButtonElement>("#create")!;
+    const lines = (page: Page) => [...page.root.querySelectorAll<HTMLElement>("#create-why")];
+
+    it("stands right above the button while a name is typed that cannot be sent, once", async () => {
+        const page = await open();
+        page.type("d");
+        page.type("danllc");
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toHaveLength(1);
+        expect(lines(page)[0].nextElementSibling).toBe(create(page));
+    });
+    it("says which way the length is wrong, with the rule's own number", async () => {
+        const page = await open();
+        page.type("danllc");
+        expect(lines(page).map((line) => line.textContent)).toEqual(["Name too short: 8 characters at least"]);
+        const other = await open({ rule: { ...SAMPLE_RULE, min: 12, max: 20 } });
+        other.type("danllc");
+        expect(lines(other).map((line) => line.textContent)).toEqual(["Name too short: 12 characters at least"]);
+        // (Typing cuts a name at the rule's longest: too long is said of a name that came some other way.)
+        expect(reasonOf(SAMPLE_RULE, "abcdefghijkl")).toBe("Name too long: 10 characters at most");
+    });
+    it("says the first other thing a name still needs: a digit, an end that is no hyphen", async () => {
+        const digit = await open({ rule: { ...SAMPLE_RULE, digit: true } });
+        digit.type("shopfront");
+        expect(lines(digit).map((line) => line.textContent)).toEqual(["Name needs a digit"]);
+        const page = await open();
+        page.type("shopfron-");
+        expect(lines(page).map((line) => line.textContent)).toEqual(["Name cannot end with a hyphen"]);
+        expect(reasonOf(SAMPLE_RULE, "shop_front")).toBe("Name cannot be written this way");
+    });
+    it("is not there while nothing is typed: the button is just off", async () => {
+        const page = await open();
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toEqual([]);
+        page.type("danllc");
+        page.type("");
+        expect(create(page).disabled).toBe(true);
+        expect(lines(page)).toEqual([]);
+    });
+    it("is gone when the name can be sent", async () => {
+        const page = await open();
+        page.type("danllc");
+        expect(lines(page)).toHaveLength(1);
+        page.type("danllc12");
+        expect(create(page).disabled).toBe(false);
+        expect(lines(page)).toEqual([]);
+    });
+    it("is what the button is described by while it is there", async () => {
+        const page = await open();
+        page.type("danllc");
+        const by = create(page).getAttribute("aria-describedby");
+        expect(by).toBe(lines(page)[0].id);
+        expect(document.getElementById(by!)!.textContent).toBe("Name too short: 8 characters at least");
+    });
+    it("and the button is described by nothing when it is not there", async () => {
+        const page = await open();
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+        page.type("danllc");
+        page.type("danllc12");
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+        page.type("danllc");
+        page.type("");
+        expect(create(page).hasAttribute("aria-describedby")).toBe(false);
+    });
+    it("follows the rule when the page is handed another and draws the form again", async () => {
+        const page = await open();
+        page.type("shop");
+        expect(lines(page).map((line) => line.textContent)).toEqual(["Name too short: 8 characters at least"]);
+        page.hooks.setRule({ ...SAMPLE_RULE, min: 6 });
+        expect(lines(page).map((line) => line.textContent)).toEqual(["Name too short: 6 characters at least"]);
+        expect(create(page).getAttribute("aria-describedby")).toBe("create-why");
+        page.hooks.setRule({ ...SAMPLE_RULE, min: 3 });
+        expect(lines(page)).toEqual([]);
+        expect(create(page).disabled).toBe(false);
+    });
+    it("leaves the marks under the field as they are", async () => {
+        const page = await open();
+        page.type("danllc");
+        expect([...page.root.querySelectorAll<HTMLElement>("[data-mark]")].map((mark) => [mark.dataset.mark, mark.dataset.met, mark.textContent])).toEqual([["length", "false", "8–10 characters"]]);
+    });
+});
+
 describe("the owner", () => {
     it("is whoever is signed in, shown as a fact and not as a field", async () => {
         const page = await open({ user: "carol" });
@@ -113,7 +199,7 @@ describe("creating", () => {
         expect(page.q("#created-row")!.dataset.account).toBe("shop-front");
         expect(page.q("#created-row")!.textContent).toContain("@shop-front");
         expect(page.q("#created-row")!.textContent).toContain("Owned by @alice");
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
     });
     it("sends nothing for a name that does not fit, however it is asked", async () => {
         const page = await open();
@@ -148,8 +234,8 @@ describe("creating", () => {
         page.type("bobsmith1");
         await page.press("#create");
         expect(page.q("#problem")!.textContent).toBe("The name bobsmith1 is already taken. Choose another.");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("bobsmith1");
-        expect(page.q("#name")!.getAttribute("aria-invalid")).toBe("true");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("bobsmith1");
+        expect(page.q("#handle")!.getAttribute("aria-invalid")).toBe("true");
         expect(page.q("#created-row")).toBeNull();
         page.type("bobsmith2");
         expect(page.q("#problem")).toBeNull();
@@ -187,14 +273,14 @@ describe("what is watched", () => {
         await settle();
         expect(page.q('[data-owned="shopfront"]')).toBeNull();
         expect(page.q("#problem")!.textContent).toBe("The network did not take it.");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shopfront");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("shopfront");
     });
     it("follows the rule when it is handed another, keeping what is typed", async () => {
         const page = await open();
         page.type("shop");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(true);
         page.hooks.setRule({ ...SAMPLE_RULE, min: 3 });
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("shop");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("shop");
         expect(page.q<HTMLButtonElement>("#create")!.disabled).toBe(false);
     });
     it("lists nothing where the hooks watch no such list, and still shows what the press made", async () => {
@@ -235,14 +321,14 @@ describe("after it is made", () => {
         page.type("shopfront");
         await page.press("#create");
         await page.press("#another");
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("");
     });
 });
 
 describe("nobody signed in", () => {
     it("has the sign-in press and no form", async () => {
         const page = await open({ user: "" });
-        expect(page.q("#name")).toBeNull();
+        expect(page.q("#handle")).toBeNull();
         await page.press("#sign-in");
         expect(page.hooks.calls).toEqual(["sign-in"]);
     });
@@ -251,7 +337,7 @@ describe("nobody signed in", () => {
         page.type("shopfront");
         page.hooks.become("carol");
         await settle();
-        expect(page.q<HTMLInputElement>("#name")!.value).toBe("");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("");
         expect(page.q("#owner")!.textContent).toContain("@carol");
     });
 });

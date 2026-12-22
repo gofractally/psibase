@@ -9,7 +9,8 @@ import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, DENI
 import { accountName as hashedText, accountNumber as encodeAccountName } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
+import writeIf from "./set-app-path-if.vectors.json";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -314,6 +315,54 @@ describe("AN APP'S FOLDER: a write into the page's own app's folder of the user'
     it("fuel leads it as it leads any transaction, and no evidence rides on it", async () => {
         expect(await check([...fuel(), chunk, put()], { ...under, fuel: 2 })).toBe("app-folder");
         expect(await check([chunk, put()], { ...under, evidence: [{ verifyService: "verify-eth", claim: Uint8Array.of(1), proof: Uint8Array.of(2), by: "shop" }] })).toMatch(/evidence/);
+    });
+    it("THE CONDITIONAL WRITE (setAppPathIf: refused by the chain where the file changed since it was read) is the same write, held to the same shape", async () => {
+        const putIf = (app = "shop", path = "settings.dat", id = ID, was: string | null = ID) => act("ipfs", "setAppPathIf", packSetAppPathIf({ app: n(app), path, id, was }));
+        // Signed: with the bytes or alone, saying an id or that nothing was there.
+        expect(await check([chunk, putIf()], under)).toBe("app-folder");
+        expect(await check([putIf()], under)).toBe("app-folder");
+        expect(await check([chunk, putIf("shop", "settings.dat", ID, null)], under)).toBe("app-folder");
+        // An app's FIRST write may be this one: its own grantFirst leads it as it leads the other form (gofractally/psibase#2624), and no other app's does.
+        expect(await check([first(), chunk, putIf()], under)).toBe("app-folder");
+        expect(await check([first(), putIf("shop", "settings.dat", ID, null)], under)).toBe("app-folder");
+        expect(await check([first("home"), chunk, putIf()], under)).toMatch(/^app-folder: a page of shop is granted shop's own folder, not another app's$/);
+        // Refused: another app's folder; any other action beside it; two writes; more bytes than one write stores.
+        expect(await check([chunk, putIf("home")], under)).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
+        expect(await check([putIf("ipfs")], under)).toMatch(/^app-folder: a page of shop writes shop's own folder, not another app's$/);
+        const rx = /^app-folder: /;
+        expect(await check([act("ipfs", "setPath"), putIf()], under)).toMatch(rx);
+        expect(await check([act("ipfs", "setPathIf")], under)).toMatch(rx);
+        expect(await check([putIf(), act("ipfs", "unpin")], under)).toMatch(rx);
+        expect(await check([putIf(), putIf()], under)).toMatch(rx);
+        expect(await check([put(), putIf()], under)).toMatch(rx);
+        expect(await check([chunk, chunk, putIf()], under)).toMatch(rx);
+        // Arguments that are not exactly setAppPathIf's: cut bytes, and its own under the other form's name.
+        const good = packSetAppPathIf({ app: n("shop"), path: "a", id: ID, was: ID });
+        expect(await check([act("ipfs", "setAppPath", good)], under)).toMatch(rx);
+        expect(await check([act("ipfs", "setAppPathIf", good.slice(0, good.length - 60))], under)).toMatch(rx);
+        expect(await check([act("ipfs", "setAppPathIf", Uint8Array.of(1, 2, 3))], under)).toMatch(rx);
+        expect(setAppPathIfOf(good)).toEqual({ app: n("shop"), path: "a", id: ID, was: ID });
+        expect(setAppPathIfOf(packSetAppPathIf({ app: n("shop"), path: "a", id: ID, was: null }))).toEqual({ app: n("shop"), path: "a", id: ID, was: null });
+        // Not under the file store, and never from the terminal page: as the other form.
+        expect(await check([putIf()], {})).toMatch(/an action of another service is not signed for a page of shop unasked/);
+        expect(await check([putIf()], { ...under, shell: "cli" })).toMatch(/a standing permission is not used from the terminal page/);
+        // The page's app entered as nobody.
+        expect(await check([putIf()], under, { entered: { ipfs: "alice" } })).toMatch(/not-signed-in: shop/);
+    });
+    it("THE BYTES THE FILES PLUGIN REALLY PACKS for setAppPathIf (Rust-made: set-app-path-if.vectors.json) are read to their values and signed, with `was` an id and with none", async () => {
+        // Not bytes this codec packed: the plugin's own (packages/user/Ipfs/client-plugin/src/apps.rs, set_app_path_if_args), which its test holds the file to.
+        expect(writeIf.some.hex).not.toBe(writeIf.none.hex);
+        for (const vector of [writeIf.some, writeIf.none]) {
+            const data = fromHex(vector.hex);
+            expect(setAppPathIfOf(data), `was ${vector.was}`).toEqual({ app: n(writeIf.app), path: writeIf.path, id: writeIf.id, was: vector.was });
+            expect(await check([chunk, act("ipfs", "setAppPathIf", data)], under), `was ${vector.was}`).toBe("app-folder");
+            expect(await check([act("ipfs", "setAppPathIf", data)], under), `was ${vector.was}`).toBe("app-folder");
+            // And what this codec packs for the same values is the same bytes.
+            expect(Array.from(packSetAppPathIf({ app: n(writeIf.app), path: writeIf.path, id: writeIf.id, was: vector.was })), `was ${vector.was}`).toEqual(Array.from(data));
+        }
+        expect(writeIf.app).toBe("shop");
+        expect(writeIf.some.was).not.toBeNull();
+        expect(writeIf.none.was).toBeNull();
     });
     it("the service's action is named as this check names it (setAppPath, putChunks in the file store's source)", () => {
         const source = readFileSync(new URL("../../../../Ipfs/service/src/lib.rs", import.meta.url), "utf8");
