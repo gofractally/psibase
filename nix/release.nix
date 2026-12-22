@@ -156,7 +156,7 @@ let
 
   # Some lockfiles take a crate from a git fork at the same name and version that
   # others take from crates.io, so git crates are kept in a directory of their own.
-  cargoVendor = pkgs.runCommand "psibase-cargo-vendor" { } ''
+  mkCargoVendor = locks: pkgs.runCommand "psibase-cargo-vendor" { } ''
     mkdir -p $out/registry $out/git
     ${lib.concatMapStrings (lockFile:
       let
@@ -173,17 +173,18 @@ let
             ln -s "$crate" "$dir/$name"
           fi
         done
-      '') cargoLocks}
+      '') locks}
   '';
+  cargoVendor = mkCargoVendor cargoLocks;
 
   # A git source is replaced only by a section that names the same repository and
   # the same rev (or branch, or tag) as the dependency does.
-  gitSources = lib.unique (lib.concatMap
+  gitSources = locks: lib.unique (lib.concatMap
     (lockFile: map (p: builtins.head (lib.splitString "#" (lib.removePrefix "git+" p.source)))
       (lib.filter fromGit (lockPackages lockFile)))
-    cargoLocks);
+    locks);
 
-  cargoConfig = pkgs.writeText "psibase-cargo-config.toml" (''
+  mkCargoConfig = locks: vendor: pkgs.writeText "psibase-cargo-config.toml" (''
     [net]
     offline = true
 
@@ -191,10 +192,10 @@ let
     replace-with = "vendored-sources"
 
     [source.vendored-sources]
-    directory = "${cargoVendor}/registry"
+    directory = "${vendor}/registry"
 
     [source.vendored-git]
-    directory = "${cargoVendor}/git"
+    directory = "${vendor}/git"
   '' + lib.concatMapStrings (spec:
     let
       parts = lib.splitString "?" spec;
@@ -209,42 +210,86 @@ let
         ${builtins.head p} = "${builtins.elemAt p 1}"
       '') query + ''
       replace-with = "vendored-git"
-    '') gitSources);
+    '') (gitSources locks));
+  cargoConfig = mkCargoConfig cargoLocks cargoVendor;
 
   yarn = import ./yarn-cache.nix { inherit pkgs src yarnBerry nodejs24; };
   yarnCache = yarn.cache;
 
-  # Build the vault-capable node without the SDK, web apps or test-only crash points.
-  rustNode = stdenv.mkDerivation {
-    pname = "psinode-rs";
-    inherit version src;
-    nativeBuildInputs = [ rustToolchain pkgs.pkg-config pkgs.cmake pkgs.python3 pkgs.perl ];
-    buildInputs = [ pkgs.openssl pkgs.zlib llvmPackages.libclang ];
-    LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
-    dontUseCmakeConfigure = true;
-    postPatch = ''
-      ln -sfn ${psio} external/psio
-      ln -sfn ${psitri} external/psitri
-      ln -sfn ${ucc} external/ucc
-      ln -sfn ${psizam} external/psizam
-    '';
-    buildPhase = ''
-      runHook preBuild
-      export CARGO_HOME=$TMPDIR/cargo-home
-      mkdir -p "$CARGO_HOME"
-      cp ${cargoConfig} "$CARGO_HOME/config.toml"
-      export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
-      export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
-      cargo build --frozen --release --manifest-path rust/node/Cargo.toml \
-        --target-dir "$TMPDIR/target" -j "$NIX_BUILD_CORES" -p psinode --bin psinode-rs
-      runHook postBuild
-    '';
-    installPhase = ''
-      runHook preInstall
-      install -Dm755 "$TMPDIR/target/release/psinode-rs" "$out/bin/psinode-rs"
-      runHook postInstall
-    '';
-    meta.mainProgram = "psinode-rs";
+  # Cargo reads the workspace even when building just one binary. Keep the
+  # node and SDK workspaces separate, including their vendored lockfiles.
+  rustTool = { name, crate, workspace, sources, extraLocks ? [ ] }:
+    let
+      toolSrc = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions [
+          sources
+          ../rust/psibase
+          ../rust/psibase_names
+          ../rust/psibase_macros
+          ../rust/rust-workspace-hack
+          # rust/psibase/src/lib.rs imports this module by path.
+          ../packages/user/Ipfs/core/src
+        ];
+      };
+      locks = map (path: "${toolSrc}/${path}") ([ "${workspace}/Cargo.lock" ] ++ extraLocks);
+      config = mkCargoConfig locks (mkCargoVendor locks);
+    in stdenv.mkDerivation {
+      pname = name;
+      inherit version;
+      src = toolSrc;
+      nativeBuildInputs = [ rustToolchain pkgs.pkg-config pkgs.cmake pkgs.python3 pkgs.perl ];
+      buildInputs = [ pkgs.openssl pkgs.zlib llvmPackages.libclang ];
+      LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
+      dontUseCmakeConfigure = true;
+      postPatch = ''
+        mkdir -p external
+        ln -s ${psio} external/psio
+      '';
+      buildPhase = ''
+        runHook preBuild
+        export CARGO_HOME=$TMPDIR/cargo-home
+        mkdir -p "$CARGO_HOME"
+        cp ${config} "$CARGO_HOME/config.toml"
+        export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
+        export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${stdenv.cc}/bin/gcc
+        cargo build --frozen --release --manifest-path ${workspace}/Cargo.toml \
+          --target-dir "$TMPDIR/target" -j "$NIX_BUILD_CORES" -p ${crate} --bin ${name}
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 "$TMPDIR/target/release/${name}" "$out/bin/${name}"
+        runHook postInstall
+      '';
+      meta.mainProgram = name;
+    };
+
+  nodeTool = args: rustTool (args // {
+    workspace = "rust/node";
+    sources = lib.fileset.unions [
+      ../rust/node
+      ../rust/Cargo.toml
+      ../rust/psibase_app_keys
+      ../rust/psibase_vault
+    ];
+  });
+  rustNode = nodeTool { name = "psinode-rs"; crate = "psinode"; };
+  rustTester = nodeTool { name = "psitest-rs"; crate = "psitest"; };
+  cargoPsibase = rustTool {
+    name = "cargo-psibase";
+    crate = "cargo-psibase";
+    workspace = "rust";
+    # Cargo discovers targets from workspace members' manifests and entry
+    # points, even for members it won't compile. Exclude the node workspace.
+    sources = lib.fileset.unions [
+      (lib.fileset.difference (lib.fileset.fileFilter (file:
+        builtins.elem file.name [ "Cargo.toml" "lib.rs" "main.rs" ]
+      ) ../rust) ../rust/node)
+      ../rust/Cargo.lock
+      ../rust/cargo-psibase
+    ];
+    extraLocks = [ "rust/cargo-psibase/service_wasi_polyfill/Cargo.lock" ];
   };
 
   psibase = stdenv.mkDerivation {
@@ -357,6 +402,8 @@ let
         -DFETCHCONTENT_SOURCE_DIR_PSIZAM=${psizam} \
         -DFETCHCONTENT_SOURCE_DIR_SIMDJSON=${simdjson} \
         -DPSIBASE_NPM=${offlineNpm}/bin/npm \
+        -DPSIBASE_CARGO_PSIBASE=${lib.getExe cargoPsibase} \
+        -DPSIBASE_TESTER_EXECUTABLE=${lib.getExe rustTester} \
         -DFORCE_COLORED_OUTPUT=OFF
 
       runHook postConfigure
@@ -399,6 +446,8 @@ in
     default = psibase;
     psibase = psibase;
     psinode-rs = rustNode;
+    psitest-rs = rustTester;
+    cargo-psibase = cargoPsibase;
     wasm-deps = wasmDeps;
     cargo-vendor = cargoVendor;
     yarn-cache = yarnCache;

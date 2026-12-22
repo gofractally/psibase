@@ -66,6 +66,36 @@ pub const fn is_content_id(handle: &Handle) -> bool {
 /// is set (`SetIcon`), by what the content store says the file's size is.
 pub const MAX_ICON_BYTES: u64 = 32 * 1024;
 
+/// WHAT A TOKEN IS, IN ITS ISSUER'S WORDS (`Describe`,
+/// gofractally/psibase#2987): the bounds of the three texts. Each is one
+/// line of text. They are shown BESIDE the token's unique name, never in
+/// its place: none of them is unique, and nothing here makes one so.
+///
+/// The display name, in bytes of UTF-8.
+pub const MAX_DISPLAY_NAME: usize = 32;
+/// The description, in characters (60), and in the bytes they may take
+/// (four a character: 240). Both are held.
+pub const MAX_DESCRIPTION_CHARS: usize = 60;
+pub const MAX_DESCRIPTION: usize = 4 * MAX_DESCRIPTION_CHARS;
+/// The words on a coin's rim (a bond's date), in bytes of UTF-8.
+pub const MAX_RIM: usize = 16;
+/// A trustee's name for one of its kinds of account (`NameKind`), in
+/// bytes of UTF-8.
+pub const MAX_KIND_NAME: usize = 24;
+
+/// Whether a text is ONE LINE: it holds no control character (U+0000 to
+/// U+001F, and U+007F to U+009F: a line feed, a tab, an escape, a
+/// delete, the next-line mark U+0085) and neither of the two separators
+/// that end a line or a paragraph (U+2028, U+2029). This is all the
+/// service asks of a text beyond its length: what is shown of it, and
+/// how (marks that turn the direction of writing among them), is the
+/// showing program's to hold to its own rule.
+pub fn one_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+}
+
 /// The longest memo, in bytes of UTF-8 (which may be fewer characters).
 pub const MAX_MEMO: usize = 80;
 /// The most `data` a transfer may carry, in bytes.
@@ -427,6 +457,16 @@ errors! {
     EmptyNeedsKeepZero => "an escrow opened empty needs the term that keeps it at zero (32)",
     HistoryBySetHistory => "this setting is turned on and off with setHistory",
     HistoryNeedsSeesAll => "only a token created to let its issuer see all keeps a history for its issuer",
+    DisplayNameTooLong => "display name longer than 32 bytes",
+    DescriptionTooLong => "description longer than 60 characters",
+    RimTooLong => "rim longer than 16 bytes",
+    NotOneLine => "not one line of text",
+    NoMark => "the account has no mark",
+    MarkNotStored => "the mark's file is not in the file store: store it first",
+    MarkTooLarge => "a mark's file is at most 32,768 bytes",
+    KindNotFree => "a trustee names its kinds of account from 16 up",
+    KindNameTooLong => "kind name longer than 24 bytes",
+    BadHalves => "the halves are two other tokens that exist",
 }
 
 impl Error {

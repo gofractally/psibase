@@ -60,7 +60,7 @@ impl Host {
             .iter()
             .map(|(id, state, account)| {
                 format!(
-                    r#"{{"id":{id},"address":"a{id}","fuel":"100.0000","gift":"100.0000","label":"psi","favor":"200.0000","favorSymbol":"PSI","state":"{state}","account":"{account}","expires":{},"reclaimable":false}}"#,
+                    r#"{{"id":{id},"address":"a{id}","fuel":"100.0000","gift":"100.0000","label":"psi","favor":"200.0000","favorUnits":"2000000","favorSymbol":"PSI","state":"{state}","account":"{account}","expires":{},"reclaimable":false}}"#,
                     1_797_000_000 + id
                 )
             })

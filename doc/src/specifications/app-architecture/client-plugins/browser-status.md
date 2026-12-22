@@ -1,0 +1,151 @@
+# Browser implementation
+
+[Client plugins](../client-plugins.md) / [What is built](status.md)
+
+In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, and by
+`src/host/*.test.ts`):
+
+- `packages/user/Supervisor/ui/src/host/`: `supervisor.wasm` driven as wasm, a client plugin over the plain boundary with the six inert WASI
+  imports, the one event socket (packed, not JSON), persistent tables in IndexedDB with
+  binding to an adapter, and the frame's side: who is signed in from the device's record and
+  their token from the legacy key store each time a host starts, a transaction packed by the
+  legacy supervisor runtime and signed by the vault.
+
+`supervisor.wasm`'s interface for a host that is not Rust (`rust/psibase_broker/src/wasm.rs`)
+is what the browser host drives (`host/broker.ts`); it does not carry `Broker::sign` or
+`end_presentation`.
+
+The page entry point is `packages/user/CommonApi/common/packages/common-lib/src/client-plugin.ts`.
+Examples include `packages/shared-ui/lib/host-session.ts`, `host-only.ts`, `supervisor.ts`
+and `packages/user/Chat/ui/src/identity.ts`.
+
+## Sessions and permissions
+
+- **Nothing of a credential is kept at rest by the host.** The token is read from the legacy
+  key store when a host starts and held in memory. What the host does keep is named in
+  `host/storage-keys.ts` (the plugins' persistent tables, in IndexedDB, keyed by chain, user
+  and app), and `clearHostState(app?)` there removes it: all of it when the browser is signed
+  out or the network's chain id changes. With an app it removes one app's; logging one app
+  out does NOT call it (the next point says when it must).
+- `clientPlugin()` in common-lib: calls, events, state, sessions, `onPresent`.
+- **Logging one app out does not clear what its plugin keeps on this device** (the user's
+  kept choices survive signing back in). Some of what is kept are grants another app relies
+  on: tokens' standing permissions, profiles' Permission table. That is safe only because
+  a grant is honoured only while the user is signed in to the app that keeps it. For a
+  TRANSACTION under a kept grant that is enforced where it is signed (the check, STANDING:
+  the granting app must be entered as the same user; the grant itself is the owning
+  plugin's row and its word (`under`); the host keeps no record of it), with tests. For a READ under a kept grant (profiles' Permission) it is not
+  yet enforced by the host: a plugin no page opened is not loaded in the browser host, so
+  nothing can exercise one; it MUST be enforced (a check of the granting app's session
+  before any cross-app delivery, with a test) in the same change that builds loading such a
+  plugin. If that check is ever not possible, the one-app logout must call
+  `clearHostState(app)` instead.
+
+## Reads and receipts
+
+- **Reads and receipts say their block in the browser host too** (host.ts, as
+  `rust/clpsi/src/driver.rs`): `host.read` answers the bytes with the node's `Psibase-Block`
+  and `Psibase-Block-Id`; `query`, `read` and `host.read_at(query, block)` are asked for at the
+  floor of the page views they are for (`Psibase-At-Least-Block`, gofractally/psibase#2425;
+  `read_at` at its own block where that is higher), and an answer below it is judged by
+  `host/floor.ts` as [block consistency](blocks.md) says: asked again at most 3
+  times 350 ms apart (once, at once, after an answer the node parked), then given as it is
+  with its stamp; more than 3 blocks short drops the floor. Tests: `host/host-floor.test.ts` (a
+  played node that ignores the header and one that honours it), `host/deps.test.ts`,
+  `host/host-read.test.ts`. _The floor of the user's own transaction holds for a write too:_ a receipt
+  names the block its transaction is in while that block is still being produced, and the
+  node tries the next transaction against its last head, so a transaction that depends on
+  the one before would be refused for a state that does not have it yet; the host does not
+  send one until it has seen the node's head at or above the floor (nothing is asked when a
+  read or an event already showed it; otherwise the event socket's blocks say it, or one
+  small stamped request of the supervisor's own origin, asked again 34 times 300 ms apart,
+  and at that bound the transaction fails as the host's, not sent). Nothing refused is re-sent
+  blind from the browser, and no transaction is pushed twice: so a receipt's block is always
+  that of a first push (a node names a later block when a transaction already applied is
+  pushed again, gofractally/psibase#2368; a host that re-sends must keep the first reply's). _A host transaction waits for its block, not
+  for finality:_ its push is sent with `wait_for=block` (what counts for a plugin is that
+  the transaction is in a block that queries read; finality is a later status), and
+  `Applied.block` is `block` of that reply's body (read where the legacy `transact`
+  plugin's push is answered: `Supervisor.pushAnswered`), the node's own word. A reply
+  that names no block gives no receipt: the block is never guessed.
+- **A receipt through the host is of APPLICATION; a legacy page's is of finality.** A
+  transaction a client plugin submits through the browser host returns when it is applied,
+  in the block being produced; the same action sent by a legacy page returns at finality
+  (the legacy `transact` plugin asks for no wait and the node's default is `final`). So a
+  page that shows such a receipt treats it as PROVISIONAL (gofractally/psibase#2357, "A
+  write's block"): block N is still being produced when the reply is sent, and may never be
+  finished or may be replaced; it is confirmed by a read or an event stamped at or above N.
+  What the plugin runtime already does about it: a row a plugin changed by its own write is
+  tagged (N, no id) and is provisional; a read stamped below N is dropped, one at or above
+  N replaces it and supplies the id; and if nothing at or above N has come within the bound
+  (5 s) the row is read again rather than kept on the write's word. What is NOT built: the
+  status stream that would say `final` (or that the block was replaced) for a transaction
+  (#2311, section 9a): today nothing tells a page that a receipt's block became final.
+  _The floor outlives the host:_ the host that holds the session's floor ends with its last
+  tab, so the only tab loaded again right after a receipt would start a host that reads
+  below the user's own write; the frame that had the transaction signed therefore writes
+  the receipt's block and the time at the supervisor's origin (`localStorage`,
+  `psibase-client-host-floor:<chain>:<user>` = `{ floor, at }`: a block number and a time,
+  no credential, removed by `clearHostState()`), a frame that greets a host within ten
+  seconds of it states that block in its hello, and a host started or joined with one takes
+  the higher of it and its own (floor-record.ts; an older or malformed record is never
+  stated: a stale block would hold every read until the bound). (On Safari that record is
+  seen only under pages of the same app: [Safari isolation](signing.md#safari-and-session-isolation).)
+  A host service this host does not have is refused
+  as `no such method: <name>`, the one form a plugin recognises
+  (`Error::is_unknown_method`), in the browser host and in the broker's own arm.
+
+## Consent
+
+- **Consent step one:** the [signing check](signing.md) in
+  host.ts, frame.ts and `Supervisor.hostSubmit`; the broker's
+  `under`, `fuel`; in the browser the broker asks the fuel app's plugin,
+  having the host load `vserver`'s and `tokens`'s plugins when a transaction first needs
+  them. _What is signed for a client plugin through the browser host is
+  what was checked, on a network that bills too._ The refill is in the checked list, the legacy
+  refill is answered "nothing" for a host transaction, and the pushed transaction is compared
+  with the checked list; `e2e/client-host.mjs` holds it to a billed chain (its FUEL steps
+  read the pushed transaction's actions: a page's own transaction with a refill due is
+  exactly the two pinned fuel actions and the page's, the fill being what is missing to the
+  level kept on the device; changing the setting pushes no transaction; a legacy page's
+  transaction carries no refill; with auto-fill off on the device nothing is added). What
+  remains, by name: a transaction under a STANDING
+  permission is refused on WebKit (the session of the app that keeps the permission cannot
+  be established there); a plugin that no page has opened is not loaded, so a payment under
+  a standing permission needs a page of the app that keeps the permission open in the same
+  browser; and CONFIRMED (the user is asked by the host) is not built: such a transaction
+  is refused, not sent unasked.
+  The plugins' side: a standing permission is a row of the plugin's own table and nothing
+  else (tokens' `Standing` and `StandingTo`, Profiles' `Permission`, accounts' `Trusted`):
+  written on a request the plugin's own view started, removed when it is taken back or
+  given up, and read by the plugin each time it decides. No host is told of one (the host keeps no
+  record of them, and has no `host::vouch` / `host::unvouch`).
+- **What step two owes for a standing permission to work without a tab of the app that
+  keeps it: loading a plugin no page has opened.** Today the shop's payment starts only
+  while a page of the wallet is open in the same browser (`e2e/client-host.mjs` keeps one
+  open and says so); otherwise the shop is answered "no client plugin tokens". The design,
+  the same as the fuel app's path today (`load_fuel` / `fuel_loaded`): when a request is
+  addressed to an app whose plugin is not loaded, the broker PARKS that request (a bounded
+  number, for a bounded time) and tells the host by the notification host call `load`
+  { app }; the host asks `sites` for the version of that app's `/client/client-plugin.wasm`,
+  fetches it by version with the user's token, starts it under the SAME user's host, and
+  answers `loaded(app, added)`; the broker then delivers the parked request, or fails it
+  "no client plugin <app>". The condition that comes in the same change: before another
+  app's request is delivered to a plugin loaded this way, the host checks that the legacy key
+  store has that app entered as the same user ("a kept grant needs its app's session"),
+  and loads nothing otherwise.
+- The shared worker (plan A): two tabs of one user are one host and one session; a
+  transaction is signed by the frame of a tab that has a page of the app that started it.
+- **Not built in the browser:** the elected tab (plan B); the vault signing the transaction it is shown (`ks/sign-tx`); the question to the user for a transaction that crosses
+  apps (such a transaction is refused, not sent unasked), and with it its NAMED CONDITION,
+  "a kept grant needs its app's session": before any request of one app is delivered to
+  another app's plugin, the host checks that the user is signed in to that other app in
+  this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
+  app's page to the front for `present`; loading a plugin that another plugin addresses and no
+  page has opened; a query in a form
+  other than GraphQL text for services without [compiled query support](transport.md).
+
+`ConsentStores` has no independent grant store. `host/tables.ts` stores the rows
+for the owning plugin. A `vouch` or `unvouch` name in the Tokens test stub
+(`client-plugin/tests/callers.rs`) does not describe a host service.
+`Broker::presentation_undecided` is exported by `rust/psibase_broker/src/wasm.rs`.
