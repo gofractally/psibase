@@ -17,7 +17,9 @@
 // form's one grid is held there: both field boxes one width, the faces in one column, "Approvals needed" on one
 // line) and an owner removed again; the "?" at the price (by a press, and from the keyboard: its guide lies over
 // the form, Create account stays where it was and in the window, and a press outside it or Escape closes it); the
-// link under the form to "A separate
+// image beside the name (its tip is its guide's question; a press opens the guide, which has the credit for the
+// robots' drawings with the licence's own page; so does Enter with the keyboard at the image, and Escape closes
+// it); the link under the form to "A separate
 // account", its Continue and the way back; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of
 // the welcome, "How it works", a card's "i", the link to the long text, and the ways back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
@@ -58,6 +60,8 @@ fs.mkdirSync(shots, { recursive: true });
 const { notAPersonsWord, wordsDrawn } = await import("../src/plain-words.ts");
 // What a field that is nobody's sign-in says, and the words a password manager reads: the library's own source.
 const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import("../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
+// The guide an account's image opens, and the credit for the robots' drawings: the library's own words.
+const { IMAGE_GUIDE, ROBOT_CREDIT, robotCredit } = await import("../../../../../user/CommonApi/common/packages/common-lib/src/image-guide.ts");
 
 let failed = 0;
 /** The image of the name the walk types first, as the first window drew it: the second is held to it. */
@@ -318,6 +322,69 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await page.waitForSelector("#price-guide [data-example]");
     await page.keyboard.press("Escape");
     held((await closed()) && (await page.locator("#price-help").evaluate((help) => document.activeElement === help)), "Escape closes it, and the person is at the “?” still");
+
+    // THE IMAGE IS THE WAY TO ITS GUIDE, AND THE GUIDE HAS THE CREDIT FOR THE ROBOTS' DRAWINGS. The image's tip is
+    // the guide's question. A press on it opens the guide over the page, whole in the window: the library's examples,
+    // each drawn, with its one line, and last the credit, which names who drew the robots, where they are from and
+    // the licence, the licence's name a link to the licence's own page.
+    const tip = await page.locator("#handle-image").evaluate((image) => [image.tagName, image.title, image.getAttribute("aria-label")].join(" | "));
+    held(tip === ["BUTTON", IMAGE_GUIDE.title, IMAGE_GUIDE.title].join(" | "), `the image is a control whose tip, and whose name to somebody who hears the page, is its guide's question: ${tip}`);
+    const guideOpen = () => page.waitForSelector("#image-guide[open]", { timeout: 5000 }).then(
+        () => true,
+        () => false,
+    );
+    const guideGone = () => page.waitForSelector("#image-guide", { state: "detached", timeout: 5000 }).then(
+        () => true,
+        () => false,
+    );
+    await press("#handle-image", "the image beside the name");
+    const opened = await guideOpen();
+    held(opened, "a press on the image opens its guide");
+    if (opened) {
+        const guide = await page.locator("#image-guide").evaluate((dialog) => {
+            const credit = dialog.querySelector("#image-credit");
+            const at = credit?.getBoundingClientRect();
+            const sides = [...dialog.querySelectorAll(".guide-image")].map((image) => {
+                const [box, drawing] = [image.getBoundingClientRect(), image.querySelector("svg")?.getBoundingClientRect()];
+                return drawing && Math.round(drawing.width) === Math.round(box.width) && Math.round(drawing.height) === Math.round(box.height) ? `${Math.round(box.width)} by ${Math.round(box.height)}` : "not drawn";
+            });
+            return {
+                title: dialog.querySelector("h2")?.textContent,
+                lines: [...dialog.querySelectorAll("[data-shows] p")].map((line) => line.textContent),
+                sides,
+                robots: dialog.querySelectorAll(".guide-image svg g path").length,
+                pictures: dialog.querySelectorAll(".guide-image svg image").length,
+                credit: credit?.textContent ?? "",
+                links: [...(credit?.querySelectorAll("a") ?? [])].map((link) => `${link.textContent} -> ${link.href}`),
+                // (What is at the credit's first letters is the credit: nothing lies over it, and the guide's own box
+                // does not cut it off.)
+                onTop: !!at && credit.contains(document.elementFromPoint(at.left + 8, at.top + 8)),
+                last: !!credit && dialog.lastElementChild === credit,
+            };
+        });
+        const images = IMAGE_GUIDE.examples.flatMap((one) => one.images);
+        held(guide.title === IMAGE_GUIDE.title && guide.lines.join(" | ") === IMAGE_GUIDE.examples.map((one) => one.line).join(" | "), `the guide is the library's: its question, and one line an example (${guide.lines.length} lines)`);
+        held(
+            guide.sides.length === images.length && guide.sides.every((side) => side === "56 by 56") && guide.robots > 3 && guide.pictures === images.filter((image) => image.picture).length,
+            `each example is drawn: ${guide.sides.join(", ")}; ${guide.robots} of a robot's parts, ${guide.pictures} pictures`,
+        );
+        held(
+            guide.credit === robotCredit() && /Zikri Kader/.test(guide.credit) && /Robohash/.test(guide.credit) && /CC BY 4\.0/.test(guide.credit) && guide.links.join() === `${ROBOT_CREDIT.licence.words} -> ${ROBOT_CREDIT.licence.href}` && guide.last,
+            `the credit for the robots' drawings can be reached from the form: the guide's last line, with the licence's own page (${guide.credit} ${guide.links.join()})`,
+        );
+        held((await inView("#image-guide")) && guide.onTop && (await inView("#image-credit")), "the guide lies over the page, whole in the window, with the credit in sight");
+        await shot("form-image-guide");
+        await press("#image-guide-close", "the guide's “×”");
+        held(await guideGone(), "its “×” closes it, and it is gone from the page");
+        // FROM THE KEYBOARD: with the image the one the keyboard is at, Enter opens the guide; Escape closes it, and the
+        // person is at the image again. (The walk puts the keyboard there itself, as at the "?".)
+        await page.locator("#handle-image").focus();
+        await page.keyboard.press("Enter");
+        held(await guideOpen(), "with the keyboard at the image, Enter opens the guide");
+        await page.keyboard.press("Escape");
+        held((await guideGone()) && (await page.locator("#handle-image").evaluate((image) => document.activeElement === image)), "Escape closes it, and the person is at the image again");
+        held((await page.locator("#handle").inputValue()) === "rent-fund-9" && (await createAt()) === before, "and the form is as it was: the name, and Create account where it stood");
+    }
 
     // CREATE ACCOUNT: back on the list at once, the row being made; then made.
     await press("#create", "Create account");

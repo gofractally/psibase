@@ -173,7 +173,7 @@ document.body.append(
             el("li", {}, "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone)."),
             el("li", {}, "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference."),
             el("li", {}, "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you."),
-            el("li", {}, "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn."),
+            el("li", {}, "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn. Choosing the picture opens its guide, with the credit for the robots' drawings; the guide speaks of a picture of your own and of an image with no rim, and neither is sold on any network yet (issue 3075)."),
         ),
     ),
 );

@@ -5,11 +5,12 @@
 //   the name first, and BESIDE IT THE IMAGE THE ACCOUNT OF THAT NAME WOULD HAVE, drawn anew at each key (the
 //   library's `namePreview`, common-lib `name-preview.ts`: worked out on the device from the name alone, as every
 //   page draws that account). Its place is a square of the form's own that is there from the start and never
-//   changes, so nothing moves as the person types; with nothing typed it is drawn empty. It has no caption, and it
-//   says nothing to somebody who hears the page: the name is in the field. (The robot inside the rim is drawn where
-//   the build hands over the robots' parts, `drawn.robots`; without them the rim alone.) THE FORM IS ONE GRID: a
-//   column of faces (that image, and under it each owner's) and a column of what is written, so both field boxes
-//   are one width
+//   changes, so nothing moves as the person types; with nothing typed it is drawn empty. It has no caption. (The
+//   robot inside the rim is drawn where the build hands over the robots' parts, `drawn.robots`; without them the
+//   rim alone.) THE IMAGE IS THE WAY TO ITS GUIDE (account-image.ts): its tip is the guide's question, and choosing
+//   it, by a press or from the keyboard, opens why every account has an image of its own, with the credit for the
+//   robots' drawings. THE FORM IS ONE GRID: a column of faces (that image, and under it each owner's) and a column
+//   of what is written, so both field boxes are one width
 //   under the name WHAT THE NAME COSTS and nothing else. NO LIST OF WHAT A NAME MUST BE STANDS
 //   UNDER IT: the field keeps to the rule by itself as the person types (below). WHERE THE RULE HAS NO SHORTEST
 //   LENGTH (names are bought by their length: a short one is dear, not forbidden) a short name's only gate is its
@@ -55,8 +56,10 @@
 // waits for nothing, and another account can be started while that one is on its way.
 import { type NamePreviewOptions, namePreview } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+import type { RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 import { cleanName, keepTyped } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
+import { opensImageGuide } from "./account-image";
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
 import { CROSS, type Child, avatar, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
@@ -212,6 +215,17 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     let stopExamples = () => {};
     /** The image beside the name is drawn for the field of the form as it was last built: that one's end. */
     let stopImage = () => {};
+    /** The image is the way to its guide: the end of that, for the image as it was last built. */
+    let stopGuide = () => {};
+    /** The robots' parts once they are here: what the guide's examples are drawn with. */
+    let parts: RobotParts | undefined;
+    if (drawn.robots && typeof (drawn.robots as Promise<RobotParts>).then === "function") {
+        (drawn.robots as Promise<RobotParts>).then(
+            (arrived) => void (parts = arrived),
+            // (They could not be fetched: each image is its rim alone, here as beside the name.)
+            () => {},
+        );
+    } else parts = drawn.robots as RobotParts | undefined;
 
     const again = makings.list().find((one) => one.refused !== null && one.draft.name === edit)?.draft;
     let at: Form = again
@@ -411,9 +425,9 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         const adding = quietField(el("input", { enterkeyhint: "done" }), ADDED);
         adding.value = at.adding;
         const add = button("Add", "add", addPerson, "in-field", !at.adding);
-        // (The image's place: the form's own, of one size whatever is drawn in it. Nothing of it is said aloud: the
-        // name it is of is in the field beside it.)
-        const image = el("span", { class: "name-image", id: NAME_IMAGE.id, "aria-hidden": "true" });
+        // (The image's place: the form's own, of one size whatever is drawn in it. A button: it opens the image's
+        // guide, and is called by the guide's question. The name it is of is in the field beside it.)
+        const image = el("button", { class: "name-image", id: NAME_IMAGE.id, type: "button" });
         const made = el(
             "form",
             { class: "card", id: "new-account", novalidate: true, "data-shared": String(shared) },
@@ -499,6 +513,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         // image is of the name as the field holds it once it is kept to the rule, never of what was typed.)
         stopImage();
         stopImage = namePreview(input, image, { size: NAME_IMAGE.size, robots: drawn.robots }).stop;
+        stopGuide();
+        stopGuide = opensImageGuide(image, root, () => parts);
         return made;
     };
 
@@ -548,6 +564,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             stopQuote();
             stopExamples();
             stopImage();
+            stopGuide();
             heedOutside(false);
         },
     };

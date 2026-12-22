@@ -3,10 +3,13 @@
 // make (making.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { GUIDE_PICTURE, type GuideImage, IMAGE_GUIDE, ROBOT_CREDIT, robotCredit } from "../../../../../user/CommonApi/common/packages/common-lib/src/image-guide";
 import { namePreviewOf } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
+import { personCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/person-coin";
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 import { ROBOT_PARTS, type RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
+import { IMAGE_GUIDE_AT } from "./account-image";
 import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { type Drawn, type MakingHooks, type Makings, NAME_IMAGE, figure, lacks, makingsOf, mountMaking, said } from "./making";
@@ -420,14 +423,14 @@ describe("the image beside the name", () => {
         return place.innerHTML;
     };
 
-    it("has its place from the start, beside the field: empty with nothing typed, with no caption and nothing said aloud", async () => {
+    it("has its place from the start, beside the field: empty with nothing typed, and with no caption", async () => {
         const page = await open({}, { robots: ROBOT_PARTS });
         const place = page.q(IMAGE)!;
         // (Beside the field, in the form itself: the place, then the field.)
         expect.soft([place.parentElement!.id, place.nextElementSibling]).toEqual(["new-account", page.q("label.name-field")]);
         // (No account's image for no name: the empty place, and no robot of "".)
         expect.soft(place.innerHTML).toBe(drawnAs(imageOf("")));
-        expect.soft([place.textContent, place.getAttribute("aria-hidden"), place.getAttribute("title")]).toEqual(["", "true", null]);
+        expect.soft(place.textContent).toBe("");
         // (One picture at the name, and no other drawing above it.)
         expect.soft(page.root.querySelectorAll("#new-account .hero, #new-account svg.big").length).toBe(0);
     });
@@ -486,6 +489,94 @@ describe("the image beside the name", () => {
         // (What was the form's field is typed into still: nothing draws for it.)
         page.type("#handle", "rent-fund-9");
         expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund", ROBOT_PARTS)));
+    });
+});
+
+describe("the guide the image opens", () => {
+    const IMAGE = `#${NAME_IMAGE.id}`;
+    const GUIDE = `#${IMAGE_GUIDE_AT.id}`;
+    const drawnAs = (markup: string) => {
+        const place = document.createElement("span");
+        place.innerHTML = markup;
+        return place.innerHTML;
+    };
+    /** An example's image as the library draws it at the guide's size. */
+    const shown = (image: GuideImage, robots?: RobotParts) => drawnAs(personCoin(image.account, { size: IMAGE_GUIDE_AT.size, picture: image.picture ? GUIDE_PICTURE : undefined, rim: image.rim, robots }).svg);
+    const images = (guide: HTMLElement) => [...guide.querySelectorAll<HTMLElement>("[data-shows]")].map((row) => [...row.querySelectorAll(".guide-image")].map((image) => image.innerHTML));
+
+    it("is one press from the image, which says so: a button whose tip and whose name are the guide's question; the press is not the form's", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        page.type("#handle", "rent-fund");
+        const image = page.q<HTMLButtonElement>(IMAGE)!;
+        expect.soft([image.tagName, image.type, image.title, image.getAttribute("aria-label"), image.getAttribute("aria-haspopup")]).toEqual(["BUTTON", "button", IMAGE_GUIDE.title, IMAGE_GUIDE.title, "dialog"]);
+        expect.soft(page.q(GUIDE)).toBeNull();
+        await page.press(IMAGE);
+        const guide = page.q<HTMLDialogElement>(GUIDE)!;
+        expect.soft([guide.tagName, guide.open, guide.getAttribute("aria-labelledby"), page.q(`#${IMAGE_GUIDE_AT.title}`)?.textContent]).toEqual(["DIALOG", true, IMAGE_GUIDE_AT.title, IMAGE_GUIDE.title]);
+        expect.soft([page.asked(), page.left.times, page.q<HTMLInputElement>("#handle")!.value]).toEqual([[], 0, "rent-fund"]);
+    });
+
+    it("shows the library's examples, each as what it says with its one line, and last the credit for the robots' drawings with the licence's own page", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        await page.press(IMAGE);
+        const guide = page.q<HTMLDialogElement>(GUIDE)!;
+        const rows = [...guide.querySelectorAll<HTMLElement>("[data-shows]")];
+        expect.soft(rows.map((row) => [row.dataset.shows, row.querySelector("p")?.textContent, [...row.querySelectorAll(".called")].map((called) => called.textContent), row.querySelectorAll(".then").length])).toEqual(
+            IMAGE_GUIDE.examples.map((one) => [one.id, one.line, one.images.filter((image) => image.called).map((image) => image.called), one.becomes ? 1 : 0]),
+        );
+        expect.soft(images(guide)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image, ROBOT_PARTS))));
+        const credit = guide.querySelector<HTMLElement>(`#${IMAGE_GUIDE_AT.credit}`)!;
+        expect.soft(credit.textContent).toBe(robotCredit());
+        expect.soft(guide.lastElementChild).toBe(credit);
+        expect.soft([...credit.querySelectorAll("a")].map((link) => [link.getAttribute("href"), link.textContent, link.getAttribute("target"), link.getAttribute("rel")])).toEqual([[ROBOT_CREDIT.licence.href, ROBOT_CREDIT.licence.words, "_blank", "noopener noreferrer"]]);
+        expect.soft(notAPersonsWord(wordsDrawn(page.root))).toBe("");
+    });
+
+    it("draws its examples with the robots' parts the form has when it is opened: none, and an image is its rim or its picture alone; promised, with the robots once they are there", async () => {
+        const plain = await open();
+        await plain.press(IMAGE);
+        expect.soft(images(plain.q(GUIDE)!)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image))));
+        // (The credit is there all the same: the guide is one, whatever this page could draw.)
+        expect.soft(plain.q(`#${IMAGE_GUIDE_AT.credit}`)?.textContent).toBe(robotCredit());
+        let arrive = (_parts: RobotParts) => {};
+        const later = await open({}, { robots: new Promise<RobotParts>((done) => (arrive = done)) });
+        await later.press(IMAGE);
+        expect.soft(images(later.q(GUIDE)!)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image))));
+        await later.press(`#${IMAGE_GUIDE_AT.close}`);
+        arrive(ROBOT_PARTS);
+        await settle();
+        await later.press(IMAGE);
+        expect.soft(images(later.q(GUIDE)!)).toEqual(IMAGE_GUIDE.examples.map((one) => one.images.map((image) => shown(image, ROBOT_PARTS))));
+        // (A robot is something to see: the two drawings of the robot's example are not one.)
+        expect.soft(shown(IMAGE_GUIDE.examples[1].images[0], ROBOT_PARTS)).not.toBe(shown(IMAGE_GUIDE.examples[1].images[0]));
+    });
+
+    it("is closed by its “×” and is then gone from the page; opened again it is one and never two; and it goes with the form", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        await page.press(IMAGE);
+        // (The image again while it is open: still one.)
+        await page.press(IMAGE);
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(1);
+        await page.press(`#${IMAGE_GUIDE_AT.close}`);
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(0);
+        await page.press(IMAGE);
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(1);
+        // (As the form is drawn anew, the image is its way still: an owner added, and the guide opens.)
+        await page.press(`#${IMAGE_GUIDE_AT.close}`);
+        await page.add("bob2");
+        await page.press(IMAGE);
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(1);
+        // (The guide is of the image it was opened from: a form drawn anew, here with one approval fewer, has none open.)
+        await page.press("#fewer");
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(0);
+        await page.press(IMAGE);
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(1);
+        const image = page.q(IMAGE)!;
+        page.mounted.stop();
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(0);
+        // (What was the form's image opens nothing any more.)
+        image.click();
+        expect.soft(page.root.querySelectorAll(GUIDE).length).toBe(0);
     });
 });
 

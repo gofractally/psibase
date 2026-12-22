@@ -103,9 +103,30 @@ small.state { color: var(--muted); font-size: 0.9rem; }
    width, one left edge. What is not of a face or a field (the title, the approvals, the action) has the whole width. */
 #new-account { --face: 64px; --between: 0.7rem; display: grid; grid-template-columns: var(--face) minmax(0, 1fr); column-gap: var(--between); align-items: center; }
 #new-account > * { grid-column: 1 / -1; }
-/* The image's place: a square that is there from the start and never changes, whatever is typed. */
+/* The image's place: a square that is there from the start and never changes, whatever is typed. It is a button
+   (the way to the image's guide) that looks like the image and nothing else. */
 #new-account > .name-image { grid-column: 1; width: var(--face); height: var(--face); }
+button.name-image { min-width: 0; min-height: 0; padding: 0; border: 0; background: none; border-radius: 50%; }
 .name-image svg { display: block; }
+/* THE GUIDE OF AN ACCOUNT'S IMAGE (account-image.ts): over the page, in the middle of the window. Each example is
+   what it shows and its one line beside it; the credit is last and small. */
+dialog.image-guide { width: min(24rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; padding: 0.6rem 0.7rem 1.1rem 1.1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }
+dialog.image-guide::backdrop { background: rgb(0 0 0 / 0.45); }
+.image-guide .guide-head { display: flex; align-items: flex-start; gap: 0.5rem; }
+.image-guide h2 { flex: 1; margin: 0.55rem 0 0; font-size: 1.1rem; line-height: 1.3; }
+.image-guide button.close { flex: none; min-height: 44px; width: 44px; padding: 0; border: 0; background: none; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--muted); }
+.image-guide .guide-shows { list-style: none; margin: 0.7rem 0.4rem 0 0; padding: 0; display: grid; gap: 0.9rem; }
+.image-guide .guide-shows li { display: grid; grid-template-columns: 8.4rem minmax(0, 1fr); gap: 0.8rem; align-items: center; }
+.image-guide .drawing { display: flex; align-items: flex-start; justify-content: center; gap: 0.4rem; }
+.image-guide .guide-image { flex: none; width: 56px; height: 56px; }
+.image-guide .guide-image svg { display: block; }
+.image-guide .called { display: grid; justify-items: center; gap: 0.15rem; font-size: 0.75rem; color: var(--muted); }
+.image-guide .then { align-self: center; color: var(--muted); }
+.image-guide .guide-shows p { margin: 0; font-size: 0.95rem; line-height: 1.35; }
+.image-guide .credit { margin: 1rem 0.4rem 0 0; font-size: 0.78rem; line-height: 1.45; color: var(--muted); }
+/* (The licence's name is a link in the middle of a small sentence: it is 44 px high to a finger, and the line it
+   stands in is no higher for it.) */
+.image-guide .credit a { display: inline-block; max-width: 100%; padding: 14px 0; margin: -14px 0; color: inherit; text-decoration: underline; }
 #new-account > .name-field, #new-account > .name-facts { grid-column: 2; }
 /* (Beside the image the name's field gives of its sides and of its letters' size to the name: an everyday name of
    the longest length is in sight, whole, at a phone's width too. Both fields start their "@" at one place.) */
