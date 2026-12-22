@@ -321,6 +321,10 @@ faults! {
     CaPartsNotKept = "", "a cover in part does not add to its group's running sums of what the covers bought and charged: a member's event says nothing of them";
     CaPaidDueForgotten = "", "what the pool's row could not pay the orders a cover bought from is recorded nowhere: the PAID row stays short of it";
     CaPaidDueNotFirst = "", "a hand-over does not pay the PAID row what the pool's row owes it: the orders wait though the pool's row holds it";
+    RaAtomsNotCounted = "", "the filing counts all the collateral the margin row holds: no atoms are kept for a cover's own roundings";
+    RaDebtNotCounted = "", "the filing counts the collateral for what is owed alone, not for the atom more a cover buys when it rounds the debt up";
+    RaNotLocked = "", "the atoms the filing did not count are not written as the group's: no cover finds them";
+    RaSpentInPart = "", "a cover in part folds its group's rounding allowance into the collateral it leaves counted: the group stands at its line with none";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

@@ -66,6 +66,10 @@ pub struct Member {
     pub units: u128,
     /// The counted collateral his row keeps.
     pub held: u64,
+    /// His rounding allowance: the units his collateral is counted for besides his own,
+    /// and the atoms no test counted. A cover in part leaves him both.
+    pub extra: u128,
+    pub allow: u64,
     pub principal: u64,
     pub cost: u64,
     /// AS HIS ROW WAS LAST WRITTEN: its units, what it counted, and what the loan cost.
@@ -93,6 +97,8 @@ impl Member {
             round: p.round,
             units: p.units,
             held: p.held,
+            extra: p.extra,
+            allow: p.allow,
             principal: p.principal,
             cost: p.cost,
             units_then: p.units,
@@ -133,7 +139,7 @@ impl Member {
         self.cost -= paid_part(self.cost, covered, self.units, Faults::NONE);
         self.units -= covered;
         self.low -= ceil(self.low, c.num as u128, GRAIN as u128);
-        self.held = counted(self.units, c.written).expect("it fits");
+        self.held = counted(self.units + self.extra, c.written).expect("it fits") + self.allow;
         self.ratio = c.written;
     }
 }

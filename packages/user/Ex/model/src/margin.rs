@@ -223,6 +223,14 @@ pub struct Position {
     pub seen: u32,
     pub bought: W,
     pub charged: W,
+    /// THE ROUNDING ALLOWANCE it was filed with (`CoverParams.rounding_debt`,
+    /// `rounding_atoms`, as they stood then). `extra`: the units of that many
+    /// atoms of debt, which its collateral is counted for besides its own (a
+    /// cover cuts its own units and never these). `allow`: the atoms of its
+    /// collateral no test counted. Both are in `held`:
+    /// `held = counted(units + extra, ratio) + allow`.
+    pub extra: u128,
+    pub allow: u64,
 }
 
 /// What a step holds (T `RatioLevel`). Keyed by (market, token owed, step).
@@ -280,6 +288,12 @@ pub struct Step {
     /// `floor(units * (now - then) / kept)` of his own row's figures.
     pub bought: crate::wide::W,
     pub charged: crate::wide::W,
+    /// THE ROUNDING ALLOWANCE of the group: the sums of its members'
+    /// `Position.extra` and `Position.allow`. A cover in part leaves both as
+    /// they are (the collateral it leaves is counted for `units + extra`, and
+    /// `allow` atoms stay aside); a cover of the whole step may spend them.
+    pub extra: u128,
+    pub allow: u64,
 }
 
 impl Step {
@@ -1238,7 +1252,13 @@ impl Book {
                     } else {
                         self.ratio(market, p.token, p.step, f)
                     };
-                    let counts = counted(x, ratio).ok_or("overflow")?;
+                    // (Its allowance stays its own through a cover in part: the collateral
+                    // counted for its units and the `extra`, and the atoms kept aside.)
+                    let counts = x
+                        .checked_add(p.extra)
+                        .and_then(|u| counted(u, ratio))
+                        .and_then(|c| c.checked_add(p.allow))
+                        .ok_or("overflow")?;
                     now.keeps = counts.min(p.held);
                     let paid = p.units.saturating_sub(x);
                     now.principal -= paid_part(p.principal, paid, p.units, f);
@@ -1424,12 +1444,14 @@ impl Run {
                 st.units = st.units.checked_sub(p.units).ok_or(alarm)?;
                 st.locked = st.locked.checked_sub(p.held).ok_or(alarm)?;
                 st.held = st.held.checked_sub(p.held).ok_or(alarm)?;
+                st.extra = st.extra.checked_sub(p.extra).ok_or(alarm)?;
+                st.allow = st.allow.checked_sub(p.allow).ok_or(alarm)?;
                 st.members -= 1;
                 book.filed
                     .remove(&(mk, p.token, p.step, p.round, p.seen, key.0.clone()));
                 if st.members == 0 {
                     // (The group's collateral was its last member's.)
-                    if st.locked != 0 || st.held != 0 {
+                    if st.locked != 0 || st.held != 0 || st.extra != 0 || st.allow != 0 {
                         return no(alarm);
                     }
                     // WHAT THE ROUNDINGS LEFT OF THE GROUP'S UNITS (spare units no member
@@ -1586,25 +1608,53 @@ impl Run {
                 collateral += rests;
             }
         }
+        // THE ROUNDING ALLOWANCE: the collateral is counted `rounding_atoms` FEWER than
+        // the row holds, and for `rounding_debt` atoms MORE than is owed (`extra` units:
+        // what that many atoms are in units now, rounded up). Every test below reads the
+        // step this files on, so each of them counts both.
+        // PLANTED (RaAtomsNotCounted, RaDebtNotCounted): the one or the other is not.
+        let cp = self.m.s2.markets[&mk].params.cover;
+        let allow = if f.has(Fault::RaAtomsNotCounted) {
+            0
+        } else {
+            cp.rounding_atoms as u64
+        };
+        let extra = {
+            let debt = &self.m.s2.margin.debts[&(mk, d)];
+            if cp.rounding_debt == 0 || debt.sd == 0 || f.has(Fault::RaDebtNotCounted) {
+                0
+            } else {
+                w(fp(cp.rounding_debt as u64))
+                    .mul(w(debt.shares))
+                    .div_ceil(w(debt.sd))
+                    .to_u128()
+                    .ok_or("overflow")?
+            }
+        };
+        let answers = p.units.checked_add(extra).ok_or("overflow")?;
+        let counts = collateral.checked_sub(allow);
         // (Part 3, the coordinator's reading: where the ladder's step for the collateral
         // carries a ratio a cover wrote above it, the next one down that it reaches.)
-        let filed = file(p.units, collateral, f).and_then(|mut step| {
-            let book = &self.m.s2.margin;
-            // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
-            let above = |step: i32| {
-                book.steps
-                    .get(&(mk, d, step))
-                    .filter(|s| !s.ratio.is_zero())
-                    .is_some_and(|s| counted(p.units, s.ratio).is_none_or(|c| c > collateral))
-            };
-            while !f.has(Fault::CvFiledAtLadder) && above(step) {
-                step -= LADDER_STRIDE;
-                if step < -LADDER_SPAN {
-                    return None;
+        let filed = counts
+            .and_then(|c| file(answers, c, f))
+            .and_then(|mut step| {
+                let book = &self.m.s2.margin;
+                let collateral = counts.expect("it was there");
+                // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
+                let above = |step: i32| {
+                    book.steps
+                        .get(&(mk, d, step))
+                        .filter(|s| !s.ratio.is_zero())
+                        .is_some_and(|s| counted(answers, s.ratio).is_none_or(|c| c > collateral))
+                };
+                while !f.has(Fault::CvFiledAtLadder) && above(step) {
+                    step -= LADDER_STRIDE;
+                    if step < -LADDER_SPAN {
+                        return None;
+                    }
                 }
-            }
-            Some(step)
-        });
+                Some(step)
+            });
         let Some(step) = filed else {
             return no(if loaned {
                 text::UNDER_OPENING
@@ -1628,10 +1678,20 @@ impl Run {
             return no(text::STEPS_MAX);
         }
         let st = book.steps.entry(sk).or_insert_with(|| Step::made(round));
-        let locked = counted(p.units, ratio).expect("it fits");
+        // What of its own row is the group's: the collateral counted, and the atoms no
+        // test counted.
+        // PLANTED (RaNotLocked): the atoms no test counted are not the group's; they are
+        // free to leave, and no cover finds them.
+        let kept_aside = if f.has(Fault::RaNotLocked) { 0 } else { allow };
+        let locked = counted(answers, ratio)
+            .and_then(|c| c.checked_add(kept_aside))
+            .expect("it fits");
+        (p.extra, p.allow) = (extra, kept_aside);
         st.units += p.units;
         st.locked += locked;
         st.held += locked;
+        st.extra += extra;
+        st.allow += kept_aside;
         st.members += 1;
         debt.steps += fresh as u32;
         let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
@@ -1975,6 +2035,8 @@ pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
         keeps: u64,
         members: u32,
         behind: u32,
+        extra: u128,
+        allow: u64,
     }
     let mut live: BTreeMap<(u32, u32, i32), Sum> = BTreeMap::new();
     let mut closed: BTreeMap<(u32, u32, i32, u32), Sum> = BTreeMap::new();
@@ -2018,6 +2080,8 @@ pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
         s.held += p.held;
         s.keeps += now.keeps;
         s.members += 1;
+        s.extra += p.extra;
+        s.allow += p.allow;
         filed.insert((*mk, p.token, p.step, p.round, p.seen, who.clone()));
     }
     if live.len() != book.steps.len() {
@@ -2047,6 +2111,8 @@ pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
         let adds = s.held == st.held
             && s.members == st.members
             && s.behind == st.behind
+            && s.extra == st.extra
+            && s.allow == st.allow
             && s.units <= st.units
             && s.keeps <= st.locked
             && (st.behind != 0 || (st.locked == st.held && st.slack == 0));

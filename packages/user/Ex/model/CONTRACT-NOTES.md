@@ -11029,3 +11029,97 @@ where there were one for each cover and account), in the transfers out of the co
 **NOT DONE HERE.** The judge (`judge/judge.rs`) compares positions and steps with T atom by
 atom after every step: it must read `position` and allow the bounds above where a hand-over
 answers for more than one cover; it was not changed and not run.
+
+## 22 Dec, 03:30: THE ROUNDING ALLOWANCE (two parameters; the filing counts them; a cover may spend them)
+
+**WHY.** A cover buys whole atoms and pays whole atoms. The debt is rounded up to an atom
+(`ceil_atoms`), the purchase from the pool rounds up an atom, the fee rounds up an atom, and
+a step's share of a batch rounds up an atom. Every test of "enough collateral" is exact
+arithmetic on a ratio, so a position whose collateral is a few atoms can pass them all and
+still cost its cover an atom or two more than it holds. The model as it stood refused
+nothing of this: a borrower who paid back all but a few atoms and took his collateral out
+to the last atom was left in a state where NO DEFAULT fails (`fault: cover short`).
+
+**THE TWO PARAMETERS**, appended to `MarginParams` after `sweep` (the 27th and 28th field;
+event 16 carries them in this order; u32 like the rest; rule 21's `bad params` above
+`ROUNDING_MOST`, 1,000):
+
+| schema name | default | what it is |
+|---|---|---|
+| `roundingAtoms` | 3 | atoms of collateral every test counts FEWER than the margin row holds |
+| `roundingDebt` | 1 | atoms of debt every test counts MORE than the position owes |
+
+0 and 0: T's own figures, as before.
+
+**WHERE THEY ARE COUNTED: THE FILING, AND SO EVERY TEST.** `margin_end` files a position on
+the greatest step whose counted collateral for `units + extra` is at most `collateral -
+roundingAtoms`; `extra` is what `roundingDebt` atoms are in units at that moment
+(`ceil(roundingDebt * 2^32 * Debt.shares / Debt.sd)`). The opening test, the test of a
+take-out, the filing after a pay-back, the step's capacity and the line itself all read the
+step, so each of them counts both. A row that holds fewer atoms than `roundingAtoms` files
+nowhere (the action's own refusal: `under the opening margin`, `collateral in use`,
+`under the maintenance margin`). No minimum loan; nothing is written off against the pool.
+
+**THE ROWS.** `Position` gains `extra` (units) and `allow` (atoms), as it was filed:
+`held = counted(units + extra, ratio) + allow`. `Step` gains their sums, `extra` and
+`allow`. The atoms are LOCKED with the position, in the borrower's own margin row, as its
+counted collateral is: they are part of `held`, and of the group's `locked`.
+
+**A COVER.** A cover of the WHOLE step pays out of all the group's `locked`, the allowance
+in it; what it does not spend is in the surplus the members keep, shared by units as the
+rest of the surplus is. A cover IN PART leaves the allowance aside: what it may spend is
+`locked - slack - allow`, the ratio it writes is what is left over `kept units + extra`
+(a hair down, as before), and the group's new `locked` is
+`counted(kept units + extra, ratio) + (members - 1) + allow`. A member brought to date
+keeps `counted(his units + his extra, ratio) + his allow` (never more than his row was
+counted for). So a group covered in part stands inside its line with its allowance whole,
+as each member was filed. `extra` is not cut by a cover: it stays the units of the atoms of
+debt it was filed for (interest only makes an atom fewer units).
+
+**THE LEAST FIGURES, AND WHY TWO.** `tests/rounding.rs` SEARCHES for a counter-example: a
+borrower borrows, pays back all but 1 to 1,000 atoms and takes his collateral out to the
+last atom the rules let go; then the price moves against him up to his line and past it;
+alone, beside a large position, and beside another small one; both tokens owed; pools where
+an atom of base is worth 150, 1 and 1/150 atoms of quote. After every action every
+invariant is held, NO DEFAULT among them, and no action may end in an alarm. What it finds
+(2,160 plays for each pair, loans of 10,000 and of 15,000 atoms, run once on 22 Dec; the
+tests that stay play the 1,080 of the one loan size, and the printing test prints the
+table for those):
+
+| `roundingAtoms`, `roundingDebt` | plays that are counter-examples |
+|---|---|
+| 0, 0 (the model as it stood) | 630: every pool, both tokens |
+| 3, 0 | 127: all where an atom of the token owed is worth 150 of the collateral |
+| 0, 1 | 358: where it is worth one or a 150th |
+| 1, 1 | 3: two small steps covered as one purchase, at their line |
+| 2, 1 | none |
+| 3, 1 (the defaults) | none |
+
+No count of collateral atoms alone does: where one atom of the token owed is worth many of
+the collateral (a short of the dear token; in a market of BTC at 8 decimals against a
+dollar at 6, one satoshi is worth about 600 atoms of the dollar), the atom the cover rounds
+the debt up by costs that many. Hence the second parameter, in atoms of DEBT. With it, by
+the roundings: one atom for the fee, one for the purchase where a batch shares it, and one
+more for each price level of resting orders the purchase passes (each level's payment
+rounds up). 2 is the least the search leaves standing where a cover buys from the pool; the
+default 3 allows one level of orders. The search does not play covers through resting
+orders: that part is reasoning, not a found figure.
+
+**PLANTED FAULTS**, 4 new, family "": `RaAtomsNotCounted`, `RaDebtNotCounted` and
+`RaNotLocked` (the atoms counted in the filing and not written as the group's) are each
+found by the search with the defaults (`tests/rounding.rs`); `RaSpentInPart` (a cover in
+part folds the allowance into what it leaves counted) ends in the model's own alarm in the
+play of a cover in part (`tests/margin.rs`), whose check of the written ratio now reads the
+allowance kept aside.
+
+**THE CHECKS THAT MOVED.** `margin::check_state` holds a step's `extra` and `allow` to its
+members' sums. The per-borrower reference (`tests/common/per_borrower.rs`) keeps a member's
+allowance through a cover in part; `tests/cover_accounting.rs` and the fuzz hold as before,
+with the defaults in force. `tests/tape.rs` pins the long play's cover row at its new
+figures (0.01188781 base for 502.3158 quote; it was 0.01188809 for 502.3273).
+
+**THE VECTORS** (`ex-vec gen`): all 95 files of `vectors/stage2` changed: every one in the
+parameter list (the two new names). 21 also in figures of positions, covers and what
+follows from them, because every position now holds its allowance: `play-*` (13),
+`cover-stream-falling`, `-interest`, `-loan`, `-orders`, `-quiet`, `-rising`, `chase-again`
+and `margin-pool-before-trade`.

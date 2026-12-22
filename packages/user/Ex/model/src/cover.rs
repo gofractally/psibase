@@ -32,11 +32,27 @@ pub struct CoverParams {
     /// actions and, so that no claim stays open for ever, by everybody's.
     /// 0: by their own actions alone. At most `SWEEP_MOST`.
     pub sweep: u32,
+    /// THE ROUNDING ALLOWANCE, collateral side (22 Dec): every test of "enough
+    /// collateral" (the filing, and so the opening test, every take-out, every
+    /// pay-back and the line itself) counts this many atoms FEWER than the
+    /// margin row holds. They stay locked with the position, in its own row,
+    /// and a cover may spend them: what a cover's own roundings cost (the
+    /// purchase, the fee and the shares of a batch each round up a whole atom)
+    /// is then there before the line is reached. 0: none (T's own figures).
+    pub rounding_atoms: u32,
+    /// THE ROUNDING ALLOWANCE, debt side: the same tests count this many atoms
+    /// MORE than the position owes. A cover buys the debt rounded up to a
+    /// whole atom, and where one atom of the token owed is worth many of the
+    /// collateral no fixed count of collateral atoms pays for that. 0: none.
+    pub rounding_debt: u32,
 }
 
 /// The most `sweep` may be (rule 21's `bad params`): what one action is ever
 /// asked to hand over for besides its own sender.
 pub const SWEEP_MOST: u32 = 16;
+/// The most either rounding allowance may be (rule 21's `bad params`): an
+/// allowance is for roundings, a few atoms; nobody sets a margin with it.
+pub const ROUNDING_MOST: u32 = 1_000;
 
 impl Default for CoverParams {
     /// T's figures (`Params::r4()`).
@@ -45,17 +61,21 @@ impl Default for CoverParams {
             cover_min: 10_000,
             chase_window: 600,
             sweep: 2,
+            rounding_atoms: 3,
+            rounding_debt: 1,
         }
     }
 }
 
 impl CoverParams {
     /// Every field under its schema name (camel case), in the declared order.
-    pub fn fields(&self) -> [(&'static str, u64); 3] {
+    pub fn fields(&self) -> [(&'static str, u64); 5] {
         [
             ("coverMin", self.cover_min as u64),
             ("chaseWindow", self.chase_window as u64),
             ("sweep", self.sweep as u64),
+            ("roundingAtoms", self.rounding_atoms as u64),
+            ("roundingDebt", self.rounding_debt as u64),
         ]
     }
 
@@ -65,6 +85,8 @@ impl CoverParams {
             "coverMin" => &mut self.cover_min,
             "chaseWindow" => &mut self.chase_window,
             "sweep" => &mut self.sweep,
+            "roundingAtoms" => &mut self.rounding_atoms,
+            "roundingDebt" => &mut self.rounding_debt,
             _ => return false,
         };
         *slot = v;
@@ -72,9 +94,11 @@ impl CoverParams {
     }
 
     /// Rule 21's `bad params` for these fields: any least cover and any window;
-    /// `sweep` at most `SWEEP_MOST`.
+    /// `sweep` at most `SWEEP_MOST`; the two allowances at most `ROUNDING_MOST`.
     pub fn valid(&self) -> bool {
         self.sweep <= SWEEP_MOST
+            && self.rounding_atoms <= ROUNDING_MOST
+            && self.rounding_debt <= ROUNDING_MOST
     }
 }
 
@@ -1170,7 +1194,18 @@ impl Run {
             let n = p.st.members as u64;
             // What the group's members hold for certain: `locked` less the atoms an
             // earlier cover kept in it for their roundings (those are the pool's now).
-            let base = p.st.locked.saturating_sub(p.st.slack);
+            // THE ROUNDING ALLOWANCE STAYS ASIDE in a cover in part: the atoms no test
+            // counted (`allow`) are not spent and not counted in what is left, and what is
+            // left is counted for the units kept AND the members' `extra`, so the group
+            // stands inside its line with its allowance whole, as each member was filed.
+            // PLANTED (RaSpentInPart): both are folded into what is left.
+            let folded = f.has(Fault::RaSpentInPart);
+            let (aside, more) = if folded {
+                (0, 0)
+            } else {
+                (p.st.allow, p.st.extra)
+            };
+            let base = p.st.locked.saturating_sub(p.st.slack).saturating_sub(aside);
             if cost as u128 + pen as u128 + n as u128 >= base as u128 {
                 return no(PART);
             }
@@ -1178,6 +1213,7 @@ impl Run {
             if p.keep == 0 {
                 return no(PART);
             }
+            let answers = p.keep.checked_add(more).ok_or("overflow")?;
             // T: the exact ratio of what is left, a hair down so that every
             // member's counted collateral rounds up inside it. In T's span
             // T's own figure (over 2^64 a unit); under it, the finer one.
@@ -1185,10 +1221,10 @@ impl Run {
             let hair = if f.has(Fault::CvRatioNoHair) { 0 } else { n };
             let ratio = if p.step >= -LADDER_TICKS {
                 w(((rest - hair) as u128) << 64)
-                    .div_floor(w(p.keep))
+                    .div_floor(w(answers))
                     .shl(FINE)
             } else {
-                w(rest - hair).shl(64 + FINE).div_floor(w(p.keep))
+                w(rest - hair).shl(64 + FINE).div_floor(w(answers))
             };
             if ratio < p.old {
                 return no(PART);
@@ -1198,11 +1234,13 @@ impl Run {
             // member but one. The hair keeps it inside what is left; the rest is the
             // pool's at once, and what of the bound the members do not take is the pool's
             // when the last of them has been brought to date.
-            let locked = counted(p.keep, ratio)
+            let locked = counted(answers, ratio)
                 .and_then(|c| c.checked_add(n - 1))
+                .and_then(|c| c.checked_add(aside))
                 .ok_or("overflow")?;
             // (Only with a fault planted is the bound more than is left.)
-            dust += rest.checked_sub(locked).ok_or("overflow")? + (p.st.locked - base);
+            dust += (rest + aside).checked_sub(locked).ok_or("overflow")?
+                + (p.st.locked - base - aside);
             owed += p.st.locked as i128 - locked as i128;
             let mut st = p.st.clone();
             // PLANTED (CaPartsNotKept): the running sums stay where they were.

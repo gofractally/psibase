@@ -880,10 +880,12 @@ fn a_cover_in_part(f: Faults) -> Play {
             },
         )?;
         // T: the exact collateral a unit of what is left, a hair down, on the same step.
+        // THE ROUNDING ALLOWANCE STAYS ASIDE: the atoms no test counted are not in what is
+        // left, and what is left is counted for her units and the atom more of debt.
         let step0 = &w.m.s2.margin.steps[&(MK, BASE, was.step)];
-        let rest = step0.locked - sold - charge;
+        let rest = step0.locked - step0.allow - sold - charge;
         let exact = wide(((rest - 1) as u128) << 64)
-            .div_floor(wide(is.units))
+            .div_floor(wide(is.units + step0.extra))
             .shl(64);
         let step1 = &next.s2.margin.steps[&(MK, BASE, was.step)];
         check(
@@ -953,6 +955,9 @@ fn a_due_group_is_covered_in_part_at_its_members_cost() {
                 Fault::CvRatioNoHair,
                 "the group's exact collateral a unit is written on its step",
             ),
+            // (The model's own alarm: her row still holds its allowance, which the group's
+            // record no longer counts, and the books of the cover do not add up.)
+            (Fault::RaSpentInPart, "the price rises"),
             (
                 Fault::MgPartRoundsUp,
                 "what her loan cost falls with the units covered",
@@ -1056,9 +1061,18 @@ fn a_filing_under_a_written_ratio(f: Faults) -> Play {
         .div_ceil(wide(debt.sd))
         .to_u128()
         .expect("units");
+    // (The filing counts the rounding allowance: the atoms kept aside, and the collateral
+    // for the atom more of debt.)
+    let allowance = w.m.s2.markets[&MK].params.cover;
+    let extra = wide((allowance.rounding_debt as u128) << 32)
+        .mul(wide(debt.shares))
+        .div_ceil(wide(debt.sd))
+        .to_u128()
+        .expect("units");
+    let aside = allowance.rounding_atoms as u64;
     let puts = (0..4_000_000u64)
         .step_by(100)
-        .find(|c| margin::file(units, c + quote, Faults::NONE) == Some(step))
+        .find(|c| margin::file(units + extra, c + quote - aside, Faults::NONE) == Some(step))
         .ok_or("[the play: some collateral files on her step] none does")?;
     w.ok("dan's collateral", "dan", to_margin(QUOTE, puts))?;
     let loan = take(1, SELL, 100_000);
@@ -1072,7 +1086,8 @@ fn a_filing_under_a_written_ratio(f: Faults) -> Play {
         "he is filed on the next step down, whose collateral a unit he has",
         dan.step == step - margin::LADDER_STRIDE
             && group.members == 1
-            && margin::counted(dan.units, rung(dan.step)).is_some_and(|c| c <= held),
+            && margin::counted(dan.units + dan.extra, rung(dan.step))
+                .is_some_and(|c| c + dan.allow <= held),
         || format!("dan stands as {dan:?} with {held} in his row; her step holds {group:?}"),
     )?;
     // The same action with every invariant and the picture.

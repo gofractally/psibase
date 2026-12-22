@@ -68,7 +68,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -123,7 +125,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -161,7 +165,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -373,7 +379,7 @@
               472,
               "8719510",
               "851447039",
-              "578389968914112141722185892058103808"
+              "578389968084098254241222076630302720"
             ]
           },
           {
@@ -655,7 +661,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt } } }",
         "answer": {
           "public": {
             "market": {
@@ -685,7 +691,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             }
           }

@@ -70,7 +70,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -125,7 +127,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -163,7 +167,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           }
@@ -622,7 +628,7 @@
               510,
               "486925",
               "72929133",
-              "831541888247046885821151936799309824"
+              "831541886656679347590588874906140672"
             ]
           }
         ]
@@ -716,7 +722,7 @@
               510,
               "468401",
               "70154689",
-              "833219005094896063837759545561579520"
+              "833218999861123374569451980528287744"
             ]
           }
         ]
@@ -810,7 +816,7 @@
               510,
               "450562",
               "67482782",
-              "834901025605282932518664287777980416"
+              "834901016431125499133716330111303680"
             ]
           }
         ]
@@ -934,7 +940,7 @@
               510,
               "440563",
               "65985076",
-              "835899490457207948665182217706668032"
+              "835899478808477849695697874712526848"
             ]
           }
         ]
@@ -1133,7 +1139,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt } } }",
         "answer": {
           "public": {
             "market": {
@@ -1163,7 +1169,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             }
           }

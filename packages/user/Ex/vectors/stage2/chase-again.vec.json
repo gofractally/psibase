@@ -70,7 +70,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -125,7 +127,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -163,7 +167,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           }
@@ -297,7 +303,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -337,7 +345,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -380,7 +390,7 @@
               510,
               "318918",
               "47765858",
-              "859147582090597379312603818310500352"
+              "859147493102080875219416425657532416"
             ]
           }
         ]
@@ -439,7 +449,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -479,7 +491,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
@@ -497,7 +511,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "920536336633771", "14046263104", "29247120867", 300, 600, "651512679", "3934504004", 1]
+            "fields": [1, 1, "920535030304062", "14046243171", "29247120867", 300, 600, "651512679", "2628174295", 1]
           },
           {
             "name": "debtChanged",
@@ -505,7 +519,7 @@
           },
           {
             "name": "coverMade",
-            "fields": [1, 1, 2, 600, "104589", "15695684", "15681", "15696", "104589", "0", 327948, 1, "8589934592"]
+            "fields": [1, 1, 2, 600, "104589", "15695684", "15681", "15696", "104589", "0", 327949, 1, "8589934592"]
           },
           {
             "name": "covered",
@@ -518,11 +532,11 @@
               1,
               ["0", "37981355"],
               1,
-              "14046263104",
+              "14046243171",
               510,
-              "214330",
-              "32101114",
-              "897774358802440683602704666567114752"
+              "214329",
+              "32101068",
+              "897775320192006054479957625936019456"
             ]
           }
         ]
@@ -560,7 +574,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -598,7 +614,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           }
@@ -656,7 +674,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "920537212334243", "14046263104", "29247120867", 300, 1200, "1527213151", "3934504004", 1]
+            "fields": [1, 1, "920535906003291", "14046243171", "29247120867", 300, 1200, "1527211908", "2628174295", 1]
           }
         ]
       }
@@ -693,14 +711,16 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "8236920", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "8236770", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -733,25 +753,27 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           },
           {
             "name": "clockChanged",
-            "fields": [1, "2035206657075353", 1200, "15410667038163", "31057286467", "0"]
+            "fields": [1, "2035206656288921", 1200, "15410667038163", "31057286467", "0"]
           },
           {
             "name": "chaseChanged",
-            "fields": [1, 1, "31057286467", "31057965071", 1200]
+            "fields": [1, 1, "31057286467", "31057965059", 1200]
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999159113", "150126239203", "1000000000", "501", "252523", 1200]
+            "fields": [1, "999159114", "150126239053", "1000000000", "501", "252523", 1200]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "685544651070627", "10460566297", "29247120867", 300, 1200, "1527213151", "6213873732", 1]
+            "fields": [1, 1, "685548067729327", "10460618431", "29247120867", 300, 1200, "1527211908", "5335566379", 1]
           },
           {
             "name": "debtChanged",
@@ -759,24 +781,24 @@
           },
           {
             "name": "coverMade",
-            "fields": [1, 1, 2, 1200, "54714", "8228690", "8221", "8229", "54714", "0", 255277, 1, "12884901888"]
+            "fields": [1, 1, 2, 1200, "54713", "8228540", "8221", "8229", "54713", "0", 255272, 1, "12884901888"]
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "8236920", "54714", "8229", 1, 1200, "12884901888"]
+            "fields": ["taker", 1, 1, "8236770", "54713", "8229", 1, 1200, "12884901888"]
           },
           {
             "name": "positionChanged",
             "fields": [
               "taker",
               1,
-              ["0", "29744435"],
+              ["0", "29744585"],
               1,
-              "10460566297",
+              "10460618431",
               510,
               "159617",
-              "23906418",
-              "937568382013722227949147199304105984"
+              "23906537",
+              "937567919698085753146264605092216832"
             ]
           }
         ]
@@ -814,7 +836,9 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2
+          "sweep": 2,
+          "roundingAtoms": 3,
+          "roundingDebt": 1
         }
       },
       "expect": {
@@ -852,7 +876,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             ]
           }
@@ -871,11 +897,11 @@
         "events": [
           {
             "name": "clockChanged",
-            "fields": [1, "2035338291651071", 1800, "12984418395101", "31057965071", "0"]
+            "fields": [1, "2035338290864639", 1800, "12984417151004", "31057965059", "0"]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "685545303224975", "10460566297", "29247120867", 300, 1800, "2179367499", "6213873732", 1]
+            "fields": [1, 1, "685548719886925", "10460618431", "29247120867", 300, 1800, "2179369506", "5335566379", 1]
           }
         ]
       }
@@ -884,7 +910,7 @@
   "final": {
     "rows": [
       { "address": "ex.ex.18.1", "token": 1, "amount": "999000000", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "150126491729", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "150126491579", "terms": 33 },
       { "address": "ex.lender.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.lender.16.0", "token": 2, "amount": "274877906944", "terms": 35 },
       { "address": "ex.lp.16.0", "token": 1, "amount": "273877906944", "terms": 35 },
@@ -897,14 +923,14 @@
       { "address": "ex.taker.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.taker.16.0", "token": 2, "amount": "274871906944", "terms": 35 },
       { "address": "ex.taker.17.1", "token": 1, "amount": "0", "terms": 37 },
-      { "address": "ex.taker.17.1", "token": 2, "amount": "29744435", "terms": 37 }
+      { "address": "ex.taker.17.1", "token": 2, "amount": "29744585", "terms": 37 }
     ],
     "queries": [
       {
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999159113", "quote": "150126239203", "feeBase": "501", "feeQuote": "252523", "shares": "1000000000", "product": "150000000000000000000" } }
+            "market": { "pool": { "base": "999159114", "quote": "150126239053", "feeBase": "501", "feeQuote": "252523", "shares": "1000000000", "product": "150000000000000000000" } }
           }
         }
       },
@@ -931,7 +957,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt } } }",
         "answer": {
           "public": {
             "market": {
@@ -961,7 +987,9 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2
+                "sweep": 2,
+                "roundingAtoms": 3,
+                "roundingDebt": 1
               }
             }
           }
@@ -971,7 +999,7 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 1800, "slow": "2035338291651071", "variance": "12984418395101", "sample": "31057965071", "sum": "0", "deviation": "15490000", "sellLimit": "1024548100", "buyLimit": "153911999869" } }
+            "market": { "clock": { "time": 1800, "slow": "2035338290864639", "variance": "12984417151004", "sample": "31057965059", "sum": "0", "deviation": "15490000", "sellLimit": "1024548101", "buyLimit": "153911999720" } }
           }
         }
       },
@@ -981,7 +1009,7 @@
           "public": {
             "market": {
               "chase": [
-                { "token": 1, "top": "31057286467", "low": "31057965071", "since": 1200 }
+                { "token": 1, "top": "31057286467", "low": "31057965059", "since": 1200 }
               ]
             }
           }
