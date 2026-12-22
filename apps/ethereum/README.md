@@ -711,17 +711,17 @@ applied before it stays.
 
 **A client whose host takes no evidence for an app's validator publishes
 nothing.** Every step's evidence is for `ethrelay+255`, attached by the
-relay's own plugin. The host of this branch's base refuses it: what a
-piece of evidence may name is held there to an app's name
+relay's own plugin. A host takes it by the rule that lets an app's own
+plugin name its validator (gofractally/psibase#2954, commit 0314f0bd18),
+which this branch's base has: the walk publishes its proofs through it
+(see "What was run in a real client"). A host without that rule holds
+what a piece of evidence may name to an app's name
 (`rust/psibase_broker/src/broker.rs`, `valid_app`, in `tx_prove`), and a
-validator's name is not one. The press then ends with the host's words
+validator's name is not one. There the press ends with the host's words
 (`"ethrelay+255" is not an account's name`) and "nothing was published";
 the row goes back to "final on Ethereum" with that sentence, and a read
-makes the proof again. The same holds for `prove`. The rule that lets an
-app's own plugin name its validator (gofractally/psibase#2954, commit
-0314f0bd18) is on head and NOT in this branch's base, so on this base no
-deposit was credited through the app in a real client: the walk stops at
-its first Bring it over (see "What was run in a real client").
+makes the proof again (seen in a real client on an older base, in the
+run of 22 December 2026, 03:05). The same holds for `prove`.
 
 **What is checked on the device, and the one thing that is not.**
 Everything the relay's validator checks of a witness is checked here
@@ -1193,9 +1193,9 @@ JSON adds `"beacon": true`. This links `blst` (a C library, through
 `ethrelay-core`'s `bls`) into the TEST TOOL, and into nothing that is
 deployed. In the walk the proofs of the deposits a person brings over
 themselves are MADE from this node (its blocks, and this beacon chain),
-on her device; on this branch's base none of them was published ("What
-was run in a real client"). Every proof the walk's chain has taken so
-far is the evidence file's.
+on her device, and published by her press ("What was run in a real
+client"). Every other proof the walk's chain takes is the evidence
+file's.
 
 What it does not do. A transaction is in a block of its own at once, or
 refused: there is no pool, and nothing is ever pending. Only the latest
@@ -1359,9 +1359,9 @@ which starts and stops its own node on a free port.
   terminal view says its one line of the wallet; and at the end her
   address is the one the walk makes, by its own Keccak-256, of her
   vault's public key at m/44'/60'/0'/0/0.
-  **Her own deposits are walked there too, UP TO THE PRESS THAT
-  PUBLISHES** (run of 22 December 2026, 03:05, Chromium at 1280x800; 84
-  steps passed and the 85th failed, as said below). No relayer runs in
+  **Her own deposits are walked there too, to the end** (run of 22
+  December 2026, 08:28, Chromium at 1280x800, at commit 4d6638cb07: 114
+  steps, all passed). No relayer runs in
   this part and `side.sh` proves nothing. Settings names no built-in
   beacon node for chain 1337, refuses plain http in the plugin's words,
   and takes the front as her own beacon node without asking it. Move in
@@ -1391,24 +1391,37 @@ which starts and stops its own node on a free port.
   sent from the Wallet) is named IN THE TERMINAL VIEW by its hash, with
   `n` and `e` naming her two nodes and `clpsi outside allow` her host:
   its line says "proof ready", 2 steps in 1 transaction, and the open
-  page shows nothing new. THEN THE WALK STOPS ON THIS BASE: the first
-  Bring it over is refused by the client's host ("ethrelay+255" is not
-  an account's name; see "A client whose host takes no evidence for an
-  app's validator publishes nothing"), nothing is published, and the row
-  says so and goes back to "final on Ethereum".
-  NOT RUN IN ANY REAL CLIENT, therefore: a proof published from the app;
-  the relay's validator, the relay and the bridge taking the plugin's
-  steps (the plugin's tests hold them to a model of the two services,
-  written from their code, and to the validator's own check with the
-  committee's signature); the crediting and the publisher's part paid to
-  her; a proof made again after the relay moved on; `o` in the terminal
-  view; and the walk's steps after that press, which are written and
-  were never run. Also not run: a real beacon node asked by the app;
+  page shows nothing new. BRING IT OVER, pressed on the Bridge screen
+  for her first deposit, publishes its proof in ONE transaction of this
+  network as `alicesmith` (4 proof steps: Ethereum's finality as the
+  test beacon chain signed it, the headers back to her deposit's block,
+  her deposit's receipt) and asks no node; with nothing else pressed the
+  row says credited (1.5 s after the press in that run), 0.02045 eth is
+  held for her (0.01998 credited, and the 0.00001 for whoever brings a
+  deposit over, which is her), and no passkey is asked for. She comes
+  back to the Bridge screen: the relay has moved on since the coin's
+  proof was made (her own first proof moved it), the read makes that
+  proof anew for the relay as it is now, and its Bring it over credits
+  it in 1 step: 99.725 `eth.usdt` held for her, 100 in the vault. THE
+  THIRD DEPOSIT IS BROUGHT OVER IN THE TERMINAL VIEW: its device kept
+  the deposit and not its proof, `r` reads again, `o` publishes 2 steps
+  in 1 transaction signed by the terminal's key for her, its line says
+  credited, and the open page shows it credited with nothing pressed
+  and no reload, and 0.050435 eth held. On the page her own row of that
+  deposit says credited by itself (this device had proven its receipt,
+  and the bridge says the credit to her account), and Read again leaves
+  it so. Each deposit is then taken off the list with its own press. At
+  the end the bridge's query service, asked as her, lists the 3 deposits
+  she brought over herself, each with its fee and its bounty to
+  `alicesmith`, before the three the publisher proved.
+  NOT RUN IN ANY REAL CLIENT: a real beacon node asked by the app;
   Home's question about a beacon node (the walk's is the same host as
-  her Ethereum node, allowed already); a relay a period behind, a
-  deposit more than 128 blocks back, a block whose receipts take more
-  than one answer, a proof in more than one transaction, an allowance of
-  another amount set to nothing first (each is a test of the plugin's).
+  her Ethereum node, allowed already); another account signing in while
+  a call waits (the plugin's tests play it at every wait of every
+  call); a relay a period behind, a deposit more than 128 blocks back, a
+  block whose receipts take more than one answer, a proof in more than
+  one transaction, an allowance of another amount set to nothing first
+  (each is a test of the plugin's).
   WHAT PLAYS ETHEREUM THERE: the development node (below) in its
   evidence mode, behind an
   https front the walk starts, with the network's own certificate,
@@ -1451,8 +1464,8 @@ which starts and stops its own node on a free port.
   mode: the evidence's own chain, so the vault there is the one the
   bridge is bound to and says what it keeps. The proofs of the deposits
   she moves in from the Wallet there are made by her own plugin, from
-  that node's blocks and its TEST beacon chain, and on this base none
-  was published in a real client (above): no real Ethereum
+  that node's blocks and its TEST beacon chain, and published by her
+  press (above); no real Ethereum
   node and no real beacon node was asked by the app in any test or walk
   (the public ones were asked by hand, for the fixtures of
   `client-plugin/tests/data` and the figures above).
