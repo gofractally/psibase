@@ -613,6 +613,19 @@ export const pwa = {
     onSheet(fn: () => void) {
         sheetListeners.add(fn);
     },
+    /** Whether the dock offers that sheet from where it runs: in a tab of a browser, with somebody signed in (pwa-core.ts `improveAt`). */
+    get offered() {
+        return offer() !== undefined;
+    },
+    /**
+     * Opens that sheet for a call that is not a press on the dock's own item (an app's: main.ts, app-level.ts). True:
+     * it is open now, by this call. False: it was open already, or may not be up now (`sheetStays`).
+     */
+    open(): boolean {
+        if (sheet?.open) return false;
+        openSheet(undefined);
+        return !!sheet?.open;
+    },
     keepStorage,
 };
 

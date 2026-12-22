@@ -98,6 +98,7 @@ import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from 
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
+import { makeImproves, makeLevels } from "./app-level";
 import { pwa } from "./pwa";
 import { levelTold } from "./pwa-core";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
@@ -270,6 +271,25 @@ const tellShown = () => {
     }
 };
 document.addEventListener("visibilitychange", tellShown);
+/** HOW THIS WINDOW RUNS, as each page was told it (app-level.ts): in its hello, and at a change. */
+const levels = makeLevels<PageId>();
+/** The level a page's hello says: noted as it is said, so that the page is told a change from it and nothing twice. */
+const levelSaidTo = (id: PageId) => {
+    const level = pwa.level;
+    levels.greeted(id, level);
+    return level;
+};
+const tellLevel = () => {
+    const level = pwa.level;
+    for (const id of levels.changes(pages.keys(), level)) {
+        const page = pages.get(id);
+        page?.frame.contentWindow?.postMessage({ dock: 1, type: "level", level }, originOf(page.app, here));
+    }
+};
+/** When the dock's own page was last pressed, or its sheet "Improve your experience" last closed (`performance.now()`); never: long ago. */
+let ownPressAt = -Infinity;
+/** An app's calls for that sheet, and their answers (app-level.ts). */
+const improves = makeImproves<string>({ open: () => pwa.open(), tell: (app, said) => void tell(app, said) });
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
@@ -3388,6 +3408,19 @@ const drawPanels = () => {
 pwa.onChange(() => drawPanels());
 // (The sheet "Improve your experience" was opened or closed: a question of the dock's own waits while it is open.)
 pwa.onSheet(() => drawBackground());
+// HOW THIS WINDOW RUNS, SAID TO EVERY PAGE THE DOCK CARRIES (app-level.ts; DOCK-APPS.md, section 15): in its hello
+// (`levelSaidTo`), and here whenever it is another (the person installed the app while pages were open).
+pwa.onChange(tellLevel);
+// THE SHEET, ASKED FOR BY AN APP (`case "improve"`, above): the app that asked is answered when the person has closed
+// it, and has the keyboard back. A press in the dock's own page, and the sheet's close, are noted as they happen: for
+// as long as a browser goes on saying that somebody pressed, such a press is not taken for one in an app.
+for (const kind of ["pointerdown", "pointerup", "keydown", "touchend"]) document.addEventListener(kind, () => void (ownPressAt = performance.now()), { capture: true, passive: true });
+pwa.onSheet(() => {
+    if (pwa.sheet) return;
+    ownPressAt = performance.now();
+    const asked = improves.closed();
+    if (asked !== undefined) keyboardTo(asked);
+});
 
 
 document.addEventListener("keydown", (event) => {
@@ -3769,7 +3802,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             const shown = shownNow(page);
             front.greeted(page.id, shown);
             // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
-            whenRoleKnown(() => page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }, originOf(app, here)));
+            // (HOW THIS WINDOW RUNS, as every page is told: `tellLevel`.)
+            whenRoleKnown(() => page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page), level: levelSaidTo(page.id) }, originOf(app, here)));
             drawAsking();
         }
         return;
@@ -3840,7 +3874,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             const shown = shownNow(page);
             front.greeted(page.id, shown);
             // (WHO IS SIGNED IN is said by app, `pageSession`, and only once the stack in use is confirmed.)
-            whenRoleKnown(() => tell(app, { type: "hello", ...helloTo(who, !!carry), ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page) }));
+            // (HOW THIS WINDOW RUNS: a tab of a browser, the installed app, the desktop app in a mode. `tellLevel` says every change.)
+            whenRoleKnown(() => tell(app, { type: "hello", ...helloTo(who, !!carry), ...pageSession(app), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown: shownNow(page), level: levelSaidTo(page.id) }));
             return void keyboardTo(app);
         }
         case "waiting-sent": {
@@ -3965,6 +4000,11 @@ window.addEventListener("message", (event: MessageEvent) => {
         case "host":
             // A host outside the network: see "a host outside the network".
             return askHost(app, m as HostAsked);
+        case "improve":
+            // THE SHEET "IMPROVE YOUR EXPERIENCE", ASKED FOR BY AN APP'S PAGE: opened only for the app in front, inside a
+            // press of the person's in that app, where the dock offers it; every call is answered (app-level.ts). THE APP
+            // IS THIS FRAME'S, whatever the message says.
+            return improves.asked(app, (m as { id?: unknown }).id, { inFront: app === active, pressed: pressedNow(navigator), sinceOwn: performance.now() - ownPressAt, offered: pwa.offered });
         case "window":
             // A page of another network, asked for by the app in front: see "another network".
             if (app === active) wantOutside(app, m as { id?: unknown; href?: unknown });

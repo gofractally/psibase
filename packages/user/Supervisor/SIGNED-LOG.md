@@ -369,6 +369,13 @@ top window) and drops it from anybody else; it holds it in the window's memory
 `Home/ui/src/carry.ts` `levelIs` (sent when the frame is up and at a change, not where the
 level is what the frame was told) and `pwa-core.ts` `levelTold`.
 
+THE SAME WORD GOES TO EVERY PAGE HOME CARRIES, in the dock's hello and at a change
+(`{ dock: 1, type: "level", level }`), so that an app can say in a line of its own that what
+it keeps here may be lost in a browser tab; and ONE CALL of the page library, `dock.improve()`,
+asks Home to open its sheet "Improve your experience" over the app in front, where the ways
+out are shown once for every app. The contract, with when the sheet is opened and what the
+call resolves with: `DOCK-APPS.md`, section 15. This frame has no part in either.
+
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
 press made in the page above it.
