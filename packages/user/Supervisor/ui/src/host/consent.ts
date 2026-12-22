@@ -228,7 +228,11 @@
 // is held to a PINNED SHAPE, from the bytes alone, as fuel is:
 //   every non-fuel action is the file store's;
 //   the LAST is `setAppPath(app, path, id)` with app = `p`, THE PAGE'S OWN
-//     APP (an app's page reaches its own folder and no other app's);
+//     APP (an app's page reaches its own folder and no other app's), or
+//     `setAppPathIf(app, path, id, was)` with the same app: the same write,
+//     which the chain refuses besides where the file is not what the writer
+//     read (gofractally/psibase#3098): it writes nothing `setAppPath` could
+//     not, and less;
 //   before it at most `APP_FOLDER_CHUNK_ACTIONS` actions, each `putChunks`
 //     (the file's bytes, stored in the same transaction: if the write is
 //     refused nothing of it stays, and the quota bounds all an app can make
@@ -283,7 +287,7 @@ import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./backgro
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -513,9 +517,11 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
     if (rest.length < 1 || rest.length > APP_FOLDER_CHUNK_ACTIONS + 1) return `a write into an app's folder is at most ${APP_FOLDER_CHUNK_ACTIONS} putChunks and one setAppPath`;
     if (rest.some((a) => a.service !== files)) return "an action of another service is not a write into an app's folder";
     const last = rest[rest.length - 1];
-    if (last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
+    // The conditional form (`setAppPathIf`) is the same write, refused by the chain where the file changed: held to the same shape.
+    const conditional = last.method === methodNumber("setAppPathIf");
+    if (!conditional && last.method !== methodNumber("setAppPath")) return "a write into an app's folder ends in setAppPath";
     if (rest.slice(0, -1).some((a) => a.method !== methodNumber("putChunks"))) return "before setAppPath a write into an app's folder only stores the file's bytes";
-    const write = setAppPathOf(last.data);
+    const write = conditional ? setAppPathIfOf(last.data) : setAppPathOf(last.data);
     if (!write) return "setAppPath's arguments are not a write into an app's folder";
     if (write.app !== app) return `a page of ${page} writes ${page}'s own folder, not another app's`;
     return undefined;

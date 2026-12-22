@@ -1,35 +1,12 @@
-// The page's amounts against THE PLUGIN'S OWN RULE: the cases are those of
+// ETH's amounts against THE PLUGIN'S OWN RULE: the cases are those of
 // `amounts_are_exact_integers_of_ten_gwei` in
-// ../../../client-plugin/api/src/lib.rs (its `units` and `eth`), value for
-// value and refusal for refusal.
+// ../../../client-plugin/api/src/lib.rs (its `eth`), value for value. (What
+// a person types is read in coin-amount.ts: coin-amount.test.ts.)
 import { describe, expect, it } from "vitest";
 
-import { amountText, etherText, unitsOf } from "./amount";
+import { amountText, etherText } from "./amount";
 
 const MOST = 18446744073709551615n;
-
-describe("an amount a person typed, in units", () => {
-    it("reads what the plugin's `units` reads, to the same units", () => {
-        expect(unitsOf("0.1")).toEqual({ units: 10_000_000n });
-        expect(unitsOf(" 1 ETH ")).toEqual({ units: 100_000_000n });
-        expect(unitsOf("0.00000001")).toEqual({ units: 1n });
-        expect(unitsOf("184467440737.09551615")).toEqual({ units: MOST });
-        // (Its own name for the token is taken off as the other is.)
-        expect(unitsOf("0.008 eth")).toEqual({ units: 800_000n });
-    });
-
-    it("refuses what it refuses, in its words", () => {
-        const notANumber = "an amount is a number of ETH, like 0.1";
-        // Empty, a point with nothing on one side, a sign, another notation, a comma.
-        for (const bad of ["", " ", ".", "1.", ".5", "-1", "+1", "1e3", "0x10", "1,5", "1.2.3", "one"]) expect(unitsOf(bad), bad).toEqual({ refusal: notANumber });
-        // More than eight places.
-        expect(unitsOf("0.000000001")).toEqual({ refusal: "an amount has at most eight decimal places (one unit is 10 gwei)" });
-        // Nothing.
-        for (const bad of ["0", "0.0", "0.00000000"]) expect(unitsOf(bad), bad).toEqual({ refusal: "an amount is more than nothing" });
-        // An overflow: one unit more than the token holds, and a number no 64 bits hold.
-        for (const bad of ["184467440737.09551616", "99999999999999999999999"]) expect(unitsOf(bad), bad).toEqual({ refusal: "that is more than the bridge's token can hold" });
-    });
-});
 
 describe("units, as a person reads them", () => {
     it("is the decimal of eight places the plugin's `eth` writes, with the trailing zeros trimmed", () => {
@@ -42,10 +19,6 @@ describe("units, as a person reads them", () => {
         expect(amountText(0n)).toBe("0");
         expect(amountText(123_456_789n)).toBe("1.23456789");
         expect(amountText(MOST)).toBe("184467440737.09551615");
-    });
-
-    it("reads back what it wrote", () => {
-        for (const units of [1n, 999_000n, 123_456_789n, 100_000_000n, MOST]) expect(unitsOf(amountText(units))).toEqual({ units });
     });
 });
 

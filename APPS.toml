@@ -42,7 +42,7 @@ path = "apps/ethereum"
 account = "eth"
 tier = "optional"
 state = "needs work"
-reason = "the bridge and the relay are followed live, and the page is walked in a browser inside Home with the terminal view beside it; moving in still needs an Ethereum wallet outside the app and a proof somebody else publishes: the wallet, the person's own proofs, the servers' settings and ERC20 coins are the stages to come"
+reason = "the bridge and the relay are followed live, the app is a wallet of ETH and ERC20 coins with its keys in the vault and its nodes in Settings (the person's own too), and all of it is walked in a browser inside Home with the terminal view beside it; moving in still needs a proof somebody else publishes, and a person cannot yet allow a node's host from the page (the walk allows it in the client): the person's own proofs, ERC20 coins through the bridge and Home's question are the stages to come"
 owner = "btc-eth session"
 needs = ["signing", "eth-relay"]
 
