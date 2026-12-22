@@ -865,14 +865,14 @@ pub fn no_later_no_smaller(
 pub type Sent = (Model, u32, String, Action);
 
 /// What a walk leaves: the state, the second, the reference, how far ahead its covers
-/// came, the actions refused because the pool's row is owed collateral, and the covering
+/// came, the actions refused at the most one action may collect, and the covering
 /// actions that were made a second time from the members' sum (the first few).
 pub struct Walked {
     pub m: Model,
     pub now: u32,
     pub reference: Reference,
     pub ahead: Ahead,
-    pub owed: u64,
+    pub at_the_most: u64,
     pub sent: Vec<Sent>,
 }
 
@@ -888,7 +888,7 @@ pub fn walk_held(
 ) -> Result<Walked, String> {
     let mut reference: Option<Reference> = None;
     let mut failed: Option<String> = None;
-    let (mut owed, mut ahead, mut sent) = (0u64, Ahead::default(), vec![]);
+    let (mut at_the_most, mut ahead, mut sent) = (0u64, Ahead::default(), vec![]);
     let (m, now) = scenarios2::walk(world, stream, f, set, &mut |m, time, who, a, done| {
         if failed.is_some() {
             return;
@@ -918,7 +918,10 @@ pub fn walk_held(
             Err(t) if t.starts_with("fault:") => {
                 failed = Some(format!("[an alarm] {t} (at {time}: {who} {a:?})"));
             }
-            Err(t) => owed += (t == ex_model::cover::text::OWED) as u64,
+            Err(t) => {
+                use ex_model::cover::text::{COLLECTING, TOO_LARGE};
+                at_the_most += (t == TOO_LARGE || t == COLLECTING) as u64;
+            }
         }
     });
     if let Some(t) = failed {
@@ -929,7 +932,7 @@ pub fn walk_held(
         m,
         now,
         ahead,
-        owed,
+        at_the_most,
         sent,
     })
 }

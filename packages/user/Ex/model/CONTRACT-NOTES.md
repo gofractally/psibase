@@ -11677,3 +11677,125 @@ atoms).
 **THE WAIT WITH ONE COLLECTED AN ACTION** is in the section of 06:30 (a claim is still
 refused whole here: 1, 24 and 254 other actions for 4, 40 and 400 covered).
 
+
+## 22 Dec, 07:40: AN ACTION COLLECTS FOR ITS OWN PAYMENT (the owner's fourth condition; `collectMost`; the read `payable`)
+
+The owner's ruling, 22 Dec, as the coordinator gave it: an action that needs the pool's
+row, or the row the orders are paid from, to pay out more than it holds while covered
+borrowers are behind FIRST collects hand-overs until the row holds enough, then executes
+in full, in the same action. At most `collectMost` hand-overs in one action. Where that
+many do not bring the row enough the action is refused whole, and leaves nothing.
+
+**AS BUILT.**
+- THE PARAMETER `collectMost` (`CoverParams.collect_most`, the last field of the market's
+  parameters, the 29th of event 16): 64 by default, 0 to 256 (`bad params` over it). 0: an
+  action collects nothing for its payment.
+- ONE COUNT. The one hand-over every action makes (`sweep`) counts toward what the payment
+  needs and toward the most: an action collects one always, then more only if its payment
+  is short, and never more than `collectMost` in all. It collects ONLY AS MANY AS IT NEEDS,
+  in the order the collection has (the groups covered whole first).
+- WHICH ACTIONS: every transfer of an action's own out of the pool's row or out of the
+  row the orders are paid from: a trade's pool leg, a loan, what a cancel or `cancelAll`
+  pays an order's owner, a claim, an exit's claim. (A cover's own transfers never ask a
+  row for more than it holds.)
+- HOW (`Run::collected`, `Run::short`, `Run::collect_enough`, src/cover.rs). The action's
+  effect is tried on a copy. Where a transfer of it finds its row short and somebody who
+  owes that row is behind, the copy is thrown away, the collection hands over on the
+  state for as many as bring the row what was missing, and the effect is tried again. So
+  every hand-over's transfer and event 15 comes BEFORE the action's own transfers, and
+  the action's prices and amounts are those it has with the row full: nothing of them
+  reads a row (the test of 06:45, which now also sends the two sales of the play below as
+  the cover's action left the pool and with everybody handed over: the answers, what moved
+  and the reserves after are the same to the atom).
+- AT THE MOST, the row still short: ONE PLACE, `Run::at_the_most`. Today it REFUSES THE
+  ACTION WHOLE, with `order too large to fill in one go right now: a smaller one will go`
+  where the pool's row holds something after the hand-overs, else with `pool is still
+  collecting from covered borrowers: try again shortly` (the row holds nothing: every
+  hand-over went to the orders' row first; or the row is the orders' own). A refused
+  action leaves nothing, the hand-overs it made among it.
+- AT ONCE `pool is lent out`, and nothing collected: where all that the covered owe the
+  pool's row, less what the row owes the orders' row, would not bring it what is missing,
+  and the token is lent. (To the few atoms a group keeps for its members' roundings: they
+  come to the row with the group's last hand-over. 21 atoms in the play below.) Before
+  this the text was said wherever the row was short and the token lent, collected or not.
+- `pool is owed collateral` is said by nothing now. The constant stays for the planted
+  fault that says it.
+
+**WHAT THE TEXT `a smaller one will go` DOES NOT PROMISE.** It is true of the PAYMENT: the
+pool's row holds something after the most. It is not always true of an ORDER: a take hands
+in 10,000 atoms at least, and beside a large resting order the pool's leg of a sale is the
+same for every size (the pool goes to the order's price and no further). Where the least
+order's own payment is more than the row holds after the most, no order goes. The read
+below says the figure itself, so a form can say it before the press.
+
+**THE READ `payable(market, token)`** (`Model::payable`): what the pool's row of the token
+can pay out. Three figures.
+- `holds`: what the row holds. One read.
+- `now`: THE MOST ONE ACTION CAN HAVE IT PAY RIGHT NOW: what it holds after the hand-overs
+  one action may make. An action that needs no more of the row goes; one that needs more
+  is refused. Cost: the collection of one action without the writing: at most `collectMost`
+  positions, each found through the index the collection reads, with its group's record.
+  No scan.
+- `once_all`: what it holds once everybody has handed over and the orders' row is paid:
+  `holds`, and what the covered owe the row, less what the row owes the orders' row. A
+  payment over it the pool cannot make whoever hands over: the rest is lent. Cost: three
+  reads, whatever the number behind. It is `now` where no more than `collectMost` are
+  behind, to the roundings' atoms (those are in `now`).
+A form: the payment is no more than `now`: the button is on. More than `now` and no more
+than `once_all`: off, "the pool is still collecting"; more than `once_all`: off, "the pool
+is lent out".
+
+**THE PLAY OF THE TESTS** (`a_lent_pool_owed`, tests/cover_accounting.rs): forty covered in
+a pool of 10,000,000 base and 1,500,000,000 quote whose quote is lent out, the large bid
+cancelled. 38 are behind; the pool's row of quote holds nothing. A spot sale of 10,000
+base needs 25 collected, one of 100,000 base 33. `payable`: holds 0, now 22,932,979,
+once_all 22,932,958.
+
+**THE TESTS, each seen red by its planted fault** (the family "", crate tests only):
+| the check | the planted fault |
+|---|---|
+| an action collects what its payment needs, and no more (25 and 33 hand-overs) | `CaExecutesFirst` (nothing is collected: the transfer fails), `CaCollectsMore` (one more) |
+| at the most an action is refused whole, with its own text (the larger sale at 32: `order too large ...`; the smaller at 8: `pool is still collecting ...`) | `CaCollectsPastMost`, `CaOldRefusal` (the old `pool is owed collateral`) |
+| a refused action leaves nothing of its collection (the kept state is the state before) | `CaRefusalCollects` |
+| a smaller attempt goes and keeps what it collected (25 fewer are behind) | `CaCollectsMore` |
+| what all the covered owe would not pay is refused as lent out, at once (half the pool, with 8 and with all collected) | `CaLentNotAtOnce` |
+| the read says what one action can have the pool pay; and what it holds once everybody has handed over | `CaReadPastMost`, `CaReadForgetsPot` |
+| `collectMost` over 256 is refused | `CaMostAnyNumber` |
+| a trade that collects first is paid what it is with the row full | `CaPriceFromRow` |
+The tiny pool's play (`a_tiny_pool`): the owner's ONE claim hands over for two and is paid
+in full, where it was refused until others had collected. `CaExecutesFirst` and the
+hand-over that does not pay the orders' row first turn it red.
+
+**MEASURED, as the rule is built** (`what_an_action_needs_collected`, `--ignored`; the tiny
+pool, lent, as the cover's action left it; one collected an action, at most 64 for a
+payment; a spot sale of base sized at 1%, 10%, 50% of the pool's base).
+| | 40 covered (39 behind) | 400 covered (399 behind) |
+|---|---|---|
+| the pool's row of quote: holds; is owed; owes the orders' row | 0; 6,199,400; 3,906,128 | 0; 63,422,489; 40,489,495 |
+| `payable`: now; once everybody has handed over | 2,293,273; 2,293,272 | 0; 22,932,994 |
+| the large order's claim | goes, 25 hand-overs | refused `pool is still collecting ...` (needs 255) |
+| a sale, the bid beside the pool, each size | goes, 27 hand-overs, the pool pays 235,821 | refused `pool is still collecting ...` (needs 270); no smaller order goes |
+| a sale of 1%, the bid cancelled | goes, 34 hand-overs, the pool pays 1,486,285 | refused `pool is still collecting ...` (needs 349) |
+| a sale of 10% or 50%, the bid cancelled | `pool is lent out`, at once; one smaller sale of 15,499 base goes (39 hand-overs), then nothing: the row holds 121 atoms | `pool is lent out`, at once |
+THE WORK of one action (transfers, events, rows written): no hand-over 0, 0, 0 more than
+its own; one 2, 2, 4; a claim that collects 25: 51, 52, 76; a sale that collects 27: 56,
+58, 82; one that collects 34: 61, 71, 103; 64 hand-overs: 128, 128, 193.
+
+**NOT SETTLED, THE OWNER'S** (put to him by the coordinator; nothing of it is built): with
+400 behind no order that needs the pool's row goes until the orders' row is paid (255
+hand-overs), and a refused action brings nothing in: only actions that go (a poke, a
+trade that needs nothing of the row, a borrower's own action) and, from the next section
+on, claims, bring it nearer. What an action at the most does sits in `Run::at_the_most`
+alone.
+
+**THE VECTORS.** 95 of the 96 files of `vectors/stage2` that stood changed, in this
+alone: `collectMost` in their parameters. ONE NEW FILE, `cover-collect-for-payment` (71
+steps): twenty-four covered in the tiny lent pool; a sale refused `pool is still
+collecting ...` with `collectMost` 1; a sale of 14,000 base refused `order too large ...`
+with `collectMost` 17, and the sale of 10,000 base that then goes, handing over for 17
+first; with `collectMost` back at 64 the sale of 14,000 refused `pool is lent out`. The
+two refusals at the most are in the list every stage 2 set must show (`REFUSALS2`).
+
+**ALSO.** The streams and plays are walked against the member-by-member reference with
+one collected an action (the default), with two, and with nobody collecting: 1,143, 1,133
+and 1,187 actions, no action refused at the most in any.

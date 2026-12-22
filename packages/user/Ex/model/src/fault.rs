@@ -331,7 +331,7 @@ faults! {
     JnAlways = "", "he joins a group in use though a step is free";
     JnExtraLocked = "", "no step is free: only a loan joins a group in use; a take-out of what he holds beyond his group's count is refused";
     JnQuoteFreeStep = "", "the forced-cover price quoted before he confirms is worked out as if a step were free, not for the group he would join";
-    CaRefusalCollects = "", "an action refused because the pool's row is owed collateral keeps the hand-overs its collection made: a refused action changes the state";
+    CaRefusalCollects = "", "an action refused at the most it may collect keeps the hand-overs its collection made: a refused action changes the state";
     CaManyUnitFewer = "", "a position brought to date for more than one cover stands one unit under what the one arithmetic gives";
     CaUnitOver = "", "a position brought to date for a cover stands one unit over what the one arithmetic gives";
     CaAtomBack = "", "a covered row keeps one atom of collateral more than its units count: an atom is handed to a member";
@@ -352,6 +352,14 @@ faults! {
     CaPartSmaller = "", "a cover in part takes one part of 2^20 less than the least that holds";
     CaSlackOver = "", "a cover in part marks one atom more of its group's count as kept for roundings than one a member but one";
     CaPriceFromRow = "", "the pool's price, its leg of a trade, its bands and its stop are worked from its reserves less what its row has yet to be handed, not from its book";
+    CaExecutesFirst = "", "an action whose payment needs more than a row holds while covered borrowers are behind collects nothing for it: the transfer is tried";
+    CaCollectsPastMost = "", "an action collects for its payment past the most one action may: for as many as its payment needs";
+    CaCollectsMore = "", "an action collects for its payment from one more than it needs";
+    CaOldRefusal = "", "an action at the most it may collect, the row still short, is refused with the old text `pool is owed collateral`";
+    CaMostAnyNumber = "", "`collectMost` is accepted over the most rule 21 allows";
+    CaReadPastMost = "", "the read of what the pool can pay in one action counts the hand-overs of everybody who is behind, past the most one action makes";
+    CaReadForgetsPot = "", "the read of what the pool holds once everybody has handed over forgets what its row owes the orders' row";
+    CaLentNotAtOnce = "", "a payment that all the covered owe the pool's row would not bring it is not refused as lent out at once: the action collects to the most first";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

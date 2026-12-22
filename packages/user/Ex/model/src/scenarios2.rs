@@ -124,6 +124,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(proportion_entries());
     out.extend(margins());
     out.extend(covers());
+    out.extend(collecting());
     out.extend(plays());
     out.extend(surcharge());
     out.extend(grid());
@@ -1151,6 +1152,107 @@ fn plays() -> Vec<(String, Value)> {
             )
         })
         .collect()
+}
+
+/// AN ACTION COLLECTS FOR ITS OWN PAYMENT (covers by the group's record; the owner's fourth
+/// condition, 22 Dec). One file, `cover-collect-for-payment`: a pool of 1,000,000 base and
+/// 150,000,000 quote beside orders fifty times its size, its quote lent out; twenty-four
+/// who owe base, one group, are covered in part, and the cover buys from the asks. The
+/// script asks the model for the figures it needs (what a sale needs collected) and holds
+/// that each step is answered as its note says, so the file cannot lose its point unseen.
+fn collecting() -> Vec<(String, Value)> {
+    use crate::cover::text::{COLLECTING, TOO_LARGE};
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let note = "AN ACTION COLLECTS FOR ITS OWN PAYMENT, AND AT THE MOST IT MAY COLLECT IT IS REFUSED WHOLE (the owner's fourth condition, 22 Dec; `collectMost`, 64 by default). A pool of 1,000,000 base and 150,000,000 quote; cyd's bid and ask of 50,000,000 base rest a quarter either side of its price (orders 1 and 2). Twenty-four borrow half the pool's base between them, each the same with the same collateral: one group; four borrow nearly all its quote. The owner claims what the loans' trades earned his orders. Ten minutes later the line is raised (`maintMarginPpm` 400,000) and the group is covered in part: the cover buys base from the ask, and the pool's row pays the ask's owner as far as it reaches; the rest it owes the orders' row, and is owed by the twenty-four, who hand over later (one in each action that names the market: `sweep` 1). Then, the bid cancelled so that a sale is paid by the pool alone: (1) with `collectMost` 1, dave's sale of 10,000 base is refused `pool is still collecting from covered borrowers: try again shortly`: the one hand-over went to the orders' row first and the pool's row holds nothing; (2) with `collectMost` one under what a sale of 14,000 base needs, that sale is refused `order too large to fill in one go right now: a smaller one will go`: the row holds something after that many hand-overs, not enough; a refused action leaves nothing, the hand-overs it made among it; (3) the sale of 10,000 then GOES: its action hands over first for as many as its payment needs and no more (their transfers and events 15 come before its own), and is paid in full at the price and the amounts it has with nobody behind; (4) with `collectMost` back at 64, the sale of 14,000 is refused `pool is lent out`, at once and with nothing collected: all that the covered still owe the row would not pay it, the rest is lent.";
+    let borrowers: Vec<String> = (1..=24).map(|i| format!("b{i:02}")).collect();
+    let lenders = ["q1", "q2", "q3", "q4"];
+    let mut fields: Vec<(&str, u64)> = vec![
+        ("openMarginPpm", 1_000_000),
+        ("debtLimitPpm", 0),
+        ("stepCapPpm", 0),
+        ("coverMin", 1),
+    ];
+    let mut v = s2("cover-collect-for-payment", &["MG1", "CV1", "CV2"], note, M)
+        .token(1, 4)
+        .token(2, 4);
+    let people = ["alice", "cyd", "dave"].into_iter().chain(lenders);
+    for who in people.chain(borrowers.iter().map(String::as_str)) {
+        v = v.fund(who, 1, 1 << 44).fund(who, 2, 1 << 44);
+    }
+    v = v
+        .step("alice", create(1, 2, 1_000_000, 150_000_000, 1000))
+        .step("ex", set_params(1, &fields))
+        .step("cyd", limit(1, BUY, 50_000_000, (599, 4)))
+        .step("cyd", limit(1, SELL, 50_000_000, (601, 4)));
+    let loan = 500_000 / borrowers.len() as u64;
+    for (i, b) in borrowers.iter().enumerate() {
+        v = v
+            .step(b, mv("toMargin", 2, 528 * loan))
+            .step(b, sell_m(loan));
+        // (A quarter of them, then one who borrows quote: the price goes to and fro
+        // between the two orders.)
+        if (i + 1) % 6 == 0 {
+            let q = lenders[(i + 1) / 6 - 1];
+            v = v
+                .step(q, mv("toMargin", 1, 4_000_000_000))
+                .step(q, buy_m(246_000));
+        }
+    }
+    v = v.step("cyd", claim(1)).step("cyd", claim(2)).wait(600);
+    fields.push(("maintMarginPpm", 400_000));
+    v = v.step("ex", set_params(1, &fields)).step("cyd", cancel(1));
+    let with_most = |fields: &[(&'static str, u64)], most: u64| {
+        let mut all = fields.to_vec();
+        all.push(("collectMost", most));
+        set_params(1, &all)
+    };
+    let (small, large) = (
+        take(1, SELL, 10_000, ANY_SELL, 0),
+        take(1, SELL, 14_000, ANY_SELL, 0),
+    );
+    let said = |m: &crate::Model, now: u32, s: &Step| {
+        m.step(now, "dave", &act(s))
+            .map(|(_, out)| out.more.handed.len())
+    };
+    v = v.then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let set = with_most(&fields, 1);
+        let m1 = m.step(now, "ex", &act(&set)).expect("the parameters").0;
+        assert_eq!(said(&m1, now, &small), Err(COLLECTING.to_string()));
+        vec![("ex", set), ("dave", small.clone())]
+    });
+    v = v.then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        for most in 2..64 {
+            let set = with_most(&fields, most);
+            let m1 = m.step(now, "ex", &act(&set)).expect("the parameters").0;
+            if said(&m1, now, &large) != Err(TOO_LARGE.to_string()) {
+                continue;
+            }
+            // (The smaller one collects what it needs, more than the one every action
+            // collects.)
+            let Ok((m2, out)) = m1.step(now, "dave", &act(&small)) else {
+                continue;
+            };
+            let handed = out.more.handed.len() as u64;
+            assert!(1 < handed && handed <= most, "{handed} of {most}");
+            let back = with_most(&fields, 64);
+            let m3 = m2.step(now, "ex", &act(&back)).expect("the parameters").0;
+            assert_eq!(
+                said(&m3, now, &large),
+                Err(crate::margin::text::LENT_OUT.to_string())
+            );
+            return vec![
+                ("ex", set),
+                ("dave", large.clone()),
+                ("dave", small.clone()),
+                ("ex", back),
+                ("dave", large.clone()),
+            ];
+        }
+        panic!("no most at which the larger sale is too large and the smaller one goes");
+    });
+    vec![v.done()]
 }
 
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much

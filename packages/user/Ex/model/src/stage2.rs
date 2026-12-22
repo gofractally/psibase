@@ -423,8 +423,12 @@ pub struct Scratch {
     pub(crate) covering: bool,
     /// What the pool's row could not pay the PAID row at once (`More::paid_short`).
     pub(crate) paid_short: u64,
-    /// How many positions the action has handed over for by collection (`Run::collect`).
+    /// How many positions the action has handed over for by collection (`Run::collect`,
+    /// and `Run::collected` for its own payment).
     pub(crate) swept: u32,
+    /// On the copy an effect is tried on: the row its transfer found short
+    /// (`Run::short`).
+    pub(crate) short: Option<crate::cover::Short>,
     /// `More::cover_steps`, `More::handed`.
     pub(crate) cover_steps: Vec<crate::cover::StepCover>,
     pub(crate) handed: Vec<(u32, String, crate::margin::Now)>,
@@ -1391,7 +1395,12 @@ impl Run {
         if mk != 0 && !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
-        if !params.valid() {
+        // PLANTED (CaMostAnyNumber): `collectMost` is not looked at.
+        let mut asked = params;
+        if f.has(Fault::CaMostAnyNumber) {
+            asked.cover.collect_most = 0;
+        }
+        if !asked.valid() {
             return no("bad params");
         }
         if mk == 0 {

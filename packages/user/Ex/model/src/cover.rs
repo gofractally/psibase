@@ -15,7 +15,9 @@ use crate::math::Pair;
 
 /// What this part appends to `MarginParams`, AFTER part 2's fifteen, in this
 /// order. Every field is a u32. Event 16 carries them in this order.
-/// (`sweep`, the third, came with the covers by the group's record, 22 Dec.)
+/// (`sweep`, the third, came with the covers by the group's record, 22 Dec;
+/// `collect_most`, the last, with the collection an action makes for its own
+/// payment, the same day.)
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CoverParams {
     /// T `min_order` as `r4_least` reads it: the least debt a cover in part
@@ -46,6 +48,13 @@ pub struct CoverParams {
     /// whole atom, and where one atom of the token owed is worth many of the
     /// collateral no fixed count of collateral atoms pays for that. 0: none.
     pub rounding_debt: u32,
+    /// COLLECTION FOR A PAYMENT (the owner's fourth condition, 22 Dec): the most
+    /// positions ONE action hands over for, the `sweep` of every action among
+    /// them, so that the pool's row, or the row the orders are paid from, holds
+    /// what the action's own payment needs (`Run::collected`). An action collects
+    /// only as many as it needs. Reached with the row still short: `Run::at_the_most`.
+    /// 0: an action collects nothing for its payment. At most `COLLECT_MOST`.
+    pub collect_most: u32,
 }
 
 /// The most `sweep` may be (rule 21's `bad params`): what one action is ever
@@ -54,6 +63,9 @@ pub const SWEEP_MOST: u32 = 16;
 /// The most either rounding allowance may be (rule 21's `bad params`): an
 /// allowance is for roundings, a few atoms; nobody sets a margin with it.
 pub const ROUNDING_MOST: u32 = 1_000;
+/// The most `collect_most` may be (rule 21's `bad params`): the work one action
+/// can be asked to do for its own payment.
+pub const COLLECT_MOST: u32 = 256;
 
 impl Default for CoverParams {
     /// T's figures (`Params::r4()`).
@@ -64,19 +76,21 @@ impl Default for CoverParams {
             sweep: 1,
             rounding_atoms: 3,
             rounding_debt: 1,
+            collect_most: 64,
         }
     }
 }
 
 impl CoverParams {
     /// Every field under its schema name (camel case), in the declared order.
-    pub fn fields(&self) -> [(&'static str, u64); 5] {
+    pub fn fields(&self) -> [(&'static str, u64); 6] {
         [
             ("coverMin", self.cover_min as u64),
             ("chaseWindow", self.chase_window as u64),
             ("sweep", self.sweep as u64),
             ("roundingAtoms", self.rounding_atoms as u64),
             ("roundingDebt", self.rounding_debt as u64),
+            ("collectMost", self.collect_most as u64),
         ]
     }
 
@@ -88,6 +102,7 @@ impl CoverParams {
             "sweep" => &mut self.sweep,
             "roundingAtoms" => &mut self.rounding_atoms,
             "roundingDebt" => &mut self.rounding_debt,
+            "collectMost" => &mut self.collect_most,
             _ => return false,
         };
         *slot = v;
@@ -95,11 +110,13 @@ impl CoverParams {
     }
 
     /// Rule 21's `bad params` for these fields: any least cover and any window;
-    /// `sweep` at most `SWEEP_MOST`; the two allowances at most `ROUNDING_MOST`.
+    /// `sweep` at most `SWEEP_MOST`; the two allowances at most `ROUNDING_MOST`;
+    /// `collect_most` at most `COLLECT_MOST`.
     pub fn valid(&self) -> bool {
         self.sweep <= SWEEP_MOST
             && self.rounding_atoms <= ROUNDING_MOST
             && self.rounding_debt <= ROUNDING_MOST
+            && self.collect_most <= COLLECT_MOST
     }
 }
 
@@ -495,15 +512,28 @@ pub mod text {
     /// "the market could not supply the cover").
     pub const UNSUPPLIED: &str = "fault: cover unsupplied";
 
-    /// A REFUSAL (covers by the group's record): a payment the pool's row, or
-    /// the PAID row, cannot make because covered borrowers have not handed
-    /// over yet. As `pool is lent out`, of what the row has lent. Every
-    /// ACCEPTED action in the market collects from some of them (`sweep`),
-    /// so the same action goes through once enough have been collected. THE
-    /// REFUSED ACTION ITSELF BRINGS NOTHING IN: its own collection runs
-    /// first and counts if the payment can then be made, but a refusal
-    /// leaves the state as it was, the collection with it.
+    /// THE REFUSALS AT THE MOST (the owner's fourth condition, 22 Dec): a
+    /// payment needs more than the pool's row, or the row the orders are paid
+    /// from, holds while covered borrowers are behind, and the most hand-overs
+    /// one action may make (`collectMost`) have not brought the row enough.
+    /// THE REFUSED ACTION LEAVES NOTHING, the hand-overs it made among it.
+    /// (`Run::at_the_most` says which of the two.)
+    ///
+    /// The pool's row holds something after them: a smaller payment goes.
+    pub const TOO_LARGE: &str =
+        "order too large to fill in one go right now: a smaller one will go";
+    /// The row holds nothing after them (every hand-over went to the orders
+    /// first), or the row is the one the orders are paid from.
+    pub const COLLECTING: &str =
+        "pool is still collecting from covered borrowers: try again shortly";
+    /// THE OLD REFUSAL, of before the collection for a payment: said by no rule
+    /// now, and by the planted fault `CaOldRefusal` alone.
     pub const OWED: &str = "pool is owed collateral";
+    /// NOT A REFUSAL: what a transfer answers on the copy an action's effect is
+    /// first tried on, where its row is short and the collection can still
+    /// bring it more (`Run::short`, read by `Run::collected`). An action
+    /// refused with it is a failed test.
+    pub const SHORT_ROW: &str = "fault: a row is short and nothing was collected for it";
 }
 
 // ===== the arithmetic ==========================================================
@@ -566,6 +596,38 @@ struct Part {
     kept: W,
     spare: u128,
     debt: u64,
+}
+
+/// A ROW OF THE EXCHANGE'S THAT AN ACTION'S OWN TRANSFER FOUND SHORT while covered
+/// borrowers are behind (`Run::short`): the row, the token, and how much more it must hold.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Short {
+    pub row: Address,
+    pub token: u32,
+    pub missing: u64,
+}
+
+/// THE READ `payable` ([`crate::model::Model::payable`]): what the pool's row of one
+/// token can pay out, atoms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Payable {
+    /// What the row holds. (One read.)
+    pub holds: u64,
+    /// THE MOST ONE ACTION CAN HAVE IT PAY RIGHT NOW: what it holds after the hand-overs
+    /// one action may make (`collectMost`, in the collection's order; every hand-over
+    /// pays the orders' row first). An action that needs more of the row is refused; one
+    /// that needs no more goes, and collects only as many as it needs. As of the state
+    /// read: a cover the action itself makes first changes it. COST: the positions the
+    /// collection would hand over for, at most `collectMost`, each read through the
+    /// index the collection reads, with its group's record; no scan.
+    pub now: u64,
+    /// What it holds ONCE EVERYBODY HAS HANDED OVER, the orders' row paid: `holds` and
+    /// what the covered owe the row, less what the row owes the orders' row. `now` where
+    /// no more than `collectMost` are behind, to the few atoms a group keeps for its
+    /// members' roundings (they come with its last hand-over, and are in `now`). A
+    /// payment over this the pool cannot make whoever hands over: the rest is lent. COST:
+    /// three reads (the row and the market's two figures), whatever the number behind.
+    pub once_all: u64,
 }
 
 /// WHAT ONE COVER DID TO ONE GROUP, for whoever checks the accounting against the
@@ -1080,6 +1142,163 @@ impl Run {
             }
         }
         Ok(())
+    }
+
+    /// THE MOST positions one action hands over for (`collectMost`).
+    fn collect_most(&self, mk: u32) -> u32 {
+        // PLANTED (CaCollectsPastMost): for as many as its payment needs.
+        if self.f().has(Fault::CaCollectsPastMost) {
+            return u32::MAX;
+        }
+        self.m
+            .s2
+            .markets
+            .get(&mk)
+            .map_or(0, |m2| m2.params.cover.collect_most)
+    }
+
+    /// THE COLLECTION, THEN THE EFFECT (the owner's fourth condition, 22 Dec). `after` is
+    /// what the action does next. The collection of every action first (`collect`). Then
+    /// `after` is TRIED ON A COPY: where a transfer of it asks the pool's row, or the row
+    /// the orders are paid from, for more than it holds while covered borrowers are behind
+    /// (`short`), the copy is thrown away, the collection hands over for as many more as
+    /// bring the row what was missing (`collect_enough`: only as many as that, and at most
+    /// `collectMost` in the action, its first among them), and `after` is tried again. So
+    /// the action's own transfers all come after the hand-overs, and its prices and
+    /// amounts are what they are with the row full: nothing of them reads a row.
+    pub(crate) fn collected<T>(&mut self, mk: u32, after: &dyn Fn(&mut Run) -> R<T>) -> R<T> {
+        self.collect(mk)?;
+        loop {
+            let mut trial = self.clone();
+            trial.x2.short = None;
+            match after(&mut trial) {
+                Ok(answer) => {
+                    *self = trial;
+                    return Ok(answer);
+                }
+                Err(said) => match trial.x2.short.take() {
+                    Some(short) if said == text::SHORT_ROW => self.collect_enough(mk, &short)?,
+                    _ => return Err(said),
+                },
+            }
+        }
+    }
+
+    /// A TRANSFER OF AN ACTION'S OWN ASKS A ROW OF THE EXCHANGE FOR MORE THAN IT HOLDS:
+    /// the pool's row, or the row the orders are paid from (`Run::send`, before the
+    /// ledger; never a cover's own transfer, which asks for no more than is there).
+    /// `Ok`: the transfer is tried, and the ledger refuses it.
+    pub(crate) fn short(&mut self, from: &Address, token: u32, amount: u64) -> R<()> {
+        let f = self.f();
+        let mk = from.tag as u32;
+        let missing = amount - self.m.ledger.balance(from, token);
+        let book = &self.m.s2.margin;
+        let pool = from.kind == crate::ledger::kind::POOL;
+        let lent = pool && book.lent(mk, token) > 0;
+        // What the hand-overs still to come bring this row: the pool's row all that the
+        // covered owe it, less what it owes the orders' row, which every hand-over pays
+        // first; the orders' row what the pool's row owes it.
+        let due = book.paid_due(mk, token) as i128;
+        let comes = if pool {
+            book.owed(mk, token) - due
+        } else {
+            due
+        };
+        // PLANTED (CaExecutesFirst): nothing is collected for it.
+        let behind = book.late(mk, f).is_some() && !f.has(Fault::CaExecutesFirst);
+        if !behind || comes <= 0 {
+            // Nobody owes this row anything. Margin, part 2: the pool's row cannot pay
+            // what it has lent.
+            // PLANTED (MgLentOutUnsaid): the transfer is tried.
+            if lent && !f.has(Fault::MgLentOutUnsaid) {
+                return no(margin::text::LENT_OUT);
+            }
+            return Ok(());
+        }
+        // AT ONCE, and nothing collected: all that the covered owe the row would not
+        // bring it this much, because the rest is lent. (To the atoms a group keeps for
+        // its members' roundings, which come to the row with its last hand-over.)
+        // PLANTED (CaLentNotAtOnce): the action collects first.
+        if lent && missing as i128 > comes && !f.has(Fault::CaLentNotAtOnce) {
+            return no(margin::text::LENT_OUT);
+        }
+        if self.x2.swept >= self.collect_most(mk) {
+            return self.at_the_most(from, token);
+        }
+        self.x2.short = Some(Short {
+            row: from.clone(),
+            token,
+            missing,
+        });
+        no(text::SHORT_ROW)
+    }
+
+    /// THE COLLECTION FOR A PAYMENT: hand-overs, in the collection's own order
+    /// (`Book::late`), until `short.row` holds `short.missing` more than it does; ONLY AS
+    /// MANY AS THAT. At most `collectMost` in the action, the hand-overs its collection
+    /// has made already among them. Nobody is left behind and the row is still short:
+    /// `Ok`, and the next try of the effect says why (what the row has lent).
+    fn collect_enough(&mut self, mk: u32, short: &Short) -> R<()> {
+        let f = self.f();
+        let most = self.collect_most(mk);
+        let holds = |run: &Run| run.m.ledger.balance(&short.row, short.token);
+        let enough = holds(self).checked_add(short.missing).ok_or("overflow")?;
+        while holds(self) < enough {
+            if self.x2.swept >= most {
+                return self.at_the_most(&short.row, short.token);
+            }
+            let Some(who) = self.m.s2.margin.late(mk, f) else {
+                return Ok(());
+            };
+            self.x2.swept += 1;
+            if !self.hand_over(&who, mk)? {
+                // (Only with a fault planted: the one found has nothing to hand over.)
+                return no("fault: the collection found nobody to hand over");
+            }
+        }
+        // PLANTED (CaCollectsMore): and for one more.
+        if f.has(Fault::CaCollectsMore) {
+            if let Some(who) = self.m.s2.margin.late(mk, f) {
+                self.hand_over(&who, mk)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand-overs in the collection's order as far as the most one action may make
+    /// (`collectMost`), whatever any payment needs. (The read of what the pool can pay
+    /// in one action, `Model::payable`; and the planted fault `CaRefusalCollects`.)
+    pub(crate) fn collect_to_the_most(&mut self, mk: u32) -> R<()> {
+        let most = self.collect_most(mk);
+        while self.x2.swept < most {
+            let Some(who) = self.m.s2.margin.late(mk, self.f()) else {
+                break;
+            };
+            self.x2.swept += 1;
+            if !self.hand_over(&who, mk)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the owner's
+    /// fourth condition, 22 Dec): IT IS REFUSED WHOLE, and so leaves nothing, the
+    /// hand-overs it made among it. With `text::TOO_LARGE` where the pool's row holds
+    /// something after them, so that a smaller payment goes; else with
+    /// `text::COLLECTING`: the row holds nothing (every hand-over went to the orders
+    /// first), or it is the row the orders are paid from, whose payments have no smaller
+    /// size.
+    fn at_the_most(&self, row: &Address, token: u32) -> R<()> {
+        // PLANTED (CaOldRefusal): the old text.
+        if self.f().has(Fault::CaOldRefusal) {
+            return no(text::OWED);
+        }
+        let pool = row.kind == crate::ledger::kind::POOL;
+        if pool && self.m.ledger.balance(row, token) > 0 {
+            return no(text::TOO_LARGE);
+        }
+        no(text::COLLECTING)
     }
 
     /// The charge on what a step's cover cost (`penaltyPpm`).
@@ -1616,10 +1835,7 @@ impl Run {
                 *self = trial;
                 Ok(answer)
             }
-            None => {
-                self.collect(mk)?;
-                after(self)
-            }
+            None => self.collected(mk, after),
         }
     }
 
@@ -1638,9 +1854,8 @@ impl Run {
         for round in 0..rounds {
             let mut trial = self.clone();
             // (The collection, before the action's own effect: of what the covers made
-            // so far have left to hand over, too.)
-            trial.collect(mk)?;
-            let answer = after(&mut trial)?;
+            // so far have left to hand over, too; and what the effect's own payment needs.)
+            let answer = trial.collected(mk, after)?;
             let failing = trial.failing(mk);
             let mut sets: Sets = Default::default();
             for (d, step) in &failing {
@@ -1660,8 +1875,7 @@ impl Run {
                 let test = |x: u64| {
                     let mut t = self.clone();
                     t.cover_frac(mk, &sets, x, cause, now).is_ok()
-                        && t.collect(mk).is_ok()
-                        && after(&mut t).is_ok()
+                        && t.collected(mk, after).is_ok()
                         && !t.failing(mk).iter().any(|(d, j)| sets[*d].contains(j))
                 };
                 if test(GRAIN - 1) {
@@ -1831,6 +2045,47 @@ impl crate::model::Model {
             });
         }
         self.s2.margin.now(market, p, self.faults).ok()
+    }
+
+    /// THE READ `payable(market, token)`: HOW MUCH OF `token` THE POOL'S ROW CAN PAY OUT
+    /// IN ONE ACTION RIGHT NOW, so that a form turns its button off, with the reason,
+    /// before the press. Nothing is written. See [`Payable`] for its three figures and
+    /// what each costs.
+    pub fn payable(&self, market: u32, token: u32) -> Payable {
+        let row = Address::pool(market);
+        let book = &self.s2.margin;
+        let holds = self.ledger.balance(&row, token);
+        // PLANTED (CaReadForgetsPot): what the row owes the orders' row is not taken off.
+        let due = match self.faults.has(Fault::CaReadForgetsPot) {
+            true => 0,
+            false => book.paid_due(market, token) as i128,
+        };
+        let comes = book.owed(market, token) - due;
+        let once_all = (holds as i128 + comes).clamp(0, u64::MAX as i128) as u64;
+        // The collection of one action, on a copy: the one every action makes, then as
+        // far as the most.
+        let mut run = self.run(0, "");
+        let collected = run.collect(market).and_then(|_| {
+            // PLANTED (CaReadPastMost): and on, for everybody who is behind.
+            if self.faults.has(Fault::CaReadPastMost) {
+                while let Some(who) = run.m.s2.margin.late(market, self.faults) {
+                    if !run.hand_over(&who, market)? {
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+            run.collect_to_the_most(market)
+        });
+        let now = match collected {
+            Ok(()) => run.m.ledger.balance(&row, token),
+            Err(_) => holds,
+        };
+        Payable {
+            holds,
+            now,
+            once_all,
+        }
     }
 
     /// ALL THAT THE COVER RULE READS for `account`'s position in `market`

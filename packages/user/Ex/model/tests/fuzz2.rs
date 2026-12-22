@@ -1103,7 +1103,8 @@ fn the_streams_keep_every_invariant() {
 
 /// MEASUREMENTS of the margin streams, in words: what the member-by-member reference saw
 /// at the hand-overs, and the open point (how often the pool's row could not pay the
-/// orders a cover bought from at once, and the refusals `pool is owed collateral`).
+/// orders a cover bought from at once, and the refusals at the most one action may
+/// collect for its payment).
 fn kept_said(all: &Seen) -> String {
     let k = &all.kept;
     format!(
@@ -1112,8 +1113,8 @@ fn kept_said(all: &Seen) -> String {
          units fewer in {} hand-overs, at most {}; collateral atoms fewer in {}, at most {}; \
          that way would have handed back {} times, at most {} atoms; principal or cost lower \
          by at most {}. THE OPEN POINT: the pool's row could not pay the orders at once in {} \
-         of {} actions with a cover, {} atoms in all, at most {} in one; actions refused \
-         `pool is owed collateral`: {}",
+         of {} actions with a cover, {} atoms in all, at most {} in one; actions refused at \
+         the most one action may collect: {}",
         k.parts,
         k.wholes,
         k.hand_overs,
@@ -1130,10 +1131,13 @@ fn kept_said(all: &Seen) -> String {
         k.covering,
         k.short_atoms,
         k.short_most,
-        all.refused
-            .get(ex_model::cover::text::OWED)
-            .copied()
-            .unwrap_or(0)
+        [
+            ex_model::cover::text::TOO_LARGE,
+            ex_model::cover::text::COLLECTING
+        ]
+        .iter()
+        .map(|t| all.refused.get(*t).copied().unwrap_or(0))
+        .sum::<u32>()
     )
 }
 

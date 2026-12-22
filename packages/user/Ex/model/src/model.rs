@@ -653,14 +653,19 @@ impl Model {
                 Ok(out)
             }
             Err(text) => {
-                // PLANTED (CaRefusalCollects): an action refused because the pool's row is
-                // owed collateral keeps what its collection handed over.
-                if text == crate::cover::text::OWED && self.faults.has(Fault::CaRefusalCollects) {
-                    let market = self.run(time, sender).margin_named(action);
-                    let poke =
-                        market.map(|market| Action::Two(crate::stage2::Action2::Poke { market }));
-                    if let Some(Ok((next, _))) = poke.map(|p| self.step(time, sender, &p)) {
-                        *self = next;
+                // PLANTED (CaRefusalCollects): an action refused at the most it may collect
+                // keeps the hand-overs it made.
+                let at_the_most = [
+                    crate::cover::text::TOO_LARGE,
+                    crate::cover::text::COLLECTING,
+                ];
+                if at_the_most.contains(&text.as_str()) && self.faults.has(Fault::CaRefusalCollects)
+                {
+                    let mut run = self.run(time, sender);
+                    if let Some(mk) = run.margin_named(action) {
+                        if run.collect_to_the_most(mk).is_ok() {
+                            *self = run.m;
+                        }
                     }
                 }
                 Err(text)
@@ -878,25 +883,15 @@ impl Run {
         {
             return no("fault: margin");
         }
-        // PLANTED (MgLentOutUnsaid): the transfer is tried, and the ledger refuses it.
-        if from.kind == kind::POOL
+        // Covers by the group's record: nor, at once, what the covered have not handed
+        // over yet, nor can the row the orders are paid from pay what the pool's row still
+        // owes it: the action collects for it first (`Run::short`, `Run::collected`).
+        if matches!(from.kind, kind::POOL | kind::PAID)
             && from.trustee == EX
+            && data.w != crate::cover::transfer::COVER.0
             && self.m.ledger.balance(&from, token) < amount
-            && self.m.s2.margin.lent(from.tag as u32, token) > 0
-            && !self.f().has(Fault::MgLentOutUnsaid)
         {
-            return no(crate::margin::text::LENT_OUT);
-        }
-        // Covers by the group's record: nor what the covered have not handed over yet; and
-        // the PAID row cannot pay what the pool's row still owes it.
-        let book = &self.m.s2.margin;
-        let waits = match from.kind {
-            kind::POOL => book.owed(from.tag as u32, token) > 0,
-            kind::PAID => book.paid_due(from.tag as u32, token) > 0,
-            _ => false,
-        };
-        if waits && from.trustee == EX && self.m.ledger.balance(&from, token) < amount {
-            return no(crate::cover::text::OWED);
+            self.short(&from, token, amount)?;
         }
         self.m
             .ledger
@@ -933,9 +928,9 @@ impl Run {
         if matches!(action, Action::Cancel { .. }) {
             // T: a cancel makes no cover. Nothing but the sender's own position can be
             // past its line after one.
-            // (It collects as every action that names a market does.)
-            self.collect(mk)?;
-            let answer = self.act_plain(action)?;
+            // (It collects as every action that names a market does, and for what it
+            // pays itself.)
+            let answer = self.collected(mk, &|run: &mut Run| run.act_plain(action))?;
             if !self.failing(mk).is_empty() {
                 return no(crate::margin::text::PAST_LINE);
             }

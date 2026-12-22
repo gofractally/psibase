@@ -72,7 +72,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },

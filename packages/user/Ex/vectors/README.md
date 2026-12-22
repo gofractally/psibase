@@ -6,6 +6,20 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22: FORCED COVERS BY THE GROUP'S RECORD (`../model/CONTRACT-NOTES.md`, the sections
+  of 22 Dec). THE PARAMETERS HAVE FOUR MORE FIELDS, after `chaseWindow`, in this order: `sweep`
+  (1), `roundingAtoms` (3), `roundingDebt` (1), `collectMost` (64). Every stage 2 file that
+  sets or lists parameters moved (event 16 and `setParams` carry all of them). A cover writes
+  its group's record and nothing to any account: event 15 and the one transfer of a covered
+  account come with its hand-over, in its own next action or in another's that collects it
+  (one in every action that names the market, `sweep`); the files with covers say who is
+  handed over for in which step. ONE NEW FILE, `cover-collect-for-payment`: an action whose
+  payment needs more than the pool's row holds while covered borrowers are behind hands over
+  for as many as it needs first (at most `collectMost`), then is paid in full; at the most it
+  is refused whole, `order too large to fill in one go right now: a smaller one will go` or
+  `pool is still collecting from covered borrowers: try again shortly`; what all the covered
+  owe would not pay is `pool is lent out` at once. Both new refusals are in the list a stage 2
+  set must show.
 - 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
   what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
   ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,

@@ -72,7 +72,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -129,7 +130,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -169,7 +171,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -305,7 +308,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -347,7 +351,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -451,7 +456,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -493,7 +499,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -576,7 +583,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -616,7 +624,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -713,7 +722,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -755,7 +765,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -838,7 +849,8 @@
           "chaseWindow": 600,
           "sweep": 1,
           "roundingAtoms": 3,
-          "roundingDebt": 1
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -878,7 +890,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -957,7 +970,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt collectMost } } }",
         "answer": {
           "public": {
             "market": {
@@ -989,7 +1002,8 @@
                 "chaseWindow": 600,
                 "sweep": 1,
                 "roundingAtoms": 3,
-                "roundingDebt": 1
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             }
           }

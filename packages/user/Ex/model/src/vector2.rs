@@ -485,6 +485,9 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("placeLimit", "owes the other token"),
     ("placeLimit", "collateral in use"),
     ("placeLimit", "under the maintenance margin"),
+    // Covers by the group's record: the refusals at the most one action may collect.
+    ("take", crate::cover::text::TOO_LARGE),
+    ("take", crate::cover::text::COLLECTING),
 ];
 
 fn name(v: &Value) -> String {
