@@ -290,3 +290,23 @@ timed("one row of the log is asked for by its time and name; the bytes that were
         { action: "signed", as: "alice", limit: 50 },
     ]);
 });
+
+timed("what the records use is asked for with `space: true`; a change of the two settings with its two numbers, and nothing else of what the page handed over", async () => {
+    const p = await page({ above: [DOCK] });
+    const plugin = p.clientPlugin();
+    await settle();
+    p.greet(CARRIES);
+    await settle();
+    const asked = () => p.told.filter(([m]) => m?.type === CLIENT_PLUGIN_REQUEST && m.action === "signed").map(([{ type: _type, channel: _channel, id: _id, ...said }]) => said);
+    plugin.signedSpace("alice").catch(() => undefined);
+    plugin.signedKeep("alice", { keepDays: 30, quota: 0 }).catch(() => undefined);
+    plugin.signedKeep("alice", { keepDays: 7, quota: 4096, account: "bob", space: true }, { onAsking: () => undefined }).catch(() => undefined);
+    await settle();
+    // FAULT: a change of the settings is posted as a reading of the space (the person's choice is dropped and the
+    // screen shows it as taken). FAULT: the page's object goes as it is, with whatever else it holds.
+    assert.deepEqual(asked(), [
+        { action: "signed", as: "alice", space: true },
+        { action: "signed", as: "alice", keep: { keepDays: 30, quota: 0 } },
+        { action: "signed", as: "alice", keep: { keepDays: 7, quota: 4096 } },
+    ]);
+});

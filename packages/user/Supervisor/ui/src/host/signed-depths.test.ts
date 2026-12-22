@@ -211,7 +211,8 @@ describe("what a reader is handed of a row", () => {
         const read = (request: Partial<SignedRequest>) => {
             const whose = signedWhose("activity", { app: "activity" }, "alice", { action: "signed", as: "alice", ...request });
             if (!whose.ok) throw new Error(whose.message);
-            return readSigned(whose, { chain: async () => CHAIN, store: async () => store, fold: async () => undefined });
+            if (!("rows" in whose.query)) throw new Error("not a reading of rows");
+            return readSigned({ ...whose, query: whose.query }, { chain: async () => CHAIN, store: async () => store, fold: async () => undefined });
         };
         const listed = await read({ whole: true });
         expect(listed.ok && listed.rows[0]).toEqual(wireOf(whole.row, "list"));

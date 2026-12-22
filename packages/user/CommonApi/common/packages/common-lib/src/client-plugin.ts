@@ -217,6 +217,7 @@ import {
     LIVE_QUERY_MAX_BYTES,
     packBeside,
     type SignedLogRow,
+    type SignedLogSpace,
     transferOfBeside,
     unpackBeside,
 } from "./messaging/client-plugin";
@@ -423,6 +424,22 @@ export interface ClientPlugin<
         account: string,
         query?: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string; whole?: boolean },
     ): Promise<{ rows: SignedLogRow[]; more: boolean }>;
+    /**
+     * WHAT `account`'s RECORDS USE IN THIS BROWSER (`SignedLogSpace`): the bytes, how many transactions are held
+     * whole, pruned and as half an id and a date only, the two settings that hold, the most the space may be set
+     * to here, and whether this storage is kept. Under the same leave as `signedLog`, and rejected as it is.
+     */
+    signedSpace(account: string): Promise<SignedLogSpace>;
+    /**
+     * CHANGES THE PERSON'S TWO SETTINGS for `account`'s records: for how many days a transaction is kept and how
+     * many bytes the records may use (whole numbers; 0: no limit). CALL IT ONLY FROM THE PERSON'S OWN CHOICE on a
+     * screen that shows the settings. A change that lowers neither limit is taken at once. One that lowers a limit
+     * is PUT TO THE PERSON BY HOME first, with what it removes today: `onAsking` is called when the call starts to
+     * wait on them, and it then waits without end. Resolves with the space as it then is. Rejects "refused" (they
+     * said no, or said no within the last minute; a question is already open; the page is not in Home; more space
+     * than may be set here: see `SignedLogSpace.ceiling`), "no-leave", "another-account", "unavailable".
+     */
+    signedKeep(account: string, keep: { keepDays: number; quota: number }, options?: { onAsking?: () => void }): Promise<SignedLogSpace>;
 }
 
 export type ClientPluginSession =
@@ -841,7 +858,7 @@ const connect = (): ClientPlugin => {
             | { action: "sign-out"; id: number }
             | { action: "switch-intent"; id: number; account: string; n: string }
             | { action: "seal" | "unseal"; id: number; name: string; data: string; as: string }
-            | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
+            | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; whole?: true; ask?: true; space?: true; keep?: { keepDays: number; quota: number } }
             | { action: "user-preferences"; id: number }
             | { action: "proceed"; hop: string },
     ) =>
@@ -988,10 +1005,16 @@ const connect = (): ClientPlugin => {
 
     /** How long the supervisor is waited for when it reads the log. Once it says the person is being asked, it is waited for without end: it answers when they do. */
     const SIGNED_WAIT_MS = 20_000;
-    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string; whole?: boolean } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
+    type SignedAnswered = { ok?: unknown; rows?: unknown; more?: unknown; space?: unknown; code?: ClientPluginErrorCode; message?: unknown; asking?: unknown };
+    /**
+     * ONE `signed` REQUEST for `account`: posted with what it asks (`more`), waited for, and resolved with what
+     * `taken` finds in an answer that says ok (undefined: it is not the answer to this). `onAsking`: called each
+     * time the supervisor says the request waits on the person.
+     */
+    const signed = <T>(account: string, more: { before?: number; limit?: number; at?: number; name?: string; whole?: true; ask?: true; space?: true; keep?: { keepDays: number; quota: number } }, taken: (payload: SignedAnswered) => T | undefined, onAsking?: () => void): Promise<T> =>
         opened.then(
             () =>
-                new Promise<{ rows: SignedLogRow[]; more: boolean }>((resolve, reject) => {
+                new Promise<T>((resolve, reject) => {
                     if (!target!.answers.includes("signed")) return reject(new ClientPluginError("host", "this supervisor has no call that reads the log of what was sent", "unavailable"));
                     const id = ++lastId;
                     const timer = setTimeout(() => {
@@ -1000,26 +1023,38 @@ const connect = (): ClientPlugin => {
                     }, SIGNED_WAIT_MS);
                     asked.set(id, {
                         of: "signed",
-                        answer: (payload: { ok?: unknown; rows?: unknown; more?: unknown; code?: ClientPluginErrorCode; message?: unknown; asking?: unknown } | undefined) => {
+                        answer: (payload: SignedAnswered | undefined) => {
                             clearTimeout(timer);
                             if (payload?.asking === true) {
                                 try {
-                                    if (!("at" in query)) query.onAsking?.();
+                                    onAsking?.();
                                 } catch {
                                     /* the page's own function: its fault is not the call's */
                                 }
                                 return;
                             }
-                            if (payload?.ok === true && Array.isArray(payload.rows)) resolve({ rows: payload.rows as SignedLogRow[], more: payload.more === true });
+                            const got = payload?.ok === true ? taken(payload) : undefined;
+                            if (got !== undefined) resolve(got);
                             else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not read", payload?.code ?? "unavailable"));
                         },
                     });
-                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name, ...(query.whole === true ? { whole: true as const } : {}) } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) });
+                    post({ action: "signed", id, as: account, ...more });
                 }),
             (e) => {
                 throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");
             },
         );
+    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string; whole?: boolean } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
+        signed(
+            account,
+            "at" in query ? { at: query.at, name: query.name, ...(query.whole === true ? { whole: true as const } : {}) } : { ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) },
+            (payload) => (Array.isArray(payload.rows) ? { rows: payload.rows as SignedLogRow[], more: payload.more === true } : undefined),
+            () => void (!("at" in query) && query.onAsking?.()),
+        );
+    const spaceTaken = (payload: SignedAnswered) => payload.space as SignedLogSpace | undefined;
+    const signedSpace = (account: string): Promise<SignedLogSpace> => signed(account, { space: true }, spaceTaken);
+    const signedKeep = (account: string, keep: { keepDays: number; quota: number }, options: { onAsking?: () => void } = {}): Promise<SignedLogSpace> =>
+        signed(account, { keep: { keepDays: keep.keepDays, quota: keep.quota } }, spaceTaken, () => options.onAsking?.());
 
     const listen = <T>(set: Set<T>, handler: T) => {
         set.add(handler);
@@ -1079,6 +1114,8 @@ const connect = (): ClientPlugin => {
         seal: (name, bytes, account) => sealing("seal", name, bytes, account),
         unseal: (name, sealed, account) => sealing("unseal", name, sealed, account),
         signedLog,
+        signedSpace,
+        signedKeep,
         networkName: async () => {
             const answer = await ask<
                 | { ok: true; name: string; block: number }

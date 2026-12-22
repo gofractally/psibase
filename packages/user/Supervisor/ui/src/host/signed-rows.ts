@@ -70,6 +70,8 @@ export const SMALL_ARGUMENT = 16 * 1024;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 /** The space an account's records may use where the person set none and not everything is kept (`defaultKeep`). */
 export const TAB_QUOTA = 256 * 1024 * 1024;
+/** The most the space may be set to where not everything is kept (and "no limit" is more than it). Where everything is kept there is no such bound. */
+export const TAB_CEILING = 1024 * 1024 * 1024;
 /**
  * What a row is counted as beside what it keeps of the transaction, and what a remembered line is counted as (16
  * bytes of the id and the date). FIGURES, NOT MEASURES: what the browser's database uses for a row is not known to
@@ -858,6 +860,15 @@ export const tellLevel = (word: unknown): void => void (told = LEVELS.has(word) 
  */
 export const keptHere = (persisted: boolean | undefined, level: Level | undefined): boolean => persisted === true || (level !== undefined && level !== "web");
 export const keepsEverything = async (): Promise<boolean> => keptHere(await browserKeeps(), told);
+/**
+ * WHAT IS SAID OF WHETHER THIS STORAGE IS KEPT, for whoever shows it: true where everything is kept here
+ * (`keptHere`); false where the browser said it may clear this storage or Home said this window is a browser tab;
+ * undefined where nobody said. NOT KNOWN IS NOT "NO": it is not shown as "may be cleared".
+ */
+export const keptSaid = async (): Promise<boolean | undefined> => {
+    const persisted = await browserKeeps();
+    return keptHere(persisted, told) ? true : persisted === false || told === "web" ? false : undefined;
+};
 
 export type FoldDeps = {
     chain(): Promise<string>;

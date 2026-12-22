@@ -125,3 +125,86 @@ describe("clientPlugin().signedLog", () => {
         expect(b.error).toMatchObject({ code: "no-leave" });
     });
 });
+
+describe("clientPlugin().signedSpace and signedKeep", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        document.getElementById("iframe-client-host")?.remove();
+    });
+    const SPACE = { bytes: 624, rowBytes: 600, whole: 2, pruned: 0, remembered: 0, lines: 1, oldest: 10, keepDays: 0, quota: 268435456, ceiling: 1073741824, kept: false };
+
+    it("ask the frame with the same request as a reading: the space, or the two numbers of a change, and nothing else of what the page handed over", async () => {
+        const p = await page();
+        void p.plugin.signedSpace("alice").catch(() => undefined);
+        void p.plugin.signedKeep("alice", { keepDays: 30, quota: 0 }).catch(() => undefined);
+        void p.plugin.signedKeep("alice", { keepDays: 7, quota: 4096, account: "bob" } as never, { onAsking: () => undefined }).catch(() => undefined);
+        await turns();
+        const asked = p.of("signed").map(({ type: _t, channel: _c, id: _i, ...rest }) => rest);
+        expect(asked).toEqual([
+            { action: "signed", as: "alice", space: true },
+            { action: "signed", as: "alice", keep: { keepDays: 30, quota: 0 } },
+            { action: "signed", as: "alice", keep: { keepDays: 7, quota: 4096 } },
+        ]);
+    });
+    it("are answered with the space, or reject with the frame's code; an answer that holds rows is not theirs", async () => {
+        const p = await page();
+        const a = watch(p.plugin.signedSpace("alice"));
+        const b = watch(p.plugin.signedKeep("alice", { keepDays: 30, quota: 0 }));
+        const c = watch(p.plugin.signedKeep("alice", { keepDays: 1, quota: 1 }));
+        const d = watch(p.plugin.signedSpace("alice"));
+        const e = watch(p.plugin.signedLog("alice"));
+        const f = watch(p.plugin.signedSpace("alice"));
+        const g = watch(p.plugin.signedLog("alice"));
+        await turns();
+        const [first, second, third, fourth, fifth, sixth, seventh] = p.of("signed").map((m) => m.id as number);
+        p.back({ kind: "signed", id: first, ok: true, space: SPACE });
+        p.back({ kind: "signed", id: second, ok: true, space: { ...SPACE, keepDays: 30, quota: 0 } });
+        p.back({ kind: "signed", id: third, ok: false, code: "refused", message: "Your records are kept as they were." });
+        p.back({ kind: "signed", id: fourth, ok: true, rows: [], more: false });
+        // (And the other way: a reading of rows is not answered by a space.)
+        p.back({ kind: "signed", id: fifth, ok: true, space: SPACE });
+        // (A refusal is a refusal, whatever else is in it.)
+        p.back({ kind: "signed", id: sixth, ok: false, code: "no-leave", message: "no", space: SPACE });
+        p.back({ kind: "signed", id: seventh, ok: false, code: "no-leave", message: "no", rows: [], more: false });
+        await turns();
+        expect(a.value).toEqual(SPACE);
+        expect(b.value).toEqual({ ...SPACE, keepDays: 30, quota: 0 });
+        expect(c.error).toMatchObject({ code: "refused", message: "Your records are kept as they were." });
+        expect(d.error).toMatchObject({ code: "unavailable" });
+        expect(e.error).toMatchObject({ code: "unavailable" });
+        expect([f.value, f.error, g.value, g.error]).toMatchObject([undefined, { code: "no-leave" }, undefined, { code: "no-leave" }]);
+    });
+    it("a frame that never said it reads the log is not asked", async () => {
+        const p = await page(["session", "network-name"]);
+        const a = watch(p.plugin.signedSpace("alice"));
+        const b = watch(p.plugin.signedKeep("alice", { keepDays: 1, quota: 1 }));
+        await turns();
+        expect(p.of("signed")).toEqual([]);
+        expect([a.error, b.error]).toMatchObject([{ code: "unavailable" }, { code: "unavailable" }]);
+    });
+    it("A CHANGE THE FRAME SAYS IS WAITING ON THE PERSON is waited for however long they take, and the page is told each time it waits", async () => {
+        const p = await page();
+        vi.useFakeTimers();
+        let waits = 0;
+        const a = watch(p.plugin.signedKeep("alice", { keepDays: 7, quota: 0 }, { onAsking: () => void ++waits }));
+        await vi.advanceTimersByTimeAsync(10);
+        const id = p.of("signed")[0].id as number;
+        p.back({ kind: "signed", id, asking: true });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect([a.value, a.error, waits]).toEqual([undefined, undefined, 1]);
+        // (At their yes more would go than they were shown: they are asked again, and the page is told again.)
+        p.back({ kind: "signed", id, asking: true });
+        expect(waits).toBe(2);
+        p.back({ kind: "signed", id, ok: true, space: { ...SPACE, keepDays: 7 } });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(a.value).toEqual({ ...SPACE, keepDays: 7 });
+        // One with nothing to call when it waits, and one that is not answered at all: given up on after twenty seconds.
+        const b = watch(p.plugin.signedKeep("alice", { keepDays: 7, quota: 0 }));
+        const c = watch(p.plugin.signedSpace("alice"));
+        await vi.advanceTimersByTimeAsync(10);
+        p.back({ kind: "signed", id: p.of("signed")[1].id as number, asking: true });
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(b.error).toBeUndefined();
+        expect(c.error).toMatchObject({ code: "unavailable", message: "the supervisor did not answer" });
+    });
+});

@@ -25,6 +25,7 @@ import {
     foldNoted,
     idbSigned,
     keptHere,
+    keptSaid,
     memorySigned,
     merged,
     prunedOf,
@@ -571,6 +572,16 @@ describe("the fold applies the person's settings to each account it wrote to", (
         expect(await quotas({ persisted: false, level: "installed" })).toEqual([0, 0]);
         expect(await quotas({ persisted: false, level: "web" })).toEqual([TAB_QUOTA, TAB_QUOTA]);
         expect(await quotas({ persisted: false, level: "a word of no level" })).toEqual([TAB_QUOTA, TAB_QUOTA]);
+        // WHAT IS SAID OF THE STORAGE to whoever shows it: kept; not kept, where the browser said it may clear it or
+        // Home said this window is a browser tab; and nothing where nobody said, which is not "no".
+        const said = async (persisted: boolean | undefined, level: unknown) => {
+            vi.stubGlobal("navigator", persisted === undefined ? {} : { storage: { persisted: async () => persisted } });
+            tellLevel(level);
+            return keptSaid();
+        };
+        expect([await said(true, undefined), await said(true, "web"), await said(false, "installed"), await said(undefined, "full")]).toEqual([true, true, true, true]);
+        expect([await said(false, undefined), await said(undefined, "web"), await said(false, "web")]).toEqual([false, false, false]);
+        expect(await said(undefined, undefined)).toBeUndefined();
         // (What was told is this window's until it is told again: a fold with nothing said in between follows it; a word that is none of the four takes it back.)
         tellLevel("full");
         expect(await quotas({})).toEqual([0, 0]);

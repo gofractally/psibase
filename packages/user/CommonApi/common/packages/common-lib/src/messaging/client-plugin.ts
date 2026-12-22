@@ -98,6 +98,33 @@ export type SignedLogRow = {
     differs: boolean;
 };
 
+/**
+ * WHAT AN ACCOUNT'S RECORDS USE IN THIS BROWSER, and the person's two settings for them, as the supervisor hands
+ * them to an app the person gave leave (`signed` with `space: true`, and the answer to a change, `keep`).
+ */
+export type SignedLogSpace = {
+    /** All that is counted, in bytes: the records and what is remembered of every transaction. */
+    bytes: number;
+    /** Of that, the records': what `quota` is held against. */
+    rowBytes: number;
+    /** How many transactions are held whole, and how many as less (the pruned form, or only what they name). */
+    whole: number;
+    pruned: number;
+    /** How many are held only as half of their id and the date they were sent. */
+    remembered: number;
+    /** How many transactions have such a line at all (24 bytes each; no setting removes them). */
+    lines: number;
+    /** When the oldest record was sent (ms); 0: there is none. */
+    oldest: number;
+    /** THE SETTINGS THAT HOLD (the person's, or those that hold where they set none). 0: no limit. */
+    keepDays: number;
+    quota: number;
+    /** The most `quota` may be set to here; 0: no such bound. Where there is one, "no limit" is above it. */
+    ceiling: number;
+    /** Whether this storage is kept: true; false (the browser may clear it); ABSENT: nobody said, which is not "no". */
+    kept?: boolean;
+};
+
 export const CLIENT_PLUGIN_REQUEST = "CLIENT_PLUGIN_REQUEST" as const;
 export const CLIENT_PLUGIN_MESSAGE = "CLIENT_PLUGIN_MESSAGE" as const;
 
@@ -312,9 +339,13 @@ export type ClientPluginRequest = {
      * `ask: true`: this request FOLLOWS THE PERSON'S PRESS (a button of the page that says so): where the person
      * said no before, the dock may ask them again (the supervisor bounds how often). Without it an app is put to
      * the person once, the first time a page of it in the dock asks, and never again of the supervisor's own accord.
-     * Sent only to a frame that said it answers `signed`.
+     * `space: true`: not rows but WHAT THE ACCOUNT'S RECORDS USE and the two settings that hold (`SignedLogSpace`).
+     * `keep: { keepDays, quota }`: A CHANGE OF THE SETTINGS (whole numbers; 0: no limit). Both under the same leave
+     * as a reading. A change that lowers neither limit is taken at once; one that lowers a limit is put to the
+     * person by the dock first (the request waits, as it does on the leave), and is refused where the page is not
+     * in the dock. Sent only to a frame that said it answers `signed`.
      */
-    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; whole?: true; ask?: true }
+    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; whole?: true; ask?: true; space?: true; keep?: { keepDays: number; quota: number } }
     /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
     | { action: "user-preferences"; id: number }
     /**
@@ -401,8 +432,10 @@ export type ClientPluginPayload =
     | { kind: "seal"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `signed`: the rows (`SignedLogRow`) and whether there are earlier ones, or why not ("another-account", "no-leave", "refused", "unavailable"). */
     | { kind: "signed"; id: number; ok: true; rows: SignedLogRow[]; more: boolean }
+    /** The answer to `signed` with `space: true`, and to one with `keep` that was taken: the space as it then is. */
+    | { kind: "signed"; id: number; ok: true; space: SignedLogSpace }
     | { kind: "signed"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
-    /** Not an answer yet: the request WAITS while the dock asks the person whether this app may read. The answer follows, however long the person takes. */
+    /** Not an answer yet: the request WAITS while the dock asks the person (whether this app may read; whether a limit may be lowered). The answer follows, however long the person takes. */
     | { kind: "signed"; id: number; asking: true }
     /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
@@ -453,7 +486,9 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.at === undefined || typeof data.at === "number") &&
             (data.name === undefined || typeof data.name === "string") &&
             (data.whole === undefined || data.whole === true) &&
-            (data.ask === undefined || data.ask === true)) ||
+            (data.ask === undefined || data.ask === true) &&
+            (data.space === undefined || data.space === true) &&
+            (data.keep === undefined || (!!data.keep && typeof data.keep.keepDays === "number" && typeof data.keep.quota === "number"))) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "roles-use" && typeof data.id === "number" && typeof data.as === "string" && (data.account === undefined || typeof data.account === "string")) ||

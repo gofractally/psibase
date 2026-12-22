@@ -135,6 +135,7 @@ export {
     CLIENT_HOST_ANSWERS,
     type ClientHostAnswer,
     type SignedLogRow,
+    type SignedLogSpace,
     isClientHostReady,
     LIVE_QUERY_MAX_BYTES,
     LIVE_ITEM_MAX_BYTES,
