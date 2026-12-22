@@ -161,7 +161,7 @@ const OTHER_HASHED: &str = "mhcfhrdpw";
 
 /// An account as the query service writes it: the text of its number.
 fn written(name: &str) -> String {
-    psibase_client_plugin::AccountNumber::from_text(name)
+    psibase_client_plugin::AccountNumber::of_account(name)
         .unwrap()
         .text()
 }

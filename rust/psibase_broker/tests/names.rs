@@ -143,7 +143,7 @@ fn both_calls_reach_the_host_as_the_asking_app_and_their_answers_the_plugin_that
     let mut host = Played::new();
     let long = host.register("a-very-long-account-name").value;
     let alice = host.register("alice").value;
-    let unknown = pcp::AccountNumber::from_text("another-long-name-12345").unwrap();
+    let unknown = pcp::AccountNumber::of_account("another-long-name-12345").unwrap();
     assert!(unknown.is_hashed());
     let asked_as = |app: &str, numbers: &[u64]| vec![(app.to_string(), numbers.to_vec())];
 

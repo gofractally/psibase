@@ -272,7 +272,7 @@ fn accounts_are_asked_together_in_order_once_and_only_those_that_need_it() {
     let mine = host.played.register(me).value;
     let alice = host.played.register("alice").value;
     let numbers = scene(&mut host, 130);
-    let nobody = AccountNumber::from_text("nobody-registered-this")
+    let nobody = AccountNumber::of_account("nobody-registered-this")
         .unwrap()
         .value;
     assert!(AccountNumber::new(mine).is_hashed() && !AccountNumber::new(alice).is_hashed());

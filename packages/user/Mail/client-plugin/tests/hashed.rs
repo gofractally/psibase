@@ -21,11 +21,11 @@ const READABLE: &str = "tkaghnhqw";
 
 #[test]
 fn the_two_names_are_of_the_two_kinds() {
-    let hashed = AccountNumber::from_text(HASHED).unwrap();
+    let hashed = AccountNumber::of_account(HASHED).unwrap();
     assert!(hashed.is_hashed());
     assert_eq!(hashed.text(), HASHED_NUMBER);
-    assert_eq!(AccountNumber::from_text(HASHED_NUMBER), Some(hashed));
-    let readable = AccountNumber::from_text(READABLE).unwrap();
+    assert_eq!(AccountNumber::of_account(HASHED_NUMBER), Some(hashed));
+    let readable = AccountNumber::of_account(READABLE).unwrap();
     assert!(!readable.is_hashed());
     assert_eq!(readable.text(), READABLE);
 }
@@ -166,7 +166,7 @@ fn a_hashed_account_gets_a_letter_addressed_by_its_name() {
 fn two_hashed_accounts_write_to_each_other() {
     // (A second name that does not fit its number: any name longer than 12 characters is hashed.)
     let other = "a-long-name-of-somebody1";
-    assert!(AccountNumber::from_text(other).unwrap().is_hashed());
+    assert!(AccountNumber::of_account(other).unwrap().is_hashed());
     let mut world = World::with(&[HASHED, other]);
     world.send(HASHED, other, "One", "there", "").unwrap();
     world.send(other, HASHED, "Two", "and back", "").unwrap();
@@ -301,8 +301,8 @@ fn a_files_name_is_its_accounts_own_text_and_no_two_accounts_have_one_file() {
     // account, and its file is another file.
     let alike = "lahl5g6q6hxia";
     let (it, hashed) = (
-        AccountNumber::from_text(alike).unwrap(),
-        AccountNumber::from_text(HASHED).unwrap(),
+        AccountNumber::of_account(alike).unwrap(),
+        AccountNumber::of_account(HASHED).unwrap(),
     );
     assert_ne!(it, hashed);
     assert_ne!(outbox_name(alike), outbox_name(HASHED));
@@ -321,14 +321,14 @@ fn a_files_name_is_its_accounts_own_text_and_no_two_accounts_have_one_file() {
         let name = outbox_name(account).unwrap();
         assert_eq!(
             Some(name.clone()),
-            AccountNumber::from_text(account).map(|number| number.text()),
+            AccountNumber::of_account(account).map(|number| number.text()),
             "{account}"
         );
         assert_eq!(outbox_account(&name), Some(name.clone()), "{account}");
         for other in all {
             assert_eq!(
                 outbox_name(other) == Some(name.clone()),
-                AccountNumber::from_text(other) == AccountNumber::from_text(account),
+                AccountNumber::of_account(other) == AccountNumber::of_account(account),
                 "{account} and {other}"
             );
         }
@@ -390,7 +390,7 @@ fn who_a_letter_is_for_is_an_account_under_either_text_and_never_its_writer() {
 
 #[test]
 fn the_notice_names_the_receiver_by_number_under_either_text() {
-    let number = AccountNumber::from_text(HASHED).unwrap().value;
+    let number = AccountNumber::of_account(HASHED).unwrap().value;
     assert_eq!(
         mail_client_plugin::notify_action(HASHED).unwrap(),
         psio::to_pssz(&(number,))

@@ -14,7 +14,7 @@
 //!   together: at most [`MAX_ACCOUNT_NAMES`] a call, in the order of their
 //!   numbers, and an account at most once in the wording of one answer;
 //! - what the host says for a number is taken ONLY if it is a name of that
-//!   number (`AccountNumber::from_text(name)` is the number asked) and is
+//!   number (`AccountNumber::of_account(name)` is the number asked) and is
 //!   not the number's own text. Anything else is neither shown nor kept:
 //!   the account is said by the text of its number (`#` and 13
 //!   characters), and is asked again the next time (it may be registered
@@ -99,9 +99,9 @@ pub fn kept() -> usize {
 
 /// The number of an account as a text holds it: a name, or the text of a
 /// number (`#...`), either with `+N`. None: the text is no account's.
-/// Nothing is asked ([`AccountNumber::from_text`]).
+/// Nothing is asked ([`AccountNumber::of_account`]).
 pub fn number_of(account: &str) -> Option<u64> {
-    AccountNumber::from_text(account).map(|n| n.value)
+    AccountNumber::of_account(account).map(|n| n.value)
 }
 
 /// THE NAME TO WRITE FOR AN ACCOUNT held as its number. A number that
@@ -230,7 +230,7 @@ async fn ask_host(wanted: &[u64]) -> Result<()> {
             let mut k = k.borrow_mut();
             for (number, name) in numbers.iter().zip(names) {
                 // Only a name of the number asked, and not the number's own text.
-                if AccountNumber::from_text(&name) == Some(*number) && name != number.text() {
+                if AccountNumber::of_account(&name) == Some(*number) && name != number.text() {
                     if k.names.insert(number.value, name).is_none() {
                         k.order.push_back(number.value);
                     }

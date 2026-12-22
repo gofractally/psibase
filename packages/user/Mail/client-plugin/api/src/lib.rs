@@ -44,7 +44,7 @@ pub const OUT_FOLDER: &str = "to";
 /// there. Whoever writes the file and whoever reads it make its name here
 /// and nowhere else. None: `account` is no primary account's text.
 pub fn outbox_name(account: &str) -> Option<String> {
-    let number = AccountNumber::from_text(account).filter(|number| number.subaccount() == 0)?;
+    let number = AccountNumber::of_account(account).filter(|number| number.subaccount() == 0)?;
     Some(number.text())
 }
 

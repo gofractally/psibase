@@ -670,7 +670,7 @@ pub unsafe extern "C" fn set_verifiers(
         let list = if crate::broker::valid_app(&app) {
             psio::from_json::<Vec<String>>(&json).ok().and_then(|list| {
                 list.iter()
-                    .map(|account| AccountNumber::from_text(account))
+                    .map(|account| AccountNumber::of_account(account))
                     .collect::<Option<Vec<_>>>()
             })
         } else {

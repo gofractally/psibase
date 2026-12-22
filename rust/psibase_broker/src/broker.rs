@@ -3182,7 +3182,7 @@ fn not_its_own_views(call: &HostCall, what: &str) -> String {
 /// number: the host's list is of numbers, as the chain gives them, and the
 /// text of a hashed account's number (`#...`) is not the account's name.
 fn names_one_of(name: &str, accounts: &[AccountNumber]) -> bool {
-    AccountNumber::from_text(name).is_some_and(|account| accounts.contains(&account))
+    AccountNumber::of_account(name).is_some_and(|account| accounts.contains(&account))
 }
 
 /// Whether `name` can be an app: a psibase account name, by a rule at
@@ -3245,7 +3245,7 @@ pub fn valid_verifier(name: &str) -> bool {
 fn anothers_validator(named: &str, app: &str) -> bool {
     named
         .strip_suffix(VALIDATOR_SUFFIX)
-        .is_some_and(|of| AccountNumber::from_text(of) != AccountNumber::from_text(app))
+        .is_some_and(|of| AccountNumber::of_account(of) != AccountNumber::of_account(app))
 }
 
 /// Why a piece of evidence is refused whose `verify_service` is `named`
@@ -3426,7 +3426,7 @@ mod tests {
 
     /// An account by its name, as a host hands one over: its number.
     fn account(name: &str) -> AccountNumber {
-        AccountNumber::from_text(name).unwrap()
+        AccountNumber::of_account(name).unwrap()
     }
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -4078,7 +4078,7 @@ mod tests {
         let said_by_the_chain = |name: &str| {
             let text = account(name).text();
             assert!(text.starts_with('#'), "{name} is hashed: {text}");
-            AccountNumber::from_text(&text).unwrap()
+            AccountNumber::of_account(&text).unwrap()
         };
         assert_eq!(account("tkbznonku").text(), "#lahl5g6q6hxia");
 
@@ -4401,7 +4401,7 @@ mod tests {
                 let (_view, plugin, serving) = an_app(&mut broker, "ethrelay");
                 let mut listed = vec![account("ethrelay"), account("ethrelay+255")];
                 // (Where the text is an account's at all, the host listed that account.)
-                listed.extend(AccountNumber::from_text(bad));
+                listed.extend(AccountNumber::of_account(bad));
                 broker.set_allowed_verifiers("ethrelay", listed.clone());
                 plugin.send_next(host_request(
                     "submit_with",
@@ -4423,7 +4423,7 @@ mod tests {
                     .replace("ethrelay", "relay")
                     .replace("Ethrelay", "Relay")
                     .replace("ETHRELAY", "RELAY");
-                listed.extend(AccountNumber::from_text(&bad));
+                listed.extend(AccountNumber::of_account(&bad));
                 broker.set_allowed_verifiers("relay", listed);
                 c.relay.send_next(host_request(
                     "tx_prove",
@@ -7369,7 +7369,7 @@ mod tests {
         // One name whose number reads back as the name, one whose number is a hash of it, one of the
         // longest an account's may be.
         let (readable, hashed, longest) = ("4you", "2fast4u-9", "4bcdefghijklmnopqrstuvwx");
-        let number = |name: &str| AccountNumber::from_text(name).unwrap();
+        let number = |name: &str| AccountNumber::of_account(name).unwrap();
         let text_of_a_number = number(hashed).text();
         // (A guard on this test's own names, not on the broker.)
         if number(readable).is_hashed()

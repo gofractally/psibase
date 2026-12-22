@@ -88,6 +88,68 @@ fn the_runtimes_account_number_is_the_chain_crates_wherever_psio_writes_one() {
     );
 }
 
+/// AT THE EDGES OF THE NUMBER the two are one as well: the numbers 1 to
+/// 255, which have no name (the numbered accounts of the null account), the
+/// numbers around them, the first hashed number, and the largest there is.
+#[test]
+fn the_two_are_one_at_the_edges_of_the_number() {
+    let edges = [256, 257, 1 << 63, (1 << 63) | 5, u64::MAX - 255, u64::MAX];
+    for n in (1..=255u64).chain(edges) {
+        let (plugin, chain) = (Plugin::new(n), Chain::new(n));
+        let text = psio::to_ijson(&chain);
+        assert_eq!(
+            (
+                psio::to_ijson(&plugin),
+                psio::from_ijson::<Plugin>(&text).ok(),
+                psio::from_ijson::<Chain>(&text).ok()
+            ),
+            (text.clone(), Some(plugin), Some(chain)),
+            "{n}"
+        );
+        assert_eq!(psio::to_pssz(&plugin), psio::to_pssz(&chain), "{n}");
+    }
+}
+
+/// What is no number to the chain crate is none to the runtime: JSON that
+/// is not a text, the `#` text of 0 (the null account has the empty text
+/// and no other), a numbered account of nothing, and bytes that are one
+/// short of eight or one over.
+#[test]
+fn what_is_no_number_to_one_is_none_to_the_other() {
+    for json in [
+        "5",
+        "[\"alice\"]",
+        "{}",
+        "true",
+        "null",
+        "\"#aaaaaaaaaaaaa\"",
+        "\"+5\"",
+        "\"alice+256\"",
+        "\"alice+05\"",
+    ] {
+        assert_eq!(
+            (
+                psio::from_ijson::<Plugin>(json).ok(),
+                psio::from_ijson::<Chain>(json).ok()
+            ),
+            (None, None),
+            "{json}"
+        );
+    }
+    let read = |length: usize| {
+        let bytes = vec![1u8; length];
+        (
+            psio::from_pssz::<Plugin>(&bytes).ok().map(|n| n.value),
+            psio::from_pssz::<Chain>(&bytes).ok().map(|n| n.value),
+        )
+    };
+    let eight = Some(0x0101_0101_0101_0101);
+    assert_eq!(
+        (read(7), read(8), read(9)),
+        ((None, None), (eight, eight), (None, None))
+    );
+}
+
 /// `bob` is before `tokens` by the alphabet and after it by the number: a
 /// map is written by the number.
 #[test]

@@ -90,12 +90,15 @@ impl AccountNumber {
         AccountNumber { value }
     }
 
-    /// The number of `text`: a name, a name with `+N`, or the `#` text of a
-    /// number. None: text that is no account's (and the empty text).
+    /// The number of the account `text` is: a name, a name with `+N`, or
+    /// the `#` text of a number. None: text that is no account's, AND THE
+    /// EMPTY TEXT, which is no account's either (it is the null account's
+    /// text in JSON, and only there: psio's `TextForm::from_text` on this
+    /// type, which no caller of this crate needs by name).
     /// NOTHING IS ASKED: the number of a name nobody registered is a number
     /// all the same. For a name a person typed use
     /// [`crate::host::account_of`], which says whether the account exists.
-    pub fn from_text(text: &str) -> Option<AccountNumber> {
+    pub fn of_account(text: &str) -> Option<AccountNumber> {
         match codec::account_number_from_str(text) {
             0 => None,
             value => Some(AccountNumber { value }),

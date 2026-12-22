@@ -14,7 +14,7 @@ use psio::{JsonText, PsszPack, PsszUnpack};
 use std::collections::BTreeMap;
 
 fn app(name: &str) -> AccountNumber {
-    AccountNumber::from_text(name).expect("the text of an account")
+    AccountNumber::of_account(name).expect("the text of an account")
 }
 
 /// `count` apps, each another account.

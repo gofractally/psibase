@@ -21,7 +21,7 @@ const SIGNED_IN: [&str; 2] = ["alice", "tkbznonku"];
 fn each<K: Sync>(kinds: &[K], play: impl Fn(&str, &K) + Sync) {
     for user in SIGNED_IN {
         assert_eq!(
-            AccountNumber::from_text(user).unwrap().is_hashed(),
+            AccountNumber::of_account(user).unwrap().is_hashed(),
             user != "alice"
         );
         for kind in kinds {
