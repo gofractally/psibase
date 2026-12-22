@@ -27,9 +27,6 @@
         "tokens": {
             "reason": "the bridge's token: issued for a proven deposit, held for each account, retired when bitcoin is paid out"
         },
-        "events": {
-            "reason": "keeps the records of deposits credited and withdrawals retired, which leave chain state"
-        },
         "transact": {
             "reason": "the chain's clock and block, for windows and finality"
         },
