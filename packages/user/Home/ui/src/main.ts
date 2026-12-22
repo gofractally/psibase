@@ -81,7 +81,7 @@ import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-sett
 import { type Slot, PROOF_WAIT_MS, WORD_BYTES, type Served, askPage, asksProof, canonicalOf, goRuling, inDoubt, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHeld, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout, staysOwn } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
@@ -98,7 +98,7 @@ import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from 
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
-import { place } from "./place";
+import { type Carries, place } from "./place";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, dockOf, keepDock, keptDock, namedOf, storePage } from "./store";
@@ -554,10 +554,40 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     return canonicalOf(path, asIs, slashed);
 };
 
+/**
+ * THE TAB'S HISTORY IS THE DOCK'S (common-lib dock.ts, under that heading; place.ts). A framed page gets no entries of
+ * its own: where it moves within itself its library says "pushed", and THE DOCK MAKES THE ENTRY, at the app's own
+ * address for that place. Back and Forward therefore always come to the dock (`place.stepped`, below the frames'
+ * messages), which reads the app and the place FROM THE ADDRESS and shows that: for the frame that made the entry it
+ * tells the page the place (`place`: the page is not loaded again); for a frame made since, the place is loaded.
+ *
+ * So each entry the dock makes for an app carries TWO THINGS OF THE DOCK'S OWN (place.ts `Carries`), and nothing a
+ * page said but a number:
+ *   `load`  which frame it was made with: `loadOf`, a name the dock gives each frame it makes, new with every frame
+ *           and with every load of the dock's own page (never the word of the slot, which stays in memory);
+ *   `n`     the number of the place in that frame's own memory, as its library said it (`entryAt`): the page finds
+ *           what it kept for the place by it.
+ */
+const LOADS = freshWord().slice(0, 16);
+let loadsMade = 0;
+const loadOf = new WeakMap<HTMLIFrameElement, string>();
+const entryAt = new WeakMap<HTMLIFrameElement, number>();
+/** What an entry of the history for `app` carries now: its frame, and the place that frame's page is at. Nothing: no frame. */
+const carriesOf = (app: string): Carries | null => {
+    const frame = frames.get(app);
+    const load = frame && loadOf.get(frame);
+    return frame && load ? { load, n: entryAt.get(frame) ?? 0 } : null;
+};
+/** The entry the tab is at is `app`'s, in front: it carries which frame shows it. (Written only where it says something new: place.ts.) */
+const stampEntry = (app: string) => {
+    if (app === active && addressed()?.app === app) place.corrected(place.here(), carriesOf(app));
+};
+
 const frameFor = (app: string, path: string): HTMLIFrameElement => {
     const had = frames.get(app);
     if (had) return had;
     const frame = document.createElement("iframe");
+    loadOf.set(frame, `${LOADS}.${++loadsMade}`);
     // The app keeps its own origin (and with it its own session and storage); it cannot navigate this tab or open
     // windows. Downloads are the file store's.
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
@@ -658,8 +688,13 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
  * THE DOCK LOADS ANOTHER PAGE IN AN APP'S SLOT: the frame there is taken away with its document (what it had open
  * through the dock goes with it, as at any load) and a new one made at `to`, with a word of its own. The app's
  * place, and the tab's own address while the app is in front, are that path.
+ *
+ * `how`, for the tab's history while the app is in front: "pressed", a person's press on a link in the page: ONE NEW
+ * ENTRY, so that Back returns to the page the link was on; "same" (a page that sends itself on, the path as the node
+ * serves it, the page loaded again): the entry the tab is at takes the address; "stepped", Back or Forward came to
+ * this address: nothing is written but which frame shows it.
  */
-const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
+const loadAnew = (app: string, frame: HTMLIFrameElement, to: string, how: "pressed" | "same" | "stepped" = "same") => {
     forget(frame);
     frame.remove();
     frames.delete(app);
@@ -671,7 +706,8 @@ const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
     titles.delete(app);
     save();
     if (app === active) {
-        place.corrected(placeOf(app, to));
+        if (how === "stepped") stampEntry(app);
+        else place.followed(placeOf(app, to), carriesOf(app), how === "pressed");
         draw();
     }
 };
@@ -877,8 +913,9 @@ const showVisitor = (app: string, path: string | undefined, push: boolean, asker
     active = app;
     desk.routes[app] = route;
     const url = address(app, route);
-    if (push) place.moved(url);
+    if (push) place.moved(url, carriesOf(app));
     frameFor(app, route);
+    stampEntry(app);
     // Loaded already and asked for another place: the app is told, and goes there itself.
     if (loaded && path !== undefined) tell(app, { type: "route", path });
     draw();
@@ -1056,7 +1093,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     const url = placeOf(app, route);
-    if (push) place.moved(url);
+    if (push) place.moved(url, carriesOf(app));
     opened(desk, app, route);
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
@@ -1068,6 +1105,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // THE APP'S PAGE IS LOADED AT ONCE, as the dock's account: no round, no press, whoever the app's own host is
     // entered as or nobody (README, decision 2).
     frameFor(app, keys ? keysPage(who) : route);
+    // (The entry the tab is at carries which frame shows it: `loadOf`.)
+    stampEntry(app);
     // Loaded already and asked for another place: the app is told, and goes there itself.
     if (loaded && path !== undefined && !keys) tell(app, { type: "route", path });
     save();
@@ -3804,10 +3843,12 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             // it, with the reason; the dock shows nothing.
             const slot = slots.get(app);
             if (!slot) return;
-            const ruling = goRuling({ path: m.path, named: m.app, app, keys: app === KEYS_APP, slot, asking: !!asking && asking.askerApp === app, isRoute });
+            // (A PATH THAT A BROWSER WOULD READ AS ANOTHER APP'S PLACE under this app's address is no path of this app: desk.ts `staysOwn`.)
+            const ruling = goRuling({ path: m.path, named: m.app, app, keys: app === KEYS_APP, slot, asking: !!asking && asking.askerApp === app, isRoute: (path): path is string => staysOwn(app, path) });
             // (The path is said back EXACTLY as it was asked: the page's library finds what it asked by it.)
             if ("why" in ruling) return void tell(app, { type: "refused", path: m.path, why: ruling.why });
-            return void loadAnew(app, page.frame, ruling.go);
+            // (A PERSON'S PRESS ON A LINK, as the page's library says it: one entry of the tab's history. `loadAnew`.)
+            return void loadAnew(app, page.frame, ruling.go, (m as { pressed?: unknown }).pressed === true ? "pressed" : "same");
         }
         case "hello": {
             greeted.set(app, Date.now());
@@ -3866,11 +3907,22 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             // own. What the page says of its height is what a small view of an app on the desktop would need.
             if (typeof m.height === "number" && Number.isFinite(m.height) && m.height >= 0) heights.set(app, Math.min(m.height, 200_000));
             return;
-        case "route": {
+        case "route":
+        case "pushed": {
+            // WHERE THE PAGE IS, as its library says it. "route": the page is at this place (as it loaded, or it wrote
+            // its address again): the address follows. "pushed": THE PAGE MOVED WITHIN ITSELF, which in a tab of its
+            // own would be an entry of the history: the dock makes that entry (the page's frame has none of its own).
             // ("Account & keys" has one place in the dock, whatever its page says of its own address.)
-            if (!isRoute(m.path) || app === KEYS_APP) return;
+            // (ONLY A PLACE OF THIS APP: a path a browser would read as another app's place, or the dock's own page,
+            // once it stands under this app's address is not taken. desk.ts `staysOwn`.)
+            if (!staysOwn(app, m.path) || app === KEYS_APP) return;
             desk.routes[app] = m.path;
             titles.set(app, said(m.title));
+            // (The number of the place in the page's own memory: the entry carries it, `carriesOf`.)
+            {
+                const n = (m as { entry?: unknown }).entry;
+                if (typeof n === "number" && Number.isInteger(n) && n >= 0) entryAt.set(page.frame, n);
+            }
             // (The store's page went elsewhere than the app a place is kept for: the place is let go.)
             if (app === STORE_APP && carried && !atListing(m.path, carried.app)) {
                 carried = undefined;
@@ -3890,9 +3942,11 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             }
             save();
             if (app === active) {
-                // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
-                // entry's address is brought in line, and nothing is added.
-                place.corrected(placeOf(app, m.path));
+                // ONLY FOR THE APP IN FRONT: a page that is not shown adds nothing to the history and moves no
+                // address (its place is kept, and is where it is shown next). A MOVE IS ONE ENTRY; any other word of
+                // the place is this entry's address. Within the budget of place.ts: a page that floods cannot spend
+                // what the dock needs for the person's own moves.
+                place.followed(placeOf(app, m.path), carriesOf(app), m.type === "pushed");
                 draw();
             }
             return;
@@ -3978,28 +4032,51 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
 };
 window.addEventListener("message", frameSaid);
 
+// BACK AND FORWARD: THE ADDRESS THE TAB CAME TO DECIDES WHAT IS SHOWN, and nothing else does. Every entry of the tab's
+// history is the dock's (`loadOf`, above the frames), so every step of the browser comes here.
+//   - the dock's own page: the home screen (or Settings, which `draw` reads from the address);
+//   - an app that has no frame (or may not have one): shown at that place, as an address typed in is (`show`);
+//   - an app whose frame is there: brought to the front. IF IT IS NOT AT THE PLACE THE ADDRESS NAMES: the frame that
+//     made this entry is TOLD the place (`place`: its page goes there without being loaded again, and finds what it
+//     kept for the place by the number the entry carries); a frame made since (the tab was loaded again, or the
+//     page went on to another document) cannot be told a place of a document that is gone: the place is LOADED.
 place.stepped(() => {
     const at = addressed();
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
-    if (at && !who) show(at.app, frames.has(at.app) ? undefined : at.path, false);
-    else if (at) {
-        // The frame is where the browser put it (its own entries are the tab's); one that is not loaded starts there.
-        // (Through `show` for one that is not loaded: only an app in the list.)
-        if (frames.has(at.app) && mayShow(at.app)) {
-            opened(desk, at.app, undefined);
-            stray = undefined;
-            if (at.app !== STORE_APP) carried = undefined;
-            active = at.app;
-            save();
-            draw();
-            // (THE APP IN FRONT HAS THE KEYBOARD, by Back and Forward as by any other way to the front: `keyboardTo`.)
-            keyboardTo(at.app);
-        } else show(at.app, at.path, false);
-    } else {
+    if (!at) {
         drawDesktop();
-        showDesktop(false);
+        return showDesktop(false);
     }
+    const frame = frames.get(at.app);
+    // (Through `show` for one that is not loaded: only an app in the list. A visitor's: any app's page, `showVisitor`.)
+    if (!frame || (who && !mayShow(at.app))) return show(at.app, at.path, false);
+    // ("Account & keys" has one place.)
+    const carries = place.carried();
+    const made = carries.load !== undefined && carries.load === loadOf.get(frame);
+    const n = made ? (carries.n ?? 0) : 0;
+    const elsewhere = at.app !== KEYS_APP && placeOf(at.app, desk.routes[at.app] ?? "/") !== place.here();
+    const told = made && at.app !== KEYS_APP && (elsewhere || n !== (entryAt.get(frame) ?? 0));
+    if (told) {
+        desk.routes[at.app] = at.path;
+        entryAt.set(frame, n);
+        tell(at.app, { type: "place", path: at.path, entry: n });
+    }
+    if (!who) {
+        // (A VISITOR: the frame as it is, or the place loaded where this frame did not make the entry.)
+        if (!made && elsewhere) loadAnew(at.app, frame, at.path, "stepped");
+        return show(at.app, undefined, false);
+    }
+    opened(desk, at.app, undefined);
+    stray = undefined;
+    if (at.app !== STORE_APP) carried = undefined;
+    active = at.app;
+    save();
+    if (!made && elsewhere) loadAnew(at.app, frame, at.path, "stepped");
+    stampEntry(at.app);
+    draw();
+    // (THE APP IN FRONT HAS THE KEYBOARD, by Back and Forward as by any other way to the front: `keyboardTo`.)
+    keyboardTo(at.app);
 });
 
 let resizing = 0;
