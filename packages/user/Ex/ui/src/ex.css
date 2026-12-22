@@ -222,6 +222,9 @@ td.act .mini{padding:0 7px}
 .pool{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;padding:14px 12px}
 .pool .stat b{font-size:15px}
 .pool .acts{grid-column:1/-1;display:flex;gap:8px}
+.pool .stat.lent{grid-column:span 3}
+.pool .stat.lent b{white-space:nowrap}
+.pool .stat.lent .apr{font-weight:400;color:var(--ink2)}
 
 /* details */
 #details{grid-area:details;font-size:12px;color:var(--ink2)}
@@ -289,6 +292,7 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #trades,#account{max-height:none}
   #acct{min-height:260px;max-height:560px}
   .pool{grid-template-columns:1fr 1fr}
+  .pool .stat.lent{grid-column:1/-1} .pool .stat.lent b{white-space:normal}
   #picker{left:8px;top:54px}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}

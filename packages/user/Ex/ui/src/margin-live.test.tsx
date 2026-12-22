@@ -1694,6 +1694,73 @@ describe("what the plugin has no answer for is not on a network's page", () => {
     });
 });
 
+describe("the Pool tab, to whoever lends: what the pool lends now and what that earns", () => {
+    /** The page on the mock-up's first market with a network's flags, its Pool tab open; `side`: the market's margin side as the plugin would say it; the person holds a quarter of the pool's shares. */
+    const opened = async (side: (m: Market) => MarginMarket | null, unit = "") => {
+        (window as unknown as Happy).happyDOM.setURL(`https://ex.test/?tick=off&margin=long&atab=pool${unit}`);
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        hooks.features = (handler) => (handler(LIVE), () => undefined);
+        let listed: Market | null = null;
+        hooks.market(1)((v) => (listed = v))();
+        const m = listed!; // prettier-ignore
+        hooks.margin_market = () => (handler) => (handler(side(m)), () => undefined);
+        hooks.balances = () => (handler) => (handler([{ token: { ...m.base, id: m.share_token }, wallet: null, spot: m.pool.shares / 4n, in_orders: 0n, claimable: 0n }]), () => undefined);
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        for (let i = 0; i < 100 && !document.querySelector("#poolsize"); i++) await settle();
+        await settle();
+        return m;
+    };
+    /** 0.2599% of what the pool has of its quote token is owed at 5% a year; nothing of the base token, whose rate is 3%. */
+    const lends = (m: Market): MarginMarket => ({
+        market: m.id, open: true, open_margin_ppm: 1_250_000, as_of: 0,
+        base: { token: m.base.id, borrowed: 0n, rate_ppm: 30_000, min_borrow: 1n },
+        quote: { token: m.quote.id, borrowed: ((m.pool.quote + m.pool.fee_quote) * 2_599n) / 1_000_000n, rate_ppm: 50_000, min_borrow: 1n },
+    }); // prettier-ignore
+    const parts = (line: string) => [...document.querySelectorAll(`#lent [data-lent="${line}"] [data-part]`)].map((e) => [e.getAttribute("data-part"), (e.textContent ?? "").replace(/\s+/g, " ").trim(), !!e.getAttribute("title")]);
+
+    it("Lent out, a line a token: the amount owed, its part of what the pool has of the token, and the rate after @; each of the three has a tip of its own; then what borrowers pay a day at that rate, and the person's part of it by their shares", async () => {
+        const m = await opened(lends), owed = ((m.pool.quote + m.pool.fee_quote) * 2_599n) / 1_000_000n, qp = m.quote.precision; // prettier-ignore
+        expect(text("#lent small")).toBe("Lent out");
+        // (the part is cut to its two places: 0.2599% is said as 0.25%, never as more than is lent)
+        expect(parts("quote")).toEqual([["amount", `${about(units(owed, qp), qp)} USD`, true], ["part", "0.25%", true], ["rate", "@ 5.00% APR", true]]);
+        expect(parts("base")).toEqual([["amount", "0 BTC", true], ["part", "0.00%", true], ["rate", "@ 3.00% APR", true]]);
+        // (three tips, and no two the same: each says what its own figure is)
+        expect(new Set([...document.querySelectorAll('#lent [data-lent="quote"] [data-part]')].map((e) => e.getAttribute("title"))).size).toBe(3);
+        const day = units((owed * 50_000n) / 365_000_000n, qp);
+        expect([text("#interestday"), text("#myinterest"), !!document.querySelector("#interestday")?.getAttribute("title")]).toEqual([`≈ ${about(day, qp, 2)} USD`, `≈ ${about(day / 4, qp, 2)} USD`, true]);
+        expect(day > 0).toBe(true);
+        // (said in the market's other token, chosen beside the tabs: at the pool's price now, as the fees are)
+        const { prices } = await import("./view");
+        await press("#aunit button:nth-child(2)");
+        await settle();
+        const bp = m.base.precision, at = prices(m).pool; // prettier-ignore
+        expect([text("#interestday"), text("#myinterest")]).toEqual([`≈ ${about(day / at, bp, 6)} BTC`, `≈ ${about(day / at / 4, bp, 6)} BTC`]);
+    });
+
+    it("what is owed of the base token pays its interest in that token: said in the quote token at the pool's price now, and in its own as it is", async () => {
+        const owes = (m: Market): MarginMarket => ({ ...lends(m), base: { token: m.base.id, borrowed: (m.pool.base + m.pool.fee_base) / 50n, rate_ppm: 30_000, min_borrow: 1n }, quote: { token: m.quote.id, borrowed: 0n, rate_ppm: 50_000, min_borrow: 1n } });
+        const m = await opened(owes), owed = (m.pool.base + m.pool.fee_base) / 50n, bp = m.base.precision, qp = m.quote.precision; // prettier-ignore
+        const { prices } = await import("./view");
+        const day = units((owed * 30_000n) / 365_000_000n, bp), at = prices(m).pool; // prettier-ignore
+        expect([parts("base"), parts("quote")[0]]).toEqual([[["amount", `${about(units(owed, bp), bp)} BTC`, true], ["part", "2.00%", true], ["rate", "@ 3.00% APR", true]], ["amount", "0 USD", true]]);
+        expect([text("#interestday"), day > 0]).toEqual([`≈ ${about(day * at, qp, 2)} USD`, true]);
+        await press("#aunit button:nth-child(2)");
+        await settle();
+        expect(text("#interestday")).toBe(`≈ ${about(day, bp, 6)} BTC`);
+    });
+
+    it("none of it where margin is not open in the market, or the market's margin side is not known", async () => {
+        await opened((m) => ({ ...lends(m), open: false }));
+        expect([document.querySelector("#lent"), document.querySelector("#interestday"), document.querySelector("#myinterest"), !!document.querySelector("#poolsize")]).toEqual([null, null, null, true]);
+        await opened(() => null);
+        expect([document.querySelector("#lent"), document.querySelector("#interestday"), !!document.querySelector("#poolsize")]).toEqual([null, null, true]);
+    });
+});
+
 /**
  * ONE DRAWING. The form's Borrowed and Collateral and the Positions pane's row of the market shown are drawn from ONE
  * answer, the market's own account: a single answer changes both. (On a node the list of every market says the same a

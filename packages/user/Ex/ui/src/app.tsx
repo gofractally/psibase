@@ -303,7 +303,7 @@ export function App() {
                     />
                 )}
                 <Account
-                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} positions={positions} marginOpen={marginOpen}
+                    market={market} orders={orders} extras={extras} stops={stops} balances={balances} positions={positions} marginOpen={marginOpen} rates={marginSide}
                     pending={pending} tab={atab} setTab={setAtab} marked={marked} setMarked={mark}
                     punit={punit} setPunit={setPunit} pages={pages} tail={tail && !isUnread(tail) ? tail : null} unread={unread !== null} kept={kept}
                     openMargin={setMsheet}

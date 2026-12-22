@@ -2,7 +2,7 @@
 // (exchange-design.md section 1.10, its integer procedure), what shares are
 // worth, and the pool's curve with the orders stacked on it (the depth
 // chart's series).
-import type { Level, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
+import type { Level, MarginMarket, Market, Pair, Pool, PoolEntry, PoolPoint, Ppm, Price, Quantity, Ratio, TokenId } from "../hooks";
 import { marketPrice, pow10 } from "./num";
 import { baseFloor, compare, gridRatio, restsAt, step } from "./price";
 
@@ -218,6 +218,21 @@ export function pairFill(base: TokenId, quote: TokenId, markets: Market[]): Pair
 
 /** All that is in the pool, in one token: both sides are worth the same, so twice either. */
 export const poolSize = (pool: Pair, inBase: boolean): Quantity => 2n * (inBase ? pool.base : pool.quote);
+
+/**
+ * WHAT A POOL LENDS NOW, a token a line, the quote token first. THE POOL IS THE LENDER: what a borrower owes came out
+ * of it, and the interest they pay is added to it, so whoever holds its shares earns their part. `amount`: all that
+ * is owed of the token in the market, as its margin side says it (the interest up to now in it). `part_ppm`: that
+ * amount in millionths of what the pool has of the token (its side and the fees kept beside it), CUT, never rounded
+ * up; null where the pool has none of it. `rate_ppm`: what borrowers pay on it a year, now.
+ * No line of a token that has no loans' row, and none at all where margin is not open or its side is not known.
+ */
+export type Lent = { token: TokenId; amount: Quantity; part_ppm: number | null; rate_ppm: Ppm };
+export const lentOut = (pool: Pool, tokens: { base: TokenId; quote: TokenId }, side: MarginMarket | null): Lent[] =>
+    !side?.open ? [] : ([[side.quote, tokens.quote, pool.quote + pool.fee_quote], [side.base, tokens.base, pool.base + pool.fee_base]] as const).flatMap(([s, token, has]) =>
+        s ? [{ token, amount: s.borrowed, part_ppm: has > 0n ? Number((s.borrowed * M) / has) : null, rate_ppm: s.rate_ppm }] : []); // prettier-ignore
+/** What borrowers pay on a line a day at its rate now: the amount times the year's rate, by 365, cut. */
+export const interestADay = (l: Lent): Quantity => (l.amount * BigInt(l.rate_ppm)) / (365n * M);
 
 /** Base atoms the pool alone trades between its own price and `price`: |sqrt(k / price) - X|. */
 export function poolBaseTo(pool: Pair, price: Ratio): Quantity {

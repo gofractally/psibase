@@ -2,10 +2,10 @@
 // lending, history, and their part of the pool.
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Entry, HistoryState, Market, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stop, TokenInfo } from "../hooks";
+import type { Balance, Entry, HistoryState, MarginMarket, Market, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
-import { about, amount, dayText, shortStamp, stamp, timeText, units } from "../lib/num";
-import { carried, poolSize, sharesWorth } from "../lib/pool";
+import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from "../lib/num";
+import { carried, interestADay, lentOut, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
 import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
@@ -32,6 +32,8 @@ export function Account(props: {
     market: Market; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; balances: Balance[]; positions: Position[];
     /** Margin is open in the market shown. */
     marginOpen: boolean;
+    /** The market's margin side (the plugin's): what is owed of each token and at what rate, which the Pool tab says to whoever lends. Null: not known, or no margin. */
+    rates: MarginMarket | null;
     pending: Pending[]; tab: AccountTab; setTab: (t: AccountTab) => void;
     marked: OrderId | null; setMarked: (id: OrderId | null) => void; punit: number; setPunit: (u: number) => void; pages: HistoryPages;
     /** The history's newest rows as the page holds them open; null: no answer yet, or it could not be read (`unread`). */
@@ -533,7 +535,7 @@ const POOL_CHARTS_LEAST = 160;
  * height that is left over and shrink to it, and where less than their least is left they are not drawn. A pool with
  * no history says so in one line. (A narrow page scrolls as a whole: there the charts have a height of their own.)
  */
-function PoolTab(props: { market: Market; balances: Balance[]; punit: number; setPunit: (u: number) => void }) {
+function PoolTab(props: { market: Market; balances: Balance[]; punit: number; setPunit: (u: number) => void; rates: MarginMarket | null }) {
     const page = usePage(), { hooks, features } = page, m = props.market, px = prices(m); // prettier-ignore
     const [read, setRead] = useState<HTMLElement | null>(null);
     const box = useRef<HTMLDivElement>(null), room = useSize(box).h; // prettier-ignore
@@ -554,6 +556,10 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
     // (Worked-out figures: in the places of the token they are counted in, and as many of them as say something.)
     const fd = inBase ? 6 : 2, most = inBase ? px.bp : px.qp; // prettier-ignore
     const on = page.markets.find((x) => x.base.id === m.share_token);
+    // WHAT THE POOL LENDS NOW (lib/pool.ts `lentOut`), and what borrowers pay a day at the rates now: of both tokens,
+    // said in one at the pool's price now, as the fees are. It is added to the pool: the person's part is by their shares.
+    const lent = lentOut(m.pool, { base: m.base.id, quote: m.quote.id }, props.rates);
+    const interest = lent.reduce((t, l) => { const base = l.token === m.base.id, v = units(interestADay(l), base ? px.bp : px.qp); return t + (base === inBase ? v : base ? v * px.pool : v / (px.pool || 1)); }, 0); // prettier-ignore
     return (
         <>
             {/* (the charts' line of figures: one line of a height of its own, so that what it says moves nothing) */}
@@ -567,6 +573,28 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                 <div className="stat"><small>Worth</small><b id="myworth">{lost ? "—" : <>{about(2 * (inBase ? units(mineWorth.base, px.bp) : units(mineWorth.quote, px.qp)), most, inBase ? 4 : 2)} {unit}</>}</b></div>
                 <div className="stat"><small>Fees 24h</small><b id="fees24">{about(day, most, fd)} {unit}</b></div>
                 <div className="stat"><small>Your part</small><b id="mypart">{lost ? "—" : <>{about(day * part, most, fd)} {unit}</>}</b></div>
+                {/* (TO WHOEVER LENDS: the pool is the lender. A line a token: how much of it is owed now, which part of what the pool has of it that
+                    is (two places, CUT: never more than is lent), and the rate borrowers pay on it; then what that pays a day, and the person's
+                    part of it. Each figure has its tip.) */}
+                {lent.length > 0 && (
+                    <>
+                        <div className="stat lent" id="lent">
+                            <small>Lent out</small>
+                            {lent.map((l) => {
+                                const t = l.token === m.base.id ? m.base : m.quote;
+                                return (
+                                    <b key={l.token} data-lent={l.token === m.base.id ? "base" : "quote"}>
+                                        <span data-part="amount" title="Borrowed from this pool now, with the interest so far">{about(units(l.amount, t.precision), t.precision)} <Tok t={t} m={m} /></span>
+                                        {l.part_ppm !== null && <>{" · "}<span data-part="part" title="The part of the pool's holding of this token that is lent out">{pct(Math.floor(l.part_ppm / 100) * 100)}</span></>}
+                                        {" "}<span data-part="rate" className="apr" title="Borrowers pay this a year. It is added to the pool: every pool share earns its part">@ {pct(l.rate_ppm)} APR</span>
+                                    </b>
+                                );
+                            })}
+                        </div>
+                        <div className="stat"><small>Interest a day</small><b id="interestday" title="What borrowers pay the pool a day at the rates now">≈ {about(interest, most, fd)} {unit}</b></div>
+                        <div className="stat"><small>Your part</small><b id="myinterest">{lost ? "—" : <>≈ {about(interest * part, most, fd)} {unit}</>}</b></div>
+                    </>
+                )}
                 <div className="acts">
                     <button className="ghost" data-pool="join" onClick={() => page.open({ kind: "enter", market: m.id })}>Enter pool</button>
                     {mine > 0n && <button className="ghost" data-pool="leave" onClick={() => page.open({ kind: "exit", market: m.id })}>Exit pool</button>}

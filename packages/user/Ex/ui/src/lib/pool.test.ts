@@ -1,8 +1,8 @@
 // Entering the pool (section 1.10), the pool's curve and the depth series, and a take's bounds.
 import { describe, expect, it } from "vitest";
 
-import type { Level, Market, Pool, PoolPoint } from "../hooks";
-import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
+import type { Level, MarginMarket, Market, Pool, PoolPoint } from "../hooks";
+import { buyCost, buyRoom, carried, depthPoints, enter, fee, interestADay, isqrt, largest, lentOut, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
@@ -426,5 +426,36 @@ describe("a new market of two tokens a pool already prices: the one amount follo
     it("no pool prices the pair: nothing is filled (two tokens with no market; shares against a token that is not of their pool; a pool with nothing in it)", () => {
         const empty = market(3, 8, 9, 10, { base: 0n, quote: 0n, shares: 0n });
         expect([pairFill(3, 4, [M]), pairFill(5, 4, [M]), pairFill(4, 5, [M]), pairFill(10, 9, [empty]), pairFill(8, 9, [empty])]).toEqual([null, null, null, null, null]);
+    });
+});
+
+describe("what a pool lends now", () => {
+    const tokens = { base: 7, quote: 9 };
+    const lends: Pool = { base: 1_000_000n, quote: 3_000_000n, fee_base: 0n, fee_quote: 1_000_000n, shares: 1_000_000n };
+    const side = (over: Partial<MarginMarket> = {}): MarginMarket => ({
+        market: 1, open: true, open_margin_ppm: 1_250_000, as_of: 0,
+        base: { token: 7, borrowed: 0n, rate_ppm: 30_000, min_borrow: 1n },
+        quote: { token: 9, borrowed: 10_001n, rate_ppm: 50_000, min_borrow: 1n },
+        ...over,
+    }); // prettier-ignore
+
+    it("a line a token, the quote token first: what is owed of it, the part that is of what the pool has of the token (its side and the fees kept beside it), cut and never rounded up, and the year's rate", () => {
+        expect(lentOut(lends, tokens, side())).toEqual([
+            // (10,001 of 4,000,000 is 2,500.25 millionths: said as 2,500, not more than is lent)
+            { token: 9, amount: 10_001n, part_ppm: 2_500, rate_ppm: 50_000 },
+            { token: 7, amount: 0n, part_ppm: 0, rate_ppm: 30_000 },
+        ]);
+    });
+
+    it("no line where margin is not open, or of a token with no loans' row; a pool that has none of a token says no part of it", () => {
+        expect([lentOut(lends, tokens, null), lentOut(lends, tokens, side({ open: false }))]).toEqual([[], []]);
+        expect(lentOut(lends, tokens, side({ base: null })).map((l) => l.token)).toEqual([9]);
+        expect(lentOut({ ...lends, quote: 0n, fee_quote: 0n }, tokens, side())[0].part_ppm).toBeNull();
+    });
+
+    it("what borrowers pay a day at the rate now: what is owed times the year's rate, by 365, cut", () => {
+        // (10,001 at 5% a year is 500.05 a year, 1.37 a day: 1, not 2)
+        expect(lentOut(lends, tokens, side()).map(interestADay)).toEqual([1n, 0n]);
+        expect(interestADay({ token: 9, amount: 73_000_000n, part_ppm: null, rate_ppm: 50_000 })).toBe(10_000n);
     });
 });
