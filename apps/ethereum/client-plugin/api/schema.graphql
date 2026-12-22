@@ -136,6 +136,35 @@ type Query {
   or a send asked a node.
   """
   servers: Servers
+  """
+  The BEACON nodes a person's own proof of finality is asked of on
+  the network the bridge is bound to, and the signed-in account's
+  choices about them on this device: as `servers`, of the other
+  kind of node (the two lists are apart: a beacon node answers
+  nothing a wallet asks, and an Ethereum node proves no finality).
+  Null for nobody signed in and where the bridge is not set up. FOR
+  THIS APP'S OWN VIEW: asked by anybody else, this field fails. A
+  node's state is as of when a read of the person's deposits last
+  asked it: nothing asks one to see whether it answers.
+  """
+  beacons: Servers
+  """
+  THE DEPOSITS THE SIGNED-IN ACCOUNT BRINGS OVER ITSELF, on the
+  network the bridge is bound to: each one this wallet sent
+  (`movein_send`) or the person named by its Ethereum transaction's
+  hash (`deposit_add`), with how far it has come (sent, in a block,
+  final on Ethereum, its proof ready, credited, or nothing to bring
+  over), how many steps the press would publish, and what there is
+  to say of it in words: when to come back, what is sent. KEPT ON
+  THIS DEVICE ONLY (`kept` says so in words). Null for nobody signed
+  in and where the bridge is not set up. FOR THIS APP'S OWN VIEW:
+  asked by anybody else, this field fails. A DEPOSIT'S STATE IS AS
+  OF THE LAST READ THE PERSON CAUSED (`deposit_read`,
+  `deposit_add`): nothing reads because time passed. Answered again
+  when one of those intents, `movein_send`, `deposit_bring` or
+  `deposit_forget` changed what is held.
+  """
+  moves: OwnDeposits
 }
 
 "The bridge: its terms and its totals."
@@ -678,4 +707,86 @@ type Server {
   not since the plugin started.
   """
   answered: UInt64!
+}
+
+"""
+The deposits the person brings over themselves, on the network the
+bridge is bound to.
+"""
+type OwnDeposits {
+  "The Ethereum network: the one the bridge is bound to."
+  chainId: UInt64!
+  """
+  WHERE THIS LIST IS KEPT, in words for a person: on this device,
+  and on no other.
+  """
+  kept: String!
+  "The newest first: at most 20."
+  deposits: [OwnDeposit!]!
+  "Ethereum is being asked about them now (`deposit_read`)."
+  reading: Boolean!
+  """
+  What the last read has to say that is of no one deposit (no node
+  answered, a node is not allowed); empty: nothing.
+  """
+  said: String!
+}
+
+"""
+A deposit the person brings over THEMSELVES: one they sent from this
+wallet, or any deposit into the bridge's vault they named by its
+Ethereum transaction's hash.
+"""
+type OwnDeposit {
+  "The deposit's Ethereum transaction: its hash (64 hex digits)."
+  hash: String!
+  """
+  This wallet sent it (`movein_send`). False: the person named it by
+  its hash (`deposit_add`).
+  """
+  started: Boolean!
+  """
+  The coin's token here; 0: not known yet (a deposit named by its
+  hash, before its receipt was read).
+  """
+  token: Int!
+  "How much, in the coin's units here; 0: not known yet."
+  units: UInt64!
+  """
+  The account it is for, as the deposit itself says; empty: not
+  known yet. THE BRIDGE CREDITS THAT ACCOUNT, whoever brings it over.
+  """
+  account: String!
+  """
+  When it was sent, or named (milliseconds since 1970, by this
+  device).
+  """
+  added: UInt64!
+  "One of [`move_state`]."
+  state: Int!
+  "The Ethereum block it is in; 0 while it is in none."
+  block: UInt64!
+  """
+  With the proof ready: how many proof steps the press publishes.
+  0 otherwise.
+  """
+  steps: Int!
+  """
+  With the proof ready: in how many transactions of this network
+  the press publishes them. 0 otherwise.
+  """
+  transactions: Int!
+  """
+  With the proof ready: how many Ethereum blocks the relay is still
+  short of the deposit's AFTER those steps (it is too far back for
+  one press: press again then). 0: the steps end with the deposit.
+  """
+  short: UInt64!
+  """
+  What there is to say of it, in words for a person: when to come
+  back, what the press sends, why there is nothing to bring over.
+  """
+  said: String!
+  "It is being brought over now (`deposit_bring` is under way)."
+  bringing: Boolean!
 }

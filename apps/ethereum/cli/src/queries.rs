@@ -47,3 +47,12 @@ psio_pql_macros::pql_query! {
     schema = "../client-plugin/api/schema.bin",
     query = "{ relay { current slot kept capacity paused reason headers { number } } }",
 }
+
+// The deposits the account brings over itself (kept on this device), each
+// with how far it has come and the plugin's words of it; and the account's
+// own Ethereum node and beacon node, which a proof of one is asked of.
+psio_pql_macros::pql_query! {
+    pub mod moves,
+    schema = "../client-plugin/api/schema.bin",
+    query = "{ moves { deposits { hash token units state block steps transactions said bringing } reading said } servers { own } beacons { own } }",
+}

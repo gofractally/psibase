@@ -1,0 +1,2787 @@
+//! A PERSON BRINGS THEIR OWN DEPOSIT OVER (`own`: the `moves` and `beacons`
+//! fields, the `movein_`, `deposit_` and `beacons_` intents), from the
+//! first read to the credit, WITH NO RELAYER.
+//!
+//! WHAT IS REAL HERE, AND WHAT IS PLAYED.
+//! - ETHEREUM is the development node of `offchain/devnode` (a TEST TOOL)
+//!   in its evidence mode, over HTTP: revm runs the checked-in vault, its
+//!   blocks have true roots, and its TEST beacon chain (`--beacon`) answers
+//!   the light client's routes with real branches and real BLS signatures
+//!   of the relay's test committee. The plugin's requests go to it as they
+//!   are, through the played `outside` call.
+//! - THE NETWORK is this file's own model ([`Model`]): the relay's rules
+//!   (`apps/eth-relay/service`: `update`, `backfill`) and the bridge's
+//!   `deposit`, written again here from the services' code, NOT with the
+//!   plugin's own copy of them. And EVERY PIECE OF EVIDENCE OF EVERY
+//!   TRANSACTION THE PLUGIN SUBMITS IS CHECKED BY THE VALIDATOR'S OWN
+//!   CHECK, `ethrelay_core::Witness::check`, the committee's signature
+//!   included (the `bls` feature, which the plugin itself is built
+//!   without): a transaction with one witness that fails is refused whole,
+//!   as the chain refuses it.
+//! - The host (the vault, the person's list of outside hosts, the tables
+//!   on the device) is `wallet_host`'s, as in the wallet's tests.
+//!
+//! A LYING NODE is the development node's answer changed on its way
+//! ([`Played::tamper`]).
+//!
+//! Every key here is a TEST key, worth nothing anywhere.
+
+mod live_host;
+mod wallet_host;
+
+use ethereum_client_plugin::api::move_state;
+use ethereum_client_plugin::evm::{self, Word};
+use ethereum_client_plugin::live::{relay_answer_of, RelayPlayed};
+use ethereum_client_plugin::own;
+use ethereum_client_plugin::wallet::path;
+use ethrelay_core::{
+    Committee, ExecutionFact, Fact, Fork, Layout, Network as Ethereum, ReceiptFact, UpdateFact,
+    Witness, PERIOD,
+};
+use live_host::*;
+use psibase_client_plugin::host;
+use psibase_client_plugin::rt::testing as broker;
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use wallet_host::*;
+
+const USER: &str = "alicesmith";
+/// Her own Ethereum node and her own beacon node, as she types them and
+/// as they are listed and asked. BOTH ARE THE DEVELOPMENT NODE on this
+/// computer: nothing in these tests leaves it.
+const OWN: &str = "https://node.example";
+const NODE: &str = "node.example";
+const OWN_BEACON: &str = "https://beacon.example";
+const BEACON: &str = "beacon.example";
+const FINALITY: &str = "/eth/v1/beacon/light_client/finality_update";
+const UPDATES: &str = "/eth/v1/beacon/light_client/updates";
+const ZEROS: &str = "0000000000000000000000000000000000000000";
+/// The bridge's tokens of ETH and of the evidence's two coins, here.
+const ETH_TOKEN: u32 = 7;
+const COIN_TOKEN: u32 = 8;
+const TETHER_TOKEN: u32 = 9;
+/// When the played relay goes stale, by the played client's clock
+/// (seconds): long after the client's start.
+const FRESH: u64 = T0 / 1000 + 3000;
+
+const MOVES_QUERY: &str = "{ moves { chainId kept deposits { hash started token units account added state block steps transactions short said bringing } reading said } }";
+const BEACONS_QUERY: &str =
+    "{ beacons { chainId servers { address own picked allowed answering said answered } own next } }";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+// ---------------------------------------------------------------------------
+// ETHEREUM: the development node, with its test beacon chain
+// ---------------------------------------------------------------------------
+
+/// The development node in its evidence mode, with its TEST beacon chain,
+/// started for one test and stopped when the test ends, whatever it did.
+struct Devnode {
+    child: std::process::Child,
+    folder: std::path::PathBuf,
+    port: u16,
+    vault: String,
+    test_coin: String,
+    tether_like: String,
+    network: Ethereum,
+}
+
+impl Drop for Devnode {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// A deposit into the evidence's vault, as the node's receipts say it.
+#[derive(Debug, Clone)]
+struct Deposited {
+    hash: String,
+    block: u64,
+    place: u64,
+    id: u64,
+    coin: String,
+    units: u64,
+}
+
+/// A block's header as the played relay holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    number: u64,
+    hash: String,
+    parent: String,
+    receipts_root: String,
+}
+
+static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+impl Devnode {
+    fn program() -> std::path::PathBuf {
+        let program = match std::env::var_os("ETH_DEVNODE") {
+            Some(path) => std::path::PathBuf::from(path),
+            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../offchain/fixtures/target/debug/eth-devnode"),
+        };
+        assert!(
+            program.is_file(),
+            "the development node is not built at {}: `./build.sh test` builds it before these tests (or: cd offchain/devnode && cargo build)",
+            program.display()
+        );
+        program
+    }
+
+    /// Started with a beacon chain whose clock says `slot` now.
+    fn start(slot: u64) -> Devnode {
+        use std::io::BufRead;
+        let folder = std::env::temp_dir().join(format!(
+            "eth-own-test-{}-{}",
+            std::process::id(),
+            STARTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let network = Ethereum {
+            genesis_root: "01".repeat(32),
+            genesis_time: unix_now() / 12 * 12 - slot * 12,
+            forks: vec![Fork {
+                epoch: 0,
+                version: "05000000".into(),
+                layout: Layout::Electra,
+            }],
+        };
+        let file = folder.join("network.json");
+        std::fs::write(&file, serde_json::to_string(&network).unwrap()).unwrap();
+        let mut child = std::process::Command::new(Self::program())
+            .args(["serve", "--evidence", "--beacon"])
+            .arg(&file)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let said: Value = serde_json::from_str(&line).unwrap_or_else(|_| panic!("it said: {line}"));
+        assert_eq!(said["chainId"], json!(1337));
+        assert_eq!(said["beacon"], json!(true), "{said}");
+        let address = |value: &Value| {
+            value
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x")
+                .to_ascii_lowercase()
+        };
+        Devnode {
+            child,
+            folder,
+            port: said["port"].as_u64().unwrap() as u16,
+            vault: address(&said["vault"]),
+            test_coin: address(&said["coins"]["TestCoin"]),
+            tether_like: address(&said["coins"]["TetherLike"]),
+            network,
+        }
+    }
+
+    /// One of the node's two commands that give (its faucet).
+    fn give(&self, args: &[&str]) {
+        let output = std::process::Command::new(Self::program())
+            .arg(args[0])
+            .args(["--evidence", "--port", &self.port.to_string()])
+            .args(&args[1..])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// The node's own word, asked by the test and not through the plugin.
+    fn ask(&self, method: &str, params: Value) -> Value {
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let (status, body) = post(self.port, request.to_string().as_bytes()).unwrap();
+        assert_eq!(status, 200);
+        let mut answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["error"], json!(null), "{method}: {answer}");
+        answer["result"].take()
+    }
+
+    /// Its test beacon chain's own word, the same way.
+    fn get(&self, target: &str) -> Value {
+        let (status, body) = http(self.port, "GET", target, b"").unwrap();
+        assert_eq!(status, 200, "{target}");
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn block(&self, number: u64) -> Value {
+        self.ask(
+            "eth_getBlockByNumber",
+            json!([format!("0x{number:x}"), false]),
+        )
+    }
+
+    fn head(&self) -> u64 {
+        evm::quantity_small(&self.ask("eth_blockNumber", json!([]))).unwrap()
+    }
+
+    /// A block's header as a relay that took it holds it.
+    fn held(&self, number: u64) -> Held {
+        let block = self.block(number);
+        let digits = |name: &str| {
+            block[name]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x")
+                .to_string()
+        };
+        Held {
+            number,
+            hash: digits("hash"),
+            parent: digits("parentHash"),
+            receipts_root: digits("receiptsRoot"),
+        }
+    }
+
+    /// The root of the test committee of `period`, as the beacon chain's
+    /// update of the period before names it.
+    fn committee_root(&self, period: u64) -> String {
+        let before = self.get(&format!("{UPDATES}?start_period={}&count=1", period - 1));
+        let named = &before[0]["data"]["next_sync_committee"];
+        let plain = |value: &Value| value.as_str().unwrap().trim_start_matches("0x").to_string();
+        let committee = Committee {
+            pubkeys: named["pubkeys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(plain)
+                .collect(),
+            aggregate_pubkey: plain(&named["aggregate_pubkey"]),
+        };
+        evm::hex(&committee.root().unwrap())
+    }
+
+    /// The number of the block the beacon chain says is final now.
+    fn final_block(&self) -> u64 {
+        self.get(FINALITY)["data"]["finalized_header"]["execution"]["block_number"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// WAITS until the test beacon chain says block `number` is final: 24
+    /// to 36 seconds after its date (`offchain/devnode/src/beacon.rs`).
+    fn wait_final(&self, number: u64) {
+        for _ in 0..90 {
+            if self.final_block() >= number {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("block {number} was not final after 90 seconds");
+    }
+
+    /// Every deposit into the vault there is on the chain, in its order.
+    fn deposits(&self) -> Vec<Deposited> {
+        let topic = format!(
+            "0x{}",
+            evm::hex(&ethrelay_core::keccak(
+                b"Deposit(uint64,uint64,address,uint64)"
+            ))
+        );
+        let mut found = Vec::new();
+        for number in 1..=self.head() {
+            let block = self.block(number);
+            for (place, hash) in block["transactions"].as_array().unwrap().iter().enumerate() {
+                let receipt = self.ask("eth_getTransactionReceipt", json!([hash]));
+                for log in receipt["logs"].as_array().unwrap() {
+                    let of_vault =
+                        log["address"].as_str().unwrap()[2..].eq_ignore_ascii_case(&self.vault);
+                    if !of_vault || log["topics"][0] != json!(topic) {
+                        continue;
+                    }
+                    let data = evm::data(&log["data"]).unwrap();
+                    let n = |word: usize| {
+                        u64::from_be_bytes(data[32 * word + 24..32 * word + 32].try_into().unwrap())
+                    };
+                    found.push(Deposited {
+                        hash: hash.as_str().unwrap()[2..].to_string(),
+                        block: number,
+                        place: place as u64,
+                        id: n(0),
+                        coin: evm::hex(&data[76..96]),
+                        units: n(3),
+                    });
+                }
+            }
+        }
+        found
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE NETWORK: the relay's and the bridge's rules, written here again
+// ---------------------------------------------------------------------------
+
+/// The relay and the bridge as the chain holds them, by the services' own
+/// rules (written here from `apps/eth-relay/service/src/lib.rs` and the
+/// bridge's `deposit`; nothing of the plugin's is used).
+#[derive(Clone)]
+struct Model {
+    /// The bridge's vault (40 hex digits) and its coins: each token, its
+    /// contract, the decimals it said and the places it has here.
+    vault: String,
+    coins: Vec<(u32, String, u8, u8)>,
+    network: Ethereum,
+    period: u64,
+    current: String,
+    next: Option<String>,
+    slot: u64,
+    root: String,
+    /// The headers it holds, the newest taken first; at most `capacity`.
+    headers: Vec<Held>,
+    capacity: usize,
+    /// Why it stopped for good, where it did.
+    stopped: Option<String>,
+    stale_at: u64,
+    credited: BTreeSet<u64>,
+    /// The actions of each transaction that was applied.
+    applied: Vec<Vec<String>>,
+    /// The kinds of the witnesses the validator checked and took.
+    checked: Vec<&'static str>,
+    /// How often the bridge's query service was asked what is credited.
+    proving_reads: u32,
+}
+
+fn refusal(why: &str) -> String {
+    format!("chain: {why}")
+}
+
+impl Model {
+    /// A relay set up in the period of `slot`, with that period's
+    /// committee and no word of the next, holding the blocks `holds` (the
+    /// newest taken first); and a bridge bound to the node's vault, with
+    /// its three coins.
+    fn new(node: &Devnode, slot: u64, holds: &[u64]) -> Model {
+        Model {
+            vault: node.vault.clone(),
+            coins: vec![
+                (ETH_TOKEN, ZEROS.to_string(), 18, 8),
+                (COIN_TOKEN, node.test_coin.clone(), 18, 8),
+                (TETHER_TOKEN, node.tether_like.clone(), 6, 6),
+            ],
+            network: node.network.clone(),
+            period: slot / PERIOD,
+            current: node.committee_root(slot / PERIOD),
+            next: None,
+            slot,
+            root: "ab".repeat(32),
+            headers: holds.iter().map(|number| node.held(*number)).collect(),
+            capacity: 32,
+            stopped: None,
+            stale_at: FRESH,
+            credited: BTreeSet::new(),
+            applied: Vec::new(),
+            checked: Vec::new(),
+            proving_reads: 0,
+        }
+    }
+
+    fn live(&self) -> Result<(), String> {
+        if self.stopped.is_some() {
+            return Err(refusal("Ethereum relay paused"));
+        }
+        match broker_now_s() < self.stale_at {
+            true => Ok(()),
+            false => Err(refusal("Ethereum relay stale")),
+        }
+    }
+
+    fn remember(&mut self, execution: &ExecutionFact) -> Result<(), String> {
+        let header = Held {
+            number: execution.block_number,
+            hash: execution.block_hash.clone(),
+            parent: execution.parent_hash.clone(),
+            receipts_root: execution.receipts_root.clone(),
+        };
+        if let Some(old) = self.headers.iter().find(|held| held.hash == header.hash) {
+            return match *old == header {
+                true => Ok(()),
+                false => Err(refusal("Conflicting Ethereum header")),
+            };
+        }
+        if self.headers.len() == self.capacity {
+            self.headers.pop();
+        }
+        self.headers.insert(0, header);
+        Ok(())
+    }
+
+    /// The relay's `update`.
+    fn update(&mut self, f: &UpdateFact) -> Result<(), String> {
+        if self.stopped.is_some() {
+            return Err(refusal("Ethereum relay paused"));
+        }
+        let now = (unix_now() - self.network.genesis_time) / 12;
+        if f.network != self.network.root() {
+            return Err(refusal("Ethereum update network mismatch"));
+        }
+        if !(f.signature_slot <= now
+            && f.signature_slot > f.attested_slot
+            && f.attested_slot >= f.finalized_slot)
+        {
+            return Err(refusal("Ethereum update slot order"));
+        }
+        let (signed, last, attested) = (
+            f.signature_slot / PERIOD,
+            f.finalized_slot / PERIOD,
+            f.attested_slot / PERIOD,
+        );
+        let expected = if signed == self.period {
+            Some(&self.current)
+        } else if signed == self.period + 1 {
+            self.next.as_ref()
+        } else {
+            None
+        };
+        if expected != Some(&f.committee) {
+            return Err(refusal(
+                "Unauthenticated signing committee or skipped period",
+            ));
+        }
+        if !(f.finalized_slot >= self.slot && last <= self.period + 1) {
+            return Err(refusal("Ethereum finalized slot regression/skip"));
+        }
+        if f.finalized_slot == self.slot && f.finalized_root != self.root {
+            self.stopped = Some("Conflicting signed Ethereum finality".to_string());
+            return Ok(());
+        }
+        if attested == self.period {
+            match (&self.next, &f.next_committee) {
+                (Some(old), Some(next)) if old != next => {
+                    self.stopped = Some("Conflicting next Ethereum committee".to_string());
+                    return Ok(());
+                }
+                (None, Some(next)) => self.next = Some(next.clone()),
+                _ => {}
+            }
+        }
+        if last == self.period + 1 {
+            self.current = self
+                .next
+                .take()
+                .ok_or_else(|| refusal("Unknown next Ethereum committee"))?;
+            self.period = last;
+            if attested == last {
+                self.next = f.next_committee.clone();
+            }
+        }
+        self.slot = f.finalized_slot;
+        self.root = f.finalized_root.clone();
+        // (A finality that is taken is fresh.)
+        self.stale_at = FRESH;
+        self.remember(&f.execution)
+    }
+
+    /// The relay's `backfill`.
+    fn backfill(&mut self, child: &str, f: &ExecutionFact) -> Result<(), String> {
+        self.live()?;
+        let child = self
+            .headers
+            .iter()
+            .find(|held| held.hash == child)
+            .ok_or_else(|| refusal("Unknown Ethereum child header"))?;
+        if !(child.parent == f.block_hash && child.number == f.block_number + 1) {
+            return Err(refusal("Ethereum header is not the child's parent"));
+        }
+        self.remember(f)
+    }
+
+    /// The bridge's `deposit`.
+    fn deposit(&mut self, block: &str, f: &ReceiptFact) -> Result<(), String> {
+        self.live()?;
+        let held = self
+            .headers
+            .iter()
+            .find(|held| held.hash == block)
+            .ok_or_else(|| refusal("Ethereum block is not held by the relay"))?;
+        if held.receipts_root != f.receipts_root {
+            return Err(refusal("Receipt is not of that block"));
+        }
+        let vault = evm::address_bytes(&self.vault).unwrap();
+        let deposit =
+            ethbridge_core::deposit(f, &vault).map_err(|why| refusal(&why.to_string()))?;
+        if !self
+            .coins
+            .iter()
+            .any(|coin| coin.1 == evm::hex(&deposit.coin))
+        {
+            return Err(refusal("ETH deposit of an unknown coin"));
+        }
+        match self.credited.insert(deposit.id) {
+            true => Ok(()),
+            false => Err(refusal("ETH deposit already credited")),
+        }
+    }
+
+    /// One transaction: THE VALIDATOR FIRST (every witness, by its own
+    /// check, signature and all, and the claim each action will look for),
+    /// then the actions in order, all of them or none.
+    fn take(&mut self, transaction: &Submitted) -> Result<String, String> {
+        assert_eq!(
+            transaction.actions.len(),
+            transaction.evidence.len(),
+            "each action carries its evidence"
+        );
+        assert!(transaction.evidence.len() <= host::MAX_EVIDENCE);
+        let bytes: usize = transaction
+            .evidence
+            .iter()
+            .map(|(_, witness, claim)| witness.len() + claim.len())
+            .sum();
+        assert!(bytes <= host::MAX_PROOFS_TOTAL, "{bytes} bytes of proofs");
+        let mut kinds = Vec::new();
+        for (_, witness, claim) in &transaction.evidence {
+            assert!(witness.len() <= ethrelay_core::MAX_WITNESS);
+            let witness: Witness = serde_json::from_slice(witness)
+                .map_err(|e| refusal(&format!("Ethereum evidence is not a witness: {e}")))?;
+            let proven = witness
+                .check()
+                .map_err(|why| refusal(&format!("Ethereum evidence refused: {why}")))?;
+            if proven.commitment().to_vec() != *claim {
+                return Err(refusal("Missing verified Ethereum evidence claim"));
+            }
+            kinds.push(match witness {
+                Witness::Update(_) => "Update",
+                Witness::Header(_) => "Header",
+                Witness::Receipt(_) => "Receipt",
+                _ => "Other",
+            });
+        }
+        let mut after = self.clone();
+        let mut methods = Vec::new();
+        for ((method, args), (_, _, claim)) in transaction.actions.iter().zip(&transaction.evidence)
+        {
+            // (The action's own fact must be the one that was proven.)
+            let proven = |text: &str| -> Result<Fact, String> {
+                let fact: Fact = serde_json::from_str(text).map_err(|e| refusal(&e.to_string()))?;
+                match fact.commitment().to_vec() == *claim {
+                    true => Ok(fact),
+                    false => Err(refusal("Missing verified Ethereum evidence claim")),
+                }
+            };
+            match method.as_str() {
+                "relay" => {
+                    let (fact, child): (String, Option<String>) = psio::from_pssz(args).unwrap();
+                    match proven(&fact)? {
+                        Fact::Update(f) => after.update(&f)?,
+                        Fact::Header(f) => {
+                            let child = child.ok_or_else(|| refusal("A header names its child"))?;
+                            after.backfill(&child, &f)?
+                        }
+                        _ => return Err(refusal("Finality or header evidence required")),
+                    }
+                }
+                "deposit" => {
+                    let (block, fact): (String, String) = psio::from_pssz(args).unwrap();
+                    match proven(&fact)? {
+                        Fact::Receipt(f) => after.deposit(&block, &f)?,
+                        _ => return Err(refusal("Receipt evidence required")),
+                    }
+                }
+                other => return Err(refusal(&format!("no action {other}"))),
+            }
+            methods.push(method.clone());
+        }
+        after.applied.push(methods);
+        after.checked.extend(kinds);
+        *self = after;
+        Ok(format!("{:064x}", self.applied.len()))
+    }
+
+    fn bridge_members(&self) -> String {
+        let coins: Vec<String> = self
+            .coins
+            .iter()
+            .map(|(token, contract, decimals, places)| {
+                format!(
+                    r#"{{"token":{token},"contract":"{contract}","decimals":{decimals},"places":{places},"reserve":0,"locked":0}}"#
+                )
+            })
+            .collect();
+        format!(
+            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
+            vault = self.vault,
+            a = "11".repeat(20),
+            b = "22".repeat(20),
+            c = "33".repeat(20),
+            coins = coins.join(","),
+        )
+    }
+}
+
+/// The played client's clock, in seconds.
+fn broker_now_s() -> u64 {
+    psibase_client_plugin::now_ms() / 1000
+}
+
+/// The model, as the played host asks it.
+struct Shared(Rc<RefCell<Model>>);
+
+impl Network for Shared {
+    fn read(&mut self, query: &str) -> Option<Result<String, String>> {
+        let mut model = self.0.borrow_mut();
+        if query.contains("bridge {") {
+            return Some(Ok(model.bridge_members()));
+        }
+        let (_, rest) = query.split_once("credited(ids: [")?;
+        model.proving_reads += 1;
+        let ids: Vec<u64> = rest
+            .split_once(']')
+            .unwrap()
+            .0
+            .split(',')
+            .filter_map(|id| id.trim().parse().ok())
+            .collect();
+        let credited: Vec<String> = ids
+            .iter()
+            .map(|id| model.credited.contains(id).to_string())
+            .collect();
+        let relay = json!({
+            "network": serde_json::to_string(&model.network).unwrap(),
+            "period": model.period,
+            "current": model.current,
+            "next": model.next,
+            "slot": model.slot,
+            "root": model.root,
+        });
+        Some(Ok(format!(
+            r#""credited":[{}],"relay":{relay}"#,
+            credited.join(",")
+        )))
+    }
+
+    fn relay(&mut self) -> Vec<u8> {
+        let model = self.0.borrow();
+        relay_answer_of(
+            true,
+            &RelayPlayed {
+                slot: model.slot,
+                root: model.root.clone(),
+                period: model.period,
+                kept: model.headers.len() as u32,
+                capacity: model.capacity as u32,
+                stale_at: model.stale_at,
+                paused: model.stopped.is_some(),
+                headers: model
+                    .headers
+                    .iter()
+                    .map(|held| (held.number, held.hash.clone()))
+                    .collect(),
+            },
+        )
+    }
+
+    fn submit(&mut self, transaction: &Submitted) -> Result<String, String> {
+        self.0.borrow_mut().take(transaction)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE RIG
+// ---------------------------------------------------------------------------
+
+/// One test's Ethereum, network and client.
+struct Rig {
+    node: Devnode,
+    model: Rc<RefCell<Model>>,
+    host: Played,
+}
+
+/// The intents that may reach the vault or an outside host, and what each
+/// may ask. One with nothing beside it asks neither, and one that is not
+/// here at all (`deposit_forget`, the opening of a live query) asks
+/// neither: whatever is asked during it fails the test.
+const REACH: [(&str, &[&str]); 9] = [
+    (
+        "wallet_open",
+        &["vault_status", "vault_names", "vault_xpub"],
+    ),
+    ("wallet_read", &["outside"]),
+    ("movein_quote", &["outside"]),
+    ("movein_send", &["vault_sign", "outside"]),
+    ("deposit_add", &["outside"]),
+    ("deposit_read", &["outside"]),
+    ("servers_own", &[]),
+    ("beacons_own", &[]),
+    ("deposit_bring", &[]),
+];
+
+impl Rig {
+    /// The beacon chain's clock at `now` (a slot); a relay that was set up
+    /// at the slot `relay` and holds the blocks `holds`; and her own
+    /// Ethereum node and beacon node named and allowed.
+    fn at(now: u64, relay: u64, holds: &[u64]) -> Rig {
+        let node = Devnode::start(now);
+        let model = Rc::new(RefCell::new(Model::new(&node, relay, holds)));
+        let mut host = Played::start(USER, 1337);
+        for name in [NODE, BEACON] {
+            host.outside
+                .insert(name.to_string(), Outside::Devnode(node.port));
+            host.allowed.insert(name.to_string());
+        }
+        host.network = Some(Box::new(Shared(model.clone())));
+        host.own(OWN).unwrap();
+        host.intent("beacons_own", psio::to_pssz(&(OWN_BEACON.to_string(),)))
+            .unwrap();
+        Rig { node, model, host }
+    }
+
+    /// As the walk's: slot 9000 is now, and the relay was set up ten slots
+    /// ago.
+    fn start(holds: &[u64]) -> Rig {
+        Rig::at(9000, 8990, holds)
+    }
+
+    fn add(&mut self, hash: &str) -> Result<(), String> {
+        self.host
+            .intent("deposit_add", psio::to_pssz(&(hash.to_string(),)))
+            .map(|_| ())
+    }
+    fn read(&mut self) -> Result<(), String> {
+        self.host
+            .intent("deposit_read", psio::to_pssz(&()))
+            .map(|_| ())
+    }
+    fn bring(&mut self, hash: &str) -> Result<Vec<String>, String> {
+        self.host
+            .intent("deposit_bring", psio::to_pssz(&(hash.to_string(),)))
+            .map(|answer| psio::from_pssz(&answer).unwrap())
+    }
+    fn forget(&mut self, hash: &str) -> Result<(), String> {
+        self.host
+            .intent("deposit_forget", psio::to_pssz(&(hash.to_string(),)))
+            .map(|_| ())
+    }
+
+    /// What was asked of the vault and of outside hosts since it was last
+    /// taken, EACH HELD TO THE INTENT IT WAS ASKED IN ([`REACH`]).
+    fn asked(&mut self) -> Vec<Asked> {
+        let asked = self.host.asked();
+        for one in &asked {
+            let may = REACH
+                .iter()
+                .find(|(intent, _)| *intent == one.during)
+                .map(|(_, may)| *may);
+            assert!(
+                may.is_some_and(|may| may.contains(&one.what.as_str())),
+                "{} was asked of {:?} during {:?}",
+                one.what,
+                one.host,
+                one.during
+            );
+        }
+        asked
+    }
+
+    /// The evidence's own deposit of ETH: block 2, for `alicesmith`.
+    fn eth_deposit(&self) -> Deposited {
+        let found = self.node.deposits();
+        found
+            .into_iter()
+            .find(|deposit| deposit.coin == ZEROS)
+            .expect("the evidence's deposit of ETH")
+    }
+}
+
+/// What the `moves` query shows now.
+fn moves(shown: &mut Shown, host: &mut Played) -> Value {
+    let now = shown.now(host);
+    assert_eq!(now["errors"], json!(null), "{now}");
+    now["data"]["moves"].clone()
+}
+
+/// The row of one deposit there.
+fn row(shown: &mut Shown, host: &mut Played, hash: &str) -> Value {
+    let moves = moves(shown, host);
+    moves["deposits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list: {moves}"))
+        .iter()
+        .find(|row| row["hash"] == json!(hash))
+        .cloned()
+        .unwrap_or_else(|| panic!("no row of {hash}: {moves}"))
+}
+
+fn state(row: &Value) -> u8 {
+    n(&row["state"]) as u8
+}
+
+fn said(row: &Value) -> &str {
+    row["said"].as_str().unwrap()
+}
+
+/// The hosts that were asked, with what: `POST` or the path of a `GET`.
+fn outside(asked: &[Asked]) -> Vec<String> {
+    asked
+        .iter()
+        .filter(|one| one.what == "outside")
+        .map(|one| match one.body.is_empty() {
+            true => format!("{} GET {}", one.host, one.path),
+            false => format!("{} POST", one.host),
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// A DEPOSIT NAMED BY ITS HASH
+// ---------------------------------------------------------------------------
+
+/// THE WHOLE OF IT, WITH NO RELAYER. A deposit somebody sent from any
+/// wallet (the evidence's own, in block 2) is named by its transaction's
+/// hash. The relay holds only the block it was set up at (block 1), so
+/// finality has to be proven: the read asks her Ethereum node and her
+/// beacon node, makes the proof on this device (the newest finality, the
+/// header of block 2 under the finalized block 3, the receipt in block 2's
+/// receipts) and says what the press will send. NOTHING IS PUBLISHED BY
+/// THE READ. One press publishes the three steps in one transaction; the
+/// model's validator takes every witness (the committee's signature
+/// checked) and its relay and bridge take every action; the deposit is
+/// credited, and the row says so with nothing more read.
+///
+/// The faults this catches: anything published before the press; a step
+/// the validator or the services refuse (a branch, a header's child, the
+/// receipt's block, the order of the steps); a credit claimed that the
+/// chain did not give; a request to an outside host outside a read.
+#[test]
+fn a_deposit_named_by_its_hash_is_proven_here_and_one_press_brings_it_over() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    assert_eq!(
+        (deposit.block, deposit.id, deposit.units),
+        (2, 1, 1_000_000)
+    );
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+
+    rig.add(&format!("0x{}", deposit.hash.to_uppercase()))
+        .unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(
+        (
+            n(&row_now["steps"]),
+            n(&row_now["transactions"]),
+            n(&row_now["short"])
+        ),
+        (3, 1, 0)
+    );
+    assert_eq!(
+        said(&row_now),
+        "Final on Ethereum, and its proof is checked on this device. Bring it over sends 3 proof steps in 1 transaction of this network."
+    );
+    assert_eq!(row_now["started"], json!(false));
+    assert_eq!(row_now["account"], json!(USER));
+    assert_eq!(
+        (
+            n(&row_now["token"]),
+            n(&row_now["units"]),
+            n(&row_now["block"])
+        ),
+        (ETH_TOKEN as u64, 1_000_000, 2)
+    );
+    assert_eq!(row_now["bringing"], json!(false));
+    let all = moves(&mut shown, &mut rig.host);
+    assert_eq!(
+        (all["reading"].clone(), all["said"].clone()),
+        (json!(false), json!(""))
+    );
+    assert_eq!(all["kept"], json!(own::KEPT_WORDS));
+    // WHO WAS ASKED, all of it inside the one intent: her Ethereum node,
+    // and her beacon node for the newest finality and for the committees.
+    let asked = outside(&rig.asked());
+    assert!(asked.contains(&format!("{NODE} POST")), "{asked:?}");
+    assert!(
+        asked.contains(&format!("{BEACON} GET {FINALITY}")),
+        "{asked:?}"
+    );
+    assert!(
+        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=1")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        rig.model.borrow().proving_reads,
+        1,
+        "one read of the bridge"
+    );
+
+    // NOTHING IS PUBLISHED WITHOUT THE PRESS: not by the naming, not by a
+    // read after it.
+    assert!(rig.host.submitted.is_empty(), "{:?}", rig.host.submitted);
+    rig.read().unwrap();
+    assert!(rig.host.submitted.is_empty(), "{:?}", rig.host.submitted);
+    assert!(rig.model.borrow().applied.is_empty());
+    assert!(rig.model.borrow().credited.is_empty());
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    rig.asked();
+
+    // THE PRESS.
+    let ids = rig.bring(&deposit.hash).unwrap();
+    assert_eq!(ids.len(), 1);
+    {
+        let model = rig.model.borrow();
+        assert_eq!(model.applied, [["relay", "relay", "deposit"]]);
+        assert_eq!(model.checked, ["Update", "Header", "Receipt"]);
+        assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+        assert_eq!(model.stopped, None);
+        // The relay took the finalized block and, under it, the deposit's.
+        assert_eq!(
+            model
+                .headers
+                .iter()
+                .map(|held| held.number)
+                .collect::<Vec<_>>(),
+            [2, 3, 1]
+        );
+    }
+    assert_eq!(rig.host.submitted.len(), 1);
+    assert_eq!(rig.host.submitted[0].during, "deposit_bring");
+    // (The press asked nobody outside: it published what was made.)
+    assert!(outside(&rig.asked()).is_empty());
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::CREDITED, "{row_now}");
+    assert_eq!(said(&row_now), "Credited.");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (0, 0));
+
+    // A press again: there is nothing to send, and nothing is sent. A read
+    // again: it is over, and nobody is asked.
+    let again = rig.bring(&deposit.hash).unwrap_err();
+    assert!(again.contains("no proof is ready"), "{again}");
+    rig.read().unwrap();
+    assert!(rig.asked().is_empty());
+    assert_eq!(rig.host.submitted.len(), 1);
+    // Named again: it is on the list, credited, and stays so.
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::CREDITED
+    );
+    assert_eq!(rig.host.submitted.len(), 1);
+}
+
+/// WITH A BLOCK THE RELAY HOLDS, NO BEACON NODE IS ASKED: the proof walks
+/// back from that block. Here the relay holds block 3 (somebody's proof
+/// brought it): the header of block 2 under it and the receipt are two
+/// steps, and the relay's plugin's live answer is what named block 3.
+///
+/// The fault this catches: finality asked for where it is not needed (a
+/// beacon node's word, and a transaction's weight, for nothing).
+#[test]
+fn from_a_block_the_relay_holds_the_proof_asks_no_beacon_node() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (2, 1));
+    let asked = outside(&rig.asked());
+    assert!(
+        asked.iter().all(|one| one == &format!("{NODE} POST")),
+        "{asked:?}"
+    );
+    rig.bring(&deposit.hash).unwrap();
+    let model = rig.model.borrow();
+    assert_eq!(model.applied, [["relay", "deposit"]]);
+    assert_eq!(model.checked, ["Header", "Receipt"]);
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+/// A RELAY THAT HAS GONE STALE takes no header and no deposit until it is
+/// shown a newer finality: the proof begins with one even where the relay
+/// holds the block, and the steps are taken in that order.
+///
+/// The fault this catches: a proof made from a held block for a relay
+/// that will refuse it (`backfill` and `deposit` need a relay that is
+/// live): a transaction spent on a refusal.
+#[test]
+fn a_stale_relay_is_brought_a_newer_finality_first() {
+    let mut rig = Rig::start(&[3, 1]);
+    rig.model.borrow_mut().stale_at = T0 / 1000 - 1;
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (3, 1));
+    rig.bring(&deposit.hash).unwrap();
+    let model = rig.model.borrow();
+    assert_eq!(model.applied, [["relay", "relay", "deposit"]]);
+    assert_eq!(model.checked, ["Update", "Header", "Receipt"]);
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+/// A RELAY THAT IS A SYNC-COMMITTEE PERIOD BEHIND, and was never shown
+/// the next committee, is brought through: the update of its own period
+/// (which names the next committee) in a transaction of its own, then the
+/// newest finality, signed by that next committee, with the header and
+/// the receipt. The model's relay learns the committee and moves to the
+/// next period by its own rules, and every signature is checked.
+///
+/// The fault this catches: the committee of a period taken from the wrong
+/// update, an update left out or in the wrong order, two updates in one
+/// transaction.
+#[test]
+fn a_relay_a_period_behind_is_brought_through_it() {
+    // The clock is 900 slots into period 2; the relay was set up 100 slots
+    // before period 1 ended.
+    let mut rig = Rig::at(2 * PERIOD + 900, 2 * PERIOD - 100, &[1]);
+    assert_eq!(rig.model.borrow().period, 1);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (4, 2));
+    let asked = outside(&rig.asked());
+    assert!(
+        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=2")),
+        "{asked:?}"
+    );
+    let committee_2 = rig.node.committee_root(2);
+    let ids = rig.bring(&deposit.hash).unwrap();
+    assert_eq!(ids.len(), 2);
+    let model = rig.model.borrow();
+    assert_eq!(
+        model.applied,
+        [vec!["relay"], vec!["relay", "relay", "deposit"]]
+    );
+    assert_eq!(model.checked, ["Update", "Update", "Header", "Receipt"]);
+    assert_eq!((model.period, &model.current), (2, &committee_2));
+    assert_eq!(model.stopped, None);
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+// ---------------------------------------------------------------------------
+// WHAT IS REFUSED, AND WHAT A LYING NODE COSTS
+// ---------------------------------------------------------------------------
+
+/// A DEPOSIT OF ANOTHER VAULT'S IS REFUSED. The bridge here is bound to
+/// another vault than the one the transaction paid into: by the bridge's
+/// own rule for the vault's event, that transaction is no deposit of
+/// this bridge's. It is said so, nothing is made of it, nothing is asked
+/// about finality, and a press sends nothing. And a transaction that is
+/// no deposit at all (a coin's approve) is said the same.
+///
+/// The fault this catches: a `Deposit` event read without holding its
+/// emitter to the bridge's vault: any contract's event of that form would
+/// be shown as a deposit on its way.
+#[test]
+fn a_deposit_of_another_vaults_is_refused() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let other = "00000000000000000000000000000000000000aa";
+    rig.model.borrow_mut().vault = other.to_string();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::NOTHING, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!("This transaction is no deposit into the bridge's vault (0x{other}): there is nothing to bring over.")
+    );
+    assert_eq!((n(&row_now["token"]), n(&row_now["units"])), (0, 0));
+    assert_eq!(row_now["account"], json!(""));
+    // Only the transaction's receipt was asked for: no beacon node, no
+    // block, and the bridge was not asked what is credited.
+    let asked = rig.asked();
+    assert_eq!(outside(&asked), [format!("{NODE} POST")]);
+    assert_eq!(rig.model.borrow().proving_reads, 0);
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert!(pressed.contains("no proof is ready"), "{pressed}");
+    assert!(rig.host.submitted.is_empty());
+    // A read does not ask about it again: it is over.
+    rig.read().unwrap();
+    assert!(rig.asked().is_empty());
+    // It can be taken off the list.
+    rig.forget(&deposit.hash).unwrap();
+    assert_eq!(moves(&mut shown, &mut rig.host)["deposits"], json!([]));
+
+    // THE BRIDGE'S OWN VAULT, and a transaction of that block that is not
+    // a deposit (the block has some: a coin's approve comes before its
+    // deposit).
+    rig.model.borrow_mut().vault = rig.node.vault.clone();
+    rig.host.again(USER);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let deposits: Vec<String> = rig.node.deposits().into_iter().map(|d| d.hash).collect();
+    let block = rig.node.block(2);
+    let plain = block["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hash| hash.as_str().unwrap()[2..].to_string())
+        .find(|hash| !deposits.contains(hash))
+        .expect("a transaction of block 2 that is no deposit");
+    rig.add(&plain).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &plain);
+    assert_eq!(state(&row_now), move_state::NOTHING, "{row_now}");
+    assert!(said(&row_now).starts_with("This transaction is no deposit into the bridge's vault"));
+    // What is no transaction's hash is refused before anybody is asked.
+    rig.asked();
+    let refused = rig.add("0x1234").unwrap_err();
+    assert!(refused.contains("64 hex digits"), "{refused}");
+    assert!(rig.asked().is_empty());
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// Every answer of the node to a request for a transaction's receipt,
+/// with the receipt of the transaction at `place` of block `block`
+/// changed by `change`.
+fn receipts_changed(
+    block: u64,
+    place: u64,
+    change: impl Fn(&mut Value) + 'static,
+) -> Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>> {
+    Box::new(move |_: &Asked, body: Vec<u8>| -> Vec<u8> {
+        let Ok(Value::Array(mut answers)) = serde_json::from_slice::<Value>(&body) else {
+            return body;
+        };
+        for answer in &mut answers {
+            let receipt = &mut answer["result"];
+            if receipt["transactionIndex"] == json!(format!("0x{place:x}"))
+                && receipt["blockNumber"] == json!(format!("0x{block:x}"))
+                && receipt.get("logsBloom").is_some()
+            {
+                change(receipt);
+            }
+        }
+        serde_json::to_vec(&answers).unwrap()
+    })
+}
+
+/// A RECEIPT WHOSE TRIE ROOT IS NOT THE HEADER'S IS NEVER PUBLISHED. Her
+/// Ethereum node lies about a receipt of the deposit's block: about
+/// another transaction's (the gas it used), then about the deposit's own
+/// (ten times the amount, said the same way in every answer). The trie
+/// built of what it answered does not have the root the block's proven
+/// header names: no proof is made, the row says why, and a press sends
+/// nothing. The lie cost her the read.
+///
+/// The fault this catches: the receipts' root not compared with the
+/// header's before a proof is offered (the validator would take the
+/// witness, whose root is its own, and the bridge would refuse the
+/// transaction, which she would have paid for); or a deposit shown as
+/// ready to bring over for an amount the chain never held.
+#[test]
+fn a_receipt_whose_trie_root_is_not_the_headers_is_never_published() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let count = rig.node.block(2)["transactions"].as_array().unwrap().len() as u64;
+    assert!(count >= 2, "block 2 holds {count} transactions");
+    let another = (deposit.place + 1) % count;
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+
+    // ANOTHER TRANSACTION'S RECEIPT, altered.
+    rig.host.tamper = Some(receipts_changed(2, another, |receipt| {
+        receipt["cumulativeGasUsed"] = json!("0x1");
+    }));
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now).starts_with("Final on Ethereum. Its proof could not be made: the receipts the Ethereum node answered are not this block's: their root is "),
+        "{row_now}"
+    );
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (0, 0));
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert!(pressed.contains("no proof is ready"), "{pressed}");
+    assert!(rig.host.submitted.is_empty());
+
+    // THE DEPOSIT'S OWN RECEIPT: ten times the amount, in every answer.
+    rig.host.tamper = Some(receipts_changed(2, deposit.place, |receipt| {
+        for log in receipt["logs"].as_array_mut().unwrap() {
+            let mut data = evm::data(&log["data"]).unwrap();
+            if data.len() == 128 {
+                let units = u64::from_be_bytes(data[120..128].try_into().unwrap());
+                data[120..128].copy_from_slice(&(units * 10).to_be_bytes());
+                log["data"] = json!(evm::data_text(&data));
+            }
+        }
+    }));
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(said(&row_now).contains("are not this block's"), "{row_now}");
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+    assert!(rig.model.borrow().applied.is_empty());
+
+    // THE NODE TELLS THE TRUTH: the same read makes the proof.
+    rig.host.tamper = None;
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(n(&row_now["units"]), deposit.units);
+}
+
+/// Sends `count` transfers of one wei from her address, each a block of
+/// its own on the development node: the chain grows by that many blocks.
+fn grow(rig: &mut Rig, count: u64) {
+    let me = rig.host.vault.address("ethereum", &path(0));
+    rig.node
+        .give(&["give-eth", &format!("0x{me}"), "1000000000000000000"]);
+    let sender = evm::address_bytes(&me).unwrap();
+    for nonce in 0..count {
+        let tx = evm::Tx {
+            chain_id: 1337,
+            nonce,
+            tip: evm::word_of(1_000_000_000),
+            max_fee: evm::word_of(100_000_000_000),
+            gas: 21_000,
+            to: [0x77; 20],
+            value: evm::word_of(1),
+            data: Vec::new(),
+        };
+        let digest = tx.digest();
+        let signature: [u8; 64] = rig
+            .host
+            .vault
+            .sign("ethereum", &path(0), &digest)
+            .try_into()
+            .unwrap();
+        let parity = evm::parity(&digest, &signature, &sender).unwrap();
+        let raw = tx.signed(parity, &signature);
+        rig.node
+            .ask("eth_sendRawTransaction", json!([evm::data_text(&raw)]));
+    }
+}
+
+/// The node's answers to a request for blocks, with block `number`
+/// changed by `change`.
+fn block_changed(
+    number: u64,
+    change: impl Fn(&mut Value) + 'static,
+) -> Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>> {
+    Box::new(move |_: &Asked, body: Vec<u8>| -> Vec<u8> {
+        let Ok(Value::Array(mut answers)) = serde_json::from_slice::<Value>(&body) else {
+            return body;
+        };
+        for answer in &mut answers {
+            let block = &mut answer["result"];
+            if block["number"] == json!(format!("0x{number:x}")) && block.get("stateRoot").is_some()
+            {
+                change(block);
+            }
+        }
+        serde_json::to_vec(&answers).unwrap()
+    })
+}
+
+/// A HEADER THAT DOES NOT LINK IS REFUSED. The relay holds block 6; the
+/// deposit is in block 2; the proof is the headers of blocks 5, 4, 3 and
+/// 2, each the parent its child names, then the receipt. Her node answers
+/// block 4 with one member altered (and still says the block's own hash):
+/// the header is encoded and hashed here, it is not the parent block 5
+/// names, and no proof is made. With the truth, the proof is five steps
+/// in one transaction, and the model's relay takes every header under
+/// its child.
+///
+/// The fault this catches: a header taken on the node's word (its `hash`
+/// member), or not held to its child at all: the relay would refuse it
+/// ("not the child's parent") in a transaction she paid for.
+#[test]
+fn a_header_that_does_not_link_is_refused() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    grow(&mut rig, 3);
+    assert_eq!(rig.node.head(), 7, "the faucet's block, and three more");
+    // (The relay holds block 6: somebody's proof brought it.)
+    rig.model.borrow_mut().headers = vec![rig.node.held(6), rig.node.held(1)];
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+
+    rig.host.tamper = Some(block_changed(4, |block| {
+        block["stateRoot"] = json!(format!("0x{}", "ab".repeat(32)));
+    }));
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now).starts_with("Final on Ethereum. Its proof could not be made: the header the Ethereum node answered for block 4 does not hash to "),
+        "{row_now}"
+    );
+    assert_eq!(n(&row_now["steps"]), 0);
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+
+    // ANOTHER BLOCK answered in its place (block 5's, whole and true).
+    let five = rig.node.block(5);
+    rig.host.tamper = Some(block_changed(4, move |block| *block = five.clone()));
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(said(&row_now).contains("does not hash to"), "{row_now}");
+    assert!(rig.host.submitted.is_empty());
+
+    // THE TRUTH: five steps, one transaction, every header under its child.
+    rig.host.tamper = None;
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (5, 1));
+    rig.bring(&deposit.hash).unwrap();
+    let model = rig.model.borrow();
+    assert_eq!(
+        model.applied,
+        [["relay", "relay", "relay", "relay", "deposit"]]
+    );
+    assert_eq!(
+        model
+            .headers
+            .iter()
+            .map(|held| held.number)
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5, 6, 1]
+    );
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+/// The beacon node's answers to a GET whose path begins with `route`,
+/// changed by `change`.
+fn beacon_changed(
+    route: &'static str,
+    change: impl Fn(&mut Value) + 'static,
+) -> Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>> {
+    Box::new(move |asked: &Asked, body: Vec<u8>| -> Vec<u8> {
+        if !asked.path.starts_with(route) {
+            return body;
+        }
+        let mut answer: Value = serde_json::from_slice(&body).unwrap();
+        change(&mut answer);
+        serde_json::to_vec(&answer).unwrap()
+    })
+}
+
+/// A WITNESS THAT FAILS ITS CHECK IS NEVER OFFERED. Her beacon node lies:
+/// - about the finality branch (the finalized block is not part of the
+///   state the committee signed): the check on this device fails, no
+///   proof is made, nothing is sent;
+/// - about the committee (another network's, or made up): the update is
+///   not signed by the committee THE RELAY holds for that period, which
+///   was read from the chain and not from the beacon node: not offered;
+/// - about the SIGNATURE ALONE: this device does not check it (no BLS in
+///   the plugin, by the brief), so a proof is made and the press sends
+///   it. The validator refuses the transaction before any action runs:
+///   nothing is published, the row says so, and nothing is credited.
+///   THAT IS THE ONE LIE THAT REACHES THE CHAIN.
+///
+/// The fault this catches: a finality update offered without its
+/// branches checked, or held to a committee the beacon node itself named.
+#[test]
+fn a_witness_that_fails_its_check_is_never_offered() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let flipped = |text: &Value| {
+        let text = text.as_str().unwrap();
+        let last = if text.ends_with('0') { '1' } else { '0' };
+        json!(format!("{}{last}", &text[..text.len() - 1]))
+    };
+
+    // THE FINALITY BRANCH.
+    rig.host.tamper = Some(beacon_changed(FINALITY, move |answer| {
+        let branch = &mut answer["data"]["finality_branch"][0];
+        *branch = flipped(branch);
+    }));
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert!(
+        said(&row_now).starts_with(&format!(
+            "In Ethereum block 2. {BEACON}'s finality update does not hold: "
+        )),
+        "{row_now}"
+    );
+    assert_eq!(n(&row_now["steps"]), 0);
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+
+    // THE COMMITTEE: the update of the period before names another.
+    rig.host.tamper = Some(beacon_changed(UPDATES, move |answer| {
+        let key = &mut answer[0]["data"]["next_sync_committee"]["aggregate_pubkey"];
+        *key = flipped(key);
+    }));
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert!(
+        said(&row_now).contains("is not one the relay takes: it is signed by another committee than the relay holds for that period"),
+        "{row_now}"
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+
+    // THE EXECUTION BLOCK under the finalized header: another number.
+    rig.host.tamper = Some(beacon_changed(FINALITY, |answer| {
+        answer["data"]["finalized_header"]["execution"]["block_number"] = json!("4");
+    }));
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert!(
+        said(&row_now).contains("finality update does not hold"),
+        "{row_now}"
+    );
+    assert!(rig.host.submitted.is_empty());
+
+    // THE SIGNATURE ALONE: not checked on this device.
+    rig.host.tamper = Some(beacon_changed(FINALITY, move |answer| {
+        let signature = &mut answer["data"]["sync_aggregate"]["sync_committee_signature"];
+        *signature = flipped(signature);
+    }));
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert!(
+        pressed.contains("transaction 1 of 1: ")
+            && pressed.contains("Ethereum evidence refused")
+            && pressed.ends_with("nothing was published"),
+        "{pressed}"
+    );
+    // The validator refused it whole: no action ran.
+    assert_eq!(rig.host.submitted.len(), 1);
+    {
+        let model = rig.model.borrow();
+        assert!(model.applied.is_empty() && model.credited.is_empty());
+        assert_eq!(model.headers.len(), 1);
+    }
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now)
+            .starts_with("Final on Ethereum. Bringing it over stopped at transaction 1 of 1: ")
+            && said(&row_now).ends_with("nothing was published. Read again."),
+        "{row_now}"
+    );
+    assert_eq!(
+        n(&row_now["steps"]),
+        0,
+        "the proof that was refused is gone"
+    );
+
+    // THE TRUTH: the same deposit is proven and credited.
+    rig.host.tamper = None;
+    rig.read().unwrap();
+    rig.bring(&deposit.hash).unwrap();
+    assert_eq!(rig.model.borrow().credited, BTreeSet::from([deposit.id]));
+}
+
+/// AN ANSWER LONGER THAN A CLIENT TAKES (1 MiB of an outside host's
+/// answer, `host::OUTSIDE_CAP`). A block's receipts are asked for a batch
+/// at a time; where a batch's answer is refused as too long, the same is
+/// asked in two halves, down to one receipt; and A BLOCK WITH ONE RECEIPT
+/// THAT ALONE IS TOO LONG CANNOT BE PROVEN FROM AN APP: the row says so,
+/// in words, and names the way that is left.
+///
+/// (The node's answers are made long by blank space, which changes
+/// nothing they say: the limit is on bytes.)
+///
+/// The fault this catches: a deposit in a large block said to be
+/// unprovable when smaller requests would do; a refusal that says the
+/// node is "not answering"; no words at all.
+#[test]
+fn an_answer_too_long_is_asked_in_parts_and_one_receipt_too_long_is_said() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let hashes: Vec<String> = rig.node.block(2)["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hash| hash.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        hashes.len() >= 3,
+        "block 2 holds {} transactions",
+        hashes.len()
+    );
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let padded = |body: Vec<u8>| {
+        let mut long = body;
+        long.resize(long.len() + host::OUTSIDE_CAP, b' ');
+        long
+    };
+    let receipts_asked = |asked: &Asked| {
+        String::from_utf8_lossy(&asked.body)
+            .matches("eth_getTransactionReceipt")
+            .count()
+    };
+
+    // A BATCH OF MORE THAN TWO RECEIPTS is too long; of two or one, not.
+    rig.host.tamper = Some(Box::new(move |asked: &Asked, body: Vec<u8>| -> Vec<u8> {
+        match receipts_asked(asked) > 2 {
+            true => padded(body),
+            false => body,
+        }
+    }));
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    let asked = rig.asked();
+    let batches: Vec<usize> = asked
+        .iter()
+        .map(receipts_asked)
+        .filter(|n| *n > 0)
+        .collect();
+    // The deposit's own receipt first (the read's), the block's receipts
+    // at once (refused), and then the same in halves, and those in halves
+    // where they are refused too: every receipt is had in a part of two
+    // at most.
+    assert_eq!(batches[..2], [1, hashes.len()], "{batches:?}");
+    assert_eq!(
+        batches[2..].iter().filter(|n| **n <= 2).sum::<usize>(),
+        hashes.len(),
+        "{batches:?}"
+    );
+    // (And it is the node's answer that was too long: the node is there.)
+    assert_eq!(moves(&mut shown, &mut rig.host)["said"], json!(""));
+    rig.forget(&deposit.hash).unwrap();
+
+    // ONE RECEIPT OF THE BLOCK (another transaction's) is too long alone.
+    let other = hashes
+        .iter()
+        .find(|hash| !hash[2..].eq_ignore_ascii_case(&deposit.hash))
+        .unwrap()
+        .clone();
+    rig.host.tamper = Some(Box::new(move |asked: &Asked, body: Vec<u8>| -> Vec<u8> {
+        match String::from_utf8_lossy(&asked.body).contains(&other) {
+            true => padded(body),
+            false => body,
+        }
+    }));
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "Final on Ethereum. Its proof could not be made: One receipt of Ethereum block 2 (which holds {} transactions) is more than an app can be answered at once (1048576 bytes): this deposit cannot be proven from an app today. A relayer can bring it over.",
+            hashes.len()
+        )
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// TOO FAR BACK FOR ONE PROOF. The relay holds a block 139 blocks after
+/// the deposit's: one proof walks back 128 headers, so the first press
+/// leaves the relay 11 blocks short, and says so; a read and a second
+/// press end at the deposit. Each transaction carries at most eight
+/// pieces of evidence (a host's bound), and the model's relay, which
+/// keeps 32 headers, takes every one of the 139 under its child.
+///
+/// The fault this catches: more evidence in a transaction than a host
+/// takes; a walk that counts on a header the relay has since let go of; a
+/// credit claimed after the first press.
+#[test]
+fn a_deposit_too_far_back_for_one_proof_takes_a_second_press() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    grow(&mut rig, 137);
+    let head = rig.node.head();
+    assert_eq!(head, 141);
+    rig.model.borrow_mut().headers = vec![rig.node.held(head), rig.node.held(1)];
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(
+        (
+            n(&row_now["steps"]),
+            n(&row_now["transactions"]),
+            n(&row_now["short"])
+        ),
+        (128, 16, 11)
+    );
+    assert_eq!(
+        said(&row_now),
+        "Final on Ethereum, and further back than one proof reaches (128 blocks). Bring it over sends 128 proof steps in 16 transactions of this network. The relay is then 11 blocks short of the deposit's: read again and press again."
+    );
+    let ids = rig.bring(&deposit.hash).unwrap();
+    assert_eq!(ids.len(), 16);
+    assert!(rig
+        .host
+        .submitted
+        .iter()
+        .all(|transaction| transaction.evidence.len() == 8));
+    assert!(rig.model.borrow().credited.is_empty());
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        "Final on Ethereum. The relay is now 11 blocks short of the deposit's: read again and press again."
+    );
+    // The relay keeps 32: the lowest it took are the ones it holds.
+    assert_eq!(
+        rig.model
+            .borrow()
+            .headers
+            .iter()
+            .map(|held| held.number)
+            .min(),
+        Some(13)
+    );
+
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(
+        (
+            n(&row_now["steps"]),
+            n(&row_now["transactions"]),
+            n(&row_now["short"])
+        ),
+        (12, 2, 0)
+    );
+    rig.bring(&deposit.hash).unwrap();
+    let model = rig.model.borrow();
+    assert_eq!(model.applied.len(), 18);
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+    assert_eq!(model.stopped, None);
+}
+
+/// THE RELAY MOVED ON between the read and the press (somebody else's
+/// proof, or its headers made way): the proof was made for the relay as
+/// it was, so the press sends nothing and says so; a read makes it anew.
+/// What the relay holds at the press is its own plugin's live answer: no
+/// node is asked for it.
+///
+/// The fault this catches: a proof published against a relay that no
+/// longer holds what its first step stands on: a refused transaction.
+#[test]
+fn a_proof_made_for_a_relay_that_moved_on_is_not_sent() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    // Block 3 made way at the relay; its plugin says so.
+    rig.model.borrow_mut().headers.remove(0);
+    rig.host.relay_says();
+    rig.host.pump();
+    rig.asked();
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert_eq!(
+        pressed,
+        "the relay has moved on since this proof was made: nothing was sent. Read again."
+    );
+    assert!(rig.host.submitted.is_empty());
+    assert!(rig.asked().is_empty());
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now).contains("The relay has moved on"),
+        "{row_now}"
+    );
+    // A read: the proof is made anew, through finality now.
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(n(&row_now["steps"]), 3);
+    rig.bring(&deposit.hash).unwrap();
+    assert_eq!(rig.model.borrow().credited, BTreeSet::from([deposit.id]));
+}
+
+// ---------------------------------------------------------------------------
+// THE PRESS, ONCE
+// ---------------------------------------------------------------------------
+
+/// A SECOND PRESS WHILE THE FIRST IS PENDING SENDS NOTHING TWICE. The
+/// first press's transaction waits at the node. The row says it is being
+/// brought over; a second press is refused in words and opens no
+/// transaction; the deposit can be neither named again nor taken off
+/// meanwhile. When the node answers, the first press ends with its one
+/// transaction, and the deposit is credited once.
+///
+/// The fault this catches: the proof taken again by a second press (the
+/// same steps published twice: the second transaction is refused by the
+/// chain, "already credited", and paid for).
+#[test]
+fn a_second_press_while_the_first_is_pending_sends_nothing_twice() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+
+    rig.host.hold_submits = true;
+    let body = psio::to_pssz(&(deposit.hash.clone(),));
+    let first = rig.host.begin("deposit_bring", body.clone());
+    assert_eq!(rig.host.waiting_submits(), 1);
+    assert!(rig.host.end(first).is_none(), "the first press is pending");
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(row_now["bringing"], json!(true), "{row_now}");
+
+    // THE SECOND PRESS, and a third.
+    for _ in 0..2 {
+        let second = rig.host.begin("deposit_bring", body.clone());
+        let refused = rig.host.end(second).expect("answered at once").unwrap_err();
+        assert_eq!(
+            refused,
+            "it is being brought over already: nothing more was sent"
+        );
+    }
+    assert_eq!(rig.host.waiting_submits(), 1, "no second transaction");
+    let named = rig.add(&deposit.hash).unwrap_err();
+    assert!(named.contains("being brought over now"), "{named}");
+    let taken_off = rig.forget(&deposit.hash).unwrap_err();
+    assert!(taken_off.contains("being brought over now"), "{taken_off}");
+    // (A read meanwhile leaves the press's row alone.)
+    rig.read().unwrap();
+    assert_eq!(rig.host.waiting_submits(), 1);
+
+    rig.host.release_submits();
+    let ids: Vec<String> = psio::from_pssz(&rig.host.end(first).unwrap().unwrap()).unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(rig.host.submitted.len(), 1);
+    {
+        let model = rig.model.borrow();
+        assert_eq!(model.applied, [["relay", "deposit"]]);
+        assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+    }
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::CREDITED, "{row_now}");
+    assert_eq!(row_now["bringing"], json!(false));
+}
+
+// ---------------------------------------------------------------------------
+// WHO IS ASKED, AND WHEN
+// ---------------------------------------------------------------------------
+
+/// What the `beacons` query shows of her own beacon node.
+fn beacon_shown(shown: &mut Shown, host: &mut Played) -> Value {
+    let now = shown.now(host);
+    assert_eq!(now["errors"], json!(null), "{now}");
+    let servers = now["data"]["beacons"]["servers"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(servers.len(), 1, "{now}");
+    assert_eq!(servers[0]["address"], json!(BEACON));
+    assert_eq!(servers[0]["own"], json!(true));
+    servers[0].clone()
+}
+
+/// A HOST NEVER ALLOWED SAYS SO, AND IS NOT CALLED "NOT ANSWERING". Her
+/// beacon node is on the list in Settings and not on her list of hosts
+/// this app may reach: the client refuses, nothing is sent to it, and the
+/// row, the list of beacon nodes and the plugin's words all say NOT
+/// ALLOWED. A beacon node that IS allowed and gives no answer is said to
+/// be NOT ANSWERING, and never "not allowed". The same two for her
+/// Ethereum node, said of the read as a whole. The words are the ones
+/// Settings has for an Ethereum node.
+///
+/// The fault this catches: the client's refusal read as silence (the
+/// person would wait for a node she was never asked about), or silence
+/// read as a refusal (she would be sent to allow a host that is allowed),
+/// also where the client did refuse the same host before she allowed it.
+#[test]
+fn a_host_never_allowed_says_so_and_is_not_called_not_answering() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let mut beacons = Shown::open(&mut rig.host, 2, BEACONS_QUERY);
+    // Named in Settings, and not asked yet: nothing is claimed of it.
+    let listed = beacon_shown(&mut beacons, &mut rig.host);
+    assert_eq!(
+        (
+            listed["allowed"].clone(),
+            listed["answering"].clone(),
+            listed["said"].clone()
+        ),
+        (json!(null), json!(null), json!(""))
+    );
+
+    // NEVER ALLOWED.
+    rig.host.allowed.remove(BEACON);
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!("In Ethereum block 2. {BEACON} is not allowed: you have not allowed this app to reach it.")
+    );
+    assert!(!said(&row_now).to_lowercase().contains("not answering"));
+    let listed = beacon_shown(&mut beacons, &mut rig.host);
+    assert_eq!(
+        (listed["allowed"].clone(), listed["answering"].clone()),
+        (json!(false), json!(null)),
+        "{listed}"
+    );
+    assert_eq!(
+        listed["said"],
+        json!("Not allowed: you have not allowed this app to reach it.")
+    );
+    assert!(rig.host.submitted.is_empty());
+
+    // ALLOWED SINCE (the same page, not loaded again), AND SILENT: what
+    // the client refused before is not said of it now.
+    rig.host.allowed.insert(BEACON.to_string());
+    rig.host.outside.insert(BEACON.to_string(), Outside::Silent);
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert!(
+        said(&row_now).starts_with(&format!(
+            "In Ethereum block 2. {BEACON} is not answering: it did not answer ("
+        )),
+        "{row_now}"
+    );
+    assert!(!said(&row_now).to_lowercase().contains("not allowed"));
+    let listed = beacon_shown(&mut beacons, &mut rig.host);
+    assert_eq!(listed["answering"], json!(false), "{listed}");
+    assert!(
+        listed["said"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not answering: "),
+        "{listed}"
+    );
+    assert_eq!(listed["allowed"], json!(null), "{listed}");
+
+    // ALLOWED, AND ANSWERING: the proof is made, and the list says so.
+    rig.host
+        .outside
+        .insert(BEACON.to_string(), Outside::Devnode(rig.node.port));
+    rig.read().unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    let listed = beacon_shown(&mut beacons, &mut rig.host);
+    assert_eq!(
+        (
+            listed["allowed"].clone(),
+            listed["answering"].clone(),
+            listed["said"].clone()
+        ),
+        (json!(true), json!(true), json!(""))
+    );
+
+    // HER ETHEREUM NODE, never allowed: said of the read as a whole, and
+    // what was read before is still shown.
+    rig.host.allowed.remove(NODE);
+    rig.read().unwrap();
+    let all = moves(&mut shown, &mut rig.host);
+    assert_eq!(
+        all["said"],
+        json!(format!(
+            "{NODE} is not allowed: you have not allowed this app to reach it."
+        ))
+    );
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    // And silent.
+    rig.host.allowed.insert(NODE.to_string());
+    rig.host.outside.insert(NODE.to_string(), Outside::Silent);
+    rig.read().unwrap();
+    let all = moves(&mut shown, &mut rig.host);
+    let words = all["said"].as_str().unwrap();
+    assert!(
+        words.starts_with(&format!("{NODE} is not answering: ")),
+        "{words}"
+    );
+    assert!(!words.contains("not allowed"), "{words}");
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// THE LIST OF BEACON NODES in Settings, as the list of Ethereum nodes:
+/// her own is taken only as an `https://` address of a host by name,
+/// asked first, and can be taken away; a network the app names beacon
+/// nodes for lists them, and one it names none for says so by listing
+/// none. NAMING ONE ASKS IT NOTHING.
+#[test]
+fn the_list_of_beacon_nodes_is_set_as_the_list_of_ethereum_nodes_is() {
+    let mut host = Played::start(USER, 1337);
+    let mut beacons = Shown::open(&mut host, 2, BEACONS_QUERY);
+    let listed =
+        |beacons: &mut Shown, host: &mut Played| beacons.now(host)["data"]["beacons"].clone();
+    let own = |host: &mut Played, address: &str| {
+        host.intent("beacons_own", psio::to_pssz(&(address.to_string(),)))
+    };
+    // Chain 1337: none is built in.
+    let now = listed(&mut beacons, &mut host);
+    assert_eq!(
+        (n(&now["chainId"]), now["servers"].clone()),
+        (1337, json!([]))
+    );
+    for bad in [
+        "http://beacon.example",
+        "https://127.0.0.1:5052",
+        "beacon.example",
+    ] {
+        assert!(own(&mut host, bad).is_err(), "{bad}");
+    }
+    assert_eq!(listed(&mut beacons, &mut host)["servers"], json!([]));
+    own(&mut host, "https://beacon.example/eth2").unwrap();
+    let now = listed(&mut beacons, &mut host);
+    // (As the list of Ethereum nodes says it: the address without its
+    // `https://`.)
+    assert_eq!(now["own"], json!("beacon.example/eth2"));
+    let server = &now["servers"][0];
+    assert_eq!(
+        (
+            server["address"].clone(),
+            server["own"].clone(),
+            server["picked"].clone()
+        ),
+        (json!("beacon.example/eth2"), json!(true), json!(true))
+    );
+    assert_eq!(server["allowed"], json!(null));
+    assert!(host.asked().iter().all(|asked| asked.what != "outside"));
+    // It is kept on the device.
+    host.again(USER);
+    let mut beacons = Shown::open(&mut host, 2, BEACONS_QUERY);
+    host.intent("deposit_read", psio::to_pssz(&())).unwrap();
+    assert_eq!(
+        listed(&mut beacons, &mut host)["own"],
+        json!("beacon.example/eth2")
+    );
+    own(&mut host, "").unwrap();
+    assert_eq!(listed(&mut beacons, &mut host)["servers"], json!([]));
+
+    // Ethereum itself: the two the app names, the first asked first; the
+    // Ethereum nodes' list is another list.
+    let mut host = Played::start(USER, 1);
+    let mut beacons = Shown::open(&mut host, 2, BEACONS_QUERY);
+    let mut servers = Shown::open(&mut host, 3, SERVERS_QUERY);
+    let now = listed(&mut beacons, &mut host);
+    let addresses: Vec<&str> = now["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|server| server["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        addresses,
+        [
+            "ethereum-beacon-api.publicnode.com",
+            "lodestar-mainnet.chainsafe.io"
+        ]
+    );
+    assert_eq!(now["servers"][0]["picked"], json!(true));
+    host.intent(
+        "beacons_pick",
+        psio::to_pssz(&("lodestar-mainnet.chainsafe.io".to_string(),)),
+    )
+    .unwrap();
+    let now = listed(&mut beacons, &mut host);
+    assert_eq!(
+        (
+            now["servers"][0]["picked"].clone(),
+            now["servers"][1]["picked"].clone()
+        ),
+        (json!(false), json!(true))
+    );
+    host.intent("beacons_next", psio::to_pssz(&(false,)))
+        .unwrap();
+    assert_eq!(listed(&mut beacons, &mut host)["next"], json!(false));
+    let nodes = servers.now(&mut host)["data"]["servers"].clone();
+    assert_eq!(
+        nodes["servers"][0]["address"],
+        json!("ethereum-rpc.publicnode.com")
+    );
+    assert_eq!(nodes["next"], json!(true));
+    assert!(host.asked().iter().all(|asked| asked.what != "outside"));
+}
+
+// ---------------------------------------------------------------------------
+// WHAT IS KEPT, AND WHERE
+// ---------------------------------------------------------------------------
+
+/// THE LIST SURVIVES A RELOAD AND IS THIS DEVICE'S ONLY. A deposit she
+/// follows is on the device: the page loaded again shows it, as far as it
+/// had come when it was last read (a proof is not kept: a read makes it
+/// again), one of which nothing was learned yet among them, and one she
+/// took off the list is not there. Another account signed in at the same
+/// client is shown none of it, nor what her last read said, and neither
+/// is she on another device: there she names it by its hash again. The
+/// list says where it is kept. One that was brought over is credited
+/// after a reload with nobody asked.
+///
+/// The faults this catches: a list held in memory only (gone with the
+/// page), in each place it is written: when a deposit is named, when a
+/// read learned of it, when it was brought over, when it is taken off;
+/// one account's deposits, or its read's words, shown to the next account
+/// signed in; a list said to follow the account when it does not.
+#[test]
+fn the_list_survives_a_reload_and_is_this_devices_only() {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let before = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&before), move_state::READY);
+    assert!(
+        String::from_utf8_lossy(&rig.host.kept()).contains(&deposit.hash),
+        "the deposit is on the device"
+    );
+    // One that is in no block yet: a read learns nothing of it, and it is
+    // kept all the same. And one she names and takes off again.
+    let (unseen, taken_off) = ("ab".repeat(32), "cd".repeat(32));
+    for hash in [&unseen, &taken_off] {
+        rig.add(hash).unwrap();
+        assert_eq!(
+            state(&row(&mut shown, &mut rig.host, hash)),
+            move_state::SENT
+        );
+    }
+    rig.forget(&taken_off).unwrap();
+
+    // THE PAGE IS LOADED AGAIN: the plugin starts anew, with the device.
+    rig.host.again(USER);
+    rig.asked();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let after = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&after), move_state::FINAL, "{after}");
+    for member in [
+        "hash", "started", "token", "units", "account", "added", "block",
+    ] {
+        assert_eq!(after[member], before[member], "{member}");
+    }
+    assert_eq!(n(&after["steps"]), 0, "a proof is not kept");
+    let all = moves(&mut shown, &mut rig.host);
+    let hashes: Vec<&str> = all["deposits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["hash"].as_str().unwrap())
+        .collect();
+    assert!(hashes.contains(&unseen.as_str()), "{hashes:?}");
+    assert!(!hashes.contains(&taken_off.as_str()), "{hashes:?}");
+    assert_eq!(hashes.len(), 2, "{hashes:?}");
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &unseen)),
+        move_state::SENT
+    );
+    assert_eq!(
+        moves(&mut shown, &mut rig.host)["kept"],
+        json!(own::KEPT_WORDS)
+    );
+    // (Showing it asked nobody.)
+    assert!(rig.asked().is_empty());
+    assert!(rig
+        .bring(&deposit.hash)
+        .unwrap_err()
+        .contains("no proof is ready"));
+    rig.read().unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+
+    // (Her last read has something to say: her node did not answer it.)
+    rig.host.outside.insert(NODE.to_string(), Outside::Silent);
+    rig.read().unwrap();
+    let hers = moves(&mut shown, &mut rig.host);
+    assert!(
+        hers["said"].as_str().unwrap().contains("is not answering"),
+        "{hers}"
+    );
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+    rig.asked();
+
+    // ANOTHER ACCOUNT, at the same client, with no reload: none of her
+    // deposits, and nothing of what her read said.
+    login("bobjones");
+    rig.host.pump();
+    let mut bobs = Shown::open(&mut rig.host, 5, MOVES_QUERY);
+    let his = moves(&mut bobs, &mut rig.host);
+    assert_eq!(his["deposits"], json!([]));
+    assert_eq!(his["said"], json!(""), "what her read said is hers");
+    rig.read().unwrap();
+    assert_eq!(moves(&mut bobs, &mut rig.host)["deposits"], json!([]));
+    let his = rig.bring(&deposit.hash).unwrap_err();
+    assert!(his.contains("not on your list"), "{his}");
+    assert!(rig.host.submitted.is_empty());
+    // And she, signed in again, has hers.
+    login(USER);
+    rig.host.pump();
+    let mut shown = Shown::open(&mut rig.host, 6, MOVES_QUERY);
+    rig.read().unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+
+    // BROUGHT OVER, and the page loaded again: credited, as the device
+    // has it, with nobody asked.
+    rig.bring(&deposit.hash).unwrap();
+    rig.host.again(USER);
+    rig.asked();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let credited = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&credited), move_state::CREDITED, "{credited}");
+    assert!(rig.asked().is_empty());
+
+    // ANOTHER DEVICE: the same account, and nothing kept there.
+    let mut elsewhere = Played::start(USER, 1337);
+    elsewhere.network = Some(Box::new(Shared(rig.model.clone())));
+    let mut there = Shown::open(&mut elsewhere, 1, MOVES_QUERY);
+    elsewhere
+        .intent("deposit_read", psio::to_pssz(&()))
+        .unwrap();
+    let all = moves(&mut there, &mut elsewhere);
+    assert_eq!(all["deposits"], json!([]));
+    assert_eq!(
+        all["kept"],
+        json!("Kept on this device only. On another device, name a deposit by its Ethereum transaction's hash.")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A MOVE IN FROM THE WALLET
+// ---------------------------------------------------------------------------
+
+fn review(
+    host: &mut Played,
+    from: &str,
+    token: u32,
+    units: u64,
+) -> Result<ethereum_client_plugin::api::MoveIn, String> {
+    host.intent(
+        "movein_quote",
+        psio::to_pssz(&(from.to_string(), token, units)),
+    )
+    .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+fn send(host: &mut Played, from: &str, token: u32, units: u64) -> Result<String, String> {
+    host.intent(
+        "movein_send",
+        psio::to_pssz(&(from.to_string(), token, units)),
+    )
+    .map(|answer| psio::from_pssz(&answer).unwrap())
+}
+
+/// The requests that sent a transaction, since they were last taken.
+fn sent_raw(asked: &[Asked]) -> usize {
+    asked
+        .iter()
+        .filter(|one| String::from_utf8_lossy(&one.body).contains("eth_sendRawTransaction"))
+        .count()
+}
+
+/// `approve(spender, amount)` of a coin, from her address: sent by the
+/// test itself, to leave an allowance behind.
+fn approve(rig: &mut Rig, coin: &str, amount: u128, nonce: u64) {
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let mut data = vec![0x09, 0x5e, 0xa7, 0xb3];
+    data.extend_from_slice(&[0; 12]);
+    data.extend_from_slice(&evm::address_bytes(&rig.node.vault).unwrap());
+    data.extend_from_slice(&evm::word_of(amount));
+    let tx = evm::Tx {
+        chain_id: 1337,
+        nonce,
+        tip: evm::word_of(1_000_000_000),
+        max_fee: evm::word_of(100_000_000_000),
+        gas: 100_000,
+        to: evm::address_bytes(coin).unwrap(),
+        value: evm::ZERO,
+        data,
+    };
+    let digest = tx.digest();
+    let signature: [u8; 64] = rig
+        .host
+        .vault
+        .sign("ethereum", &path(0), &digest)
+        .try_into()
+        .unwrap();
+    let parity = evm::parity(&digest, &signature, &evm::address_bytes(&me).unwrap()).unwrap();
+    rig.node.ask(
+        "eth_sendRawTransaction",
+        json!([evm::data_text(&tx.signed(parity, &signature))]),
+    );
+}
+
+/// What the coin's contract says the vault may take of her coins.
+fn allowance(rig: &Rig, coin: &str) -> Word {
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let mut data = own::ALLOWANCE_SELECTOR.to_vec();
+    data.extend_from_slice(&[0; 12]);
+    data.extend_from_slice(&evm::address_bytes(&me).unwrap());
+    data.extend_from_slice(&[0; 12]);
+    data.extend_from_slice(&evm::address_bytes(&rig.node.vault).unwrap());
+    let call = json!([{ "to": format!("0x{coin}"), "data": evm::data_text(&data) }, "latest"]);
+    evm::word(&evm::data(&rig.node.ask("eth_call", call)).unwrap()).unwrap()
+}
+
+/// FROM THE WALLET, ONE REVIEW AND ONE PRESS, FOR ETH AND FOR A COIN, and
+/// then her own proof of each: sent, in a block, final, proofs ready,
+/// credited, EACH FROM A READ SHE CAUSED.
+///
+/// - ETH: the review lists the one transaction (the vault's `deposit`),
+///   its fee and the bridge's; the press has the vault sign it and sends
+///   it; the row says "sent" at once.
+/// - THE TETHER-LIKE COIN, with an unspent allowance of another amount
+///   left behind: the review lists THREE transactions in order (the
+///   allowance set to nothing, the allowance, the deposit), the vault is
+///   asked ONCE for the three signatures, and the node takes all three.
+///   (That coin refuses to change an allowance that is not nothing, as
+///   Tether does: without the first, the second would fail.)
+/// - A second press of either finds no review and sends nothing.
+/// - NOTHING IS READ BECAUSE TIME PASSED: with the deposits in their
+///   blocks and Ethereum making them final meanwhile, the rows say what
+///   they said until she reads; a read before finality says when to come
+///   back; a read after it makes the proofs; a press each credits them,
+///   in the model's own bridge, with every witness checked.
+///
+/// The faults this catches: a transaction the EVM refuses (a field, the
+/// order, an allowance not reset); more or fewer transactions sent than
+/// reviewed; a second send; the vault asked more than once; a state that
+/// changes with no read; a deposit of the wallet's that the bridge's rule
+/// does not take (the account, the coin, the units).
+#[test]
+fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof() {
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let from = format!("0x{me}");
+    let (tether, vault) = (rig.node.tether_like.clone(), rig.node.vault.clone());
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    rig.node
+        .give(&["give-coins", &format!("0x{tether}"), &from, "900000000"]);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+
+    // ETH: 0.02 (2,000,000 units of 8 places).
+    let before = rig.node.head();
+    let quoted = review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    assert_eq!(quoted.txs.len(), 1, "{quoted:?}");
+    assert_eq!(quoted.txs[0].to, vault);
+    assert_eq!(quoted.txs[0].nonce, 0);
+    assert_eq!(
+        evm::small_u128(&evm::word(&quoted.amount).unwrap()),
+        Some(20_000_000_000_000_000)
+    );
+    assert_eq!(quoted.server, NODE);
+    // The bridge's fee: 0.1%, half of it the publisher's.
+    assert_eq!(
+        (quoted.bridge_fee, quoted.publisher_part, quoted.credited),
+        (2_000, 1_000, 1_998_000)
+    );
+    assert_eq!(quoted.fee_most, quoted.txs[0].fee_most);
+    assert!(evm::word(&quoted.fee_most).unwrap() > evm::ZERO);
+    // THE REVIEW SENT NOTHING and signed nothing.
+    let asked = rig.asked();
+    assert_eq!(sent_raw(&asked), 0);
+    assert!(asked.iter().all(|one| one.what == "outside"), "{asked:?}");
+    assert_eq!(rig.node.head(), before);
+    assert_eq!(moves(&mut shown, &mut rig.host)["deposits"], json!([]));
+    // Something else than was reviewed is not sent.
+    let other = send(&mut rig.host, &from, ETH_TOKEN, 2_000_001).unwrap_err();
+    assert!(other.contains("review it first"), "{other}");
+    assert_eq!(rig.node.head(), before);
+    assert!(rig.asked().is_empty());
+
+    // THE PRESS.
+    let quoted = review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    rig.asked();
+    let eth_hash = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    let asked = rig.asked();
+    assert_eq!(
+        asked.iter().filter(|one| one.what == "vault_sign").count(),
+        1,
+        "the vault is asked once"
+    );
+    assert_eq!(sent_raw(&asked), 1);
+    assert_eq!(rig.node.head(), before + 1);
+    let eth_block = rig.node.head();
+    let row_now = row(&mut shown, &mut rig.host, &eth_hash);
+    assert_eq!(state(&row_now), move_state::SENT, "{row_now}");
+    assert_eq!(row_now["started"], json!(true));
+    assert_eq!(
+        (
+            n(&row_now["token"]),
+            n(&row_now["units"]),
+            row_now["account"].clone()
+        ),
+        (ETH_TOKEN as u64, 2_000_000, json!(USER))
+    );
+    assert_eq!(
+        said(&row_now),
+        "Sent to Ethereum. Come back in a minute: it is in a block then."
+    );
+    // What the node took is the deposit the review listed, for her account.
+    let receipt = rig.node.ask(
+        "eth_getTransactionReceipt",
+        json!([format!("0x{eth_hash}")]),
+    );
+    assert_eq!(receipt["status"], json!("0x1"), "{receipt}");
+    assert!(evm::quantity_small(&receipt["gasUsed"]).unwrap() <= quoted.txs[0].gas);
+    // A SECOND PRESS: the review was taken by the first; nothing is sent.
+    let second = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    assert!(second.contains("review it first"), "{second}");
+    assert_eq!(rig.node.head(), eth_block);
+    assert!(rig.asked().is_empty());
+
+    // THE COIN: an allowance of 7 is left behind, unspent.
+    approve(&mut rig, &tether, 7, 1);
+    assert_eq!(allowance(&rig, &tether), evm::word_of(7));
+    let before = rig.node.head();
+    let quoted = review(&mut rig.host, &from, TETHER_TOKEN, 250_000_000).unwrap();
+    assert_eq!(quoted.txs.len(), 3, "{quoted:?}");
+    assert_eq!(
+        quoted
+            .txs
+            .iter()
+            .map(|tx| tx.to.as_str())
+            .collect::<Vec<_>>(),
+        [tether.as_str(), tether.as_str(), vault.as_str()]
+    );
+    assert_eq!(
+        quoted.txs.iter().map(|tx| tx.nonce).collect::<Vec<_>>(),
+        [2, 3, 4]
+    );
+    assert!(
+        quoted.txs[0].text.contains("back to nothing"),
+        "{}",
+        quoted.txs[0].text
+    );
+    assert_eq!(
+        (quoted.txs[1].gas, quoted.txs[2].gas),
+        (own::APPROVE_GAS, own::DEPOSIT_TOKEN_GAS),
+        "what follows a transaction that is in no block yet has the stated bound"
+    );
+    // (The three fees together are what the review says it may cost.)
+    let total = quoted.txs.iter().fold(evm::ZERO, |sum, tx| {
+        evm::add(&sum, &evm::word(&tx.fee_most).unwrap()).unwrap()
+    });
+    assert_eq!(evm::word(&quoted.fee_most).unwrap(), total);
+    assert_eq!(
+        (quoted.bridge_fee, quoted.publisher_part, quoted.credited),
+        (250_000, 125_000, 249_750_000)
+    );
+    assert_eq!(rig.node.head(), before);
+    rig.asked();
+    // Two presses at once: the first waits at the node; the second finds
+    // no review.
+    rig.host.hold = true;
+    let body = psio::to_pssz(&(from.clone(), TETHER_TOKEN, 250_000_000u64));
+    let first = rig.host.begin("movein_send", body.clone());
+    assert_eq!(rig.host.waiting(), 1, "the first transaction waits");
+    let second = rig.host.begin("movein_send", body);
+    let refused = rig.host.end(second).expect("answered at once").unwrap_err();
+    assert!(refused.contains("review it first"), "{refused}");
+    rig.host.during = "movein_send".to_string();
+    rig.host.release();
+    let coin_hash: String = psio::from_pssz(&rig.host.end(first).unwrap().unwrap()).unwrap();
+    let asked = rig.asked();
+    assert_eq!(
+        asked.iter().filter(|one| one.what == "vault_sign").count(),
+        1,
+        "the vault is asked once, for the three"
+    );
+    assert_eq!(sent_raw(&asked), 3);
+    assert_eq!(rig.node.head(), before + 3);
+    let coin_block = rig.node.head();
+    for place in 0..3 {
+        let block = rig.node.block(before + 1 + place);
+        let receipt = rig.node.ask(
+            "eth_getTransactionReceipt",
+            json!([block["transactions"][0]]),
+        );
+        assert_eq!(
+            receipt["status"],
+            json!("0x1"),
+            "transaction {place}: {receipt}"
+        );
+        assert!(
+            evm::quantity_small(&receipt["gasUsed"]).unwrap() <= quoted.txs[place as usize].gas,
+            "transaction {place} used more gas than the review allowed it"
+        );
+    }
+    // The vault took exactly what was allowed: nothing is left allowed.
+    assert_eq!(allowance(&rig, &tether), evm::ZERO);
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &coin_hash)),
+        move_state::SENT
+    );
+
+    // SHE COMES BACK AT ONCE: both are in their blocks, and not final.
+    rig.read().unwrap();
+    for (hash, block) in [(&eth_hash, eth_block), (&coin_hash, coin_block)] {
+        let row_now = row(&mut shown, &mut rig.host, hash);
+        assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+        assert_eq!(n(&row_now["block"]), block);
+        assert!(
+            said(&row_now).starts_with(&format!("In Ethereum block {block}. Ethereum has made final up to block "))
+                && said(&row_now).ends_with("Ethereum makes this final about 15 minutes after it is in a block: come back then."),
+            "{row_now}"
+        );
+    }
+    let coin_row = row(&mut shown, &mut rig.host, &coin_hash);
+    assert_eq!(
+        (n(&coin_row["token"]), n(&coin_row["units"])),
+        (TETHER_TOKEN as u64, 250_000_000)
+    );
+    assert!(rig.host.submitted.is_empty());
+
+    // ETHEREUM MAKES THEM FINAL MEANWHILE, AND NOTHING IS READ BECAUSE
+    // TIME PASSED: with the list open, by the client's clock a quarter of
+    // an hour goes by, and nobody is asked anything.
+    rig.asked();
+    let reads = rig.model.borrow().proving_reads;
+    let shown_before = moves(&mut shown, &mut rig.host);
+    rig.node.wait_final(coin_block);
+    for _ in 0..15 {
+        broker::advance(60_000);
+        rig.host.pump();
+    }
+    assert!(
+        rig.asked().is_empty(),
+        "something was asked with nothing pressed"
+    );
+    assert_eq!(rig.model.borrow().proving_reads, reads);
+    assert_eq!(moves(&mut shown, &mut rig.host), shown_before);
+    assert!(rig.host.submitted.is_empty());
+
+    // SHE COMES BACK: the proofs are made. The first to be brought over
+    // carries the finality; the other then stands on a block the relay
+    // holds.
+    rig.read().unwrap();
+    for hash in [&eth_hash, &coin_hash] {
+        let row_now = row(&mut shown, &mut rig.host, hash);
+        assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+        assert_eq!(n(&row_now["short"]), 0);
+    }
+    assert!(rig.host.submitted.is_empty());
+    rig.bring(&eth_hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &eth_hash)),
+        move_state::CREDITED
+    );
+    // (The relay moved on with that: the other proof was made for the
+    // relay as it was, and is not sent; a read makes it anew.)
+    let stale = rig.bring(&coin_hash).unwrap_err();
+    assert!(stale.contains("the relay has moved on"), "{stale}");
+    rig.read().unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &coin_hash)),
+        move_state::READY
+    );
+    rig.bring(&coin_hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &coin_hash)),
+        move_state::CREDITED
+    );
+    let found = rig.node.deposits();
+    let ids: BTreeSet<u64> = found
+        .iter()
+        .filter(|deposit| deposit.hash == eth_hash || deposit.hash == coin_hash)
+        .map(|deposit| deposit.id)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let model = rig.model.borrow();
+    assert_eq!(model.credited, ids);
+    assert_eq!(model.stopped, None);
+    assert!(model.checked.contains(&"Update"));
+    // What the vault's own events say was deposited is what was reviewed.
+    let of = |hash: &str| found.iter().find(|deposit| deposit.hash == hash).unwrap();
+    assert_eq!(
+        (of(&eth_hash).coin.as_str(), of(&eth_hash).units),
+        (ZEROS, 2_000_000)
+    );
+    assert_eq!(
+        (of(&coin_hash).coin.as_str(), of(&coin_hash).units),
+        (tether.as_str(), 250_000_000)
+    );
+}
+
+/// WHAT A REVIEW REFUSES, in words, with nothing signed and nothing
+/// sent: more of a coin than the address holds; an amount of nothing; an
+/// address that is not the wallet's; a coin the bridge does not have;
+/// ETH's own amount with no fee on top. And a coin whose allowance is
+/// already exactly the amount is reviewed as the deposit alone.
+#[test]
+fn a_review_refuses_what_cannot_be_sent_and_lists_only_what_is_needed() {
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    // (The wallet's opening asked the vault for her address: taken here,
+    // so that what follows is what the reviews asked.)
+    rig.asked();
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let from = format!("0x{me}");
+    let coin = rig.node.test_coin.clone();
+    rig.node.give(&["give-eth", &from, "1000000000000000000"]);
+    rig.node.give(&[
+        "give-coins",
+        &format!("0x{coin}"),
+        &from,
+        "5000000000000000000",
+    ]);
+    let refused = |rig: &mut Rig, from: &str, token: u32, units: u64| {
+        review(&mut rig.host, from, token, units).unwrap_err()
+    };
+    // (5 of the coin are 500,000,000 units of 8 places.)
+    let why = refused(&mut rig, &from, COIN_TOKEN, 500_000_001);
+    assert!(
+        why.contains("more than this address holds of the coin"),
+        "{why}"
+    );
+    let why = refused(&mut rig, &from, COIN_TOKEN, 0);
+    assert!(why.contains("more than nothing"), "{why}");
+    let why = refused(&mut rig, &format!("0x{}", "12".repeat(20)), COIN_TOKEN, 1);
+    assert!(why.contains("not an address of the wallet"), "{why}");
+    let why = refused(&mut rig, &from, 99, 1);
+    assert!(why.contains("no coin with the token 99"), "{why}");
+    // All her ETH, and the fee on top of it is not there.
+    let why = refused(&mut rig, &from, ETH_TOKEN, 100_000_000);
+    assert!(
+        why.contains("fail") || why.contains("not Ethereum's fee on top of it"),
+        "{why}"
+    );
+    let asked = rig.asked();
+    assert!(asked.iter().all(|one| one.what == "outside"), "{asked:?}");
+    assert_eq!(sent_raw(&asked), 0);
+
+    // No allowance: the allowance and the deposit.
+    let quoted = review(&mut rig.host, &from, COIN_TOKEN, 100_000_000).unwrap();
+    assert_eq!(quoted.txs.len(), 2, "{quoted:?}");
+    assert_eq!(quoted.txs[0].to, coin);
+    assert_eq!(
+        evm::small_u128(&evm::word(&quoted.amount).unwrap()),
+        Some(1_000_000_000_000_000_000)
+    );
+    // The allowance is exactly the amount already: the deposit alone.
+    approve(&mut rig, &coin, 1_000_000_000_000_000_000, 0);
+    let quoted = review(&mut rig.host, &from, COIN_TOKEN, 100_000_000).unwrap();
+    assert_eq!(quoted.txs.len(), 1, "{quoted:?}");
+    assert_eq!(quoted.txs[0].to, rig.node.vault);
+    assert_eq!(quoted.txs[0].nonce, 1);
+    // A terminal has no vault: the review can be had, and the send says
+    // that nothing was signed.
+    rig.host.vault.state = None;
+    let unsigned = send(&mut rig.host, &from, COIN_TOKEN, 100_000_000).unwrap_err();
+    assert!(unsigned.contains("no vault"), "{unsigned}");
+    assert_eq!(sent_raw(&rig.host.asked()), 0);
+}
+
+// ---------------------------------------------------------------------------
+// WHAT THE PAGE'S TESTS READ
+// ---------------------------------------------------------------------------
+
+/// The two queries the page ships for this (`site/src/queries`).
+const MOVES_PAGE: &str = include_str!("../../site/src/queries/moves.graphql");
+const BEACONS_PAGE: &str = include_str!("../../site/src/queries/beacons.graphql");
+
+/// THE TERMINAL VIEW'S QUERY for this, as its source has it
+/// (`cli/src/queries.rs`, `pub mod moves`): read from there, so that the
+/// bytes kept for its tests are answers to the very text it is built with.
+fn moves_of_the_terminal() -> String {
+    let source = include_str!("../../cli/src/queries.rs");
+    let from = source
+        .find("pub mod moves,")
+        .expect("the terminal view's `moves` query");
+    let rest = &source[from..];
+    let begins = rest.find("query = \"").expect("its text") + "query = \"".len();
+    let ends = begins + rest[begins..].find('"').expect("its end");
+    rest[begins..ends].to_string()
+}
+
+/// As `page_queries.rs` keeps them: the bytes are a file beside the page's
+/// tests, written anew with `PSIO_WRITE_FIXTURES=1`, and held to what the
+/// plugin says on every run.
+fn kept(name: &str, bytes: &[u8]) {
+    kept_in("site/src/fixtures", name, bytes)
+}
+
+/// The same, beside the terminal view's tests (`cli/tests/fixtures`).
+fn keep_for_the_terminal(name: &str, shown: &mut Shown, host: &mut Played) -> Value {
+    let now = shown.now(host);
+    assert_eq!(now["errors"], json!(null), "{name}: {now}");
+    kept_in("cli/tests/fixtures", name, &shown.raw);
+    now["data"].clone()
+}
+
+fn kept_in(folder: &str, name: &str, bytes: &[u8]) {
+    let file = format!("{}/../{folder}/{name}.bin", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("PSIO_WRITE_FIXTURES").is_some() {
+        std::fs::write(&file, bytes).unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&file).unwrap_or_else(|_| panic!("{file} (PSIO_WRITE_FIXTURES=1 writes it)")),
+        bytes,
+        "{name}: what the plugin says changed; write the file again and run the tests of {folder}"
+    );
+}
+
+fn keep(name: &str, shown: &mut Shown, host: &mut Played) -> Value {
+    let now = shown.now(host);
+    assert_eq!(now["errors"], json!(null), "{name}: {now}");
+    kept(name, &shown.raw);
+    now["data"].clone()
+}
+
+/// THE PAGE'S TESTS READ THE PLUGIN'S OWN ANSWERS (`site/src/fixtures/
+/// moves.*` and `beacons.*`): the answers of one played session, with the
+/// development node as Ethereum, to the two queries the page ships, each
+/// in the state its name says. A change of what the plugin says fails
+/// here until the files are written again.
+#[test]
+fn what_the_pages_tests_read_of_a_deposit_on_its_way() {
+    kept("moves.request", &Prepared::new(MOVES_PAGE).request("{}"));
+    kept(
+        "beacons.request",
+        &Prepared::new(BEACONS_PAGE).request("{}"),
+    );
+    // A network the app names no beacon node for; and Ethereum itself.
+    let mut host = Played::start(USER, 1337);
+    let mut beacons = Shown::open(&mut host, 12, BEACONS_PAGE);
+    let said = keep("beacons.none.answer", &mut beacons, &mut host);
+    assert_eq!(said["beacons"]["servers"], json!([]));
+    let mut moves = Shown::open(&mut host, 11, MOVES_PAGE);
+    let said = keep("moves.none.answer", &mut moves, &mut host);
+    assert_eq!(said["moves"]["deposits"], json!([]));
+    let mut host = Played::start(USER, 1);
+    let mut beacons = Shown::open(&mut host, 12, BEACONS_PAGE);
+    let said = keep("beacons.mainnet.answer", &mut beacons, &mut host);
+    assert_eq!(said["beacons"]["servers"].as_array().unwrap().len(), 2);
+
+    // (The terminal view reads the same states through its own query: the
+    // deposits, and her own two nodes.)
+    let terminal = moves_of_the_terminal();
+    {
+        let mut host = Played::start(USER, 1337);
+        let mut shown = Shown::open(&mut host, 13, &terminal);
+        let said = keep_for_the_terminal("moves.none.answer", &mut shown, &mut host);
+        assert_eq!(said["moves"]["deposits"], json!([]));
+        assert_eq!(
+            (&said["servers"]["own"], &said["beacons"]["own"]),
+            (&json!(""), &json!(""))
+        );
+    }
+
+    // The session: her own beacon node, named and never allowed; the
+    // evidence's deposit named by its hash.
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut moves = Shown::open(&mut rig.host, 11, MOVES_PAGE);
+    let mut beacons = Shown::open(&mut rig.host, 12, BEACONS_PAGE);
+    let mut of_terminal = Shown::open(&mut rig.host, 13, &terminal);
+    let said = keep("beacons.own.answer", &mut beacons, &mut rig.host);
+    assert_eq!(said["beacons"]["servers"][0]["allowed"], json!(null));
+    rig.host.allowed.remove(BEACON);
+    rig.add(&deposit.hash).unwrap();
+    let said = keep("moves.beacon-not-allowed.answer", &mut moves, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::IN_BLOCK as u64
+    );
+    let said = keep("beacons.not-allowed.answer", &mut beacons, &mut rig.host);
+    assert_eq!(said["beacons"]["servers"][0]["allowed"], json!(false));
+    // Allowed, and silent.
+    rig.host.allowed.insert(BEACON.to_string());
+    rig.host.outside.insert(BEACON.to_string(), Outside::Silent);
+    rig.read().unwrap();
+    let said = keep("beacons.not-answering.answer", &mut beacons, &mut rig.host);
+    assert_eq!(said["beacons"]["servers"][0]["answering"], json!(false));
+    // Answering: the proof is ready.
+    rig.host
+        .outside
+        .insert(BEACON.to_string(), Outside::Devnode(rig.node.port));
+    rig.read().unwrap();
+    let said = keep("moves.ready.answer", &mut moves, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::READY as u64
+    );
+    let said = keep_for_the_terminal("moves.ready.answer", &mut of_terminal, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::READY as u64
+    );
+    assert_eq!(
+        (&said["servers"]["own"], &said["beacons"]["own"]),
+        (&json!(NODE), &json!(BEACON))
+    );
+    let said = keep("beacons.answering.answer", &mut beacons, &mut rig.host);
+    assert_eq!(said["beacons"]["servers"][0]["answering"], json!(true));
+    // The press, under way; and done.
+    rig.host.hold_submits = true;
+    let press = rig
+        .host
+        .begin("deposit_bring", psio::to_pssz(&(deposit.hash.clone(),)));
+    let said = keep("moves.bringing.answer", &mut moves, &mut rig.host);
+    assert_eq!(said["moves"]["deposits"][0]["bringing"], json!(true));
+    keep_for_the_terminal("moves.bringing.answer", &mut of_terminal, &mut rig.host);
+    rig.host.release_submits();
+    rig.host.end(press).unwrap().unwrap();
+    let said = keep("moves.credited.answer", &mut moves, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::CREDITED as u64
+    );
+    keep_for_the_terminal("moves.credited.answer", &mut of_terminal, &mut rig.host);
+    // A transaction that is no deposit, named by its hash.
+    let block = rig.node.block(2);
+    let plain = block["transactions"][1].as_str().unwrap().to_string();
+    rig.add(&plain).unwrap();
+    let said = keep("moves.nothing.answer", &mut moves, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::NOTHING as u64
+    );
+    let said = keep_for_the_terminal("moves.nothing.answer", &mut of_terminal, &mut rig.host);
+    assert_eq!(said["moves"]["deposits"].as_array().unwrap().len(), 2);
+    rig.forget(&plain).unwrap();
+    rig.forget(&deposit.hash).unwrap();
+    // One sent from the wallet: sent; then, read at once, in its block
+    // and not final.
+    rig.host.open_wallet("", 1).unwrap();
+    let from = format!("0x{}", rig.host.vault.address("ethereum", &path(0)));
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    let hash = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    let said = keep("moves.sent.answer", &mut moves, &mut rig.host);
+    assert_eq!(said["moves"]["deposits"][0]["hash"], json!(hash));
+    assert_eq!(said["moves"]["deposits"][0]["started"], json!(true));
+    rig.read().unwrap();
+    let said = keep("moves.in-block.answer", &mut moves, &mut rig.host);
+    assert_eq!(
+        n(&said["moves"]["deposits"][0]["state"]),
+        move_state::IN_BLOCK as u64
+    );
+    assert!(
+        said["moves"]["deposits"][0]["said"]
+            .as_str()
+            .unwrap()
+            .ends_with(own::NOT_FINAL_WORDS),
+        "{said}"
+    );
+}

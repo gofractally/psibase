@@ -147,6 +147,8 @@ thread_local! {
     /// The relay's word: its plugin's live query, kept open. (Not part
     /// of what is kept for an account: it is the same for everybody.)
     static RELAY_WATCH: RefCell<Option<Relay>> = const { RefCell::new(None) };
+    /// The relay's plugin said something (or its query ended).
+    static RELAY_SAID: Signal = Signal::new();
     /// The wallet's list on the device could not be read: the coins are
     /// shown without what their contracts say of themselves, until a
     /// query is opened anew.
@@ -983,33 +985,52 @@ mod relay {
     }
 }
 
-/// An answer of the relay's plugin to the query above, as it writes one:
-/// a relay whose finalized slot is `slot`, holding the headers `first` to
-/// `last` (the newest first). For this crate's tests, which play the
-/// relay's plugin.
+/// A relay as the relay's plugin says it, with every figure the test's
+/// own: for this crate's tests, which play the relay's plugin.
 #[doc(hidden)]
-pub fn relay_answer(ready: bool, slot: u64, first: u64, last: u64, paused: bool) -> Vec<u8> {
-    let headers = (first..=last)
-        .rev()
-        .map(|number| relay::state::DataHeaders {
-            number: number as _,
-            hash: format!("{number:064x}"),
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayPlayed {
+    pub slot: u64,
+    pub root: String,
+    pub period: u64,
+    /// How many headers it holds, and how many it can.
+    pub kept: u32,
+    pub capacity: u32,
+    /// When it goes stale (seconds since 1970).
+    pub stale_at: u64,
+    pub paused: bool,
+    /// The headers it took last, the newest taken first: each block's
+    /// number and its hash (64 hex digits).
+    pub headers: Vec<(u64, String)>,
+}
+
+/// An answer of the relay's plugin to the query above, as it writes one.
+/// For this crate's tests, which play the relay's plugin.
+#[doc(hidden)]
+pub fn relay_answer_of(ready: bool, played: &RelayPlayed) -> Vec<u8> {
+    let headers = played
+        .headers
+        .iter()
+        .map(|(number, hash)| relay::state::DataHeaders {
+            number: *number as _,
+            hash: hash.clone(),
         })
         .collect::<Vec<_>>();
+    let slot = played.slot;
     let data = psio::to_pssz(&relay::state::Data {
         relay: Some(Some(relay::state::DataRelay {
             ready,
             network: "01".repeat(32),
             slot: slot as _,
-            root: format!("{slot:064x}"),
+            root: played.root.clone(),
             time: (1_700_000_000 + slot * 12) as _,
-            period: (slot / 8192) as _,
-            kept: headers.len() as _,
-            capacity: 32,
-            stale_at: (1_700_000_000 + (slot + 257) * 12) as _,
+            period: played.period as _,
+            kept: played.kept as _,
+            capacity: played.capacity as _,
+            stale_at: played.stale_at as _,
             expires_at: (1_700_000_000 + (slot + 57344) * 12) as _,
-            paused,
-            reason: if paused {
+            paused: played.paused,
+            reason: if played.paused {
                 "stopped for a test".to_string()
             } else {
                 String::new()
@@ -1022,6 +1043,29 @@ pub fn relay_answer(ready: bool, slot: u64, first: u64, last: u64, paused: bool)
     answer.extend_from_slice(&data);
     answer.extend_from_slice(&psio::to_pssz(&Vec::<psio::graphql::FieldError>::new()));
     answer
+}
+
+/// The same of a relay whose finalized slot is `slot`, holding the headers
+/// `first` to `last` (the newest first), each with a made-up hash.
+#[doc(hidden)]
+pub fn relay_answer(ready: bool, slot: u64, first: u64, last: u64, paused: bool) -> Vec<u8> {
+    let headers: Vec<(u64, String)> = (first..=last)
+        .rev()
+        .map(|number| (number, format!("{number:064x}")))
+        .collect();
+    relay_answer_of(
+        ready,
+        &RelayPlayed {
+            slot,
+            root: format!("{slot:064x}"),
+            period: slot / 8192,
+            kept: headers.len() as u32,
+            capacity: 32,
+            stale_at: 1_700_000_000 + (slot + 257) * 12,
+            paused,
+            headers,
+        },
+    )
 }
 
 /// What an answer of the relay's query says. `None`: the relay is not set
@@ -1093,8 +1137,47 @@ fn relay_said(item: Result<Live>) {
             shown(relay) != before
         })
         .unwrap_or(false);
+    let _ = RELAY_SAID.try_with(Signal::notify_all);
     if changed {
         tell();
+    }
+}
+
+/// THE RELAY AS ITS OWN APP SHOWS IT NOW, for an intent that a person's
+/// press or return caused (their own proof of a deposit is made from the
+/// headers it holds): the relay's plugin's live answer, opened here if no
+/// view has it open (one that ended is opened anew: the person asked),
+/// and waited for until it has answered once. NO NODE IS ASKED: the
+/// relay's plugin answers from what its own service's events keep
+/// current. `Ok(None)`: the relay is not set up. `Err`: the relay's app
+/// gave no answer.
+pub(crate) async fn relay_now() -> Result<Option<api::Relay>> {
+    RELAY_WATCH.with(|relay| {
+        let mut relay = relay.borrow_mut();
+        if relay.as_ref().is_some_and(|r| r.ended) {
+            *relay = None;
+        }
+    });
+    loop {
+        // (Made before looking: an answer that comes meanwhile is not
+        // missed.)
+        let said = RELAY_SAID.with(Signal::wait);
+        watch_relay();
+        let now = RELAY_WATCH.with(|relay| {
+            relay
+                .borrow()
+                .as_ref()
+                .map(|r| (r.ended, r.last.is_some(), r.said.clone()))
+        });
+        match now {
+            Some((true, _, _)) | None => {
+                return Err(pcp::Error::new(
+                    "the Ethereum relay's app stopped answering",
+                ))
+            }
+            Some((_, true, said)) => return Ok(said),
+            Some(_) => said.await,
+        }
     }
 }
 
@@ -1691,7 +1774,52 @@ impl Root {
     fn servers(&self) -> std::result::Result<Option<api::Servers>, String> {
         self.own()?;
         Ok(self.chain()?.and_then(|chain_id| {
-            let shown = crate::wallet::servers_shown(chain_id);
+            let shown = crate::wallet::servers_shown(crate::wallet::List::Nodes, chain_id);
+            if shown.is_none() {
+                self.wallet.set(true);
+            }
+            shown
+        }))
+    }
+
+    /// The BEACON nodes a person's own proof of finality is asked of on
+    /// the network the bridge is bound to, and the signed-in account's
+    /// choices about them on this device: as `servers`, of the other
+    /// kind of node (the two lists are apart: a beacon node answers
+    /// nothing a wallet asks, and an Ethereum node proves no finality).
+    /// Null for nobody signed in and where the bridge is not set up. FOR
+    /// THIS APP'S OWN VIEW: asked by anybody else, this field fails. A
+    /// node's state is as of when a read of the person's deposits last
+    /// asked it: nothing asks one to see whether it answers.
+    fn beacons(&self) -> std::result::Result<Option<api::Servers>, String> {
+        self.own()?;
+        Ok(self.chain()?.and_then(|chain_id| {
+            let shown = crate::wallet::servers_shown(crate::wallet::List::Beacons, chain_id);
+            if shown.is_none() {
+                self.wallet.set(true);
+            }
+            shown
+        }))
+    }
+
+    /// THE DEPOSITS THE SIGNED-IN ACCOUNT BRINGS OVER ITSELF, on the
+    /// network the bridge is bound to: each one this wallet sent
+    /// (`movein_send`) or the person named by its Ethereum transaction's
+    /// hash (`deposit_add`), with how far it has come (sent, in a block,
+    /// final on Ethereum, its proof ready, credited, or nothing to bring
+    /// over), how many steps the press would publish, and what there is
+    /// to say of it in words: when to come back, what is sent. KEPT ON
+    /// THIS DEVICE ONLY (`kept` says so in words). Null for nobody signed
+    /// in and where the bridge is not set up. FOR THIS APP'S OWN VIEW:
+    /// asked by anybody else, this field fails. A DEPOSIT'S STATE IS AS
+    /// OF THE LAST READ THE PERSON CAUSED (`deposit_read`,
+    /// `deposit_add`): nothing reads because time passed. Answered again
+    /// when one of those intents, `movein_send`, `deposit_bring` or
+    /// `deposit_forget` changed what is held.
+    fn moves(&self) -> std::result::Result<Option<api::OwnDeposits>, String> {
+        self.own()?;
+        Ok(self.chain()?.and_then(|chain_id| {
+            let shown = crate::own::moves_shown(chain_id);
             if shown.is_none() {
                 self.wallet.set(true);
             }

@@ -116,6 +116,28 @@ pub struct KeptServers {
 table!(KeptServers as "WalletServers", persistent, u64, |row| row
     .chain_id);
 
+/// The person's choices about one network's BEACON nodes: the same three
+/// as for its Ethereum nodes, in a table of their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct KeptBeacons {
+    pub chain_id: u64,
+    pub picked: String,
+    pub own: String,
+    pub next: bool,
+}
+table!(KeptBeacons as "WalletBeacons", persistent, u64, |row| row
+    .chain_id);
+
+/// WHICH OF THE TWO LISTS of outside hosts: a network's Ethereum nodes
+/// (JSON-RPC, what the wallet reads and sends through), or its beacon
+/// nodes (the light-client routes, which say what Ethereum made final).
+/// A host is on one or the other; the person allows each by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum List {
+    Nodes,
+    Beacons,
+}
+
 /// A coin the person added on one network, with what its contract said of
 /// itself then.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -186,7 +208,7 @@ struct Quoted {
 }
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     /// Whose wallet this is.
     user: String,
     /// What is kept on the device was read into what follows.
@@ -199,6 +221,8 @@ struct State {
     shown: String,
     addresses: BTreeMap<(String, u32), String>,
     servers: BTreeMap<u64, KeptServers>,
+    /// The same choices about each network's beacon nodes.
+    beacons: BTreeMap<u64, KeptServers>,
     /// Of every network, in the order added.
     coins: Vec<KeptCoin>,
     /// Of every network, the newest first.
@@ -216,8 +240,8 @@ struct State {
     reading: bool,
     said: String,
     server: String,
-    /// By network and the node's address.
-    nodes: BTreeMap<(u64, String), NodeState>,
+    /// By the list, the network and the node's address.
+    nodes: BTreeMap<(List, u64, String), NodeState>,
     /// The contract last asked about, and what it said.
     asked: Option<(u64, api::TokenSaid)>,
     quote: Option<Quoted>,
@@ -228,7 +252,7 @@ thread_local! {
 }
 
 /// What is held, for who is signed in now: another account's is nobody's.
-fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+pub(crate) fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let user = host::user();
     STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -246,20 +270,21 @@ fn state<R>(f: impl FnOnce(&mut State) -> R) -> R {
 #[doc(hidden)]
 pub fn reset() {
     STATE.with(|state| *state.borrow_mut() = State::default());
+    crate::own::reset();
 }
 
 /// Something a live query selects of the wallet changed.
-fn tell() {
+pub(crate) fn tell() {
     live::tell();
 }
 
-fn signed_in() -> Result<String> {
+pub(crate) fn signed_in() -> Result<String> {
     crate::signed_in()
 }
 
 /// What happens after a wait is still for `user`: another account that
 /// signed in meanwhile gets nothing of it, in memory or on the device.
-fn still(user: &str) -> Result<()> {
+pub(crate) fn still(user: &str) -> Result<()> {
     if host::user() == user {
         Ok(())
     } else {
@@ -268,7 +293,7 @@ fn still(user: &str) -> Result<()> {
 }
 
 /// The Ethereum network the wallet is on: the one the bridge is bound to.
-async fn chain() -> Result<u64> {
+pub(crate) async fn chain() -> Result<u64> {
     crate::bridge_now()
         .await?
         .map(|bridge| bridge.chain_id)
@@ -280,7 +305,7 @@ async fn chain() -> Result<u64> {
 }
 
 /// Every row of a table of this plugin's on the device.
-async fn all<R: Row>() -> Result<Vec<R>> {
+pub(crate) async fn all<R: Row>() -> Result<Vec<R>> {
     let table = Table::<R>::new();
     let (mut rows, mut after) = (Vec::new(), None::<String>);
     loop {
@@ -316,6 +341,8 @@ pub async fn load() -> Result<()> {
     let addresses = all::<KeptAddress>().await?;
     let shown = Table::<KeptShown>::new().get(&0).await?;
     let servers = all::<KeptServers>().await?;
+    let beacons = all::<KeptBeacons>().await?;
+    let moves = all::<crate::own::KeptMove>().await?;
     let mut coins = all::<KeptCoin>().await?;
     let mut sends = all::<KeptSend>().await?;
     coins.sort_by(|a, b| (a.added, &a.contract).cmp(&(b.added, &b.contract)));
@@ -335,6 +362,19 @@ pub async fn load() -> Result<()> {
             .collect();
         s.shown = shown.map(|row| row.seed).unwrap_or_default();
         s.servers = servers.into_iter().map(|row| (row.chain_id, row)).collect();
+        s.beacons = beacons
+            .into_iter()
+            .map(|row| {
+                let choices = KeptServers {
+                    chain_id: row.chain_id,
+                    picked: row.picked,
+                    own: row.own,
+                    next: row.next,
+                };
+                (row.chain_id, choices)
+            })
+            .collect();
+        crate::own::loaded(moves);
         s.coins = coins;
         s.sends = sends;
         s.loaded = true;
@@ -358,6 +398,14 @@ pub struct Endpoint {
     pub path: String,
     /// The person's own.
     pub own: bool,
+}
+
+impl Endpoint {
+    /// The path of `route` (which begins with `/`) at this node: after
+    /// the node's own path, where it has one.
+    pub fn at(&self, route: &str) -> String {
+        format!("{}{route}", self.path.trim_end_matches('/'))
+    }
 }
 
 fn endpoint(host: &str, path: &str, own: bool) -> Endpoint {
@@ -394,6 +442,33 @@ pub fn built_in(chain_id: u64) -> Vec<Endpoint> {
         11155111 => &[
             ("ethereum-sepolia-rpc.publicnode.com", "/"),
             ("sepolia.rpc.thirdweb.com", "/"),
+        ],
+        _ => &[],
+    };
+    named
+        .iter()
+        .map(|(host, path)| endpoint(host, path, false))
+        .collect()
+}
+
+/// The BEACON nodes the app names for a network: public ones that ask for
+/// no key and answer another site's page. None for a network it names
+/// none for.
+///
+/// EACH WAS ASKED ON 21 DECEMBER 2026, as a browser asks (from another
+/// site): `light_client/finality_update` and `light_client/updates`, the
+/// two routes a person's own proof of finality is made of. Each answered
+/// both, to any origin. Such a list goes out of date: a person's own
+/// beacon node, in Settings, is the way round it.
+pub fn built_in_beacons(chain_id: u64) -> Vec<Endpoint> {
+    let named: &[(&str, &str)] = match chain_id {
+        1 => &[
+            ("ethereum-beacon-api.publicnode.com", "/"),
+            ("lodestar-mainnet.chainsafe.io", "/"),
+        ],
+        11155111 => &[
+            ("ethereum-sepolia-beacon-api.publicnode.com", "/"),
+            ("lodestar-sepolia.chainsafe.io", "/"),
         ],
         _ => &[],
     };
@@ -480,8 +555,12 @@ pub fn own_endpoint(text: &str) -> std::result::Result<Endpoint, String> {
 
 /// The person's choices for a network; with none made: the first node
 /// listed is asked first, and the next when it does not answer.
-fn choices(s: &State, chain_id: u64) -> KeptServers {
-    s.servers.get(&chain_id).cloned().unwrap_or(KeptServers {
+fn choices(s: &State, list: List, chain_id: u64) -> KeptServers {
+    let chosen = match list {
+        List::Nodes => &s.servers,
+        List::Beacons => &s.beacons,
+    };
+    chosen.get(&chain_id).cloned().unwrap_or(KeptServers {
         chain_id,
         next: true,
         ..KeptServers::default()
@@ -489,8 +568,11 @@ fn choices(s: &State, chain_id: u64) -> KeptServers {
 }
 
 /// The nodes of a network: the app's, then the person's own if any.
-fn listed(chain_id: u64, choices: &KeptServers) -> Vec<Endpoint> {
-    let mut listed = built_in(chain_id);
+fn listed(list: List, chain_id: u64, choices: &KeptServers) -> Vec<Endpoint> {
+    let mut listed = match list {
+        List::Nodes => built_in(chain_id),
+        List::Beacons => built_in_beacons(chain_id),
+    };
     if let Ok(own) = own_endpoint(&choices.own) {
         listed.retain(|node| node.address != own.address);
         listed.push(own);
@@ -508,9 +590,9 @@ fn picked(listed: &[Endpoint], choices: &KeptServers) -> Option<usize> {
 
 /// The nodes one read asks, in order: the one picked, then (where the
 /// person left that on) the others as listed.
-fn candidates(s: &State, chain_id: u64) -> Vec<Endpoint> {
-    let choices = choices(s, chain_id);
-    let mut listed = listed(chain_id, &choices);
+pub(crate) fn candidates(s: &State, list: List, chain_id: u64) -> Vec<Endpoint> {
+    let choices = choices(s, list, chain_id);
+    let mut listed = listed(list, chain_id, &choices);
     let Some(first) = picked(&listed, &choices) else {
         return vec![];
     };
@@ -523,7 +605,7 @@ fn candidates(s: &State, chain_id: u64) -> Vec<Endpoint> {
 }
 
 /// Why a node gave no answer that can be used.
-enum Failure {
+pub(crate) enum Failure {
     /// The client refused: the node is not on the person's list for this
     /// app. Nothing was sent, and nothing is said of the node itself.
     NotAllowed,
@@ -532,13 +614,37 @@ enum Failure {
     Silent(String),
     /// It answered, and not usably: why.
     Failing(String),
+    /// It answered MORE THAN THE CLIENT TAKES in one answer (the host's
+    /// bound on an outside host's answer, `host::OUTSIDE_CAP`): the same
+    /// asked for in smaller parts may be taken.
+    TooLong,
 }
 
-type Answers = BTreeMap<u64, std::result::Result<Value, String>>;
+pub(crate) type Answers = BTreeMap<u64, std::result::Result<Value, String>>;
+
+/// What a host that took no answer says when the answer was longer than
+/// it takes: both clients say it in these words (the browser's
+/// `Supervisor/ui/src/host/outside.ts`, the terminal's `clpsi/src/
+/// outside.rs`), after the outside host's name.
+const TOO_LONG: &str = "answered more than";
+
+/// A request to a node that came back with no answer: why.
+fn unanswered(error: &Error) -> Failure {
+    if error.kind() == kind::NOT_ALLOWED {
+        return Failure::NotAllowed;
+    }
+    if error.text().contains(TOO_LONG) {
+        return Failure::TooLong;
+    }
+    Failure::Silent(format!(
+        "it did not answer ({})",
+        evm::node_words(error.text())
+    ))
+}
 
 /// One HTTP request to a node: a JSON-RPC batch, and what it answered by
 /// each request's id.
-async fn post(node: &Endpoint, body: Vec<u8>) -> std::result::Result<Answers, Failure> {
+pub(crate) async fn post(node: &Endpoint, body: Vec<u8>) -> std::result::Result<Answers, Failure> {
     let request = OutsideRequest {
         method: "POST".to_string(),
         path: node.path.clone(),
@@ -546,11 +652,7 @@ async fn post(node: &Endpoint, body: Vec<u8>) -> std::result::Result<Answers, Fa
         body,
     };
     match host::outside(node.host.clone(), request).await {
-        Err(error) if error.kind() == kind::NOT_ALLOWED => Err(Failure::NotAllowed),
-        Err(error) => Err(Failure::Silent(format!(
-            "it did not answer ({})",
-            evm::node_words(error.text())
-        ))),
+        Err(error) => Err(unanswered(&error)),
         Ok(answer) if answer.status != 200 => Err(Failure::Failing(format!(
             "it answered HTTP {}",
             answer.status
@@ -559,11 +661,39 @@ async fn post(node: &Endpoint, body: Vec<u8>) -> std::result::Result<Answers, Fa
     }
 }
 
+/// One `GET` of a beacon node: `route` at the node, and the JSON it
+/// answered.
+pub(crate) async fn get(node: &Endpoint, route: &str) -> std::result::Result<Value, Failure> {
+    let request = OutsideRequest {
+        method: "GET".to_string(),
+        path: node.at(route),
+        content_type: String::new(),
+        body: Vec::new(),
+    };
+    match host::outside(node.host.clone(), request).await {
+        Err(error) => Err(unanswered(&error)),
+        Ok(answer) if answer.status != 200 => Err(Failure::Failing(format!(
+            "it answered HTTP {}",
+            answer.status
+        ))),
+        Ok(answer) => serde_json::from_slice(&answer.body)
+            .map_err(|_| Failure::Failing("its answer is not JSON".to_string())),
+    }
+}
+
 /// Keeps what a node did when it was asked, and answers it in words.
-fn mark(chain_id: u64, node: &Endpoint, outcome: std::result::Result<(), &Failure>) -> String {
+pub(crate) fn mark(
+    list: List,
+    chain_id: u64,
+    node: &Endpoint,
+    outcome: std::result::Result<(), &Failure>,
+) -> String {
     let now = pcp::now_ms();
     state(|s| {
-        let kept = s.nodes.entry((chain_id, node.address.clone())).or_default();
+        let kept = s
+            .nodes
+            .entry((list, chain_id, node.address.clone()))
+            .or_default();
         match outcome {
             Ok(()) => {
                 *kept = NodeState {
@@ -579,8 +709,13 @@ fn mark(chain_id: u64, node: &Endpoint, outcome: std::result::Result<(), &Failur
                 kept.said = "Not allowed: you have not allowed this app to reach it.".to_string();
             }
             // (No answer: whether the client let the request go at all is
-            // not said, and nothing is claimed of it.)
+            // not said, and nothing is claimed of it. A refusal it gave
+            // before is not said of now either: this time it did not
+            // refuse, and the person may have allowed the node since.)
             Err(Failure::Silent(why)) => {
+                if kept.allowed == Some(false) {
+                    kept.allowed = None;
+                }
                 kept.answering = Some(false);
                 kept.said = format!("Not answering: {why}.");
             }
@@ -589,6 +724,15 @@ fn mark(chain_id: u64, node: &Endpoint, outcome: std::result::Result<(), &Failur
                 kept.answering = Some(false);
                 kept.said = format!("Not answering: {why}.");
             }
+            // (It answered: it is allowed, and there. What it answered
+            // was more than is taken at once, which is said of the
+            // asking, not of the node.)
+            Err(Failure::TooLong) => {
+                kept.allowed = Some(true);
+                kept.answering = Some(true);
+                kept.said = String::new();
+                kept.answered = now;
+            }
         }
         kept.said.clone()
     })
@@ -596,7 +740,7 @@ fn mark(chain_id: u64, node: &Endpoint, outcome: std::result::Result<(), &Failur
 
 /// The answer to request `id`, which was a call of `method`. `Err`: the
 /// node gave none, or refused, in words.
-fn answer<'a>(
+pub(crate) fn answer<'a>(
     answers: &'a Answers,
     id: u64,
     method: &str,
@@ -611,7 +755,7 @@ fn answer<'a>(
 /// ASKS ONE NODE all of `requests` (the first of which, id 0, asks the
 /// network's id), as batches. A NODE OF ANOTHER NETWORK IS REFUSED before
 /// anything more is asked of it or taken from it.
-async fn ask_one(
+pub(crate) async fn ask_one(
     node: &Endpoint,
     chain_id: u64,
     requests: &[Value],
@@ -647,12 +791,12 @@ async fn ask_one(
 /// which is that node failing. Answers the node that answered, what was
 /// made, and what there is to say of the ones before it. `Err`: none
 /// answered, in words for a person.
-async fn ask<T>(
+pub(crate) async fn ask<T>(
     chain_id: u64,
     requests: &[Value],
     read: impl Fn(&Answers) -> std::result::Result<T, String>,
 ) -> std::result::Result<(Endpoint, T, String), String> {
-    let nodes = state(|s| candidates(s, chain_id));
+    let nodes = state(|s| candidates(s, List::Nodes, chain_id));
     if nodes.is_empty() {
         return Err(
             "No Ethereum node is set for this network. Give your own in Settings.".to_string(),
@@ -666,21 +810,30 @@ async fn ask<T>(
         };
         match outcome {
             Ok(made) => {
-                mark(chain_id, &node, Ok(()));
+                mark(List::Nodes, chain_id, &node, Ok(()));
                 let note = match notes.is_empty() {
                     true => String::new(),
                     false => format!("{} Using {}.", notes.join(" "), node.address),
                 };
                 return Ok((node, made, note));
             }
-            Err(failure) => {
-                let said = mark(chain_id, &node, Err(&failure));
-                notes.push(format!("{} is {}", node.address, lower_first(&said)));
-            }
+            Err(failure) => notes.push(noted(List::Nodes, chain_id, &node, &failure)),
         }
     }
     tell();
     Err(notes.join(" "))
+}
+
+/// Keeps that a node failed, and says it of the node by its address.
+pub(crate) fn noted(list: List, chain_id: u64, node: &Endpoint, failure: &Failure) -> String {
+    let said = mark(list, chain_id, node, Err(failure));
+    match failure {
+        Failure::TooLong => format!(
+            "{} answered more than this app takes in one answer.",
+            node.address
+        ),
+        _ => format!("{} is {}", node.address, lower_first(&said)),
+    }
 }
 
 fn lower_first(text: &str) -> String {
@@ -708,7 +861,7 @@ pub fn vault_said(state: u8) -> &'static str {
     }
 }
 
-fn set_vault(now: u8) {
+pub(crate) fn set_vault(now: u8) {
     state(|s| s.vault = Some(now));
     tell();
 }
@@ -1143,6 +1296,22 @@ fn wanted(chain_id: u64, from: &str, coin: &str, to: &str, amount: &[u8]) -> Res
     })
 }
 
+/// The place of `from` (40 hex digits) in the wallet that is shown: its
+/// wallet's name in the vault and its number there. None: it is not an
+/// address of that wallet.
+pub(crate) fn place_of(from: &str) -> Option<(String, u32)> {
+    state(|s| {
+        let name = match s.shown.as_str() {
+            "" => WALLET_SEED,
+            shown => shown,
+        };
+        s.addresses
+            .iter()
+            .find(|((seed, _), address)| seed == name && address.as_str() == from)
+            .map(|((seed, index), _)| (seed.clone(), *index))
+    })
+}
+
 /// What a node said for a quote.
 struct Quoting {
     nonce: u64,
@@ -1404,7 +1573,7 @@ pub async fn send(from: String, coin: String, to: String, amount: Vec<u8>) -> Re
         Ok(answers) => match answers.get(&1) {
             Some(Ok(_)) => Ok(()),
             Some(Err(why)) => {
-                mark(chain_id, &quoted.endpoint, Ok(()));
+                mark(List::Nodes, chain_id, &quoted.endpoint, Ok(()));
                 tell();
                 return Err(Error::new(format!("the node refused it: {why}")));
             }
@@ -1413,7 +1582,12 @@ pub async fn send(from: String, coin: String, to: String, amount: Vec<u8>) -> Re
             )),
         },
         Err(Failure::NotAllowed) => {
-            mark(chain_id, &quoted.endpoint, Err(&Failure::NotAllowed));
+            mark(
+                List::Nodes,
+                chain_id,
+                &quoted.endpoint,
+                Err(&Failure::NotAllowed),
+            );
             tell();
             return Err(Error::of(
                 kind::NOT_ALLOWED,
@@ -1421,14 +1595,17 @@ pub async fn send(from: String, coin: String, to: String, amount: Vec<u8>) -> Re
             ));
         }
         Err(failure @ (Failure::Silent(why) | Failure::Failing(why))) => {
-            mark(chain_id, &quoted.endpoint, Err(failure));
+            mark(List::Nodes, chain_id, &quoted.endpoint, Err(failure));
             Err(format!(
                 "{node} gave no answer to the send ({why}). It may or may not have taken it"
             ))
         }
+        Err(Failure::TooLong) => Err(format!(
+            "{node} answered the send with more than this app takes. It may or may not have taken it"
+        )),
     };
     if outcome.is_ok() {
-        mark(chain_id, &quoted.endpoint, Ok(()));
+        mark(List::Nodes, chain_id, &quoted.endpoint, Ok(()));
     }
     let row = KeptSend {
         chain_id,
@@ -1637,30 +1814,52 @@ pub async fn ticket(kind: u8) -> Result<String> {
 }
 
 /// Changes the person's choices for the bridge's network, and keeps them.
-async fn choose(change: impl FnOnce(u64, &mut KeptServers) -> Result<()>) -> Result<()> {
+async fn choose(
+    list: List,
+    change: impl FnOnce(u64, &mut KeptServers) -> Result<()>,
+) -> Result<()> {
     let user = signed_in()?;
     let chain_id = chain().await?;
     load().await?;
     still(&user)?;
-    let mut row = state(|s| choices(s, chain_id));
+    let mut row = state(|s| choices(s, list, chain_id));
     change(chain_id, &mut row)?;
-    Table::<KeptServers>::new().put(&row).await?;
+    match list {
+        List::Nodes => Table::<KeptServers>::new().put(&row).await?,
+        List::Beacons => {
+            let kept = KeptBeacons {
+                chain_id: row.chain_id,
+                picked: row.picked.clone(),
+                own: row.own.clone(),
+                next: row.next,
+            };
+            Table::<KeptBeacons>::new().put(&kept).await?
+        }
+    }
     still(&user)?;
-    state(|s| {
-        s.servers.insert(chain_id, row);
-        // (A quote names the node it is sent to: the choice may have
-        // changed which that is.)
-        s.quote = None;
+    state(|s| match list {
+        List::Nodes => {
+            s.servers.insert(chain_id, row);
+            // (A quote names the node it is sent to: the choice may have
+            // changed which that is.)
+            s.quote = None;
+        }
+        List::Beacons => {
+            s.beacons.insert(chain_id, row);
+        }
     });
+    if list == List::Nodes {
+        crate::own::nodes_changed();
+    }
     tell();
     Ok(())
 }
 
-/// `servers_pick`: see the interface.
-pub async fn pick(address: String) -> Result<()> {
-    choose(|chain_id, row| {
+/// `servers_pick` and `beacons_pick`: see the interface.
+pub async fn pick(list: List, address: String) -> Result<()> {
+    choose(list, |chain_id, row| {
         let address = address.trim();
-        if !listed(chain_id, row)
+        if !listed(list, chain_id, row)
             .iter()
             .any(|node| node.address == address)
         {
@@ -1672,9 +1871,9 @@ pub async fn pick(address: String) -> Result<()> {
     .await
 }
 
-/// `servers_own`: see the interface.
-pub async fn own(address: String) -> Result<()> {
-    choose(|_, row| {
+/// `servers_own` and `beacons_own`: see the interface.
+pub async fn own(list: List, address: String) -> Result<()> {
+    choose(list, |_, row| {
         let was = own_endpoint(&row.own).ok().map(|node| node.address);
         let now = match address.trim() {
             "" => None,
@@ -1697,9 +1896,9 @@ pub async fn own(address: String) -> Result<()> {
     .await
 }
 
-/// `servers_next`: see the interface.
-pub async fn next(on: bool) -> Result<()> {
-    choose(|_, row| {
+/// `servers_next` and `beacons_next`: see the interface.
+pub async fn next(list: List, on: bool) -> Result<()> {
+    choose(list, |_, row| {
         row.next = on;
         Ok(())
     })
@@ -1847,13 +2046,13 @@ pub fn kept_shown(chain_id: u64) -> Vec<(String, String, Word)> {
     })
 }
 
-pub fn servers_shown(chain_id: u64) -> Option<api::Servers> {
+pub fn servers_shown(list: List, chain_id: u64) -> Option<api::Servers> {
     state(|s| {
         if !s.loaded {
             return None;
         }
-        let choices = choices(s, chain_id);
-        let listed = listed(chain_id, &choices);
+        let choices = choices(s, list, chain_id);
+        let listed = listed(list, chain_id, &choices);
         let first = picked(&listed, &choices);
         Some(api::Servers {
             chain_id,
@@ -1869,7 +2068,7 @@ pub fn servers_shown(chain_id: u64) -> Option<api::Servers> {
                 .map(|(n, node)| {
                     let kept = s
                         .nodes
-                        .get(&(chain_id, node.address.clone()))
+                        .get(&(list, chain_id, node.address.clone()))
                         .cloned()
                         .unwrap_or_default();
                     api::Server {

@@ -34,6 +34,7 @@ pub mod evidence;
 pub mod evm;
 pub mod live;
 pub mod logic;
+pub mod own;
 pub mod queries;
 pub mod trie;
 pub mod wallet;
@@ -46,6 +47,7 @@ use ethbridge::Wrapper as Service;
 use live::{Did, Need, Value};
 use psibase::ServiceWrapper;
 use psibase_client_plugin::{self as pcp, host, kind, Error, Remote, Result};
+use wallet::List;
 
 struct Bridge;
 
@@ -128,7 +130,13 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
 /// Makes one read, for `user`: its value and the block it was read at (0:
 /// the node did not say).
 pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
-    let asked = query_of(need, user)?;
+    let (text, block) = read_text(query_of(need, user)?).await?;
+    Ok((value_of(need, &text)?, block))
+}
+
+/// One read of the bridge's query service: its answer's text and the
+/// block it was read at (0: the node did not say).
+pub(crate) async fn read_text(asked: String) -> Result<(String, u32)> {
     let stamped = match host::read(asked.clone()).await {
         Ok(read) => read,
         // (A client without that service: the plain query, whose answer
@@ -141,10 +149,7 @@ pub async fn read(need: &Need, user: &str) -> Result<(Value, u32)> {
     };
     let text = String::from_utf8(stamped.body)
         .map_err(|_| Error::new("the bridge's answer could not be read"))?;
-    Ok((
-        value_of(need, &text)?,
-        stamped.block.map_or(0, |block| block.number),
-    ))
+    Ok((text, stamped.block.map_or(0, |block| block.number)))
 }
 
 /// The bridge's terms and ETH's totals: as they are kept for the open
@@ -168,7 +173,7 @@ pub(crate) async fn bridge_now() -> Result<Option<queries::Bridge>> {
 /// The bridge's terms and its coins as they are shown: as they are kept
 /// for the open queries, or (nothing kept) by one read. None: the bridge
 /// is not set up.
-async fn coins_now() -> Result<Option<(queries::Bridge, Vec<api::Coin>)>> {
+pub(crate) async fn coins_now() -> Result<Option<(queries::Bridge, Vec<api::Coin>)>> {
     if live::public_kept() {
         return Ok(live::bridge_kept()
             .map(|bridge| bridge.terms)
@@ -203,7 +208,7 @@ fn coin_held(token: u32) -> Result<api::Coin> {
     coin_of(coins_held()?, token)
 }
 
-fn coin_of(coins: Vec<api::Coin>, token: u32) -> Result<api::Coin> {
+pub(crate) fn coin_of(coins: Vec<api::Coin>, token: u32) -> Result<api::Coin> {
     coins
         .into_iter()
         .find(|coin| coin.token == token)
@@ -262,8 +267,16 @@ async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
 }
 
 /// PUBLISHES ONE PROOF STEP: one transaction of this service's one action
-/// with the evidence that action requires, WHICH THE RELAY'S PLUGIN
-/// ATTACHES. The evidence is for the relay's validator, and a host takes
+/// with the evidence that action requires ([`publish_all`], of one step).
+async fn publish(proof: logic::Proof) -> Result<host::Applied> {
+    publish_all(vec![proof]).await
+}
+
+/// PUBLISHES PROOF STEPS TOGETHER: ONE TRANSACTION of this service's
+/// actions, one for each step and in their order, each with the evidence
+/// it requires, WHICH THE RELAY'S PLUGIN ATTACHES. (How many steps one
+/// transaction carries is its caller's to keep within a host's bounds:
+/// `own::grouped`.) The evidence is for the relay's validator, and a host takes
 /// that account in evidence from the relay's own plugin and from no
 /// other: so this plugin opens the transaction, adds its action, hands
 /// the transaction to the relay's plugin with the fact and its proof,
@@ -273,20 +286,23 @@ async fn send_shown(action: psibase::Action, did: Did) -> Result<String> {
 /// look for; anything else and the transaction is dropped unsent. A host
 /// that carries no evidence, or refuses the relay's, refuses in its own
 /// words, and that is this call's failure.
-async fn publish(proof: logic::Proof) -> Result<host::Applied> {
+pub(crate) async fn publish_all(proofs: Vec<logic::Proof>) -> Result<host::Applied> {
     let transaction = host::open_transaction().await?;
     let attached: Result<()> = async {
-        transaction.add(proof.method, proof.args).await?;
-        // (Nobody is asked a question for evidence, so the call keeps the
-        // runtime's own limit: past it the transaction is dropped below.)
-        let relay = ethrelay_client_api::api::Proxy(Remote::new(live::RELAY));
-        let claim = relay
-            .attach(transaction.handle(), proof.fact, proof.proof)
-            .await?;
-        if claim != proof.claim {
-            return Err(Error::new(
-                "the relay's plugin attached a claim that is not this fact's: nothing was published",
-            ));
+        for proof in proofs {
+            transaction.add(proof.method, proof.args).await?;
+            // (Nobody is asked a question for evidence, so the call keeps
+            // the runtime's own limit: past it the transaction is dropped
+            // below.)
+            let relay = ethrelay_client_api::api::Proxy(Remote::new(live::RELAY));
+            let claim = relay
+                .attach(transaction.handle(), proof.fact, proof.proof)
+                .await?;
+            if claim != proof.claim {
+                return Err(Error::new(
+                    "the relay's plugin attached a claim that is not this fact's: nothing was published",
+                ));
+            }
         }
         Ok(())
     }
@@ -630,17 +646,67 @@ impl ApiHandler for Bridge {
 
     async fn servers_pick(&self, address: String) -> Result<()> {
         own_view_only()?;
-        wallet::pick(address).await
+        wallet::pick(List::Nodes, address).await
     }
 
     async fn servers_own(&self, address: String) -> Result<()> {
         own_view_only()?;
-        wallet::own(address).await
+        wallet::own(List::Nodes, address).await
     }
 
     async fn servers_next(&self, on: bool) -> Result<()> {
         own_view_only()?;
-        wallet::next(on).await
+        wallet::next(List::Nodes, on).await
+    }
+
+    // A PERSON BRINGS THEIR OWN DEPOSIT OVER (`own.rs`). Each is for this
+    // app's own view, as the wallet's are: another app that calls is
+    // refused before anything is looked at, so none has anything signed,
+    // sent or published, and none learns what the person follows.
+
+    async fn movein_quote(&self, from: String, token: u32, units: u64) -> Result<api::MoveIn> {
+        own_view_only()?;
+        own::quote(from, token, units).await
+    }
+
+    async fn movein_send(&self, from: String, token: u32, units: u64) -> Result<String> {
+        own_view_only()?;
+        own::send(from, token, units).await
+    }
+
+    async fn deposit_add(&self, hash: String) -> Result<()> {
+        own_view_only()?;
+        own::add(hash).await
+    }
+
+    async fn deposit_read(&self) -> Result<()> {
+        own_view_only()?;
+        own::read().await
+    }
+
+    async fn deposit_bring(&self, hash: String) -> Result<Vec<String>> {
+        own_view_only()?;
+        own::bring(hash).await
+    }
+
+    async fn deposit_forget(&self, hash: String) -> Result<()> {
+        own_view_only()?;
+        own::forget(hash).await
+    }
+
+    async fn beacons_pick(&self, address: String) -> Result<()> {
+        own_view_only()?;
+        wallet::pick(List::Beacons, address).await
+    }
+
+    async fn beacons_own(&self, address: String) -> Result<()> {
+        own_view_only()?;
+        wallet::own(List::Beacons, address).await
+    }
+
+    async fn beacons_next(&self, on: bool) -> Result<()> {
+        own_view_only()?;
+        wallet::next(List::Beacons, on).await
     }
 }
 
@@ -649,13 +715,16 @@ psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag],
     // (The wallet's own, kept on the device: public addresses, the
-    // person's choices, the coins they added, what was sent. No key.)
+    // person's choices of nodes, the coins they added, what was sent,
+    // and the deposits they bring over themselves. No key.)
     tables: [
         wallet::KeptAddress,
         wallet::KeptShown,
         wallet::KeptServers,
+        wallet::KeptBeacons,
         wallet::KeptCoin,
         wallet::KeptSend,
+        own::KeptMove,
     ],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Bridge, &m.method, &m.body).await

@@ -46,6 +46,13 @@ pub const MINE_FIELDS: &str = "{ held deposits { id token amount credited fee bo
 /// The fields of one batch's detail (`batch(nonce: ...)`).
 pub const BATCH_FIELDS: &str = "{ batch { nonce status gathered made settled block digest payments { token receiver units } signatures } published call }";
 
+/// The most deposits one read asks about (the query service's own bound
+/// of one `credited`).
+pub const MAX_CREDITED: usize = 32;
+/// The fields of what the relay holds that a proof of finality must
+/// agree with (`relay`; the query service asks the relay).
+pub const RELAY_FIELDS: &str = "{ network period current next slot root }";
+
 /// The query of what is `owner`'s own. `owner` is an account's name: the
 /// caller holds it to letters, digits and `-` before it is written here.
 pub fn mine_query(owner: &str) -> String {
@@ -54,6 +61,16 @@ pub fn mine_query(owner: &str) -> String {
 /// The query of one batch's detail.
 pub fn batch_query(nonce: u64) -> String {
     format!("query {{ batch(nonce: {nonce}) {BATCH_FIELDS} }}")
+}
+/// THE ONE READ A PERSON'S OWN PROOF IS MADE WITH: whether each of these
+/// deposits of the vault's is credited (at most [`MAX_CREDITED`]), and
+/// what the relay holds. Asked inside a read the person caused.
+pub fn proving_query(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+    format!(
+        "query {{ credited(ids: [{}]) relay {RELAY_FIELDS} }}",
+        list.join(", ")
+    )
 }
 /// The query of whether each of these deposits of the vault's is credited.
 pub fn credited_query(ids: &[u64]) -> String {
@@ -404,6 +421,31 @@ pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {
         credited: Vec<bool>,
     }
     data_of::<Data>(text).map(|data| data.credited)
+}
+
+/// What the relay holds that a proof of finality must agree with: its
+/// network's rules as it was given them (JSON), the sync-committee period
+/// it is in, the root of that period's committee and of the next one (if
+/// it was shown it), and the finalized block it holds (slot and root).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RelayHeld {
+    pub network: String,
+    #[serde(deserialize_with = "u64_said")]
+    pub period: u64,
+    pub current: String,
+    pub next: Option<String>,
+    #[serde(deserialize_with = "u64_said")]
+    pub slot: u64,
+    pub root: String,
+}
+/// What the relay holds, as [`proving_query`] is answered. `Ok(None)`:
+/// the relay is not set up.
+pub fn relay_of(text: &str) -> Result<Option<RelayHeld>, String> {
+    #[derive(Deserialize)]
+    struct Data {
+        relay: Option<RelayHeld>,
+    }
+    data_of::<Data>(text).map(|data| data.relay)
 }
 
 impl Public {

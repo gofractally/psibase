@@ -481,6 +481,22 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     assert_eq!(relay["current"], checkpoint["committee"]);
     assert_eq!(relay["next"], update["next_committee"]);
     assert_ne!(relay["next"], relay["current"]);
+    // The client plugin's own text of this question and its own reading of
+    // the answer say the same (a field renamed here alone fails here).
+    let reply = ask(&chain, SERVICE, None, &plugin::proving_query(&[7, 8]));
+    assert_eq!(
+        plugin::credited_of(&reply.to_string()),
+        Ok(vec![false, false]),
+        "{reply}"
+    );
+    let held = plugin::relay_of(&reply.to_string())
+        .unwrap_or_else(|e| panic!("{e}: {reply}"))
+        .expect("the relay is set up");
+    assert_eq!(json!(held.network), relay["network"]);
+    assert_eq!((held.period, held.slot), (9000 / eth::PERIOD, 9010));
+    assert_eq!(json!(held.current), relay["current"]);
+    assert_eq!(json!(held.next), relay["next"]);
+    assert_eq!(json!(held.root), relay["root"]);
     Ok(())
 }
 /// The time of the block being built (seconds since 1970): what an action
