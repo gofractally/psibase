@@ -11,6 +11,11 @@ use psibase_client_plugin::term::{Frame, Key};
 use psibase_client_plugin::{Connection, Edge, Page, PageInfo};
 
 const PLUGIN: &str = "favor";
+/// The secret of 32 bytes 0x5e as a person reads and types it, and a private
+/// key of the same bytes as wallets write one: an independent program's
+/// texts (Python's hashlib and integers), not this crate's own.
+const SECRET_5E: &str = "3MnfsPUEeohugugWiQn8SVWDy3TV8Ux4xgZiLi8mKxcFZW8GPh3";
+const KEY_5E: &str = "KzP9im5PQnHY5AHxEAqz1cJEfZVjaJ6DvPkwvLem8S9sbbSozvrb";
 
 /// Units of the plugin's list, by their codes: one of each number of
 /// places these screens show.
@@ -843,13 +848,13 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     w.type_in("4");
     w.key("Tab");
     w.key("Tab");
-    w.type_in(&"5e".repeat(32));
+    w.type_in(SECRET_5E);
     w.key("Enter");
     let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
     assert_eq!(
         (q.payee.as_str(), q.request_secret),
         ("erin", Some([0x5e; 32])),
-        "the secret a person pasted as hex digits is handed on as its 32 bytes"
+        "the secret a person pasted in its written form is handed on as its 32 bytes"
     );
     assert!(
         w.flat()
@@ -859,8 +864,10 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     );
 }
 
-#[test]
-fn a_secret_that_is_not_64_hex_digits_is_refused_before_anything_is_asked() {
+/// What is typed into the favor form's secret field and entered: the
+/// screen after it, and whether anything was asked for a quote. (One world
+/// a test: the view's state is the thread's.)
+fn typed_as_a_secret(typed: &str) -> (String, bool) {
     let mut w = world().open();
     w.key("f");
     w.type_in("erin");
@@ -869,16 +876,44 @@ fn a_secret_that_is_not_64_hex_digits_is_refused_before_anything_is_asked() {
     w.type_in("4");
     w.key("Tab");
     w.key("Tab");
-    // 62 digits and two letters that are no hex digits.
-    w.type_in(&format!("{}zz", "5e".repeat(31)));
+    w.type_in(typed);
     w.key("Enter");
+    (
+        w.flat(),
+        w.commands().iter().any(|command| *command == "quote"),
+    )
+}
+
+#[test]
+fn sixty_four_hex_digits_are_not_read_as_a_secret_and_nothing_is_asked() {
+    let (screen, asked) = typed_as_a_secret(&"5e".repeat(32));
     assert!(
-        w.flat()
-            .contains("That is not a request's secret (64 hex digits)."),
-        "{}",
-        w.screen()
+        screen.contains(
+            "That is not a request's secret: one is 51 letters and digits and begins with 3."
+        ),
+        "{screen}"
     );
-    assert!(w.commands().iter().all(|command| *command != "quote"));
+    assert!(!asked);
+}
+
+#[test]
+fn a_secret_with_one_character_wrong_is_refused_before_anything_is_asked() {
+    let (screen, asked) = typed_as_a_secret(&SECRET_5E.replacen("ugug", "ugvg", 1));
+    assert!(
+        screen.contains("That is not a request's secret: a character in it is wrong or missing."),
+        "{screen}"
+    );
+    assert!(!asked);
+}
+
+#[test]
+fn a_private_key_pasted_as_a_secret_is_said_to_be_one_and_goes_nowhere() {
+    let (screen, asked) = typed_as_a_secret(KEY_5E);
+    assert!(
+        screen.contains("That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."),
+        "{screen}"
+    );
+    assert!(!asked, "nothing was asked of the plugin");
 }
 
 #[test]
@@ -1034,7 +1069,11 @@ fn a_request_is_made_shown_with_its_secret_and_revoked() {
         w.line("c0c0c0c0c0c0"),
         "> c0c0c0c0c0c0 open any PSI @bob 2026-12-24 14:05 UTC"
     );
-    assert!(w.screen().contains(&"5e".repeat(32)), "its secret is shown");
+    assert!(
+        w.screen().contains(SECRET_5E),
+        "its secret is shown, in its written form"
+    );
+    assert!(!w.screen().contains(&"5e".repeat(8)), "and not as hex");
 
     w.key("v");
     assert!(w

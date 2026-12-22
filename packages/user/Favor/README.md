@@ -187,8 +187,14 @@ A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
 `create_request` and `revoke_request` and in the sealed envelope. Its secret
 is 32 bytes of the host's randomness, which the maker's client plugin makes
 and keeps on the device; the chain never has it. Neither is text anywhere:
-the service reads no hex, and only a view writes a name or a secret as hex
-digits, for a person to read or to hand to somebody.
+the service reads no text of either. A view writes a SECRET for a person in
+one form and reads only that form back: 51 letters and digits that begin
+with `3` and carry a check (`psibase::secret_text`, Favor's line in its
+table of kinds), never hex. It is the form a private key has in wallets
+with another first byte, so a private key pasted where a secret belongs is
+refused, said to look like one, and sent nowhere. A request's NAME is never typed
+or handed on; a view shows its first six bytes as hex only to tell two
+lines apart.
 
 #### Whose a request is, and how long its row lasts
 
@@ -461,8 +467,9 @@ left of a used one is the favor's entry in `history`.
 
 `hash` is the request's name and `secret` its secret: 32 bytes each, in the
 form the host gives a page bytes, never text of the plugin's making. A view
-that shows one to a person writes it as hex digits, and reads a secret a
-person pastes into its bytes before it calls. `amount` `0` is any amount;
+that shows a secret to a person writes it in its one written form (see "A
+request's name" above), and reads what a person pastes into its bytes
+before it calls. `amount` `0` is any amount;
 `from` empty is whoever holds the secret. `secret` is set only where this
 device made the request and it has not run out by the chain's time; the
 chain never has it (see "The kept secret: when it is erased").

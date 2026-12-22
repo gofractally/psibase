@@ -30,6 +30,14 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use std::cell::RefCell;
 
+/// A request's secret as a person copies and types it (51 characters, with
+/// a check; never hex): the tree's ONE module for it, taken by path as
+/// `psibase_vault` takes `wif.rs`, because this view links nothing of the
+/// chain. Favor's line in its table is [`secret_text::FAVOR_REQUEST`].
+#[allow(dead_code)]
+#[path = "../../../../../rust/psibase/src/secret_text.rs"]
+mod secret_text;
+
 /// The rows one read asks for.
 pub const PAGE: u32 = 25;
 
@@ -239,30 +247,55 @@ impl Units {
     }
 }
 
-/// Bytes as a person reads them: hex digits. Only a view writes them so.
+/// Bytes as hex digits: for a LABEL only (see [`short`]). Nothing a person
+/// types, copies or hands on is written so.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The first of a request's name, to tell requests apart on a line.
+/// The first of a request's name, to tell requests apart on a line. It is
+/// read, never typed and never handed to anybody.
 fn short(name: &[u8; 32]) -> String {
     hex(&name[..6])
 }
 
-/// What a person typed or pasted as a request's secret: 64 hex digits are
-/// its 32 bytes. Here, and nowhere else, a secret is read from text.
-pub fn secret_of(typed: &str) -> Option<[u8; 32]> {
-    let digits = typed.as_bytes();
-    if digits.len() != 64 {
-        return None;
-    }
-    let mut secret = [0u8; 32];
-    for (byte, pair) in secret.iter_mut().zip(digits.chunks_exact(2)) {
-        let high = (pair[0] as char).to_digit(16)?;
-        let low = (pair[1] as char).to_digit(16)?;
-        *byte = (high * 16 + low) as u8;
-    }
-    Some(secret)
+/// A request's secret as its maker reads it and hands it on: 51 letters
+/// and digits that begin with `3`, with a check in them. Never hex.
+pub fn secret_written(secret: &[u8; 32]) -> String {
+    // (The module writes only a byte that is a secret's line of its table,
+    // and Favor's is one: its tests hold the table, and this crate's that
+    // a secret is written.)
+    secret_text::secret_text(secret_text::FAVOR_REQUEST, secret)
+        .expect("Favor's byte is a secret's line of the table")
+}
+
+/// What a person typed or pasted as a request's secret, as its 32 bytes;
+/// or the sentence that says why it is not one. Here, and nowhere else, a
+/// secret is read from text, and BEFORE anything is asked of the plugin:
+/// what is refused here has gone nowhere. A private key pasted by mistake
+/// (a wallet's, whichever) is refused and said to look like one; the
+/// sentence has nothing of what was typed in it.
+pub fn secret_of(typed: &str) -> std::result::Result<[u8; 32], String> {
+    use secret_text::NotIt;
+    secret_text::secret_from_text(secret_text::FAVOR_REQUEST, typed).map_err(|why| {
+        match why {
+            NotIt::PrivateKey => {
+                "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."
+            }
+            NotIt::Character | NotIt::Length => {
+                "That is not a request's secret: one is 51 letters and digits and begins with 3."
+            }
+            NotIt::Check => "That is not a request's secret: a character in it is wrong or missing.",
+            // (Whole and well formed, and not Favor's. When the table has
+            // another kind of secret, say here what it is: `kind(byte)`.
+            // `Asked` is for a caller that names no kind of secret, which
+            // this one does not.)
+            NotIt::Other(_) | NotIt::Asked(_) => {
+                "That is not a request's secret: it is a code of some other kind."
+            }
+        }
+        .to_string()
+    })
 }
 
 /// The amount typed in a form, of the unit typed there: the number the
@@ -502,7 +535,7 @@ fn redraw() {
                     if let Some(secret) = secret {
                         lines.push(Line::from(""));
                         lines.push(Line::styled("  Its secret, for the person it is for:", dim));
-                        lines.push(Line::styled(format!("  {}", hex(&secret)), bold));
+                        lines.push(Line::styled(format!("  {}", secret_written(&secret)), bold));
                     }
                 }
                 Mode::Settings => {
@@ -819,13 +852,14 @@ async fn submit(form: Form) {
             .await;
         }
         Form::Favor => {
-            // A request's secret is typed or pasted as hex digits; the
-            // plugin is given its bytes.
+            // A request's secret is typed or pasted in its one written
+            // form; the plugin is given its bytes, and nothing that is not
+            // one is given to anybody.
             let secret = match field(4).as_str() {
                 "" => None,
                 typed => match secret_of(typed) {
-                    Some(secret) => Some(secret),
-                    None => return refuse("That is not a request's secret (64 hex digits)."),
+                    Ok(secret) => Some(secret),
+                    Err(why) => return refuse(why),
                 },
             };
             say(Ok("Looking for a way…".to_string()));
@@ -1159,26 +1193,80 @@ psibase_client_plugin::export! {
 mod tests {
     use super::*;
 
+    /// The texts are an independent program's (Python's hashlib and
+    /// integers), not this crate's own writing read back.
+    const SECRET_5E: &str = "3MnfsPUEeohugugWiQn8SVWDy3TV8Ux4xgZiLi8mKxcFZW8GPh3";
+    const KEY_5E: &str = "KzP9im5PQnHY5AHxEAqz1cJEfZVjaJ6DvPkwvLem8S9sbbSozvrb";
+    /// The same key for its uncompressed public key: 51 characters, as a
+    /// secret has
+    const KEY_5E_PLAIN: &str = "5JXr6qW65Uw3WVPRJ2n5m6H95fB8qKprbkfxVQ2kyxzkBcCcS1b";
+    /// A key of a wallet that the module's table does not list (byte 0x97)
+    const KEY_5E_UNLISTED: &str = "65EyAAppgGVFcMke9N44hU4x9HLenXCzhTJS6qrNr39fXyDTzxY";
+    /// The same 32 bytes as a code of a kind nobody has (byte 0x47)
+    const OTHER_5E: &str = "3PjR3cvGWEP8pjGDczQ8Pp6ztA5CnBnwkKdparpfKcce4BqfQzv";
+
     #[test]
-    fn bytes_are_hex_digits_for_a_person_and_a_pasted_secret_is_its_bytes() {
+    fn a_secret_is_written_and_read_in_its_one_form_and_never_as_hex() {
         let mut name = [0u8; 32];
         (name[0], name[5], name[6]) = (0xc0, 0x0f, 0xff);
+        // The label of a request's name: hex, six bytes.
         assert_eq!(hex(&name[..7]), "c0000000000fff");
         assert_eq!(short(&name), "c0000000000f");
-        assert_eq!(secret_of(&hex(&name)), Some(name));
-        assert_eq!(secret_of(&"5E".repeat(32)), Some([0x5e; 32]));
+        // A secret: written, and read back, pasted with a line's end too.
+        assert_eq!(secret_written(&[0x5e; 32]), SECRET_5E);
+        assert_eq!(secret_of(SECRET_5E), Ok([0x5e; 32]));
+        assert_eq!(secret_of(&format!(" {SECRET_5E}\n")), Ok([0x5e; 32]));
+        // (As a page or a message hands it over: a no-break space, a
+        // character of no width.)
+        assert_eq!(
+            secret_of(&format!("\u{a0}{SECRET_5E}\u{200b}")),
+            Ok([0x5e; 32])
+        );
+        assert_eq!(secret_of(&secret_written(&name)), Ok(name));
+        // Hex is not read: neither 64 digits with a zero nor without one.
+        let form =
+            "That is not a request's secret: one is 51 letters and digits and begins with 3.";
         for typed in [
-            "",
-            "5e5e",
-            &"5e".repeat(31),
-            &"5e".repeat(33),
-            &"5g".repeat(32),
+            hex(&name),
+            "5e".repeat(32),
+            "5E".repeat(32),
+            String::new(),
+            "3Mnfs".to_string(),
         ] {
-            assert_eq!(secret_of(typed), None, "{typed}");
+            assert_eq!(secret_of(&typed), Err(form.to_string()), "{typed}");
         }
-        // 64 bytes that are not 64 digits (a sign, a letter of two bytes).
-        assert_eq!(secret_of(&format!("+{}", "5".repeat(63))), None);
-        assert_eq!(secret_of(&"é".repeat(32)), None);
+    }
+
+    #[test]
+    fn what_is_not_a_secret_is_said_why_and_a_private_key_is_said_to_be_one() {
+        // One character wrong.
+        let wrong = SECRET_5E.replacen("ugug", "ugvg", 1);
+        assert_eq!(
+            secret_of(&wrong),
+            Err(
+                "That is not a request's secret: a character in it is wrong or missing."
+                    .to_string()
+            )
+        );
+        // A private key, in the form wallets write: said to look like
+        // one, and nothing of it is in the sentence.
+        let said = secret_of(KEY_5E).unwrap_err();
+        assert_eq!(
+            said,
+            "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."
+        );
+        assert!(!said.contains(&KEY_5E[..6]) && !said.contains(&KEY_5E[20..26]));
+        // The same key as its uncompressed form, and a key of a wallet
+        // that no table here lists: 51 characters each, as a secret has.
+        for key in [KEY_5E_PLAIN, KEY_5E_UNLISTED] {
+            assert_eq!(key.len(), SECRET_5E.len());
+            assert_eq!(secret_of(key), Err(said.clone()));
+        }
+        // Whole and well formed, of a kind nobody has.
+        assert_eq!(
+            secret_of(OTHER_5E),
+            Err("That is not a request's secret: it is a code of some other kind.".to_string())
+        );
     }
 
     #[test]
