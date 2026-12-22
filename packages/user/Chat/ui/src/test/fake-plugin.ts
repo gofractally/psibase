@@ -54,8 +54,8 @@ export class FakePlugin implements ChatPlugin {
     book = new Map<string, string>();
     /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
     lookup: "allowed" | "ask" = "allowed";
-    /** What the person answers when Contacts asks (`people_in_contacts`): "put-off" is the dock's own Not now, "hop" a page of its own. */
-    contactsAnswer: "allow" | "declined" | "put-off" | "hop" = "allow";
+    /** What the person answers when Contacts asks (`people_in_contacts`): "put-off" is Home's own Not now. */
+    contactsAnswer: "allow" | "declined" | "put-off" = "allow";
     // ---- identity ----
     seed: Hex | null = null;
     /** The seed whose keys the chain has for the account; null: it has no key row. */
@@ -446,8 +446,6 @@ export class FakePlugin implements ChatPlugin {
                         if (this.lookup === "ask") {
                             if (this.contactsAnswer === "declined") throw new Error("declined: you did not let chat look up your contacts' names");
                             if (this.contactsAnswer === "put-off") throw new Error("needs-user: contacts chat-resolve-1: whether chat may look up names in your contacts is yours to decide, in contacts");
-                            if (this.contactsAnswer === "hop")
-                                throw Object.assign(new Error("needs-user: contacts chat-resolve-1: whether chat may look up names in your contacts is yours to decide, in contacts"), { needs: { app: "contacts", hop: "hop-1" } });
                         }
                         this.lookup = "allowed";
                     }

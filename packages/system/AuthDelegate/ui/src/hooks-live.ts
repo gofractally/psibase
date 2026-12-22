@@ -19,7 +19,12 @@ type Methods = {
     new_account: { args: { name: string }; result: { account: string; id: string } };
 };
 
-const plugin = clientPlugin<Methods>();
+/**
+ * The page's plugin, made when it is first asked and not when this file is loaded: the page's entry loads this file
+ * before it knows whether it stays (main.ts, owner-main.ts: at its own address the tab goes to Home and nothing is
+ * made). `clientPlugin` hands back the one connection each time.
+ */
+const plugin = () => clientPlugin<Methods>();
 
 /** The answer's data, as the query's reader hands it over (the names are the schema's). */
 type OwnerData = { owner: Ownership | null };
@@ -40,7 +45,7 @@ const watchOwner = (onItem: (item: Live<Ownership | null>) => void): (() => void
     let user: string | undefined;
     const open = () => {
         stop?.();
-        stop = plugin.live(
+        stop = plugin().live(
             prepared.request({}),
             (item) => {
                 let answer;
@@ -68,9 +73,9 @@ const watchOwner = (onItem: (item: Live<Ownership | null>) => void): (() => void
         if (user) open();
     };
     const stops = [
-        plugin.onState(follow),
+        plugin().onState(follow),
         // The plugin was started again, or the account changed: what was read is void, and it is asked anew.
-        plugin.onSession((state) => {
+        plugin().onSession((state) => {
             user = undefined;
             follow(state);
         }),
@@ -84,8 +89,8 @@ const watchOwner = (onItem: (item: Live<Ownership | null>) => void): (() => void
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
 
 export const hooks: NewAccountHooks = {
-    session: () => sessionOf(plugin.state()),
-    onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
+    session: () => sessionOf(plugin().state()),
+    onSession: (handler) => plugin().onState((state) => handler(sessionOf(state))),
 
     // THE ONE CALL THAT IS NOT A LIVE QUERY, AND WHY: the rule of a name is a CONSTANT OF THE PLUGIN'S PROGRAM
     // (client-plugin/src/lib.rs `name_rule()`: a literal, which `new_account` checks a name against). The plugin
@@ -101,12 +106,12 @@ export const hooks: NewAccountHooks = {
             if (now === user) return;
             user = now;
             if (!now) return;
-            plugin.call("name_rule", {}).then(
+            plugin().call("name_rule", {}).then(
                 (rule) => void (open && user === now && onItem({ pending: false, followed: false, data: rule })),
                 (e) => void (open && user === now && onItem({ pending: false, followed: false, error: (e as Error)?.message || "It could not be read." })),
             );
         };
-        const stop = plugin.onState(follow);
+        const stop = plugin().onState(follow);
         return () => {
             open = false;
             stop();
@@ -120,7 +125,7 @@ export const hooks: NewAccountHooks = {
 
     // As the account the page shows as the owner, or not at all.
     create: async (name) => {
-        const made = await plugin.callAs(plugin.state().user, "new_account", { name });
+        const made = await plugin().callAs(plugin().state().user, "new_account", { name });
         noteMade(made.account);
     },
     // "SWITCH TO IT": the dock, the page's parent frame, is asked to go on as the account this page just made

@@ -1587,6 +1587,7 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/base.css /base.css
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/shared.css /shared.css
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page.css /page.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/entry.js /entry.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/main.js /main.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js
@@ -2016,6 +2017,8 @@ psibase_package(
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
         SITE ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
+        # The site's policy: the default, and Home may frame the page (the page is used in Home, gofractally/psibase#2892).
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_csp /_csp
     DEPENDS ${Explorer_js_DEP}
     DEPENDS ${Plugins_DEP}
     DEPENDS wasm

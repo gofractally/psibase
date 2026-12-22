@@ -18,6 +18,11 @@
 //      tab changes. (The list a password manager draws is not something a headless engine has, and no engine here
 //      is Safari: what is held is what a manager reads.)
 //
+// WHERE THE PAGE IS. An app is used in Home, never at its own address (gofractally/psibase#2892): the walk's own
+// Home (`HOME_PAGE`: a frame of the app for the place its address names, as Home's page makes one) is where every
+// place is opened, and what is pressed and read is in that frame (../../../../user/Home/ui/e2e/in-home.mjs). The
+// frame is the whole window, so "in the window" is asked of the same sizes.
+//
 //   PLAYWRIGHT=<a directory that holds node_modules/playwright-core> [ENGINE=webkit] node <this file> [auth-multi's site-dir] [the account page's site-dir]
 //   SHOTS=<dir> for the pictures; CHROME=<path> for another Chromium; SCHEME=dark for the dark palette.
 //   PLANT=<name> serves the page with one fault, and the walk must then FAIL:
@@ -39,6 +44,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { appIn } from "../../../../user/Home/ui/e2e/in-home.mjs";
+
 if (!process.env.PLAYWRIGHT || !fs.existsSync(path.join(process.env.PLAYWRIGHT, "node_modules/playwright-core"))) {
     console.error("not started: PLAYWRIGHT names a directory that holds node_modules/playwright-core (see the top of this file)");
     process.exit(2);
@@ -51,7 +58,20 @@ const OWN = path.resolve(process.argv[2] ?? path.join(here, "../site"));
 const SHARED = path.resolve(process.argv[3] ?? path.join(here, "../../../AuthSig/ui/site"));
 const SHOTS = process.env.SHOTS ?? path.join(os.tmpdir(), "auth-multi-public-walk");
 fs.mkdirSync(SHOTS, { recursive: true });
-const APP = "https://auth-multi.publicwalk.localhost";
+const ROOT = "publicwalk.localhost";
+const APP = `https://auth-multi.${ROOT}`;
+const HOME = `https://home.${ROOT}`;
+/** The walk's Home: the app's page in a frame of the stage, for the place the address names (`/@auth-multi<path>`). */
+const HOME_PAGE = `<!doctype html><meta charset="utf-8"><title>Home (the walk's)</title><body style="margin:0">
+<div id="stage"></div><script>
+const place = /^\\/@auth-multi(\\/.*)?$/.exec(location.pathname);
+if (place) {
+  const app = document.createElement("iframe");
+  app.dataset.app = "auth-multi"; app.style = "display:block;width:100%;height:100vh;border:0";
+  app.src = "${APP}" + (place[1] ?? "/") + location.search + location.hash;
+  document.getElementById("stage").append(app);
+}
+</script>`;
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 
@@ -79,13 +99,21 @@ const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const QUIET = path.resolve(here, "../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import(pathToFileURL(QUIET).href);
 const STUB = `export const account = { ready: Promise.resolve("carol"), current: "carol", on: () => {}, manage: () => {} };
-export const ownsTab = () => true;
+export const ownsTab = () => window.top === window;
+// (The hand-over, as the library makes it: the top of a tab goes to Home with this app at this place.)
+export const onlyInHome = () => {
+    if (window.top !== window) return false;
+    const host = location.host;
+    location.replace(location.protocol + "//home." + host.slice(host.indexOf(".") + 1) + "/@" + host.slice(0, host.indexOf(".")) + location.pathname + location.search + location.hash);
+    return true;
+};
 ${stripTypeScriptTypes(fs.readFileSync(QUIET, "utf8"))}
 `;
 let alreadyPublic = false; // the sample account, as an account that is public already
 let long = false; // the sample account, with forty more people in it: a description many windows long
 const serve = async (route) => {
     const url = new URL(route.request().url());
+    if (url.origin === HOME) return route.fulfill({ contentType: "text/html", body: HOME_PAGE });
     if (url.origin !== APP) return route.abort();
     const name = url.pathname === "/" ? "/index.html" : url.pathname;
     if (name === "/common/common-lib.js") return route.fulfill({ contentType: "text/javascript", body: STUB });
@@ -108,9 +136,12 @@ const serve = async (route) => {
 const browser = ENGINE === "webkit" ? await webkit.launch({ headless: true }) : await chromium.launch({ executablePath: exe, headless: true });
 const context = await browser.newContext({ viewport: { width: 1100, height: 1000 }, colorScheme: process.env.SCHEME === "dark" ? "dark" : "light" });
 await context.route("**/*", serve);
-const page = await context.newPage();
+const tab = await context.newPage();
 const errors = [];
-page.on("pageerror", (e) => errors.push(e.message));
+tab.on("pageerror", (e) => errors.push(e.message));
+// `page`: the tab, answering as the app's document while Home shows it (in-home.mjs `asPage`).
+const app = appIn(tab, "auth-multi", ROOT);
+const page = app.asPage();
 let n = 0, failed = 0;
 const step = async (title, fn) => {
     n++;
@@ -128,8 +159,9 @@ const check = (ok, why) => {
 };
 const text = async (sel) => ((await page.locator(sel).count()) ? (await page.locator(sel).first().innerText()).replace(/\s+/g, " ").trim() : null);
 const open = async (hash, sel) => {
-    await page.goto("about:blank");
-    await page.goto(`${APP}/#/acme-treasury/${hash}`);
+    await tab.goto("about:blank");
+    await tab.goto(`${HOME}/@auth-multi/#/acme-treasury/${hash}`);
+    await app.shown();
     await page.waitForSelector(sel, { timeout: 15000 });
 };
 const toggle = 'button[role="switch"][aria-label="Public"]';

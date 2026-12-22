@@ -6,7 +6,7 @@
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { createMemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { App, routes } from "@/app";
 import { type Vault, vaultSeedStore } from "@/identity";
@@ -34,7 +34,6 @@ let root: Root;
 const settle = async (rounds = 20) => {
     for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-const proceed = vi.fn();
 const show = async (plugin: FakePlugin) => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -42,7 +41,7 @@ const show = async (plugin: FakePlugin) => {
     const router = createMemoryRouter(routes, { initialEntries: ["/new"] });
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={proceed} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} />));
     await settle();
     return router;
 };
@@ -73,7 +72,6 @@ const fresh = () => {
 
 beforeEach(() => {
     document.body.innerHTML = "";
-    proceed.mockClear();
     window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
 });
 afterEach(async () => {
@@ -146,6 +144,9 @@ describe("names in Contacts", () => {
         await type("sis");
         await press(find("contacts-search"));
         expect(text(find("contacts-refused"))).toContain("whether chat may look up names in your contacts is yours to decide, in contacts");
+        // (Which app and which request the refusal names is not said, and ONE button: it asks again, it leads nowhere.)
+        expect(text(find("contacts-refused"))).not.toMatch(/needs-user|chat-resolve-1/);
+        expect(Array.from(find("contacts-refused")!.querySelectorAll("button, a"), (b) => text(b))).toEqual(["Ask me again, and search for “sis”"]);
         expect(find("contacts-search")).toBeNull();
         // Typing does not ask again; the button does.
         await type("si");
@@ -156,16 +157,6 @@ describe("names in Contacts", () => {
         await press(find("contacts-again"));
         expect(people()).toEqual(["erin"]);
         expect(find("contacts-refused")).toBeNull();
-    });
-
-    it("on a page of its own the one button goes to Contacts", async () => {
-        const plugin = fresh();
-        plugin.contactsAnswer = "hop";
-        await show(plugin);
-        await type("sis");
-        await press(find("contacts-search"));
-        await press(find("contacts-proceed"));
-        expect(proceed).toHaveBeenCalledWith("hop-1");
     });
 
     it("an account already allowed is never offered the button: the nickname is found as typed", async () => {

@@ -65,8 +65,8 @@
             #asks { font-size: 1.1rem; margin: 1rem 0 0.2rem; }
             .note { color: var(--muted); font-size: 0.92rem; margin: 0.3rem 0 0; }
             .actions { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.2rem; }
-            button, a.button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0.7rem 1rem; cursor: pointer; text-align: center; text-decoration: none; display: block; width: 100%; }
-            button.primary, a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+            button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0.7rem 1rem; cursor: pointer; text-align: center; display: block; width: 100%; }
+            button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
             button:disabled { opacity: 0.55; cursor: default; }
             #status { min-height: 1.4rem; margin-top: 0.6rem; font-size: 0.92rem; color: var(--muted); }
             #status.bad { color: var(--bad); }
@@ -76,8 +76,8 @@
     </head>
     <body>
         <main>
-            <!-- Before the plugin has answered. -->
-            <section id="wait" aria-live="polite">
+            <!-- Before the plugin has answered. (Hidden until the page's script starts: at the top of a tab it never does.) -->
+            <section id="wait" hidden aria-live="polite">
                 <p class="title">One moment</p>
                 <p class="note">Reading what was asked.</p>
             </section>
@@ -98,14 +98,10 @@
                 <p id="status" role="status" aria-live="polite"></p>
             </section>
 
-            <!-- Everything else: one title, a few words, at most one way on. -->
+            <!-- Everything else: one title and a few words. -->
             <section id="other" hidden aria-live="polite">
                 <p class="title" id="other-title" data-testid="approve-title"></p>
                 <p class="note" id="other-text"></p>
-                <div class="actions">
-                    <button class="primary" id="other-act" hidden></button>
-                    <a class="button" id="other-link" hidden></a>
-                </div>
             </section>
         </main>
         <script type="module" src="/src/approve.ts"></script>

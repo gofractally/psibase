@@ -10,7 +10,12 @@ import { FakePlugin } from "@/test/fake-plugin";
 
 const made = vi.hoisted(() => ({ plugin: undefined as unknown, opened: [] as string[] }));
 vi.mock("@/lib/live", () => ({ livePlugin: () => made.plugin }));
-vi.mock("@psibase/common-lib", () => ({ dock: { app: "contacts", ready: Promise.resolve({}), open: (app: string, path: string) => void made.opened.push(`${app}${path}`) } }));
+// (The page is played as a frame of Home's, where it stays: `onlyInHome` answers false. That it leaves at the top of
+// a tab, and starts nothing there, is welcome-entry.test.ts, with the library's own `onlyInHome`.)
+vi.mock("@psibase/common-lib", () => ({
+    onlyInHome: () => false,
+    dock: { app: "contacts", ready: Promise.resolve({}), open: (app: string, path: string) => void made.opened.push(`${app}${path}`) },
+}));
 // (Who invited the account is the invite's own record, read and tested apart: invited.ts.)
 vi.mock("./invited", () => ({ invitedBy: async () => ({ inviter: "bob" }) }));
 

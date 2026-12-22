@@ -6,7 +6,8 @@
         "dev": "vite",
         "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && vite build'",
         "lint": "eslint .",
-        "preview": "vite preview"
+        "preview": "vite preview",
+        "test": "node --test test/*.test.mjs"
     },
     "dependencies": {
         "@dicebear/collection": "^9.2.2",

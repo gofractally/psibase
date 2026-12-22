@@ -24,17 +24,17 @@
 import { type ClientPluginState, account } from "@psibase/common-lib";
 
 import type { Session, SharedHooks } from "./hooks";
-import { createArgs, plugin, watchInvites, watchShared } from "./plugin-live";
+import { createArgs, livePlugin, watchInvites, watchShared } from "./plugin-live";
 import { openProposal } from "./review";
 import { askSwitch, madeHere, noteMade } from "./switch-ask";
 
 const sessionOf = (state: ClientPluginState): Session => ({ ready: state.status !== "starting", user: state.user });
 /** As the account the page shows, or not at all. */
-const me = () => plugin.state().user;
+const me = () => livePlugin().state().user;
 
 export const hooks: SharedHooks = {
-    session: () => sessionOf(plugin.state()),
-    onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
+    session: () => sessionOf(livePlugin().state()),
+    onSession: (handler) => livePlugin().onState((state) => handler(sessionOf(state))),
     signIn: () => account.links.signIn(),
     making: {
         watchRule: (onItem) => {
@@ -45,12 +45,12 @@ export const hooks: SharedHooks = {
                 if (now === user) return;
                 user = now;
                 if (!now) return;
-                plugin.call("name_rule", {}).then(
+                livePlugin().call("name_rule", {}).then(
                     (rule) => void (open && user === now && onItem({ pending: false, followed: false, data: rule })),
                     (e) => void (open && user === now && onItem({ pending: false, followed: false, error: (e as Error)?.message || "It could not be read." })),
                 );
             };
-            const stop = plugin.onState(follow);
+            const stop = livePlugin().onState(follow);
             return () => {
                 open = false;
                 stop();
@@ -58,7 +58,7 @@ export const hooks: SharedHooks = {
         },
         create: async (draft) => {
             const maker = me();
-            await plugin.callAs(maker, "create", createArgs(maker, draft));
+            await livePlugin().callAs(maker, "create", createArgs(maker, draft));
             noteMade(draft.name);
         },
     },
@@ -67,8 +67,8 @@ export const hooks: SharedHooks = {
     watchShared,
     invites: {
         watch: watchInvites,
-        accept: async (name) => void (await plugin.callAs(me(), "accept_invite", { account: name })),
-        decline: async (name) => void (await plugin.callAs(me(), "decline_invite", { account: name })),
+        accept: async (name) => void (await livePlugin().callAs(me(), "accept_invite", { account: name })),
+        decline: async (name) => void (await livePlugin().callAs(me(), "decline_invite", { account: name })),
     },
     review: (account, id) => openProposal(account, id),
 };

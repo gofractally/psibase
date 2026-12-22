@@ -12,7 +12,6 @@ const lib = vi.hoisted(() => {
     return { opened, calls, state: { status: "live", user: "alice", reason: "" } };
 });
 vi.mock("@psibase/common-lib", () => ({
-    account: { switchTo: () => {}, signIn: () => {} },
     clientPlugin: () => ({
         state: () => lib.state,
         onState: (handler: (state: typeof lib.state) => void) => {
@@ -44,6 +43,8 @@ const open = async (search: string) => {
     lib.calls.length = 0;
     document.body.innerHTML = BODY;
     (window as unknown as { happyDOM: { setURL: (url: string) => void } }).happyDOM.setURL(`https://profiles.psibase.example/approve.html${search}`);
+    // The sheet is in Home's window: a frame of another page. (What it does at the top of a tab: approve-entry.test.ts.)
+    Object.defineProperty(window, "top", { configurable: true, value: {} });
     await import("./approve");
 };
 
@@ -107,4 +108,26 @@ it("made as another account than the one the page is open as: nothing of it is s
     await open(`?request=${ID}&user=bob`);
     lib.opened[0]?.onItem(answerOf("request.answer"));
     expect([at("decide").hidden, at("other-title").textContent]).toEqual([true, "This request was made as another account"]);
+});
+
+it("while its plugin starts it says that it reads, and nothing else is shown", async () => {
+    lib.state = { status: "starting", user: "", reason: "" };
+    await open(`?request=${ID}`);
+    expect([at("wait").hidden, at("decide").hidden, at("other").hidden]).toEqual([false, true, true]);
+});
+
+it("has nothing to press but the answer: no sign-in, no choice of account and no way out of its own, for nobody, for another account and once answered", async () => {
+    const pressed = () => [...at("other").querySelectorAll("button, a")].map((e) => e.textContent);
+    lib.state = { status: "live", user: "", reason: "" };
+    await open(`?request=${ID}`);
+    expect([at("other").hidden, at("other-title").textContent, pressed()]).toEqual([false, "Sign in to answer this", []]);
+    lib.state = { status: "live", user: "alice", reason: "" };
+    await open(`?request=${ID}&user=bob`);
+    expect([at("other").hidden, at("other-title").textContent, pressed()]).toEqual([false, "This request was made as another account", []]);
+    await open(`?request=${ID}`);
+    lib.opened[0].onItem(answerOf("request.answer"));
+    at("allow").click();
+    lib.calls[0].done();
+    await settled();
+    expect([at("other").hidden, at("other-title").textContent, pressed()]).toEqual([false, "Allowed", []]);
 });

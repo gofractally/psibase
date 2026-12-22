@@ -50,9 +50,16 @@ add_page_unit_tests(Tokens-ui-tests        user/Tokens/ui)
 add_page_unit_tests(Vault-ui-tests         user/Vault/ui)
 add_page_unit_tests(Www-ui-tests           user/Www/ui)
 
-# Explorer has no `test` script; the sign-up page and Favor's page are outside
-# the yarn project.
-add_page_node_tests(Explorer-ui-tests user/Explorer/ui --test test/quiet-fields.test.mjs)
+# Explorer, Evaluations and the Workshop have node's own tests (no vitest):
+# their `test` script runs every test/*.test.mjs, with the project's packages
+# (a page's entry is compiled with its own `typescript`).
+add_page_unit_tests(Explorer-ui-tests      user/Explorer/ui)
+add_page_unit_tests(Evaluations-ui-tests   user/Evaluations/ui)
+add_page_unit_tests(Workshop-ui-tests      user/Workshop/ui)
+# The old prompt's body (packages/user/Host/LoginPrompt/ui): node's own test of its entry, likewise.
+add_page_unit_tests(HostLoginPrompt-ui-tests user/Host/LoginPrompt/ui)
+
+# The sign-up page and Favor's page are outside the yarn project.
 add_page_node_tests(XSignup-ui-tests  local/XSignup/ui --test test/words.test.mjs)
 add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)
 
@@ -62,3 +69,12 @@ add_page_node_tests(Favor-ui-tests    user/Favor/ui    test/run.mjs)
 # pattern is node's to read, 21 or later; an older node fails on it).
 add_page_node_tests(Teams-ui-tests    user/Teams    --test "tests/*.test.*")
 add_page_node_tests(Activity-ui-tests user/Activity --test "tests/*.test.*")
+# Key notes' page is a plain file too (packages/user/KeyNotes/site); its tests
+# are in the package's `test` folder.
+add_page_node_tests(KeyNotes-ui-tests user/KeyNotes --test "test/*.test.mjs")
+# The account page (packages/system/AuthSig/ui/site): plain files; the test is of its first script.
+add_page_node_tests(AuthSig-ui-tests  system/AuthSig/ui --test "test/*.test.mjs")
+# The shared account's pages (packages/system/MultiAuth/ui/site) and Union Vote's (packages/user/UnionVote/site):
+# plain files; the tests are of each document's first script.
+add_page_node_tests(MultiAuth-site-tests system/MultiAuth/ui --test "test/*.test.mjs")
+add_page_node_tests(UnionVote-site-tests user/UnionVote      --test "test/*.test.mjs")

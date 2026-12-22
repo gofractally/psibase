@@ -7,7 +7,7 @@ import { type ClientPluginState, account } from "@psibase/common-lib";
 import type { ProfilesHooks, Session } from "./hooks";
 import { pictureAddress } from "./picture-address";
 import { choosePicture } from "./picture-file";
-import { plugin, retry, watchDecisions, watchMine } from "./plugin-live";
+import { livePlugin, retry, watchDecisions, watchMine } from "./plugin-live";
 
 const sessionOf = (state: ClientPluginState): Session => ({
     ready: state.status !== "starting",
@@ -23,25 +23,25 @@ const sessionOf = (state: ClientPluginState): Session => ({
 const done = async (call: Promise<unknown>) => void (await call);
 
 export const hooks: ProfilesHooks = {
-    session: () => sessionOf(plugin.state()),
-    onSession: (handler) => plugin.onState((state) => handler(sessionOf(state))),
+    session: () => sessionOf(livePlugin().state()),
+    onSession: (handler) => livePlugin().onState((state) => handler(sessionOf(state))),
 
     watchMine,
     watchDecisions,
     retry,
 
-    save: ({ words, provider }) => done(plugin.call("save", { profile: words && { display_name: words.displayName, bio: words.bio }, provider })),
+    save: ({ words, provider }) => done(livePlugin().call("save", { profile: words && { display_name: words.displayName, bio: words.bio }, provider })),
     choosePicture,
     // (The picture's bytes go as bytes: a `Uint8Array` among a call's arguments travels beside them, and is never text or numbers.)
-    setPicture: ({ image, contentType }) => done(plugin.call("set_picture", { image, content_type: contentType })),
-    removePicture: () => done(plugin.call("remove_picture", {})),
+    setPicture: ({ image, contentType }) => done(livePlugin().call("set_picture", { image, content_type: contentType })),
+    removePicture: () => done(livePlugin().call("remove_picture", {})),
 
-    grant: (app) => done(plugin.call("grant", { app })),
-    revoke: (app) => done(plugin.call("revoke", { app })),
-    askAgain: (app) => done(plugin.call("ask_again", { app })),
-    answerRequest: (id, allow) => done(plugin.call("answer_request", { id, allow })),
+    grant: (app) => done(livePlugin().call("grant", { app })),
+    revoke: (app) => done(livePlugin().call("revoke", { app })),
+    askAgain: (app) => done(livePlugin().call("ask_again", { app })),
+    answerRequest: (id, allow) => done(livePlugin().call("answer_request", { id, allow })),
 
-    onPresent: (handler) => plugin.onPresent((asked) => handler(asked.request)),
+    onPresent: (handler) => livePlugin().onPresent((asked) => handler(asked.request)),
 
     pictureSrc: pictureAddress,
     /** This node: the network's root origin as this page is served (`profiles.<root>` less its first label). */

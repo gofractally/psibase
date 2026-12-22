@@ -8,7 +8,7 @@
 // Everything a person sees is composed by `cli-host.wasm`, which is
 // clpsi's own screen code; every app's screen is drawn by that app's own
 // `/cli/cli.wasm`, the file clpsi runs.
-import { type Scheme, account, dock, preferences } from "@psibase/common-lib/account";
+import { type Scheme, account, dock, onlyInHome, preferences } from "@psibase/common-lib/account";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -46,6 +46,13 @@ const THEMES: Record<Scheme, ITheme> = {
         brightBlack: "#666672", brightRed: "#cc2f45", brightGreen: "#0d7f4d", brightYellow: "#946200",
         brightBlue: "#2a66dc", brightMagenta: "#9a46cc", brightCyan: "#0b7d92", brightWhite: "#101014",
     },
+};
+
+/** clpsi's own screen code, as the node serves it. */
+const hostModule = async () => {
+    const reply = await fetch("/cli-host.wasm");
+    if (!reply.ok) throw new Error(`cli-host.wasm: ${reply.status}`);
+    return reply.arrayBuffer();
 };
 
 const start = async () => {
@@ -96,7 +103,7 @@ const start = async () => {
     const [who, link, wasm] = await Promise.all([
         account.ready,
         connect(document, window, window.location, hello?.supervisor === true).catch((e) => e as Error),
-        fetch("/cli-host.wasm").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`cli-host.wasm: ${r.status}`)))),
+        hostModule(),
     ]);
     // IN THE DOCK and not entered as the dock's account: the dock says so over this page and has the press for it
     // (link.ts `waitsForDock`). Nothing is started as nobody.
@@ -298,4 +305,7 @@ const start = async () => {
     term.focus();
 };
 
-void start();
+// THE TERMINAL IS USED IN HOME, NEVER AT ITS OWN ADDRESS (common-lib `onlyInHome`, the one hand-over every app
+// makes): at the top of its tab this page hands the tab to Home with the terminal open at the same place, and does
+// nothing else. No terminal is made, no supervisor is reached, nothing is fetched.
+if (!onlyInHome()) void start();

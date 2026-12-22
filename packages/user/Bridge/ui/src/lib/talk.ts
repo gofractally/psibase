@@ -144,15 +144,16 @@ export const providerOfSite = (origin: string): string | null => {
 
 /**
  * WHO MAY ASK THE CHECK WINDOW, by the origin the browser names: another
- * network's bridge page (`https://bridge.<network>`, on its own host), or
- * that network's home page (`https://home.<network>`), which opens the
- * window and passes the bridge's messages on when the bridge runs under
- * the dock. Exactly those two; null for any other origin.
+ * network's home page (`https://home.<network>`), which opens the window
+ * and passes the bridge's messages on: the bridge runs in Home, never at
+ * its own address (gofractally/psibase#2892; DOCK-APPS.md section 7), so
+ * nothing arrives from `https://bridge.<network>` and a window there is
+ * not the bridge. Exactly that one; null for any other origin.
  */
-export const askerOfSite = (origin: string): { network: string; through: "bridge" | "home" } | null => {
-    const found = /^https:\/\/(bridge|home)\.(.+)$/.exec(origin);
-    const network = found ? providerOf(found[2]) : null;
-    return found && network ? { network, through: found[1] as "bridge" | "home" } : null;
+export const askerOfSite = (origin: string): { network: string; through: "home" } | null => {
+    const found = /^https:\/\/home\.(.+)$/.exec(origin);
+    const network = found ? providerOf(found[1]) : null;
+    return found && network ? { network, through: "home" } : null;
 };
 
 /**

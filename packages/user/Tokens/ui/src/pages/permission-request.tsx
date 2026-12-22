@@ -9,7 +9,7 @@ import { TokenIcon } from "@/components/token-icon";
 import { useAllowStanding, useStanding } from "@/hooks/use-standing";
 import { useToken } from "@/hooks/use-tokens";
 import { useWallet } from "@/hooks/use-wallet";
-import { leaveTo, rootHost } from "@/lib/host";
+import { rootHost } from "@/lib/host";
 import { formatAmount, normalizeAmount, toUnits } from "@/lib/decimal";
 import {
     daysText,
@@ -26,9 +26,9 @@ import { Button } from "@shared/shadcn/ui/button";
  * An app asks to take payments from the user's balance without the
  * wallet's page each time. It sent the visitor here with which token, how
  * much one payment may be, and how much in any stretch of days; the user
- * reads that on the wallet's own page and allows or declines, and is then
- * sent back to the app if the address to go back to is the app's own site
- * (lib/request-link.ts).
+ * reads that on the wallet's own page and allows or declines, and then has
+ * one plain link back to the app if the address to go back to is the app's
+ * own site (lib/request-link.ts). The page moves nobody by itself.
  *
  * Nothing is allowed until the user presses Allow, and what is allowed is
  * exactly what is shown: the limits cannot be edited here, since the app
@@ -60,11 +60,7 @@ export const PermissionRequestPage = () => {
         (p) => p.app === request?.app && p.tokenId === tokenId,
     );
 
-    const allow = useAllowStanding(user, () => {
-        setDone(true);
-        if (request?.returnTo)
-            leaveTo(invoiceReturn(request.returnTo, "allowed"));
-    });
+    const allow = useAllowStanding(user, () => setDone(true));
 
     if (!request) {
         return (
@@ -107,11 +103,6 @@ export const PermissionRequestPage = () => {
         (toUnits(each, token.precision) ?? 0n)
     )
         problem = "It asks for less in all than for one payment.";
-
-    const leave = () => {
-        if (request.returnTo)
-            leaveTo(invoiceReturn(request.returnTo, "declined"));
-    };
 
     return (
         <FormScreen
@@ -212,14 +203,30 @@ export const PermissionRequestPage = () => {
             {done ? (
                 <div className="space-y-3" data-testid="permission-allowed">
                     <p className="text-sm">
-                        Allowed.{" "}
-                        {request.returnTo
-                            ? `Taking you back to ${new URL(request.returnTo).host}.`
-                            : `${app} can take payments now.`}
+                        Allowed. {app} can take payments now.
                     </p>
-                    <Button asChild variant="secondary">
-                        <Link to="/settings">See it in Settings</Link>
-                    </Button>
+                    <div className="flex flex-wrap gap-2.5">
+                        {request.returnTo && (
+                            <Button asChild className="rounded-xl">
+                                <a
+                                    href={invoiceReturn(
+                                        request.returnTo,
+                                        "allowed",
+                                    )}
+                                    data-testid="permission-back"
+                                >
+                                    Back to {app}
+                                </a>
+                            </Button>
+                        )}
+                        <Button
+                            asChild
+                            variant="secondary"
+                            className="rounded-xl"
+                        >
+                            <Link to="/settings">See it in Settings</Link>
+                        </Button>
+                    </div>
                 </div>
             ) : (
                 <div className="flex gap-2.5">
@@ -252,14 +259,29 @@ export const PermissionRequestPage = () => {
                     >
                         Allow
                     </Button>
-                    {request.returnTo ? (
+                    {request.returnTo && allow.isPending ? (
                         <Button
                             variant="secondary"
                             className="rounded-xl"
-                            disabled={allow.isPending}
-                            onClick={leave}
+                            disabled
                         >
                             Decline
+                        </Button>
+                    ) : request.returnTo ? (
+                        <Button
+                            asChild
+                            variant="secondary"
+                            className="rounded-xl"
+                        >
+                            <a
+                                href={invoiceReturn(
+                                    request.returnTo,
+                                    "declined",
+                                )}
+                                data-testid="permission-decline"
+                            >
+                                Decline
+                            </a>
                         </Button>
                     ) : (
                         <Button
@@ -283,7 +305,7 @@ export const PermissionRequestPage = () => {
                 data-testid="permission-return"
             >
                 {request.returnTo
-                    ? `Afterwards you go back to ${new URL(request.returnTo).host}, the site of ${app}.`
+                    ? `Afterwards you can go back to ${new URL(request.returnTo).host}, the site of ${app}.`
                     : request.refusedReturn
                       ? `It asked to send you on to another address afterwards. That address is not the site of ${app}, so you will stay in your wallet.`
                       : "Afterwards you stay in your wallet."}
