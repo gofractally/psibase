@@ -1,7 +1,7 @@
 // THE MOCK OF THE APP'S FIRST PAGE (welcome-mock.html; `yarn mock:welcome` writes mock-dist/welcome-mock.html, one
-// file that opens from disk). The page itself is welcome.ts and its making form making.ts, with the dummy hooks
-// (hooks-dummy.ts: sample data in memory, no node, no plugin). NOTHING LIVE IS WIRED: no build but the mock's has
-// this page yet.
+// file that opens from disk). The page itself is app.ts (which view the address asks for, and who it is drawn for)
+// with its views: welcome.ts, the making form making.ts and separate.ts. Here it has the dummy hooks (hooks-dummy.ts:
+// sample data in memory, no node, no plugin). NOTHING LIVE IS WIRED: no build but the mock's has this page yet.
 //
 // WHAT IS THE MOCK'S OWN, and not the page's: the strip above it (it says it is sample data, and shows each state),
 // the stand-ins below, the notes at the foot, how long its network takes, and WHAT A NAME COSTS (a stand-in for the
@@ -22,7 +22,8 @@
 // EXCEPT IN `making`, AN ACCOUNT MADE HERE TAKES 2.5 SECONDS, and is then made, or refused as a network would
 // refuse it (a name that is taken, somebody added who is no account).
 //
-// WHERE THE PAGE'S LINKS LEAD HERE (the fragment of the address):
+// WHERE THE PAGE'S LINKS LEAD (the fragment of the address). The first six are THE PAGE'S OWN, here as on a network
+// (app.ts); the last two are the mock's, for what is another page there:
 //   (none)                 the page
 //   #how                   "How it works": a few cases, each a card (the page's own second view: welcome.ts `guide`)
 //   #details               the long text, one link away from the cases ("All the details": welcome.ts `details`)
@@ -49,13 +50,12 @@ import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-
 // and never the module that fetches it. A live page asks for them where a node serves them.)
 import { ROBOT_PARTS } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
+import { AT, type AppHooks, mountApp, viewOf } from "./app";
 import type { Draft, Group, Invite, Live, Token } from "./hooks";
 import { SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
-import { CALLED, type Mounted, figure, makingsOf, mountMaking } from "./making";
+import { CALLED, figure, makingsOf } from "./making";
 import { standInQuote } from "./name-price-stand-in";
 import { el } from "./page";
-import { mountSeparate } from "./separate";
-import { type Ways, type WelcomeHooks, details, guide, mount as mountWelcome } from "./welcome";
 
 const SHOW = { none: "None yet", own: "Two of your own", mixed: "Your own and shared", making: "One being made", refused: "One refused", unread: "Could not be read", loading: "Still loading" } as const;
 type Show = keyof typeof SHOW;
@@ -128,14 +128,6 @@ const answered =
         return () => {};
     };
 const shared = answered<Group[]>(watchShared);
-const hooks: WelcomeHooks = {
-    session: dummy.session,
-    watchShared: (onItem) => {
-        opened++;
-        return shared(onItem);
-    },
-    invites: { ...invites, watch: answered<Invite[]>(invites.watch) },
-};
 
 // HOW THE MOCK'S NETWORK ANSWERS FOR AN ACCOUNT THAT IS BEING MADE: after `TAKES`, as the dummy answers (made, or
 // refused in the network's words). In `making`, never. What a state opens with is answered at once.
@@ -144,6 +136,18 @@ const create = (draft: Draft): Promise<void> => {
     if (show === "making") return new Promise(() => {});
     if (opening) return making.create(draft);
     return new Promise((done, refused) => window.setTimeout(() => making.create(draft).then(done, refused), TAKES));
+};
+/** What the page is handed: the dummy's, with the state's answers and the mock's network in front of them. */
+const hooks: AppHooks = {
+    session: dummy.session,
+    onSession: dummy.onSession,
+    signIn: dummy.signIn,
+    making: { ...making, create },
+    watchShared: (onItem) => {
+        opened++;
+        return shared(onItem);
+    },
+    invites: { ...invites, watch: answered<Invite[]>(invites.watch) },
 };
 const makings = makingsOf(create);
 if (show === "making") makings.start(BEING_MADE);
@@ -156,9 +160,6 @@ opening = false;
  * yet. A page on a network says only what is so there, and so does the mock as a network answers today.
  */
 const DRAWN = { robots: ROBOT_PARTS, paid: !today };
-const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
-/** The first page itself, from any of its views. */
-const LIST = "#";
 
 // ---------------------------------------------------------------- the mock's own
 
@@ -199,48 +200,40 @@ const NOTES = today
 document.body.append(el("aside", { class: "mock-notes", id: "mock-notes" }, el("h2", {}, "Notes (mock only)"), el("ol", {}, ...NOTES.map((note) => el("li", {}, note)))));
 
 const page = document.getElementById("page")!;
-let typed = address.get("name");
-const standIn = (words: string) => el("div", { class: "mock-note", id: "mock-note" }, words, el("a", { id: "back", href: LIST }, "‹ Your accounts"));
-let shown: Mounted | undefined;
-const route = () => {
-    shown?.stop();
-    shown = undefined;
-    delete page.dataset.at;
-    delete page.dataset.welcome;
-    const at = window.location.hash;
-    const account = /^#\/([a-z0-9-]+)\/(people|waiting)$/.exec(at);
-    const form = /^#new(?:\/([a-z0-9-]+))?$/.exec(at);
-    window.scrollTo(0, 0);
-    if (at === "#how") {
-        document.body.dataset.view = "guide";
-        page.replaceChildren(guide({ back: LIST, making: WAYS.making, details: "#details" }, DRAWN));
-    } else if (at === "#details") {
-        document.body.dataset.view = "guide";
-        page.replaceChildren(details({ back: WAYS.guide }, DRAWN));
-    } else if (at === "#separate" && making.separate) {
-        document.body.dataset.view = "form";
-        shown = mountSeparate(page, { session: dummy.session, making: { separate: making.separate } }, { form: WAYS.making });
-    } else if (at === "#invite") {
-        document.body.dataset.view = "account";
-        page.replaceChildren(standIn("Mock: here Invite's own page opens (“New account”), told that the account is for you. It is not part of this mock."));
-    } else if (form) {
-        document.body.dataset.view = "form";
-        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1], DRAWN);
-        // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
-        const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
-        if (typed && name && !form[1]) {
-            name.value = typed;
-            name.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        typed = null;
-    } else if (account) {
-        document.body.dataset.view = "account";
-        page.replaceChildren(standIn(`Mock: here the page of @${account[1]} opens${account[2] === "waiting" ? ", at what waits" : ""}, as it is today. It is not part of this mock.`));
-    } else {
-        document.body.dataset.view = "welcome";
-        opened = 0;
-        shown = mountWelcome(page, hooks, WAYS, makings, DRAWN);
-    }
+
+// WHAT IS ANOTHER PAGE ON A NETWORK, and a note of the mock's here: where "A separate account" leads on, and an
+// account's own page.
+const ACCOUNT_PAGE = /^#\/([a-z0-9-]+)\/(people|waiting)$/;
+const standIn = (words: string) => el("div", { class: "mock-note", id: "mock-note" }, words, el("a", { id: "back", href: AT.list }, "‹ Your accounts"));
+const elsewhere = (at: string): HTMLElement | null => {
+    if (at === "#invite") return standIn("Mock: here Invite's own page opens (“New account”), told that the account is for you. It is not part of this mock.");
+    const account = ACCOUNT_PAGE.exec(at);
+    return account ? standIn(`Mock: here the page of @${account[1]} opens${account[2] === "waiting" ? ", at what waits" : ""}, as it is today. It is not part of this mock.`) : null;
 };
-window.addEventListener("hashchange", route);
-route();
+/** The view of the page's own that the address asks for; none: a note of the mock's stands there. */
+const viewNow = () => (window.location.hash === "#invite" || ACCOUNT_PAGE.test(window.location.hash) ? undefined : viewOf(window.location.hash, !!making.separate));
+
+// (`unread`: each time the list is opened its watches cannot be read, until Refresh. Told before the page is.)
+window.addEventListener("hashchange", () => {
+    if (viewNow()?.at === "list") opened = 0;
+});
+
+// THE PAGE ITSELF, as on a network: app.ts, with the mock's hooks, what the state opens with as being made, and the
+// mock's notes where a link leads to another page.
+mountApp(page, hooks, DRAWN, { account: (name, tab) => `#/${name}/${tab}`, makings, other: elsewhere });
+
+// (`name` in the address: typed into the form as a person would type it, the first time the form opens. Told after
+// the page is, which has drawn the form by then.)
+let typed = address.get("name");
+const typeName = () => {
+    const view = viewNow();
+    if (view?.at !== "form") return;
+    const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
+    if (typed && name && !view.edit) {
+        name.value = typed;
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    typed = null;
+};
+window.addEventListener("hashchange", typeName);
+typeName();
