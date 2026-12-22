@@ -26,26 +26,68 @@ const KEY = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const OTHER = Uint8Array.from({ length: 32 }, (_, i) => 255 - i);
 const DEFAULTS = { appearance: "auto", favourites: [] };
 
-/** The user's files (one file), the vault's key, a device, and a clock with timers run by hand. */
+/**
+ * The user's files (one file), the vault's key, a device, and a clock with timers run by hand.
+ *
+ * NOTHING HERE WAITS A NUMBER OF TURNS, OR ANY TIME. The vault's calls and the helper's digest of the file are the
+ * platform's WebCrypto, whose answers come back in a later turn of the event loop, and how many turns later is the
+ * machine's to say (a busy one, or one whose loop turns faster, takes more: this file once looked 50 turns after a
+ * timer and was red on such a machine with nothing wrong in the helper). So:
+ *   - `pass(ms)` only moves the clock and runs the timers that are due; it says how many it ran;
+ *   - a write is waited for BY THE HELPER'S OWN WORD: `written(settings)`, or the promise of `flush()` / `load()`.
+ */
 const world = () => {
-    const w = { file: null, writes: 0, reads: 0, time: 1000, timers: [] };
+    const w = { file: null, writes: 0, reads: 0, sealed: 0, time: 1000, timers: [] };
     w.store = { read: async () => (w.reads++, w.file), write: async (bytes) => void (w.writes++, (w.file = bytes)) };
-    w.seal = vaultFor(KEY, "alice", "home", "preferences");
-    w.read = async () => JSON.parse(new TextDecoder().decode(await w.seal.open(w.file)));
+    const vault = vaultFor(KEY, "alice", "home", "preferences");
+    /** (`sealed`: how often the vault was ASKED to seal, counted as it is asked: a write that has begun, landed or not.) */
+    w.seal = { seal: (plain) => (w.sealed++, vault.seal(plain)), open: vault.open };
+    w.read = async () => JSON.parse(new TextDecoder().decode(await vault.open(w.file)));
+    /** Which device each opened page is on. */
+    const on = new Map();
     w.device = () => {
-        const d = { text: null };
-        d.cache = { read: () => d.text, write: (text) => void (d.text = text) };
-        d.open = (more = {}) => openSettings({ account: "alice", app: "home", name: "preferences", defaults: DEFAULTS, cache: d.cache, seal: w.seal, store: w.store, debounceMs: 1500, now: () => w.time, later: (fn, ms) => (w.timers.push({ fn, at: w.time + ms }), w.timers.at(-1)), cancel: (t) => void (w.timers = w.timers.filter((x) => x !== t)), ...more });
+        const d = { text: null, kept: new Set() };
+        d.cache = {
+            read: () => d.text,
+            write: (text) => {
+                d.text = text;
+                for (const look of [...d.kept]) look();
+            },
+        };
+        d.open = (more = {}) => {
+            const s = openSettings({ account: "alice", app: "home", name: "preferences", defaults: DEFAULTS, cache: d.cache, seal: w.seal, store: w.store, debounceMs: 1500, now: () => w.time, later: (fn, ms) => (w.timers.push({ fn, at: w.time + ms }), w.timers.at(-1)), cancel: (t) => void (w.timers = w.timers.filter((x) => x !== t)), ...more });
+            on.set(s, d);
+            return s;
+        };
         return d;
     };
-    w.tick = async (ms) => {
+    /** Time passes: the clock moves on and the timers due by then are run. Says how many were run. Waits for nothing. */
+    w.pass = (ms) => {
         w.time += ms;
-        for (const t of w.timers.filter((t) => t.at <= w.time)) {
+        const due = w.timers.filter((t) => t.at <= w.time);
+        for (const t of due) {
             w.timers = w.timers.filter((x) => x !== t);
             t.fn();
         }
-        for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+        return due.length;
     };
+    /**
+     * THE WRITE ITSELF, WAITED FOR: the last thing the helper does in a write is to keep the device's copy again, and
+     * from then `unwritten` is false (what Home's page goes by to say where the settings are kept). Resolves at that
+     * keeping; at once where nothing is unwritten. A write that never ends is a test that never ends, which the
+     * runner reports.
+     */
+    w.written = (s) =>
+        new Promise((done) => {
+            const d = on.get(s);
+            const look = () => {
+                if (s.unwritten) return;
+                d.kept.delete(look);
+                done();
+            };
+            d.kept.add(look);
+            look();
+        });
     return w;
 };
 
@@ -102,22 +144,49 @@ test("a change is shown and kept on the device at once, and a burst of changes i
     const told = [];
     s.subscribe((v) => told.push(v.appearance));
     assert.deepEqual(s.get(), DEFAULTS);
+    let last = 0;
     for (const appearance of ["dark", "light", "dark", "light"]) {
         s.set({ appearance });
-        await w.tick(200);
+        last = w.time;
+        assert.equal(w.pass(200), 0, "200 ms after a change no write is started");
     }
     assert.equal(s.get().appearance, "light");
     assert.deepEqual(told, ["dark", "light", "dark", "light"]);
-    assert.equal(w.writes, 0, "nothing is written while the changes keep coming");
+    // NOTHING IS WRITTEN WHILE THE CHANGES KEEP COMING. Said by what the helper asked for, which is so at once on any
+    // machine: nothing of the store (a write here starts by reading the file, which this device never has), and of the
+    // clock ONE write, 1500 ms after the LAST change (each change took back the one asked for before it).
+    assert.deepEqual({ reads: w.reads, writes: w.writes }, { reads: 0, writes: 0 }, "the store is asked nothing while the changes keep coming");
+    assert.deepEqual(w.timers.map((t) => t.at), [last + 1500], "one write waits, 1500 ms after the last change");
     assert.equal(s.unwritten, true);
     assert.equal(JSON.parse(a.text).values.appearance, "light", "the device's copy has it at once");
-    await w.tick(1500);
+    assert.equal(w.pass(1500 - 200 - 1), 0, "1 ms short of 1500 ms after the last change: not yet");
+    assert.equal(w.pass(1), 1, "the one write is started");
+    await w.written(s);
     assert.equal(w.writes, 1);
     assert.equal(s.unwritten, false);
-    // The same value again is no change and no write.
+    assert.equal((await w.read()).values.appearance, "light", "and it is the last of the burst that is written");
+    // The same value again is no change and no write: none is asked for, and asked for outright there is none to make.
     s.set({ appearance: "light" });
-    await w.tick(5000);
+    assert.equal(w.timers.length, 0);
+    assert.equal(w.pass(5000), 0);
+    await s.flush();
     assert.equal(w.writes, 1);
+    // A SECOND BURST, now that there is a file to look at between the changes. Looking is an answer of the vault's,
+    // and by the time one has come back the helper has done all it can do unasked: a write begun by the change itself
+    // (and not by the clock) has asked the vault to seal by then, on any machine.
+    for (const appearance of ["dark", "auto"]) {
+        s.set({ appearance });
+        last = w.time;
+        assert.equal(w.pass(200), 0);
+        const file = await w.read();
+        assert.equal(w.sealed, 1, "the vault is asked to seal nothing while the changes keep coming");
+        assert.equal(file.values.appearance, "light", "and the file still has what was written before them");
+    }
+    assert.deepEqual(w.timers.map((t) => t.at), [last + 1500]);
+    assert.equal(w.pass(1500 - 200), 1);
+    await w.written(s);
+    assert.deepEqual({ writes: w.writes, sealed: w.sealed }, { writes: 2, sealed: 2 }, "one write for the second burst");
+    assert.equal((await w.read()).values.appearance, "auto");
 });
 
 test("another device of the same account reads what the first wrote", async () => {
@@ -139,8 +208,10 @@ test("the next page on a device starts from its copy, and the file wins over a c
     const w = world();
     const a = w.device();
     const b = w.device();
-    a.open().set({ appearance: "dark" });
-    await w.tick(2000);
+    const first = a.open();
+    first.set({ appearance: "dark" });
+    assert.equal(w.pass(2000), 1);
+    await w.written(first);
     await b.open().load();
     // B changes it; A's next page starts with what A last knew, then takes the file's.
     w.time += 10_000;
@@ -161,7 +232,7 @@ test("a change this device never wrote is written when the file can be reached, 
     const offline = a.open({ seal: undefined, store: undefined });
     assert.equal(offline.remote, false);
     offline.set({ appearance: "dark" });
-    await w.tick(5000);
+    assert.equal(w.pass(5000), 0, "with no file to write to, no write is asked for");
     assert.equal(await offline.load(), false);
     assert.equal(w.writes, 0);
     assert.equal(offline.unwritten, true);
@@ -220,7 +291,8 @@ test("THE VAULT IS ASKED ONLY WHEN THE FILE CHANGED: the same file as last time 
     const a = w.device();
     const first = a.open();
     first.set({ appearance: "dark" });
-    await w.tick(1500);
+    assert.equal(w.pass(1500), 1);
+    await w.written(first);
     // The next page on this device: the file is the one this device wrote, and nothing is opened.
     let opened = 0;
     const counting = { seal: w.seal.seal, open: async (sealed) => (opened++, w.seal.open(sealed)) };
@@ -233,7 +305,8 @@ test("THE VAULT IS ASKED ONLY WHEN THE FILE CHANGED: the same file as last time 
     const b = w.device().open();
     await b.load();
     b.set({ appearance: "light" });
-    await w.tick(1500);
+    assert.equal(w.pass(1500), 1);
+    await w.written(b);
     const again = a.open({ seal: counting });
     assert.equal(await again.load(), true);
     assert.equal(opened, 1);
@@ -253,19 +326,25 @@ test("A DEVICE THAT HAS NOT READ THE FILE WRITES NOTHING OVER IT: its first chan
     const a = w.device().open();
     await a.load();
     a.set({ appearance: "light", favourites: ["forum", "tokens"] });
-    await w.tick(1500);
+    assert.equal(w.pass(1500), 1);
+    await w.written(a);
     // A new device, changed before it ever loaded.
     const b = w.device().open();
     b.set({ appearance: "dark" });
-    await w.tick(1500);
+    assert.equal(w.pass(1500), 1);
+    await w.written(b);
     assert.deepEqual((await w.read()).values, { appearance: "dark", favourites: ["forum", "tokens"] });
     assert.deepEqual(b.get(), { appearance: "dark", favourites: ["forum", "tokens"] });
+    assert.equal(w.writes, 2, "one write each");
     // ... and where the file cannot be opened (the vault is locked), nothing is written at all.
-    const before = w.writes;
     const locked = { seal: w.seal.seal, open: async () => { throw new Error("locked"); } };
     const c = w.device().open({ seal: locked });
     c.set({ favourites: [] });
-    await w.tick(1500);
-    assert.equal(w.writes, before);
+    assert.equal(w.pass(1500), 1);
+    // (The write that was due reads the file first and cannot open it. `flush` asks for it again, goes the same way,
+    // and is this page's own promise for the try: that is what is waited for.)
+    await c.flush();
+    assert.equal(w.writes, 2);
     assert.equal(c.unwritten, true);
+    assert.deepEqual((await w.read()).values, { appearance: "dark", favourites: ["forum", "tokens"] }, "the file is as it was");
 });
