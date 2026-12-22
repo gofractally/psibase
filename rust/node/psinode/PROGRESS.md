@@ -79,7 +79,7 @@ the node behind `rs3` (run 3 is the record: 35 of 37, see above).
 
 # Progress (integration: branch `rust-node-integrate`)
 
-Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-integrate`
+Started 2026-12-02 in the worktree `<home>/psibase-rust-integrate`
 (`rust-node` at `667e3c8ce`, merging `rust-node-sync` at `4319b6a73`).
 Updated after each step. Scratch: `/tmp/psinode-rs-integ-*` (build logs in
 `/tmp/psinode-rs-integ-build/`). Judgment calls are listed as they are made
@@ -381,7 +381,7 @@ Started from `5efda97e1` (accepted; `rust-node` on GitHub is that commit).
 
 | # | Step | State |
 |---|---|---|
-| F1 | every script default and NOTES.md names `/Users/dlarimer/psibase-cpp-reference` instead of the live build tree; fixtures that read the tree re-recorded; offline tests of both workspaces | done. 20 files changed path (the five recorded fixture files that *mention* the live tree as where they were recorded are left as records). `psinode-http/tests/data/recorded-unbooted.json` re-recorded against the frozen copy: 4 of 413 exchanges changed (x-admin's `/`, `/` as a browser, `/index.html`, `/common/common-lib.js`: the rebuilt XAdmin package). No other test reads the tree. `psinode --help` of the frozen copy equals the fixture. `cargo test --offline --no-fail-fast`: `rust/` (the seven node crates) 159 passed, 0 failed, 12 ignored; node workspace (`--workspace`) 138 passed, 0 failed, 1 ignored. Missing from the frozen copy: `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services` (none used by the gate, the HTTP differential or the option check; the two `cpp-reference/build.sh` need the second and third) |
+| F1 | every script default and NOTES.md names `<home>/psibase-cpp-reference` instead of the live build tree; fixtures that read the tree re-recorded; offline tests of both workspaces | done. 20 files changed path (the five recorded fixture files that *mention* the live tree as where they were recorded are left as records). `psinode-http/tests/data/recorded-unbooted.json` re-recorded against the frozen copy: 4 of 413 exchanges changed (x-admin's `/`, `/` as a browser, `/index.html`, `/common/common-lib.js`: the rebuilt XAdmin package). No other test reads the tree. `psinode --help` of the frozen copy equals the fixture. `cargo test --offline --no-fail-fast`: `rust/` (the seven node crates) 159 passed, 0 failed, 12 ignored; node workspace (`--workspace`) 138 passed, 0 failed, 1 ignored. Missing from the frozen copy: `rust/release/cargo-psibase`, `_deps/simdjson-src/include`, `native/external/psizam-wasmtime/cargo/release/libpsizam_wasmtime_shim.a`, `native/libraries/net/test/`, `share/psibase/services` (none used by the gate, the HTTP differential or the option check; the two `cpp-reference/build.sh` need the second and third) |
 | F2 | merge `rust-node-snapshot` (`6782456b2`); the load-snapshot tool on the current option code; offline tests incl. its 8; `sync_live.py` snapshot, snapshot-cluster, single | merged (`0b4201875`): 4 conflicts (`lib.rs`, `live/sync_live.py`, `PROGRESS.md`, `NOTES.md`); `Cargo.toml`, `status.rs` and the rest merged by themselves; the tool has its own two-argument reader and needed no port (its database open now uses the node's arguments). Offline: node workspace 152 passed, 0 failed; `rust/` 159 passed; the 8 snapshot tests pass with the capture (11 s). Live with the unified binary (HTTP on) and the frozen reference: see below |
 
 Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
@@ -395,13 +395,13 @@ Runs after the snapshot merge (`/tmp/psinode-rs-integ-build/live3-*.log`):
 
 # T20 (peers through services): branch `rust-node-peers`
 
-Worktree `/Users/dlarimer/psibase-rust-peers`, from `01d7d7f2e`. Updated
+Worktree `<home>/psibase-rust-peers`, from `01d7d7f2e`. Updated
 after each step. Scratch `/tmp/psinode-rs-peers-*`; logs of the live runs
 `/tmp/psinode-rs-peers-build/live-*.log`. The live phase is
 `live/sync_live.py --phase peers [--peers-parts serve,connect,reconnect,duplicates,snapshot,robust]`:
 
     perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
-      --build /Users/dlarimer/psibase-cpp-reference \
+      --build <home>/psibase-cpp-reference \
       --state-dump /tmp/psinode-rs-peers-build/state-dump.wasm \
       --phase peers --time-limit 1450 --work /tmp/psinode-rs-peers-runN
 
@@ -512,11 +512,11 @@ Next: cargo test of all crates + clippy, commit; then `sync_live.py --phase snap
 Live command (from the repository root):
 
     perl -e 'alarm 1500; exec @ARGV' python3 rust/node/psinode/live/sync_live.py \
-      --build /Users/dlarimer/psibase-tokens-build \
+      --build <home>/psibase-tokens-build \
       --state-dump /tmp/psinode-rs-snap-build/state-dump.wasm \
       --phase snapshot --time-limit 1450 --work /tmp/psinode-rs-snap-runN --keep
 
-(`state-dump.wasm` copied from `/Users/dlarimer/psibase-rust-node/rust/psinode-difftest/state-dump/target/wasm32-wasip1/release/`.)
+(`state-dump.wasm` copied from `<home>/psibase-rust-node/rust/psinode-difftest/state-dump/target/wasm32-wasip1/release/`.)
 | live `--phase snapshot` run 1 | **PASSED: 64 checks, 0 failed** (log and out kept in `/tmp/psinode-rs-snap-build/keep/`) | file: snapshot at block 219 of a 220-block chain, 1,525 rows equal to the C++ tool's load; 14 corrupted files, both tools the same words, Rust db empty after each; receive: rsp loaded block 219 from C++ e (5 headers, 25 parts, 1,517 rows); corrupt relays: same reason as C++ ("State checksum does not match", "signature invalid"), clean retry loads; serve: C++ h from rss (file-loaded), C++ h2 from rsp (p2p-loaded), states byte-identical to the producer's (1,684 rows), nothing above info in their logs; follow 70 s lag <= 1; create-snapshot: rsg/rsf/rss byte-identical to the producer's (38,174,783 bytes), p2p-loaded Rust nodes byte-identical to p2p-loaded C++ g (38,174,751: the empty block proofs) |
 | caveat of run 1 | the `--blocks` file check used a file made without `--blocks` (script bug, fixed): rerun needed | |
 | live `--phase snapshot` run 2 (script with the `--blocks` fix; final binary) | **PASSED: 64 checks, 0 failed** | snapshot at block 219; `--blocks` file: both tools load it, 1,953 rows equal (218 block log rows, 218 proofs), 75,667,157-byte dumps identical; the rest as run 1 (producer ended on 315; create-snapshot 38,174,855 bytes identical for a, e, rsg, rsf, rss; 38,174,823 for g, h, h2, cpart, csnapsig, rsp, rspart, rssnapsig) |
@@ -537,11 +537,11 @@ Live command (from the repository root):
 
 # Production (plan T23, T24, T25; branch `rust-node-produce`)
 
-Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-produce`
+Started 2026-12-02 in the worktree `<home>/psibase-rust-produce`
 (`rust-node` at `9d554e53a`). Updated after each step, so that a restart
 loses nothing. Scratch: `/tmp/psinode-rs-prod-*`; build directory
 `CARGO_TARGET_DIR=/tmp/psinode-rs-prod-build/target` (logs beside it).
-C++ reference: `/Users/dlarimer/psibase-cpp-reference` (read-only).
+C++ reference: `<home>/psibase-cpp-reference` (read-only).
 
 Order of work: A (single producer, T23) -> B (CFT as a producer, T24) ->
 C (BFT as a producer, joint consensus, T25).
@@ -636,7 +636,7 @@ directory (4.7 GB; delete at will).
 
 # Progress (merge of T20 with T23 to T25: branch `rust-node-merge2`)
 
-Started 2026-12-02 in the worktree `/Users/dlarimer/psibase-rust-merge2`
+Started 2026-12-02 in the worktree `<home>/psibase-rust-merge2`
 (`rust-node` at `32fdaa90b`, merging `rust-node-peers` at `00367a7c3`).
 Scratch: `/tmp/psinode-rs-merge2-*` (build and run logs in
 `/tmp/psinode-rs-merge2-build/`). Updated after each step.

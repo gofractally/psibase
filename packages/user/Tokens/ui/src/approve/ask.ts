@@ -4,7 +4,7 @@ import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts
 // (main.ts) reads a request from the wallet's client plugin by its id and
 // draws what these functions say.
 //
-// The flow is the owner's (.claude/skills/psibase-app/SKILL.md, "Asking
+// The flow is the owner's (.agents/skills/psibase-app/references/asking-another-app.md, "Asking
 // another app for something"). What matters here:
 //   - Everything shown comes from the RECORD the plugin kept when the
 //     request was made. The address carries the id and nothing else.
