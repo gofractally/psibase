@@ -328,7 +328,8 @@ function Balances(props: { market: Market; balances: Balance[]; marginBalances: 
                                 <td className="hide-n dim">{b.wallet === null ? "—" : amount(b.wallet, t.precision)}</td>
                                 <td className="act">
                                     <button className="mini" data-fund="deposit" onClick={() => page.open({ kind: "fund", what: "deposit", token: t.id })}>Deposit</button>
-                                    {(has || mg > 0n) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id })}>Withdraw</button>}
+                                    {/* (to the wallet: from Spot where there is some; from the margin account of the market shown where what there is of the token is there alone) */}
+                                    {(has || (features.margin && mg > 0n)) && <button className="mini" data-fund="withdraw" onClick={() => page.open({ kind: "fund", what: "withdraw", token: t.id, ...(has ? {} : { place: "MARGIN" as const }) })}>Withdraw</button>}
                                     {on && <button className="mini" data-mk={on.id} onClick={() => page.go(on.id)}>Trade</button>}
                                     {features.stage2 && !features.margin && !of && (has || mg > 0n) && <button className="mini" data-transfer={t.id} onClick={() => page.open({ kind: "transfer", token: t.id })}>Transfer</button>}
                                     {features.margin && inMargin !== null && (has || mg > 0n) && <button className="mini" data-move={t.id} onClick={() => props.openMargin({ kind: "move", market: props.market.id, dir: has ? "in" : "out", token: t.id })}>Transfer</button>}

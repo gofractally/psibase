@@ -24,7 +24,7 @@
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
@@ -45,7 +45,7 @@ import "../margin.css";
 /** The sheets of the margin account of one market. */
 /** The two places outside a margin account that funds come from and go to: the person's wallet, and the exchange balance (Spot). */
 export type Outside = "WALLET" | "SPOT";
-/** `move`: the Transfer dialog, into the account (`in`) or out of it; `place`, `token`: the other place and the token it opens with (absent: the dialog's own choice). */
+/** `move`: the Transfer dialog of a margin account, into the account (`in`) or out of it; `place`, `token`: the other place and the token it opens with (absent: the dialog's own choice). */
 export type MarginSheet = { kind: "close"; market: MarketId } | { kind: "stops"; market: MarketId } | { kind: "move"; market: MarketId; dir: "in" | "out"; place?: Outside; token?: TokenId };
 
 type OrderType = "limit" | "market" | "stop";
@@ -201,13 +201,14 @@ function Liq({ at, later = null, px, warn, id, mark }: { at: Two; later?: Two | 
 }
 
 /** What the margin account of a market is, from the queries the page holds open: the plugin's own answers. */
-function useAccount(id: MarketId) {
-    const page = usePage(), { hooks } = page, who = page.user ?? "", m = page.markets.find((x) => x.id === id); // prettier-ignore
-    const answer = useLive(`mg-pos:${who}:${id}`, page.user ? () => hooks.positions(id) : null);
-    const mm = useLive(`mg-mkt:${id}`, () => hooks.margin_market(id)) ?? null;
+function useAccount(id: MarketId | null) {
+    const page = usePage(), { hooks } = page, who = page.user ?? "", m = id === null ? undefined : page.markets.find((x) => x.id === id); // prettier-ignore
+    // (`id` null: no margin account is meant, and nothing is asked)
+    const answer = useLive(`mg-pos:${who}:${id}`, page.user && id !== null ? () => hooks.positions(id) : null);
+    const mm = useLive(`mg-mkt:${id}`, id !== null ? () => hooks.margin_market(id) : null) ?? null;
     const position = readRows(answer).find((p) => p.market === id);
-    // (`unread`: the account could not be read, which is not an account with nothing in it: `NO_BALANCES`)
-    return { m, mm, position, held: position?.held ?? NOTHING, owes: position?.owes ?? null, needed: mm?.open_margin_ppm ?? 0, unread: unreadOf(answer) };
+    // (`unread`: the account could not be read, which is not an account with nothing in it: `NO_BALANCES`; `answered`: it was said, read or not)
+    return { m, mm, position, held: position?.held ?? NOTHING, owes: position?.owes ?? null, needed: mm?.open_margin_ppm ?? 0, unread: unreadOf(answer), answered: answer !== undefined };
 }
 /** A refusal's amounts and tokens in this market's words (`view.ts`, `refusalSays`). `counted`: the token an order's or a move's amount is of. */
 function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
@@ -842,8 +843,14 @@ export function MarginSheets({ sheet, close, balances }: { sheet: MarginSheet | 
     const k = JSON.stringify(sheet);
     if (sheet.kind === "close") return <CloseSheet key={k} market={sheet.market} close={close} />;
     if (sheet.kind === "stops") return <StopsSheet key={k} market={sheet.market} close={close} />;
-    return <TransferSheet key={k} market={sheet.market} dir={sheet.dir} place={sheet.place} token={sheet.token} close={close} balances={balances} />;
+    return <TransferSheet key={k} anchor="MARGIN" market={sheet.market} out={sheet.dir === "out"} other={sheet.place} token={sheet.token} close={close} balances={balances} />;
 }
+
+/**
+ * An ask made from INSIDE a sheet other than by its own button (the Transfer dialog's "Show"): what it answers is said
+ * in the sheet's line, where the person is.
+ */
+const SheetTell = createContext<(answer: Promise<Answered | null>) => void>(() => undefined);
 
 /**
  * The frame of a sheet, as the page's own (dialogs.tsx): while the sheet knows what it would send would be refused
@@ -882,7 +889,9 @@ function Frame(props: { title: ReactNode; ok: string; /** What is said of a pres
         if (refused) return setMsg(refused);
         props.close();
     };
+    const tell = (answer: Promise<Answered | null>) => void answer.then((refused) => setMsg(refused ?? ""));
     return (
+        <SheetTell.Provider value={tell}>
         <dialog id="dlg" className="mdlg" ref={ref} onClose={props.close} onCancel={props.close}>
             <form method="dialog" onSubmit={(e) => { e.preventDefault(); void go(); }} onChange={() => setMsg("")}>
                 <h3>{props.title}</h3>
@@ -894,6 +903,7 @@ function Frame(props: { title: ReactNode; ok: string; /** What is said of a pres
                 </div>
             </form>
         </dialog>
+        </SheetTell.Provider>
     ); // prettier-ignore
 }
 const Seg = <T extends string | number>({ id, items, value, set }: { id: string; items: [T, ReactNode][]; value: T; set: (v: T) => void }) => (
@@ -1115,71 +1125,142 @@ const SwapIcon = () => (
         <path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5" />
     </svg>
 );
+/** "Show" in a sheet: the wallet is asked to let this app read what it holds, and what it answers is said in the sheet. */
+function Show() {
+    const page = usePage(), tell = useContext(SheetTell); // prettier-ignore
+    return <button type="button" className="mini" id="mv-read" onClick={() => tell(page.read())}>Show</button>;
+}
 /**
- * TRANSFER: between the margin account of a market and the wallet or the exchange balance (Spot), either way. ONE
- * dialog, whatever opens it (the form's button and its head, a position's two buttons, Balances' Transfer), with the
- * two places and the token set by what opened it. "From", "To" and "Amount" stand on one grid, the labels one column
- * and the boxes one width; a press between From and To turns the two round. One of the two is always the margin
- * account, a plain value; the other is the choice Wallet | Spot. THE TOKEN IS CHOSEN AT THE AMOUNT: it is the
- * amount's unit, and nothing in the dialog names it again. Under the amount, what the From place has of it
- * ("Available": of the margin account, the most that can leave now), and Max, which fills the amount with it.
- * What the transfer repays, what is owed after it, the most that can leave and why it would be refused are the
- * plugin's (`margin_move`). THE BUTTON IS OFF WHILE THE DIALOG KNOWS THE TRANSFER WOULD BE REFUSED, with the reason in
- * its message line: more than the wallet has; what the plugin says; and, out of an account whose loan its funds do
- * not carry, that (the reason a position's own button is off with). WITH NOTHING ENTERED IT IS OFF AND NO WORDS ARE
- * SAID: an empty field asks for itself, and the line is for what would be refused.
+ * TRANSFER: THE ONE DIALOG BY WHICH FUNDS GO FROM ONE PLACE TO ANOTHER, whatever opens it: the wallet, the exchange
+ * balance (Spot), and the margin account of a market, each pair either way. Balances' Deposit and Withdraw and the spot
+ * form's Deposit open it (wallet to Spot; Spot, or the margin account, to the wallet), as do the margin form's button
+ * and its head, a position's two buttons and Balances' Transfer (the margin account and the wallet or Spot). The two
+ * places and the token are set by what opened it.
+ * "From", "To" and "Amount" stand on one grid, the labels one column and the boxes one width; a press between From
+ * and To turns the two round. ONE OF THE TWO PLACES STANDS PLAIN (`anchor`: the margin account, opened from a margin
+ * entry; the wallet, opened by Deposit or Withdraw) AND THE OTHER IS A CHOICE OF AT MOST TWO: of a margin account,
+ * Wallet | Spot; of the wallet, Spot | the open market's margin account where that market's margin is open and the
+ * token is one of its two (`market`), and Spot alone, plain, where it is not. Never a choice of three.
+ * THE TOKEN IS THE AMOUNT'S UNIT, and nothing in the dialog names it again: between the wallet and Spot, the token it
+ * was opened for; with a margin account as a place, chosen at the amount from the market's two.
+ * Under the amount, what the From place has of it ("Available": of the wallet or Spot, the balance to its last digit;
+ * of the margin account, the most that can leave now), and Max, which fills the amount with it. WHAT THE WALLET HAS IS THE WALLET'S TO SAY: where it has not let this app
+ * read, "Show" stands for the figure (the wallet's one question) and a transfer goes for the wallet to answer.
+ * What a transfer of a margin account repays, what is owed after it, the most that can leave and why it would be
+ * refused are the plugin's (`margin_move`). THE BUTTON IS OFF WHILE THE DIALOG KNOWS THE TRANSFER WOULD BE REFUSED,
+ * with the reason in its message line: more than the wallet or Spot has; what the plugin says; and, out of an account
+ * whose loan its funds do not carry, that (the reason a position's own button is off with). WITH NOTHING ENTERED IT
+ * IS OFF AND NO WORDS ARE SAID: an empty field asks for itself, and the line is for what would be refused.
+ * THE TURN IS OFF WHERE THE DIALOG KNOWS NOTHING COULD GO THE OTHER WAY (`back`): the place funds would then leave
+ * holds none, or is a margin account whose loan its funds do not carry.
+ * BALANCES THAT COULD NOT BE READ (`NO_BALANCES`, view.ts): a dash for the figure and the button off with that reason.
+ * A transfer from the wallet to Spot rests on the wallet's own figure alone: where the balances could not be read the
+ * wallet's own list is asked for it, and where that says it the transfer is as on any day.
  * THE WORD: nothing here says "collateral". Funds in a margin account are collateral only where a loan stands, and
  * the dialog is the same with a loan and without one.
  */
-function TransferSheet({ market: id, dir, place: place0, token: token0, close, balances }: { market: MarketId; dir: "in" | "out"; place?: Outside; token?: TokenId; close: () => void; balances: Balance[] }) {
-    const page = usePage(), { hooks, features } = page, { m, held, owes, needed, unread } = useAccount(id); // prettier-ignore
-    // (the account, or the balances, could not be read: no figure of either, the reason in the line, the button off)
-    const lost = noBalances(page.unread.balances ?? unread);
-    const [into, setInto] = useState(dir === "in");
-    const [placed, setPlace] = useState<Outside | null>(place0 ?? null);
+export function TransferSheet({ anchor, market: id, out, other: other0, token: token0, within, open, close, balances }: {
+    /** The place that stands plain. */
+    anchor: "MARGIN" | "WALLET";
+    /** The market whose margin account is a place (null: none is, and the places are the wallet and Spot). */
+    market: MarketId | null;
+    /** Funds leave the plain place (else they come to it). */
+    out: boolean;
+    /** The other place and the token it opens with (absent: the dialog's own choice). */
+    other?: MoveTo; token?: TokenId;
+    /** Between the wallet and Spot: the market it was opened from, whose name for the token is used (absent: as outside any market), and the market shown. */
+    within?: MarketId; open?: Market;
+    close: () => void; balances: Balance[];
+}) {
+    const page = usePage(), { hooks, features } = page, { m, held, owes, needed, unread, answered } = useAccount(id); // prettier-ignore
+    const [leaves, setLeaves] = useState(out);
+    const [placed, setPlace] = useState<MoveTo | null>(other0 ?? null);
     const [chosen, setToken] = useState<TokenId | null>(token0 ?? null);
     const [text, setText] = useState("");
-    // (nothing chosen: out of the account, the token it holds; into it, the quote token)
-    const token = !m ? 0 : chosen !== null && (chosen === m.base.id || chosen === m.quote.id) ? chosen : !into && held.base > 0n ? m.base.id : m.quote.id;
-    const row = balances.find((x) => x.token.id === token), wallet = row?.wallet ?? null, spot = row?.spot ?? 0n; // prettier-ignore
-    // (no place chosen: the exchange balance; into the account, the wallet where the exchange balance has none of the token)
-    const place: Outside = placed ?? (into && !lost && spot === 0n ? "WALLET" : "SPOT");
-    const to: MoveTo = into ? "MARGIN" : place;
-    const t = m ? tokenOf(m, token) : undefined, v = t ? parseAmount(text, t.precision) : 0n; // prettier-ignore
-    const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${to}`, m && page.user ? () => hooks.margin_move(id, token, v, to) : null);
+    /** A margin account is one of the two places. */
+    const margin = !!m && (anchor === "MARGIN" || placed === "MARGIN");
+    // (the account, or the balances, could not be read: no figure of either, the reason in the line, the button off)
+    const lost = noBalances(page.unread.balances ?? (margin ? unread : null));
+    // (with a margin account, nothing chosen: out of the account, the token it holds; into it, the quote token)
+    const token = !margin || !m ? (chosen ?? 0) : chosen !== null && (chosen === m.base.id || chosen === m.quote.id) ? chosen : anchor === "MARGIN" && leaves && held.base > 0n ? m.base.id : m.quote.id;
+    const read0 = balances.find((x) => x.token.id === token);
+    // (of a margin account, no place chosen: the exchange balance; into the account, the wallet where the exchange balance has none of the token)
+    const other: MoveTo = anchor === "WALLET" ? (margin ? "MARGIN" : "SPOT") : (placed ?? (!leaves && !lost && (read0?.spot ?? 0n) === 0n ? "WALLET" : "SPOT"));
+    const from: MoveTo = leaves ? anchor : other, to: MoveTo = leaves ? other : anchor; // prettier-ignore
+    // FROM THE WALLET TO SPOT THE TRANSFER RESTS ON WHAT THE WALLET HAS, not on what the exchange holds. Where the
+    // balances could not be read the wallet's own list is asked for its figure; where that cannot be had either it is
+    // not known: "—", and the button off with that reason (`asking`: the wallet's own list has not answered yet).
+    const deposit = from === "WALLET" && to === "SPOT";
+    const own = useLive(`fund-own:${page.user}`, lost && deposit ? () => hooks.wallet_tokens : null);
+    const row = lost ? (deposit ? own?.find((b) => b.token.id === token) : undefined) : read0;
+    const wallet = row?.wallet ?? null, spot = row?.spot ?? 0n; // prettier-ignore
+    const unknown = lost && (!deposit || own === null) ? lost : null, asking = !!lost && deposit && own === undefined; // prettier-ignore
+    // (between the wallet and Spot, the token the dialog was opened for is its token for as long as it is open, whatever is read of it since)
+    const opened = useRef<TokenInfo | undefined>(undefined);
+    const t = margin && m ? tokenOf(m, token) : (row?.token ?? (opened.current?.id === token ? opened.current : undefined) ?? [m?.base, m?.quote, open?.base, open?.quote].find((x) => x?.id === token));
+    const v = t ? parseAmount(text, t.precision) : 0n;
+    const quote = useLive(`mg-mv:${page.user}:${id}:${token}:${v}:${to}`, margin && m && page.user ? () => hooks.margin_move(m.id, token, v, to) : null);
     const refusal = useRefusal(m, t);
-    if (!m || !t) return null;
-    // (from the wallet the move's quote says what the deposit does to the account; what the wallet has is the wallet's to say)
-    const fromWallet = into && place === "WALLET";
-    const available: Quantity | null = lost ? null : fromWallet ? wallet : into ? spot : (quote?.most ?? null);
-    const short = fromWallet && wallet !== null && v > wallet;
-    const no = quote && !fromWallet ? refusal(quote.refused, quote.refusal) : null;
-    const why = lost ?? (!into && owes && !owes.holds ? `Margin level under ${times(needed)}` : v === 0n ? null : short ? "Not enough in wallet" : (no?.says ?? null));
-    const does = quote && !quote.refused && v > 0n ? quote : null, owed = owes ? tokenOf(m, owes.token) : null; // prettier-ignore
+    if (!t || (anchor === "MARGIN" && !m)) return null;
+    if (!margin) opened.current = t;
+    // (from the wallet into a margin account the move's quote says what the deposit does to the account; what the wallet has is the wallet's to say)
+    const available: Quantity | null = unknown || asking ? null : from === "WALLET" ? wallet : from === "SPOT" ? spot : (quote?.most ?? null);
+    const no = margin && quote && from !== "WALLET" ? refusal(quote.refused, quote.refusal) : null;
+    const under = owes && !owes.holds ? `Margin level under ${times(needed)}` : null;
+    const why =
+        unknown ??
+        (from === "MARGIN" && under ? under
+        : v === 0n ? null
+        : from === "WALLET" ? (wallet !== null && v > wallet ? "Not enough in wallet" : null)
+        : margin ? (no?.says ?? null)
+        : v > spot ? "Not enough balance" : null); // prettier-ignore
+    const does = margin && quote && !quote.refused && v > 0n ? quote : null, owed = m && owes ? tokenOf(m, owes.token) : null; // prettier-ignore
     const send = () =>
-        v === 0n ? null : into ? (place === "WALLET" ? hooks.deposit(token, v, "MARGIN", id, false) : hooks.to_margin(id, token, v)) : place === "WALLET" ? hooks.withdraw_margin(id, token, v) : hooks.to_spot(id, token, v);
-    const outside = <Seg id="mv-place" items={[["WALLET", "Wallet"], ["SPOT", "Spot"]]} value={place} set={(p) => { setPlace(p); setText(""); }} />; // prettier-ignore
-    const account = <span className="place" id="mv-margin">Margin <Pair m={m} /></span>; // prettier-ignore
+        v === 0n ? null
+        : from === "WALLET" ? hooks.deposit(token, v, to === "MARGIN" ? "MARGIN" : "SPOT", to === "MARGIN" && m ? m.id : null, false)
+        : from === "SPOT" ? (to === "MARGIN" && m ? hooks.to_margin(m.id, token, v) : hooks.withdraw(token, v))
+        : !m ? null
+        : to === "WALLET" ? hooks.withdraw_margin(m.id, token, v) : hooks.to_spot(m.id, token, v); // prettier-ignore
+    // THE TURN: what the To place is known to hold of what could be transferred (null: not known). Of a margin account,
+    // of either of its market's two tokens; between the wallet and Spot, of the dialog's token.
+    const holds = (x: TokenId): Quantity | null => {
+        if (lost) return null;
+        if (to === "MARGIN") return m && answered ? (x === m.base.id ? held.base : held.quote) : null;
+        const r = balances.find((b) => b.token.id === x);
+        return r ? (to === "WALLET" ? r.wallet : r.spot) : null;
+    };
+    const back = to === "MARGIN" && under ? under : (margin && m ? [m.base.id, m.quote.id] : [token]).every((x) => holds(x) === 0n) ? `Nothing in ${to === "WALLET" ? "wallet" : to === "SPOT" ? "Spot" : "Margin"}` : null;
+    const says = (p: MoveTo) => (p === "WALLET" ? "Wallet" : p === "SPOT" ? "Spot" : <>Margin {m && <Pair m={m} />}</>);
+    const choices: MoveTo[] = anchor === "MARGIN" ? ["WALLET", "SPOT"] : m ? ["SPOT", "MARGIN"] : ["SPOT"];
+    const chooses = choices.length > 1
+        ? <Seg id="mv-place" items={choices.map((p): [MoveTo, ReactNode] => [p, says(p)])} value={other} set={(p) => { setPlace(p); setText(""); }} />
+        : <span className="place" id="mv-spot">{says(other)}</span>; // prettier-ignore
+    const stands = <span className="place" id={anchor === "MARGIN" ? "mv-margin" : "mv-wallet"}>{says(anchor)}</span>; // prettier-ignore
+    const unit = <Tok t={t} m={within === undefined ? null : page.markets.find((x) => x.id === within)} />;
     return (
-        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={!quote || v === 0n} close={close} send={send}>
-            <div className="tgrid" id="mv" data-from={into ? place : "MARGIN"} data-to={to}>
+        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} close={close} send={send}>
+            <div className="tgrid" id="mv" data-from={from} data-to={to}>
                 <span className="lbl" id="mv-l-from">From</span>
-                <div id="mv-from">{into ? outside : account}</div>
-                <button type="button" className="swap" id="mv-swap" aria-label="Swap From and To" title="Swap From and To" onClick={() => { setInto(!into); setText(""); }}><SwapIcon /></button>
+                <div id="mv-from">{leaves ? stands : chooses}</div>
+                <button type="button" className="swap" id="mv-swap" aria-label="Swap From and To" title={back ?? "Swap From and To"} disabled={back !== null} onClick={() => { setLeaves(!leaves); setText(""); }}><SwapIcon /></button>
                 <span className="lbl" id="mv-l-to">To</span>
-                <div id="mv-to">{into ? account : outside}</div>
+                <div id="mv-to">{leaves ? chooses : stands}</div>
                 <label className="lbl" htmlFor="mv-amt">Amount</label>
                 <div className="tamt">
-                    <div className="inp"><Figure id="mv-amt" placeholder="0" value={text} set={setText} places={t.precision} /></div>
-                    <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />
+                    <div className="inp"><Figure id="mv-amt" placeholder="0" value={text} set={setText} places={t.precision} />{!margin && <em id="mv-unit">{unit}</em>}</div>
+                    {margin && m && <Seg id="mv-token" items={[[m.quote.id, <Tok key="q" t={m.quote} m={m} />], [m.base.id, <Tok key="b" t={m.base} m={m} />]]} value={token} set={(x) => { setToken(x); setText(""); }} />}
                 </div>
-                {(available !== null || lost) && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{available === null ? "—" : read(available, t)}</b><button type="button" className="mini" id="mv-max" disabled={!available} onClick={() => setText(fieldText(available ?? 0n, t.precision))}>Max</button></div>}
+                {from === "WALLET" && wallet === null && !unknown && !asking
+                    ? <div className="avail" id="mv-r-avail"><span>Available</span><Show /></div>
+                    : (available !== null || unknown || asking) && <div className="avail" id="mv-r-avail"><span>Available</span><b id="mv-avail">{available === null ? "—" : from === "MARGIN" ? read(available, t) : exact(available, t.precision)}</b><button type="button" className="mini" id="mv-max" disabled={!available} onClick={() => setText(fieldText(available ?? 0n, t.precision))}>Max</button></div>}
             </div>
-            <div className="sum">
-                {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} <Tok t={t} m={m} /> of your loan</b></div>}
-                {does && owed && does.owes_after > 0n && does.repays > 0n && <div><span>Owed after</span><b id="mv-owed">≈ {read(does.owes_after, owed)} <Tok t={owed} m={m} /></b></div>}
-                {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" after={!!does} /></div>}
-            </div>
+            {margin && m && (
+                <div className="sum">
+                    {does && does.repays > 0n && <div><span>Repays</span><b id="mv-repays">≈ {read(does.repays, t)} <Tok t={t} m={m} /> of your loan</b></div>}
+                    {does && owed && does.owes_after > 0n && does.repays > 0n && <div><span>Owed after</span><b id="mv-owed">≈ {read(does.owes_after, owed)} <Tok t={owed} m={m} /></b></div>}
+                    {features.margin_level && owes && (does ? does.level_after : owes.level) != null && <div><span>{does ? "Margin level after" : "Margin level"}</span><LevelBar ppm={(does ? does.level_after : owes.level) ?? 0} needed={needed} standing={(does ? does.holds_after : owes.holds) ? "ok" : "under"} id="mv-after" after={!!does} /></div>}
+                </div>
+            )}
         </Frame>
     ); // prettier-ignore
 }

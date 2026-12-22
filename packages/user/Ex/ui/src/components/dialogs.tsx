@@ -1,9 +1,11 @@
-// THE SHEETS over the page: deposit and withdraw, transfer, entering and
-// leaving the pool, a sale of pool shares, a new market, an order's time,
-// and (stage 2) a lending order's move.
+// THE SHEETS over the page: entering and leaving the pool, a sale of pool
+// shares, a new market, an order's time, and (stage 2) the transfer of the
+// design before and a lending order's move. DEPOSIT AND WITHDRAW OPEN THE
+// PAGE'S ONE TRANSFER DIALOG (components/margin.tsx, `TransferSheet`), set
+// between the wallet and Spot.
 import { type KeyboardEvent, type ReactNode, createContext, useContext, useEffect, useRef, useState } from "react";
 
-import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, Target, TokenInfo } from "../hooks";
+import type { Balance, MarginBalance, Market, Order, OrderExtra, PoolEntry, Quantity, Ratio, Receipt, TokenInfo } from "../hooks";
 import { first } from "../lib/history";
 import { isShortName, shortFromHandle, shortName } from "../lib/names";
 import { amount as show, fieldText, marketPrice, parseAmount, pct, pow10, trim, typedStamp } from "../lib/num";
@@ -14,15 +16,20 @@ import { type Sheet, WHILE_ANY_DEVICE, type Within, noBalances, prices, tokenLab
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { EXPIRIES, dateTyped, expiryTime } from "./form";
+import { TransferSheet } from "./margin";
 import { Coin, Of, Pair, Tok } from "./token";
 
 /** `listed`: the person's tokens as the wallet lists them; null: the wallet has not let this app read; undefined: not said yet. */
 type Common = { close: () => void; market: Market; balances: Balance[]; listed: Balance[] | null | undefined; marginBalances: MarginBalance[]; orders: Order[]; extras: OrderExtra[] };
 
-export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
+export function Sheets({ sheet, marginOpen, ...common }: { sheet: Sheet | null; /** The margin of the market shown is open: its margin account is a place funds can go to and come from. */ marginOpen: boolean } & Common) {
     if (!sheet) return null;
     const key = JSON.stringify(sheet, (_k, v) => (typeof v === "bigint" ? String(v) : v));
-    if (sheet.kind === "fund") return <Fund key={key} {...common} what={sheet.what} token={sheet.token} within={sheet.within} />;
+    if (sheet.kind === "fund") {
+        // (the margin account of the market shown is a place for a token that is one of that market's two)
+        const m = common.market, account = marginOpen && (sheet.token === m.base.id || sheet.token === m.quote.id) ? m.id : null; // prettier-ignore
+        return <TransferSheet key={key} anchor="WALLET" market={account} out={sheet.what === "deposit"} other={sheet.place === "MARGIN" && account !== null ? "MARGIN" : "SPOT"} token={sheet.token} within={sheet.within} open={m} close={common.close} balances={common.balances} />;
+    }
     if (sheet.kind === "transfer") return <Transfer key={key} {...common} token={sheet.token} />;
     if (sheet.kind === "enter") return <EnterPool key={key} {...common} id={sheet.market} />;
     if (sheet.kind === "exit") return <ExitPool key={key} {...common} id={sheet.market} />;
@@ -34,7 +41,7 @@ export function Sheets({ sheet, ...common }: { sheet: Sheet | null } & Common) {
 }
 
 /**
- * An intent sent from INSIDE a sheet other than by its own button (the deposit's "Show"): what it answers is said in
+ * An intent sent from INSIDE a sheet other than by its own button (a new market's "Other…"): what it answers is said in
  * the sheet, where the person is. A sheet is modal: the word at the foot of the page is under it and takes no press.
  */
 const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() => undefined);
@@ -55,8 +62,7 @@ const SheetSend = createContext<(answer: Promise<Answered | null>) => void>(() =
  * for that reading was answered with no more than it.
  * THE PERSON'S BALANCES COULD NOT BE READ (`NO_BALANCES`, view.ts): a sheet whose figures or whose refusals rest on
  * them has that as its reason (`useLost`), its button off, and "—" where a balance would stand (`Max`): never a
- * nought, never "Show", never a press that waits. A DEPOSIT rests on the wallet's own figure alone (`Fund`): it is
- * off only where that is not known.
+ * nought, never "Show", never a press that waits.
  * `escape`: something inside the sheet is open that Escape closes first (true: it did, and the sheet stays).
  */
 function Frame(props: {
@@ -111,12 +117,6 @@ function Frame(props: {
     ); // prettier-ignore
 }
 
-/** "Show" in a sheet: the wallet is asked to let this app read the balances, and what it answers is said in the sheet. */
-function Show() {
-    const page = usePage(), tell = useContext(SheetSend); // prettier-ignore
-    return <button type="button" className="mini" id="d-read" onClick={() => tell(page.read())}>Show</button>;
-}
-
 function AmountField(props: { id: string; label: string; unit: ReactNode; dec: number; value: string; set: (v: string) => void }) {
     return (
         <label className="fld">
@@ -141,46 +141,6 @@ const Choice = <T extends string>({ id, items, value, set }: { id: string; items
 ); // prettier-ignore
 const least = (v: Quantity, tolerance: number): Quantity => (v * BigInt(1_000_000 - tolerance)) / 1_000_000n;
 const min = (a: Quantity, b: Quantity): Quantity => (a < b ? a : b);
-
-// ---------------------------------------------------- deposit and withdraw
-function Fund({ what, token, within, close, market, balances, marginBalances }: Common & { what: "deposit" | "withdraw"; token: number; within?: number }) {
-    const page = usePage(), { hooks, features } = page, deposit = what === "deposit"; // prettier-ignore
-    const [text, setText] = useState("");
-    const [side, setSide] = useState<Target>("SPOT");
-    const lost = useLost();
-    // A DEPOSIT RESTS ON WHAT THE WALLET HAS, not on what the exchange holds. Where the balances could not be read the
-    // wallet's own list is asked for its figure, and where that says it the deposit is as on any day. Where the
-    // wallet's own figure cannot be had either, it is not known: "—", and the button off with that reason. A
-    // withdrawal rests on the balances themselves.
-    const own = useLive(`fund-own:${page.user}`, lost && deposit ? () => hooks.wallet_tokens : null);
-    const row = lost ? (deposit ? own?.find((b) => b.token.id === token) : undefined) : balances.find((b) => b.token.id === token);
-    // (the token the sheet was opened for is its token for as long as it is open, whatever is read of it since)
-    const opened = useRef<TokenInfo | undefined>(undefined);
-    const t = row?.token ?? opened.current ?? [market.base, market.quote].find((x) => x.id === token);
-    if (!t) return null;
-    opened.current = t;
-    // (Opened from a market's form, the token is called as that market calls it; from Balances, as Balances calls it.)
-    const label = <Tok t={t} m={within === undefined ? null : page.markets.find((m) => m.id === within)} />, mg = side === "MARGIN"; // prettier-ignore
-    const movable = marginBalances.find((b) => b.token.id === token)?.movable ?? 0n;
-    // (what the sheet rests on could not be read; `asking`: the wallet's own list has not answered yet)
-    const unknown = lost && (!deposit || own === null) ? lost : null, asking = !!lost && deposit && own === undefined; // prettier-ignore
-    const max = deposit ? (row?.wallet ?? null) : mg ? movable : (row?.spot ?? 0n);
-    const v = parseAmount(text, t.precision);
-    // (What is in the wallet is known only where the wallet lets this app read: without it the deposit goes, and the wallet answers.)
-    const why = unknown ?? (!v ? null : max !== null && v > max ? (deposit ? "More than in your wallet" : mg ? "Over the margin limit" : "Not enough balance") : null);
-    const send = () => (deposit ? hooks.deposit(token, v, side, mg ? market.id : null, false) : mg ? hooks.withdraw_margin(market.id, token, v) : hooks.withdraw(token, v));
-    return (
-        <Frame title={<>{deposit ? "Deposit " : "Withdraw "}{label}</>} ok={deposit ? "Deposit" : "Withdraw"} done={deposit ? "Deposited" : "Withdrawn"} why={why} disabled={!v || asking} close={close} send={send}>
-            {features.stage2 && <Choice id="d-side" items={deposit ? [["SPOT", "To Spot"], ["MARGIN", "To Margin"]] : [["SPOT", "From Spot"], ["MARGIN", "From Margin"]]} value={side} set={setSide} />}
-            <AmountField id="d-amt" label="Amount" unit={label} dec={t.precision} value={text} set={setText} />
-            <div className="sum">
-                {max === null && !unknown && !asking
-                    ? <div><span>In wallet</span><Show /></div>
-                    : <Max id="d-max" label={deposit ? "In wallet" : mg ? "Can leave Margin" : "Available"} atoms={unknown || asking ? null : max} token={t} unit={label} set={setText} />}
-            </div>
-        </Frame>
-    ); // prettier-ignore
-}
 
 // ---------------------------------------------------------------- transfer
 function Transfer({ token, close, market, balances, marginBalances }: Common & { token: number }) {

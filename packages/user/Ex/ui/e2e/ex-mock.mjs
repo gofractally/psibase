@@ -635,24 +635,28 @@ async function stage1(context, narrow, scheme, tag) {
     await w.targets("balances");
     const avail = async (t) => num(await w.text(`#acct tr[data-token="${t}"] [data-available]`));
     const usd = await avail(2);
+    // (Deposit and Withdraw open the page's one Transfer dialog, between the wallet and Spot: no margin here, so Spot is a plain value and nothing is chosen)
+    const ways = async () => [await w.page.getAttribute("#mv", "data-from"), await w.page.getAttribute("#mv", "data-to"), await w.text("#mv-from"), await w.text("#mv-to"), await w.count("#mv-place"), await w.count("#mv-token")].join(" ");
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    ok((await w.count("#d-side")) === 0, "stage 2 is off but a deposit asks Spot or Margin");
+    ok((await w.text("dialog h3")) === "Transfer" && (await ways()) === "WALLET SPOT Wallet Spot 0 0", `a deposit is not the Transfer dialog from the wallet to Spot: ${await ways()}`);
     await w.targets("the deposit sheet");
     // Nothing typed: the button is off and the sheet's line says nothing. Then more than her wallet has: off, and the line says why, with no press.
     await w.sheetEmpty();
-    await w.type("#d-amt", "82000.0001");
-    await w.sheetOff("More than in your wallet");
-    await w.type("#d-amt", "1,000.5");
-    ok((await w.value("#d-amt")) === "1,000.5", "the amount typed is not made a number, written with its thousands comma");
+    await w.type("#mv-amt", "82000.0001");
+    await w.sheetOff("Not enough in wallet");
+    await w.type("#mv-amt", "1,000.5");
+    ok((await w.value("#mv-amt")) === "1,000.5", "the amount typed is not made a number, written with its thousands comma");
     await w.press("#ok");
-    await w.toast("Deposited");
+    await w.toast("Transferred");
     await w.until("1,000.5 USD more", async () => Math.abs((await avail(2)) - usd - 1000.5) < 0.01);
     await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
-    await w.press("#d-max");
-    ok(Math.abs(num(await w.value("#d-amt")) - (usd + 1000.5)) < 0.01, "the line that says how much there is does not fill the field");
-    await w.type("#d-amt", "500");
+    ok((await ways()) === "SPOT WALLET Spot Wallet 0 0", `a withdrawal is not the Transfer dialog from Spot to the wallet: ${await ways()}`);
+    await w.targets("the withdraw sheet");
+    await w.press("#mv-max");
+    ok(Math.abs(num(await w.value("#mv-amt")) - (usd + 1000.5)) < 0.01, "Max does not fill the field with what there is");
+    await w.type("#mv-amt", "500");
     await w.press("#ok");
-    await w.toast("Withdrawn");
+    await w.until("the dialog gone", async () => (await w.count("dialog[open]")) === 0);
     await w.until("500 USD fewer", async () => Math.abs((await avail(2)) - usd - 500.5) < 0.01);
     ok((await w.count("#acct tr[data-share]")) >= 1, "pool shares are not among the balances");
 
@@ -795,7 +799,8 @@ async function states(context, narrow, tag) {
     await w.section("order");
     ok((await w.text("#go")) === "Deposit", "with nothing held the form does not offer Deposit");
     await w.press("#go");
-    ok((await w.text("dialog h3")) === "Deposit USD", "Deposit does not open the deposit sheet");
+    // (the page's one Transfer dialog, from the wallet to Spot; opened from the market's form, the token is called as that market calls it)
+    ok((await w.text("dialog h3")) === "Transfer" && (await w.text("#mv-from")) === "Wallet" && (await w.text("#mv-to")) === "Spot" && (await w.text("#mv-unit")) === "USD", `Deposit does not open the Transfer dialog from the wallet to Spot, of USD: "${await w.text("dialog h3")}", "${await w.text("#mv-from")}" to "${await w.text("#mv-to")}"`);
     await w.press("dialog .foot .ghost");
     await w.atab("orders");
     ok((await w.text("#acct")).includes("No open orders"), "no orders is not said");
@@ -915,18 +920,11 @@ async function stage2(context, narrow, tag) {
     await w.press("#acct [data-edit]");
     ok((await w.text("dialog h3")).startsWith("Edit "), "a lending order's edit does not open");
     await w.press("dialog .foot .ghost");
-    // deposit and withdraw say where to and where from; a transfer between the two
+    // (the design before: Deposit is the page's one Transfer dialog between the wallet and Spot; its own transfer between Spot and Margin follows)
     await w.atab("balances");
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    ok((await w.text("#d-side")) === "To SpotTo Margin" || (await w.text("#d-side")).replace(/\s+/g, "") === "ToSpotToMargin", "a deposit does not ask Spot or Margin");
+    ok((await w.page.getAttribute("#mv", "data-to")) === "SPOT" && (await w.count("#mv-place")) === 0, "with stage 2 a deposit is not the Transfer dialog from the wallet to Spot alone");
     await w.targets("the deposit sheet with stage 2");
-    await w.press('#d-side [data-v="MARGIN"]');
-    await w.type("#d-amt", "100");
-    await w.press("#ok");
-    await w.toast("Deposited");
-    await w.press('#acct tr[data-token="2"] [data-fund="withdraw"]');
-    await w.press('#d-side [data-v="MARGIN"]');
-    ok((await w.text(".sum")).length > 0 && (await w.text("dialog .sum")).includes("Can leave Margin"), "a withdrawal from Margin does not say what can leave");
     await w.press("dialog .foot .ghost");
     // (on a narrow page too: nothing a person can do on a wide one is missing)
     await w.press('#acct tr[data-token="2"] [data-transfer]');
@@ -1245,7 +1243,7 @@ async function failures(context, narrow, tag) {
     // ---- A SHEET. The wallet's question is closed with no answer.
     await w.atab("balances");
     await w.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    await w.type("#d-amt", "5");
+    await w.type("#mv-amt", "5");
     await play(ASKED, "closed");
     await w.press("#ok");
     await w.toast("Not approved");
@@ -1266,7 +1264,7 @@ async function failures(context, narrow, tag) {
     await unseen("a failure of the sending");
     // The second press asks again: answered with yes, the deposit is made and the sheet closes.
     await w.press("#ok");
-    await w.toast("Deposited");
+    await w.toast("Transferred");
     await w.until("the sheet closes", async () => (await w.count("dialog[open]")) === 0);
 
     // ---- A ROW'S PRESS has no line of its own: the word at the foot says it, and the row stays.
@@ -1333,7 +1331,7 @@ async function failures(context, narrow, tag) {
     const m = await open(context, "tick=off&fail=closed&atab=balances", narrow);
     await m.atab("balances");
     await m.press('#acct tr[data-token="2"] [data-fund="deposit"]');
-    await m.type("#d-amt", "5");
+    await m.type("#mv-amt", "5");
     await m.press("#ok");
     await m.toast("Not approved");
     // (and the next press as well: its answer is a new one, whose Details are closed, in the sheet still open)
@@ -1429,7 +1427,7 @@ async function firstMarket(context, narrow, tag) {
     await w.press("#m-base");
     ok((await w.count("#m-base-list")) === 0, "a second press of the row does not close its list");
     ok((await w.text("#m-bmax")) === "50,000 PSI" && (await w.text("#m-qmax")) === "82,000 USD", `what there is of each is not what is in the wallet: ${await w.text("#m-bmax")} | ${await w.text("#m-qmax")}`);
-    ok((await shown("dialog .primary")) === 1 && (await w.count("#d-read")) === 0, "the sheet has more than its one primary action");
+    ok((await shown("dialog .primary")) === 1, "the sheet has more than its one primary action");
     await w.type("#m-b", "1000");
     await w.type("#m-q", "250");
     await press("#ok");
@@ -1440,7 +1438,7 @@ async function firstMarket(context, narrow, tag) {
     // What it took came out of the wallet: all of it is in the pool, and the shares are the person's.
     await w.atab("balances");
     await w.press('#acct tr[data-token="1"] [data-fund="deposit"]');
-    await w.until("what is left in the wallet", async () => (await w.count("#d-max")) > 0 && (await w.text("#d-max")) === "49,000 psi");
+    await w.until("what is left in the wallet", async () => (await w.count("#mv-avail")) > 0 && (await w.text("#mv-avail")) === "49,000" && (await w.text("#mv-unit")) === "psi");
     await w.press("dialog .foot .ghost");
     // A market made a moment ago has no history: the Pool tab says so in one line, and nothing of it is out of view.
     await w.poolPane("none", "of a market made a moment ago");

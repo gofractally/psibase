@@ -493,6 +493,92 @@ describe("the transfer of a margin account opens from its entries, and by an add
 
 // THE THIRTEEN FIELDS A FIGURE IS TYPED IN ARE THE ONE COMPONENT (components/figure.tsx): each writes its thousands
 // commas itself as its number is typed, in the two forms and in every sheet. A field of a time is not one of them.
+describe("Deposit and Withdraw where the market's margin is open: the same Transfer dialog, the wallet plain and the other place Spot or that market's margin account", () => {
+    /** From where to where the open dialog goes and what stands in its two rows (a choice: its buttons, the pressed one starred); null: no dialog. */
+    const moves = (doc: Document) => {
+        const grid = doc.querySelector<HTMLElement>("#dlg #mv");
+        const row = (r: string) => (doc.querySelector(r + " #mv-place") ? [...doc.querySelectorAll(r + " button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")).join(" | ") : doc.querySelector(r)?.textContent);
+        return grid ? [grid.dataset.from, grid.dataset.to, row("#mv-from"), row("#mv-to")] : null;
+    };
+    /** The token at the amount: chosen there from the market's two (its number), or the amount's plain unit (its words). */
+    const tokenAt = (doc: Document) => (doc.querySelector("#mv-token") ? Number(doc.querySelector('#mv-token [aria-pressed="true"]')?.getAttribute("data-v")) : doc.querySelector("#mv-unit")?.textContent);
+    const type = (doc: Document, text: string) => act(async () => { const field = one(doc, "#mv-amt") as HTMLInputElement; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text); field.dispatchEvent(new Event("input", { bubbles: true })); }); // prettier-ignore
+    const swap = (doc: Document) => one(doc, "#mv-swap") as HTMLButtonElement;
+    const ok = (doc: Document) => one(doc, "#dlg #ok") as HTMLButtonElement;
+    const shut = (doc: Document) => press(doc, "#dlg .foot .ghost");
+    const opened = async (query: string) => {
+        const doc = await page(query);
+        await until("the rows", () => !!doc.querySelector('#acct tr[data-token] [data-fund="deposit"]'));
+        const m = await marginMarket();
+        return { doc, btc: m.base.id, usd: m.quote.id };
+    };
+
+    it("Deposit on a row of one of the market's two tokens: from the wallet, to Spot or to the margin account; with the account chosen the token is chosen at the amount from the market's two, the account's lines stand, and it goes as a deposit into the account", async () => {
+        const { doc, btc, usd } = await opened("margin=long&atab=balances"), deposit = vi.spyOn(mock(), "deposit"); // prettier-ignore
+        const called = one(doc, `#acct tr[data-token="${usd}"] td.tk .held .nm`).textContent;
+        await press(doc, `#acct tr[data-token="${usd}"] [data-fund="deposit"]`);
+        expect([one(doc, "#dlg h3").textContent, moves(doc), tokenAt(doc), doc.querySelector("#dlg .sum")]).toEqual(["Transfer", ["WALLET", "SPOT", "Wallet", "Spot* | Margin BTC/USD"], called, null]);
+        await press(doc, '#mv-place [data-v="MARGIN"]');
+        expect([moves(doc), tokenAt(doc), !!doc.querySelector("#dlg .sum")]).toEqual([["WALLET", "MARGIN", "Wallet", "Spot | Margin BTC/USD*"], usd, true]);
+        // (the other of the market's two, chosen at the amount; and back to Spot it is the amount's unit)
+        await press(doc, `#mv-token [data-v="${btc}"]`);
+        expect(tokenAt(doc)).toBe(btc);
+        await press(doc, '#mv-place [data-v="SPOT"]');
+        expect([moves(doc)?.slice(0, 2), tokenAt(doc)]).toEqual([["WALLET", "SPOT"], one(doc, `#acct tr[data-token="${btc}"] td.tk .held .nm`).textContent]);
+        await press(doc, '#mv-place [data-v="MARGIN"]');
+        await press(doc, `#mv-token [data-v="${usd}"]`);
+        await type(doc, "100");
+        await until("the button", () => !ok(doc).disabled);
+        await press(doc, "#dlg #ok");
+        await until("the dialog gone", () => !doc.querySelector("#dlg"));
+        expect(deposit.mock.calls).toEqual([[usd, 1_000_000n, "MARGIN", 1, false]]);
+    });
+
+    it("Deposit on a row of a token that is none of the market's two: to Spot alone, a plain value, and nothing is chosen at the amount", async () => {
+        const { doc, btc, usd } = await opened("margin=long&atab=balances");
+        const other = [...doc.querySelectorAll("#acct tr[data-token]")].map((r) => Number(r.getAttribute("data-token"))).find((t) => t !== btc && t !== usd)!;
+        await press(doc, `#acct tr[data-token="${other}"] [data-fund="deposit"]`);
+        expect([moves(doc), doc.querySelector("#mv-place"), doc.querySelector("#mv-token"), tokenAt(doc)]).toEqual([["WALLET", "SPOT", "Wallet", "Spot"], null, null, one(doc, `#acct tr[data-token="${other}"] td.tk .held .nm`).textContent]);
+    });
+
+    it("Withdraw on a row with none at Spot and some in the margin account: out of the account to the wallet, and it goes as the account's withdrawal; with some at Spot, from Spot", async () => {
+        const { doc, btc } = await opened("margin=long&atab=balances"), out = vi.spyOn(mock(), "withdraw_margin"); // prettier-ignore
+        await press(doc, `#acct tr[data-token="${btc}"] [data-fund="withdraw"]`);
+        expect(moves(doc)).toEqual(["SPOT", "WALLET", "Spot* | Margin BTC/USD", "Wallet"]);
+        await shut(doc);
+        const held = readRows(await first(mock().balances([btc])))[0].spot;
+        await act(async () => void (await mock().withdraw(btc, held)));
+        await until("the row with none in the exchange balance", () => one(doc, `#acct tr[data-token="${btc}"] [data-available]`).textContent === "0");
+        await press(doc, `#acct tr[data-token="${btc}"] [data-fund="withdraw"]`);
+        expect([moves(doc), tokenAt(doc)]).toEqual([["MARGIN", "WALLET", "Spot | Margin BTC/USD*", "Wallet"], btc]);
+        await type(doc, "0.01");
+        await until("the button", () => !ok(doc).disabled);
+        await press(doc, "#dlg #ok");
+        await until("the dialog gone", () => !doc.querySelector("#dlg"));
+        expect(out.mock.calls).toEqual([[1, btc, 1_000_000n]]);
+    });
+
+    it("the press between From and To is off where nothing could go the other way: into a margin account that holds nothing, and it says so under the pointer; where the account holds some it turns the two round", async () => {
+        let { doc, usd } = await opened("margin=empty&atab=balances");
+        await press(doc, `#acct tr[data-token="${usd}"] [data-fund="deposit"]`);
+        await press(doc, '#mv-place [data-v="MARGIN"]');
+        await until("the account's answer", () => swap(doc).disabled);
+        expect([moves(doc)?.slice(0, 2), swap(doc).title]).toEqual([["WALLET", "MARGIN"], "Nothing in Margin"]);
+        await press(doc, "#mv-swap");
+        expect(moves(doc)?.slice(0, 2)).toEqual(["WALLET", "MARGIN"]);
+        // (the same dialog opened from the margin form's own entry)
+        doc = await page("margin=empty&sheet=transfer");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv") && swap(doc).disabled);
+        expect(swap(doc).title).toBe("Nothing in Margin");
+        ({ doc, usd } = await opened("margin=long&atab=balances"));
+        await press(doc, `#acct tr[data-token="${usd}"] [data-fund="deposit"]`);
+        await press(doc, '#mv-place [data-v="MARGIN"]');
+        expect([swap(doc).disabled, swap(doc).title]).toEqual([false, "Swap From and To"]);
+        await press(doc, "#mv-swap");
+        expect(moves(doc)).toEqual(["MARGIN", "WALLET", "Spot | Margin BTC/USD*", "Wallet"]);
+    });
+});
+
 describe("every field a figure is typed in writes its thousands commas", () => {
     const key = async (doc: Document, selector: string, text: string) => {
         const field = one(doc, selector) as HTMLInputElement;
@@ -540,8 +626,9 @@ describe("every field a figure is typed in writes its thousands commas", () => {
         doc = await page("atab=balances");
         await there(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
         await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
-        await there(doc, "#d-amt");
-        expect(await key(doc, "#d-amt", "1234567")).toBe("1,234,567");
+        // (a deposit: the same dialog, from the wallet to Spot)
+        await there(doc, '#mv[data-from="WALLET"][data-to="SPOT"] #mv-amt');
+        expect(await key(doc, "#mv-amt", "1234567")).toBe("1,234,567");
         doc = await page("sheet=new");
         await there(doc, "#m-b");
         expect([await key(doc, "#m-b", "1234567"), await key(doc, "#m-q", "7654321")]).toEqual(["1,234,567", "7,654,321"]);

@@ -680,11 +680,11 @@ try {
         if (await exOne.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exOne.press("#firstdeposit", "Balances: Deposit");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exOne.text("#dlg h3")) === "Deposit prod.argent", `the sheet is "${await exOne.text("#dlg h3")}"`);
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-from")) === "Wallet" && (await exOne.text("#mv-to")) === "Spot" && (await exOne.text("#mv-unit")) === "prod.argent", `the dialog is "${await exOne.text("#dlg h3")}", from "${await exOne.text("#mv-from")}" to "${await exOne.text("#mv-to")}", of "${await exOne.text("#mv-unit")}"`);
         let says = "";
-        if (one.read) check((await exOne.count("#d-read")) === 0, 'THE WALLET WAS SHOWN when the first market was made, and the sheet offers "Show" again');
+        if (one.read) check((await exOne.count("#mv-read")) === 0, 'THE WALLET WAS SHOWN when the first market was made, and the sheet offers "Show" again');
         else {
-            await exOne.press("#d-read", "the sheet: Show");
+            await exOne.press("#mv-read", "the sheet: Show");
             await namedByHome(page);
             await shot(one, page, "b3-wallet-over-ours");
             says = await answerWallet(one, page, /^Let @ex read these$/, "the wallet's page: Let @ex read these");
@@ -693,14 +693,14 @@ try {
         // (What the page says on the way is kept: where the figure does not come, the failure says what came instead.)
         const seen = [];
         await until("the sheet says what is in the wallet", async () => {
-            const now = `${(await exOne.count("#d-read")) ? "Show" : await exOne.text("#d-max")} | ${await exOne.text("#dmsg")} | ${await exOne.text("#toast")}`;
+            const now = `${(await exOne.count("#mv-read")) ? "Show" : await exOne.text("#mv-avail")} | ${await exOne.text("#dmsg")} | ${await exOne.text("#toast")}`;
             if (seen.at(-1) !== now) seen.push(now);
-            return (await exOne.count("#d-max")) > 0 && atoms((await exOne.text("#d-max")).split(" ")[0], PQ) === purse.one.silver;
+            return (await exOne.count("#mv-avail")) > 0 && atoms((await exOne.text("#mv-avail")).split(" ")[0], PQ) === purse.one.silver;
         }).catch((e) => {
             throw new Error(`${e.message}; the wallet has ${purse.one.silver} atoms of argent; the sheet's wallet line | its word | the page's word, in turn: ${JSON.stringify(seen)}`);
         });
-        check((await exOne.text("#dlg h3")) === "Deposit prod.argent", "the sheet is not as it was");
-        return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the sheet: "${await exOne.text("#dlg .sum")}"; ${tally(one, pushes)}`;
+        check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-unit")) === "prod.argent", "the dialog is not as it was");
+        return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the dialog: "${await exOne.text("#mv-r-avail")}"; ${tally(one, pushes)}`;
     });
     if (stopHere("read")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
 
@@ -731,9 +731,9 @@ try {
         const { page } = one;
         one.markPrompts();
         const pushes = one.pushes.length;
-        await exOne.type("#d-amt", "2000", "the sheet: the amount");
+        await exOne.type("#mv-amt", "2000", "the sheet: the amount");
         // ---- CLOSED, nothing decided: Home's own "×" over the wallet's page.
-        await exOne.send("#ok", "the sheet: Deposit");
+        await exOne.send("#ok", "the dialog: Transfer");
         const first = await walletSays(page);
         const close = (await page.locator("#ask-x").getAttribute("aria-label")) ?? "";
         await press(one, page, page, "#ask-x", "Home's window over the wallet's page: its ×");
@@ -748,7 +748,7 @@ try {
         check(stood.length === 0, `THE TEXT AS IT CAME STOOD ON THE PAGE BEFORE DETAILS WERE PRESSED: ${JSON.stringify(stood)} of "${came}"`);
         await shot(one, page, "e-not-answered");
         // ---- ASKED AGAIN, with what was typed: answered with the wallet's own "Decline".
-        await exOne.send("#ok", "the sheet: Deposit, again");
+        await exOne.send("#ok", "the dialog: Transfer, again");
         const second = await answerWallet(one, page, /^Decline$/, "the wallet's page: Decline");
         check(moved(second, "argent", PQ) === silver("2000"), `ASKED AGAIN, WHAT WAS TYPED (2,000 argent) DID NOT STAND: the wallet's page said ${sentence(second)}`);
         await until("the wallet's page has gone", async () => !walletAsk(page));
@@ -762,9 +762,9 @@ try {
     await step(one, "B3 a deposit of 2,000 argent: ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
-        await exOne.type("#d-amt", "2000", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Deposit");
-        const asked = await sends(one, exOne, "Deposited");
+        await exOne.type("#mv-amt", "2000", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         check(asked.length === 1 && moved(asked[0], "argent", PQ) === silver("2000"), `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("one", 2, silver("2000"));
         purse.one.silver -= silver("2000");
@@ -825,9 +825,9 @@ try {
         one.markPrompts();
         const pushes = one.pushes.length;
         await exOne.press(`#acct tr[data-token="${GOLD}"] [data-fund="deposit"]`, "Balances: Deposit on aurum");
-        await exOne.type("#d-amt", "1000000000000.0001", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Deposit");
-        const asked = await sends(one, exOne, "Deposited");
+        await exOne.type("#mv-amt", "1000000000000.0001", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         check(asked.length === 1 && moved(asked[0], "aurum", PB) === DEEP, `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("one", 1, DEEP);
         purse.one.gold -= DEEP;
@@ -931,12 +931,12 @@ try {
         if (await exTwo.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await exTwo.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
         else await exTwo.press("#firstdeposit", "Balances: Deposit");
         await exTwo.scope.locator("#dlg").waitFor({ timeout: T });
-        check((await exTwo.text("#dlg h3")) === "Deposit prod.argent", `the sheet is "${await exTwo.text("#dlg h3")}"`);
-        await until("the sheet says what is in the wallet", async () => (await exTwo.count("#d-max")) > 0 && atoms((await exTwo.text("#d-max")).split(" ")[0], PQ) === purse.two.silver);
-        const wallet = await exTwo.text("#dlg .sum");
-        await exTwo.type("#d-amt", "1000", "the sheet: the amount");
-        await exTwo.send("#ok", "the sheet: Deposit");
-        const asked = await sends(two, exTwo, "Deposited");
+        check((await exTwo.text("#dlg h3")) === "Transfer" && (await exTwo.text("#mv-from")) === "Wallet" && (await exTwo.text("#mv-to")) === "Spot" && (await exTwo.text("#mv-unit")) === "prod.argent", `the dialog is "${await exTwo.text("#dlg h3")}", from "${await exTwo.text("#mv-from")}" to "${await exTwo.text("#mv-to")}", of "${await exTwo.text("#mv-unit")}"`);
+        await until("the sheet says what is in the wallet", async () => (await exTwo.count("#mv-avail")) > 0 && atoms((await exTwo.text("#mv-avail")).split(" ")[0], PQ) === purse.two.silver);
+        const wallet = await exTwo.text("#mv-r-avail");
+        await exTwo.type("#mv-amt", "1000", "the sheet: the amount");
+        await exTwo.send("#ok", "the dialog: Transfer");
+        const asked = await sends(two, exTwo, "Transferred");
         check(asked.length === 1 && moved(asked[0], "argent", PQ) === silver("1000"), `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("two", 2, silver("1000"));
         purse.two.silver -= silver("1000");
@@ -1221,9 +1221,9 @@ try {
         const before = await exOne.available(SILVER);
         await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="withdraw"]`, "Balances: Withdraw on argent");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
-        await exOne.type("#d-amt", "50", "the sheet: the amount");
-        await exOne.send("#ok", "the sheet: Withdraw");
-        const asked = await sends(one, exOne, "Withdrawn");
+        await exOne.type("#mv-amt", "50", "the sheet: the amount");
+        await exOne.send("#ok", "the dialog: Transfer");
+        const asked = await sends(one, exOne, "Transferred");
         await until("50 argent fewer", async () => (await exOne.available(SILVER)) === before - silver("50"));
         out.set("one 2", silver("50"));
         purse.one.silver += silver("50");

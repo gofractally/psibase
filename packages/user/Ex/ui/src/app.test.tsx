@@ -1037,7 +1037,8 @@ describe("the page", () => {
         const reading = await first(mock.quote({ market: 1, mode: "SPOT", side: "BUY", amount: 100_000_000n, limit: parsePrice(form.field("price").value, 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: true }, null));
         expect([reading.refused, ...form.says()]).toEqual(["insufficient funds", "Deposit", "", false]);
         await form.press("#go");
-        expect(doc.querySelector("#dlg h3")?.textContent).toBe("Deposit USD");
+        // (the page's one Transfer dialog, from the wallet to Spot; opened from a market's form, the token is called as that market calls it)
+        expect([doc.querySelector("#dlg h3")?.textContent, doc.querySelector<HTMLElement>("#mv")?.dataset.from, doc.querySelector<HTMLElement>("#mv")?.dataset.to, doc.querySelector("#mv-unit")?.textContent]).toEqual(["Transfer", "WALLET", "SPOT", "USD"]);
     });
     it("the depth chart's zooms: eight, from half a percent to half the price each side, then All; 2% to begin with; the one pressed is the one shown; the wheel moves one zoom and never past the last or the first; an order of hers marked far from the price widens the chart to the first zoom that holds it", async () => {
         const doc = await page("");
@@ -1086,18 +1087,20 @@ describe("the page", () => {
         mock.request_read = () => (asked++, Promise.resolve({ state: "REFUSED", id: null, refused: "the wallet is closed" }));
         await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
         await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
-        await type(doc.querySelector("#d-amt") as HTMLInputElement, "12.5");
-        expect(doc.querySelector("#d-max")).toBeNull();
-        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await type(doc.querySelector("#mv-amt") as HTMLInputElement, "12.5");
+        expect([doc.querySelector("#mv-avail"), doc.querySelector("#mv-max"), doc.querySelector("#mv-r-avail")?.textContent]).toEqual([null, null, "AvailableShow"]);
+        await act(async () => (doc.querySelector("#mv-read") as HTMLButtonElement).click());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
         expect([asked, doc.querySelector("#dlg #dmsg")?.textContent, doc.querySelectorAll("#dlg #dmsg button, #dlg #dmsg a").length]).toEqual([1, "The wallet is closed", 0]);
         // Allowed: the sheet stands as it was, with what is in the wallet where "Show" was.
         mock.request_read = allowed;
-        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => (doc.querySelector("#mv-read") as HTMLButtonElement).click());
         await act(async () => new Promise((r) => setTimeout(r, 0)));
-        expect([doc.querySelector("#d-read"), doc.querySelector("#dlg #dmsg")?.textContent, (doc.querySelector("#d-amt") as HTMLInputElement).value]).toEqual([null, "", "12.5"]);
-        // (the sheet was opened from her balances: the token is called as they call it, by its issuer's name)
-        expect(doc.querySelector("#d-max")?.textContent).toBe("82,000 US Dollar");
+        expect([doc.querySelector("#mv-read"), doc.querySelector("#dlg #dmsg")?.textContent, (doc.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([null, "", "12.5"]);
+        // (the sheet was opened from her balances: the token is called as they call it, by its issuer's name; Max fills the amount with what the wallet has)
+        expect([doc.querySelector("#mv-avail")?.textContent, doc.querySelector("#mv-unit")?.textContent]).toEqual(["82,000", "US Dollar"]);
+        await act(async () => (doc.querySelector("#mv-max") as HTMLButtonElement).click());
+        expect((doc.querySelector("#mv-amt") as HTMLInputElement).value).toBe("82,000");
     });
     it("a history that could not be read is marked Not available with the one way to ask again, and why is behind Details; an answer with no rows says none", async () => {
         const { UNREAD_WORDS } = await import("./hooks-dummy");
@@ -1169,7 +1172,7 @@ describe("the page", () => {
             [null, "psi"], ["US Dollar", "mybank.usd"], ["Bitcoin", "bridge-a.btc-main"], ["US Dollar", "mybanc.usd"], ["Savings Dollar 2027", "intercontinentalexchange+255.usd-savings-2027-a"],
         ]); // prettier-ignore
         await act(async () => (doc.querySelector("#m-base") as HTMLButtonElement).click());
-        expect([doc.querySelector("#dlg h3")?.textContent, chosenToken(doc, "m-base"), chosenToken(doc, "m-quote"), doc.querySelector("#d-read")]).toEqual(["New market", "1", "2", null]);
+        expect([doc.querySelector("#dlg h3")?.textContent, chosenToken(doc, "m-base"), chosenToken(doc, "m-quote")]).toEqual(["New market", "1", "2"]);
         // (each token's short name is offered from its handle's own name, and the amounts are written with it)
         expect([shortNames(doc), doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#m-qmax")?.textContent]).toEqual([["PSI", "USD"], "50,000 PSI", "82,000 USD"]);
         // MORE THAN THERE IS: the button is off and the line says of which token, with no press; a press sends nothing.
@@ -1221,7 +1224,7 @@ describe("the page", () => {
         let doc = await open("");
         // (What the exchange holds first, in its order: mybank.usd, 25,000 there and 82,000 in the wallet. Against it the
         // first token that makes a market there is not yet.)
-        expect([doc.querySelector("#dlg #ok")?.textContent, chosenToken(doc, "m-base"), chosenToken(doc, "m-quote"), doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#d-read")]).toEqual(["Create", "2", "11", "107,000 USD", null]);
+        expect([doc.querySelector("#dlg #ok")?.textContent, chosenToken(doc, "m-base"), chosenToken(doc, "m-quote"), doc.querySelector("#m-bmax")?.textContent]).toEqual(["Create", "2", "11", "107,000 USD"]);
         // An amount the exchange balance alone does not hold is taken: what it lacks comes from the wallet.
         const made = vi.spyOn((globalThis as unknown as { exMock: Dummy }).exMock, "create_market");
         await type(doc.querySelector("#m-b") as HTMLInputElement, "30000");
@@ -1235,7 +1238,7 @@ describe("the page", () => {
         doc = await open("show=nowallet");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
         const read = vi.spyOn(mock, "request_read").mockImplementationOnce(() => Promise.resolve({ state: "REFUSED", id: null, refused: "declined" }));
-        expect([doc.querySelector("#dlg #ok")?.textContent, doc.querySelector("#m-bmax")?.textContent, read.mock.calls.length, doc.querySelector("#d-read")]).toEqual(["Create", "25,000 USD", 0, null]);
+        expect([doc.querySelector("#dlg #ok")?.textContent, doc.querySelector("#m-bmax")?.textContent, read.mock.calls.length]).toEqual(["Create", "25,000 USD", 0]);
         for (const id of ["m-base", "m-quote"]) {
             await act(async () => (doc.querySelector(`#${id}`) as HTMLButtonElement).click());
             expect([id, entries(doc, id)]).toEqual([id, ["2", "3", "4", "1", "5", "11", "other"]]);
@@ -1610,40 +1613,73 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, '#atabs [data-atab="balances"]');
         await press(doc, `#acct tr[data-token="${token}"] ${what}`);
     };
-    it("deposit and withdraw: with nothing typed the button is off and the line says nothing; more than the wallet has, or than the exchange holds, is said with no press and nothing is sent; what there is goes", async () => {
+    /** The one Transfer dialog: from where to where, what stands in its two rows (a choice: its buttons, the pressed one starred), and the token at the amount. */
+    const moves = (doc: Document) => [
+        doc.querySelector<HTMLElement>("#mv")?.dataset.from, doc.querySelector<HTMLElement>("#mv")?.dataset.to,
+        ...["#mv-from", "#mv-to"].map((r) => (doc.querySelector(r + " #mv-place") ? [...doc.querySelectorAll(r + " button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")).join(" | ") : doc.querySelector(r)?.textContent)),
+        doc.querySelector("#mv-unit")?.textContent ?? [...doc.querySelectorAll("#mv-token button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")).join(" | "),
+    ]; // prettier-ignore
+    const swap = (doc: Document) => doc.querySelector("#mv-swap") as HTMLButtonElement;
+    it("Deposit and Withdraw open the one Transfer dialog, between the wallet and Spot: with nothing typed the button is off and the line says nothing; more than the wallet has, or than the exchange holds, is said with no press and nothing is sent; what there is goes", async () => {
         const doc = await page(""), mock = mockOf(), deposit = vi.spyOn(mock, "deposit"), withdraw = vi.spyOn(mock, "withdraw"); // prettier-ignore
         await row(doc, 2, '[data-fund="deposit"]');
-        // (Opened from her balances, the token is called as her balances call it.)
-        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc)]).toEqual(["Deposit US Dollar", "Deposit", "", true]);
-        await type(field(doc, "#d-amt"), "82000.0001");
-        expect(sheetSays(doc)).toEqual(["Deposit", "More than in your wallet", true]);
+        // (Opened from her balances, the token is called as her balances call it. No margin here: the other place is Spot, plain, and nothing is chosen.)
+        expect([doc.querySelector("#dlg h3")?.textContent, ...sheetSays(doc), ...moves(doc), doc.querySelector("#mv-token"), doc.querySelector("#dlg .sum")]).toEqual(["Transfer", "Transfer", "", true, "WALLET", "SPOT", "Wallet", "Spot", "US Dollar", null, null]);
+        expect([doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled]).toEqual(["82,000", false]);
+        await type(field(doc, "#mv-amt"), "82000.0001");
+        expect(sheetSays(doc)).toEqual(["Transfer", "Not enough in wallet", true]);
         await press(doc, "#dlg #ok");
         expect([deposit.mock.calls.length, !!doc.querySelector("#dlg")]).toEqual([0, true]);
-        await type(field(doc, "#d-amt"), "82000");
-        expect(sheetSays(doc)).toEqual(["Deposit", "", false]);
+        await type(field(doc, "#mv-amt"), "82000");
+        expect(sheetSays(doc)).toEqual(["Transfer", "", false]);
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
-        expect(deposit.mock.calls).toEqual([[2, 820_000_000n, "SPOT", null, false]]);
-        // (107,000 at the exchange now.)
+        expect([deposit.mock.calls, withdraw.mock.calls.length, doc.querySelector("#toast")?.textContent]).toEqual([[[2, 820_000_000n, "SPOT", null, false]], 0, "Transferred"]);
+        // (107,000 at the exchange now, and nothing of it in the wallet: nothing could go the other way, and the turn is off)
         await press(doc, '#acct tr[data-token="2"] [data-fund="withdraw"]');
-        await type(field(doc, "#d-amt"), "107000.0001");
-        expect(sheetSays(doc)).toEqual(["Withdraw", "Not enough balance", true]);
+        expect([...moves(doc), doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled, swap(doc).title]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "107,000", true, "Nothing in wallet"]);
+        await type(field(doc, "#mv-amt"), "107000.0001");
+        expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
         await press(doc, "#dlg #ok");
         expect(withdraw.mock.calls.length).toBe(0);
-        await type(field(doc, "#d-amt"), "107000");
-        expect(sheetSays(doc)).toEqual(["Withdraw", "", false]);
+        await type(field(doc, "#mv-amt"), "107000");
+        expect(sheetSays(doc)).toEqual(["Transfer", "", false]);
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
-        expect(withdraw.mock.calls).toEqual([[2, 1_070_000_000n]]);
+        expect([withdraw.mock.calls, deposit.mock.calls.length]).toEqual([[[2, 1_070_000_000n]], 1]);
     });
-    it("a deposit while the wallet is not shown: the sheet cannot know what is there, so any amount goes to the wallet to answer", async () => {
+    it("the press between From and To turns a deposit into a withdrawal and back: what was typed is gone, Available is the From place's, to its last digit, and each goes by its own call", async () => {
+        const doc = await page(""), mock = mockOf(); // prettier-ignore
+        // (half a dollar from the wallet to Spot first: neither figure is a round one)
+        await act(async () => void (await mock.deposit(2, 5_000n, "SPOT", null, false)));
+        const deposit = vi.spyOn(mock, "deposit"), withdraw = vi.spyOn(mock, "withdraw"); // prettier-ignore
+        await row(doc, 2, '[data-fund="deposit"]');
+        expect(doc.querySelector("#mv-avail")?.textContent).toBe("81,999.5");
+        await type(field(doc, "#mv-amt"), "5");
+        await press(doc, "#mv-swap");
+        expect([...moves(doc), field(doc, "#mv-amt").value, doc.querySelector("#mv-avail")?.textContent]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "", "25,000.5"]);
+        await type(field(doc, "#mv-amt"), "25000.5001");
+        expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
+        await press(doc, "#mv-max");
+        expect([field(doc, "#mv-amt").value, ...sheetSays(doc)]).toEqual(["25,000.5", "Transfer", "", false]);
+        await press(doc, "#dlg #ok");
+        await until(() => !doc.querySelector("#dlg"));
+        expect([withdraw.mock.calls, deposit.mock.calls.length]).toEqual([[[2, 250_005_000n]], 0]);
+        // (nothing at Spot now: Withdraw is not offered on the row, and in the dialog nothing could go the other way)
+        expect(doc.querySelector('#acct tr[data-token="2"] [data-fund="withdraw"]')).toBeNull();
+        await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
+        expect([moves(doc).slice(0, 2), swap(doc).disabled, swap(doc).title]).toEqual([["WALLET", "SPOT"], true, "Nothing in Spot"]);
+        await press(doc, "#mv-swap");
+        expect(moves(doc).slice(0, 2)).toEqual(["WALLET", "SPOT"]);
+    });
+    it("a deposit while the wallet is not shown: the sheet cannot know what is there, so Show stands for the figure and any amount goes to the wallet to answer", async () => {
         const doc = await page("show=nowallet"), deposit = vi.spyOn(mockOf(), "deposit"); // prettier-ignore
         await row(doc, 2, '[data-fund="deposit"]');
-        await type(field(doc, "#d-amt"), "99000000");
-        expect([...sheetSays(doc), doc.querySelector("#d-max")]).toEqual(["Deposit", "", false, null]);
+        await type(field(doc, "#mv-amt"), "99000000");
+        expect([...sheetSays(doc), doc.querySelector("#mv-avail"), !!doc.querySelector("#mv-read"), swap(doc).disabled]).toEqual(["Transfer", "", false, null, true, false]);
         await press(doc, "#dlg #ok");
         await until(() => doc.querySelector("#dlg #dmsg")?.textContent !== "");
-        expect([deposit.mock.calls.length, ...sheetSays(doc), field(doc, "#d-amt").value]).toEqual([1, "Deposit", "Not enough balance", false, "99,000,000"]);
+        expect([deposit.mock.calls.length, ...sheetSays(doc), field(doc, "#mv-amt").value]).toEqual([1, "Transfer", "Not enough balance", false, "99,000,000"]);
     });
     it("a transfer to Margin and back: over what is at the exchange, or over what may leave Margin, is said with no press", async () => {
         const doc = await page("stage2=on"), mock = mockOf(), over = vi.spyOn(mock, "to_margin"), back = vi.spyOn(mock, "to_spot"); // prettier-ignore
@@ -1948,7 +1984,7 @@ describe("a press that did not do its work is said in the page's own words, by w
     const deposit = async (doc: Document, amount: string) => {
         await press(doc, '#atabs [data-atab="balances"]');
         await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
-        await type(field(doc, "#d-amt"), amount);
+        await type(field(doc, "#mv-amt"), amount);
     };
     /** The sheet's line: its words, how it is said, its Details (null: none; else whether it is open and what stands under it). */
     const line = (doc: Document, id = "#dlg #dmsg") => {
@@ -1966,7 +2002,7 @@ describe("a press that did not do its work is said in the page's own words, by w
         expect([line(doc), foot(doc)]).toEqual([["Not approved", "calm", ["Details", "false", null]], "Not approved"]);
         expect(CAME.test(doc.querySelector("#dlg")!.textContent! + foot(doc))).toBe(false);
         // The sheet is as it was: open, the amount typed in it, its button to press.
-        expect([sent.mock.calls.length, field(doc, "#d-amt").value, ...sheetSays(doc).slice(0, 1), (doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled]).toEqual([1, "5", "Deposit", false]);
+        expect([sent.mock.calls.length, field(doc, "#mv-amt").value, ...sheetSays(doc).slice(0, 1), (doc.querySelector("#dlg #ok") as HTMLButtonElement).disabled]).toEqual([1, "5", "Transfer", false]);
         // Details pressed: the text as it came stands under the words, in the sheet and not at the foot; pressed again it is gone.
         await press(doc, "#dlg #dmsg .det");
         expect([line(doc), CAME.test(foot(doc)!)]).toEqual([["Not approved", "calm", ["Details", "true", ASKED]], false]);
@@ -1975,7 +2011,7 @@ describe("a press that did not do its work is said in the page's own words, by w
         // The second press asks again; answered with yes this time, the deposit is made.
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
-        expect([sent.mock.calls.length, foot(doc)]).toEqual([2, "Deposited"]);
+        expect([sent.mock.calls.length, foot(doc)]).toEqual([2, "Transferred"]);
     });
 
     it("each way the wallet's question ends with no answer has its own words, and one plain line where the way is not said; a failure after one whose Details were opened comes with them closed", async () => {

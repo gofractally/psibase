@@ -40,7 +40,8 @@ export type Page = {
 };
 /** The sheets: deposit and withdraw, transfer, the pool, a sale of shares, a new market, a lending order's edit. */
 export type Sheet =
-    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId; /** The market it was opened from: the token is called as that market calls it. Absent: as outside any market. */ within?: MarketId }
+    /** Deposit and Withdraw: the page's one Transfer dialog, set from the wallet (`deposit`) or to it, the other place Spot (`place`: or the margin account of the market shown). */
+    | { kind: "fund"; what: "deposit" | "withdraw"; token: TokenId; /** The market it was opened from: the token is called as that market calls it. Absent: as outside any market. */ within?: MarketId; place?: "SPOT" | "MARGIN" }
     | { kind: "transfer"; token: TokenId }
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId }; /** The Token amount the sheet opens with. */ amount?: string }

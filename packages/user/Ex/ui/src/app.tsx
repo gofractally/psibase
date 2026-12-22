@@ -278,7 +278,7 @@ export function App() {
                 />
                 <Details market={market} book={book} stamp={stamp} margin={margin} orders={orders} extras={extras} unread={unread ?? kept.failed} failed={failed} />
             </main>
-            <Sheets sheet={sheet} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
+            <Sheets sheet={sheet} marginOpen={!!features.margin && marginOpen} close={() => setSheet(null)} market={market} balances={balances} listed={listed} marginBalances={marginBalances} orders={orders} extras={extras} />
             <MarginSheets sheet={msheet} close={() => setMsheet(null)} balances={balances} />
             {toasted}
         </PageContext.Provider>

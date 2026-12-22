@@ -321,32 +321,40 @@ describe("the sheets: a balance that could not be read is a dash, and the button
             expect([/[\d.]+ BTC$/.test(text(`#dlg ${figure}`) ?? ""), text("#dlg #dmsg")]).toEqual([true, ""]);
         }
     });
-    it("Withdraw rests on the balances: off, with a dash; a Deposit rests on the wallet's own figure alone: live as on any day where the wallet says it, off with the reason where it cannot say that either", async () => {
+    /** The Transfer dialog's Available: its figure ("—": none could be read), whether Max can be pressed, and whether Show stands for the figure. */
+    const avail = () => [text("#mv-avail"), document.querySelector("#mv-max") ? !off("#mv-max") : null, there("#mv-read")];
+    const way = () => [document.querySelector<HTMLElement>("#mv")?.dataset.from, document.querySelector<HTMLElement>("#mv")?.dataset.to];
+    it("a transfer from Spot to the wallet (Withdraw) rests on the balances: off, with a dash; from the wallet to Spot (Deposit) it rests on the wallet's own figure alone: live as on any day where the wallet says it, off with the reason where it cannot say that either", async () => {
         await page("atab=balances");
         await until("the rows", () => there('#acct tr[data-token="2"] [data-fund="withdraw"]'));
         await press('#acct tr[data-token="2"] [data-fund="withdraw"]');
-        const max = text("#d-max"), title = text("#dlg h3"); // prettier-ignore
-        expect([title?.startsWith("Withdraw "), document.querySelector("#d-max")?.tagName, /^[\d,.]*[1-9][\d,.]* /.test(max ?? "")]).toEqual([true, "BUTTON", true]);
+        const max = text("#mv-avail"), unit = text("#mv-unit"); // prettier-ignore
+        expect([way(), /^[\d,.]*[1-9][\d,.]*$/.test(max ?? ""), avail().slice(1)]).toEqual([["SPOT", "WALLET"], true, [true, false]]);
         await rows(NO_ROWS_WORDS);
-        expect([text("#dlg h3"), document.querySelector("#d-max")?.tagName, text("#d-max")]).toEqual([title, "B", "—"]);
+        expect([way(), text("#mv-unit"), avail()]).toEqual([["SPOT", "WALLET"], unit, ["—", false, false]]);
         expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
-        await type("#d-amt", "1");
+        await type("#mv-amt", "1");
         expect([text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([WORDS + "Details", true]);
         await rows(null);
-        expect([text("#d-max"), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([max, "", false]);
-        // A DEPOSIT, the wallet's own list said: its figure, and a press deposits
+        expect([avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([[max, true, false], "", false]);
+        // FROM THE WALLET, the wallet's own list said: its figure, and a press deposits
         await page("atab=balances");
         await until("the rows", () => there('#acct tr[data-token="2"] [data-fund="deposit"]'));
         await press('#acct tr[data-token="2"] [data-fund="deposit"]');
-        const inWallet = text("#d-max"), deposit = text("#dlg h3"), sent = vi.spyOn(mock(), "deposit"); // prettier-ignore
-        expect([deposit?.startsWith("Deposit "), /^[\d,.]*[1-9][\d,.]* /.test(inWallet ?? "")]).toEqual([true, true]);
+        const inWallet = text("#mv-avail"), sent = vi.spyOn(mock(), "deposit"); // prettier-ignore
+        expect([way(), /^[\d,.]*[1-9][\d,.]*$/.test(inWallet ?? "")]).toEqual([["WALLET", "SPOT"], true]);
         await rows(NO_ROWS_WORDS);
-        expect([text("#dlg h3"), document.querySelector("#d-max")?.tagName, text("#d-max"), text("#dlg #dmsg"), there("#d-read")]).toEqual([deposit, "BUTTON", inWallet, "", false]);
-        await type("#d-amt", "1");
+        expect([way(), text("#mv-unit"), avail(), text("#dlg #dmsg")]).toEqual([["WALLET", "SPOT"], unit, [inWallet, true, false], ""]);
+        await type("#mv-amt", "1");
         expect([text("#dlg #dmsg"), off("#dlg #ok")]).toEqual(["", false]);
-        await type("#d-amt", "999999999");
-        expect([text("#dlg #dmsg"), off("#dlg #ok")]).toEqual(["More than in your wallet", true]);
-        await type("#d-amt", "1");
+        await type("#mv-amt", "999999999");
+        expect([text("#dlg #dmsg"), off("#dlg #ok")]).toEqual(["Not enough in wallet", true]);
+        // (the turn while the balances cannot be read: to a withdrawal, which rests on them)
+        await press("#mv-swap");
+        expect([way(), avail()]).toEqual([["SPOT", "WALLET"], ["—", false, false]]);
+        expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
+        await press("#mv-swap");
+        await type("#mv-amt", "1");
         await press("#dlg #ok");
         await until("the deposit", () => !there("#dlg"));
         expect([sent.mock.calls.length, sent.mock.calls[0]?.slice(0, 2)]).toEqual([1, [2, 10_000n]]);
@@ -355,35 +363,35 @@ describe("the sheets: a balance that could not be read is a dash, and the button
         await until("the rows", () => there('#acct tr[data-token="2"] [data-fund="deposit"]'));
         await press('#acct tr[data-token="2"] [data-fund="deposit"]');
         await rows(NO_ROWS_WORDS, false);
-        expect([text("#dlg h3"), document.querySelector("#d-max")?.tagName, text("#d-max"), there("#d-read")]).toEqual([deposit, "B", "—", false]);
+        expect([way(), text("#mv-unit"), avail()]).toEqual([["WALLET", "SPOT"], unit, ["—", false, false]]);
         expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
-        await type("#d-amt", "1");
+        await type("#mv-amt", "1");
         expect([text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([WORDS + "Details", true]);
         // (a wallet that has NOT LET this app read is another thing: "Show", and the deposit goes)
         await page("show=nowallet&atab=balances");
         await until("the rows", () => there('#acct tr[data-token="2"] [data-fund="deposit"]'));
         await press('#acct tr[data-token="2"] [data-fund="deposit"]');
-        await type("#d-amt", "1");
-        expect([there("#d-read"), there("#d-max"), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([true, false, "", false]);
+        await type("#mv-amt", "1");
+        expect([avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([[null, null, true], "", false]);
     });
-    it("a deposit while the wallet's own list has not answered: no figure yet, the button off, and nothing said; a sheet of a token that is none of the open market's two stays that token's sheet", async () => {
+    it("a transfer from the wallet while the wallet's own list has not answered: no figure yet, the button off, and nothing said; a dialog of a token that is none of the open market's two stays that token's", async () => {
         await page("atab=balances");
         await until("the rows", () => there("#acct tr[data-token]"));
         const token = [...document.querySelectorAll("#acct tr[data-token]")].map((r) => r.getAttribute("data-token")!).find((t) => t !== "2" && t !== "3")!;
         await press(`#acct tr[data-token="${token}"] [data-fund="deposit"]`);
-        const title = text("#dlg h3");
-        expect([title?.startsWith("Deposit "), document.querySelector("#d-max")?.tagName]).toEqual([true, "BUTTON"]);
+        const unit = text("#mv-unit");
+        expect([way(), !!unit, /^[\d,.]+$/.test(text("#mv-avail") ?? ""), there("#mv-read")]).toEqual([["WALLET", "SPOT"], true, true, false]);
         // (the wallet's own list is asked and has not answered)
         vi.spyOn(mock(), "wallet_tokens").mockImplementation(() => () => undefined);
         await rows(NO_ROWS_WORDS);
-        await type("#d-amt", "1");
-        expect([text("#dlg h3"), document.querySelector("#d-max")?.tagName, text("#d-max"), there("#d-read"), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([title, "B", "—", false, "", true]);
-        // (and the wallet's own list lost with the balances: the same token's sheet, off with the reason)
+        await type("#mv-amt", "1");
+        expect([text("#mv-unit"), avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([unit, ["—", false, false], "", true]);
+        // (and the wallet's own list lost with the balances: the same token's dialog, off with the reason)
         await page("atab=balances");
         await until("the rows", () => there(`#acct tr[data-token="${token}"] [data-fund="deposit"]`));
         await press(`#acct tr[data-token="${token}"] [data-fund="deposit"]`);
         await rows(NO_ROWS_WORDS, false);
-        expect([text("#dlg h3"), text("#d-max")]).toEqual([title, "—"]);
+        expect([text("#mv-unit"), avail()]).toEqual([unit, ["—", false, false]]);
         expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
     });
     it("the mock-up's own sheets that rest on a balance (the transfer of the design before, a lending order's move): a dash, and off with the reason", async () => {

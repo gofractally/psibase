@@ -1167,9 +1167,9 @@ describe("a transfer, on a network", () => {
     it("opens as its entry sets it: into the account or out of it, the place and the token; where no place is said, from the exchange balance if it has some of the token and else from the wallet", async () => {
         await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
         expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual([["SPOT", "MARGIN"], "issuer.#1"]);
-        // (nothing of the quote token is in the exchange balance: from the wallet; what the wallet has of it is not known, and no figure is drawn)
+        // (nothing of the quote token is in the exchange balance: from the wallet; what the wallet has of it is not known: no figure is drawn, and Show stands for it)
         await mount("", LIVE, moving("move-in-repays"), sheet("in", 2));
-        expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent, document.querySelector("#mv-r-avail")]).toEqual([["WALLET", "MARGIN"], "issuer.#2", null]);
+        expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent, text("#mv-r-avail"), document.querySelector("#mv-avail"), document.querySelector("#mv-max")]).toEqual([["WALLET", "MARGIN"], "issuer.#2", "AvailableShow", null, null]);
         // (the entry names the place: that place, though it has none; Max has nothing to fill)
         await mount("", LIVE, moving("move-in-repays"), sheet("in", 2, "SPOT"));
         expect([rows()[0], text("#mv-avail"), (document.querySelector("#mv-max") as HTMLButtonElement).disabled]).toEqual([["SPOT", "MARGIN"], "0", true]);
@@ -1260,20 +1260,28 @@ describe("a transfer, on a network", () => {
         expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
     });
 
-    it("out of an account whose funds do not carry its loan nothing can go: the button is off with that reason, typed or not; into it, a transfer goes", async () => {
+    it("out of an account whose funds do not carry its loan nothing can go: opened that way the button is off with that reason, typed or not; into it a transfer goes, and the turn to the other way is off with the same reason", async () => {
         const under: Position = { ...position, owes: { ...owes, holds: false, level: 1_180_000 } };
-        const calls = await mount("", LIVE, { ...moving("move-in-repays"), positions: () => (h: (v: Position[]) => void) => (h([under]), () => undefined) } as unknown as Partial<ExHooks>, sheet("in", 1));
+        const hooks = { ...moving("move-in-repays"), positions: () => (h: (v: Position[]) => void) => (h([under]), () => undefined) } as unknown as Partial<ExHooks>;
+        const swap = () => document.querySelector("#mv-swap") as HTMLButtonElement;
+        await mount("", LIVE, hooks, sheet("in", 1));
         await type("#mv-amt", "40");
         await settle();
-        expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
+        expect([ok().disabled, text("#dmsg"), swap().disabled, swap().title]).toEqual([false, "", true, "Margin level under 1.25x"]);
         await press("#mv-swap");
         await settle();
-        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
+        expect([rows()[0], (document.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([["SPOT", "MARGIN"], "40"]);
+        // (opened out of it, as by an address: the button says why, and the turn back into it is there)
+        const calls = await mount("", LIVE, hooks, sheet("out", 1));
+        expect([ok().disabled, text("#dmsg"), swap().disabled]).toEqual([true, "Margin level under 1.25x", false]);
         await type("#mv-amt", "40");
         await settle();
         expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
         await press("#ok");
         expect(calls).toEqual([]);
+        // (an account whose funds carry its loan: the turn is there)
+        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
+        expect([swap().disabled, swap().title]).toEqual([false, "Swap From and To"]);
     });
 });
 

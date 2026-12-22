@@ -1229,9 +1229,13 @@ for (const engine of ENGINES) {
                         title: d.querySelector("h3").textContent, ok: d.querySelector("#ok").textContent, off: d.querySelector("#ok").disabled, why: d.querySelector("#dmsg").textContent,
                         from: grid.dataset.from, to: grid.dataset.to, rows: [row("#mv-from"), row("#mv-to")], token: d.querySelector('#mv-token [aria-pressed="true"]')?.textContent ?? null, tokens: [...d.querySelectorAll("#mv-token button")].map((b) => b.textContent),
                         typed: d.querySelector("#mv-amt").value, units: d.querySelectorAll(".tamt .inp em").length, avail: d.querySelector("#mv-avail")?.textContent ?? null, availTokens: d.querySelectorAll("#mv-r-avail .tok").length, text: d.textContent,
+                        // (between the wallet and Spot: the token is the amount's unit, in the field; "Show" for a figure the wallet has not let the page read; the press between From and To, off or not, and what it says under the pointer)
+                        unit: d.querySelector("#mv-unit") ? { says: d.querySelector("#mv-unit").textContent, ...box(d.querySelector("#mv-unit")) } : null, show: !!d.querySelector("#mv-read"), maxOn: !!d.querySelector("#mv-max") && !d.querySelector("#mv-max").disabled, swapOff: swap.disabled, swapSays: swap.title, lines: !!d.querySelector(".sum"),
+                        // (the choice of places: whether a word of it runs out of its box)
+                        spills: [...d.querySelectorAll("#mv-place")].some((choice) => choice.scrollWidth > choice.clientWidth + 1 || [...choice.querySelectorAll("button")].some((b) => b.getBoundingClientRect().right > choice.getBoundingClientRect().right + 0.5 || b.scrollWidth > b.clientWidth + 1)),
                         // (a label's `needs`: how wide its word is written, whatever room its cell has)
                         labels: [...grid.querySelectorAll(".lbl")].map((l) => { const word = document.createRange(); word.selectNodeContents(l); return { says: l.textContent, needs: word.getBoundingClientRect().width, ...box(l) }; }),
-                        boxes: { from: box(d.querySelector("#mv-from").firstElementChild), to: box(d.querySelector("#mv-to").firstElementChild), amount: box(d.querySelector(".tamt")), field: box(d.querySelector(".tamt .inp")), token: box(d.querySelector("#mv-token")), swap: box(swap), avail: d.querySelector("#mv-r-avail") ? box(d.querySelector("#mv-r-avail")) : null, dlg: box(d) },
+                        boxes: { from: box(d.querySelector("#mv-from").firstElementChild), to: box(d.querySelector("#mv-to").firstElementChild), amount: box(d.querySelector(".tamt")), field: box(d.querySelector(".tamt .inp")), token: d.querySelector("#mv-token") ? box(d.querySelector("#mv-token")) : null, swap: box(swap), avail: d.querySelector("#mv-r-avail") ? box(d.querySelector("#mv-r-avail")) : null, dlg: box(d) },
                         swapOnTop: !!top && swap.contains(top), window: [innerWidth, innerHeight],
                     }; // prettier-ignore
                 });
@@ -1245,9 +1249,11 @@ for (const engine of ENGINES) {
                 // (the labels' column is as wide as its longest word: no narrower, a word would be written over its box; no wider, the room is the boxes')
                 if (!at.labels.every((l) => Math.abs(l.r - l.l - Math.max(...at.labels.map((other) => other.needs))) <= 1)) wrong.push("the labels' column is not as wide as its longest word");
                 if (!(from.b <= to.t && to.b <= amount.t && mid(swap) > from.b - 1 && mid(swap) < to.t + 1 && (swap.l + swap.r) / 2 > from.l && (swap.l + swap.r) / 2 < from.r && at.swapOnTop)) wrong.push("the press that turns From and To round is not between the two, in view");
-                if (!(at.units === 0 && token.l >= amount.l - 0.5 && token.r <= amount.r + 0.5 && token.b <= amount.b + 0.5 && (wrapped ? token.t >= field.t : token.l >= field.r && mid(token) > field.t && mid(token) < field.b))) wrong.push("the token's choice is not at the amount's field, or the field has a unit in it");
+                // (with a margin account as a place the token is chosen at the amount; between the wallet and Spot it is the amount's unit, in the field, and nothing is chosen)
+                if (token && !(at.units === 0 && token.l >= amount.l - 0.5 && token.r <= amount.r + 0.5 && token.b <= amount.b + 0.5 && (wrapped ? token.t >= field.t : token.l >= field.r && mid(token) > field.t && mid(token) < field.b))) wrong.push("the token's choice is not at the amount's field, or the field has a unit in it");
+                if (!token && !(at.units === 1 && at.unit && at.unit.says.length > 0 && at.unit.l >= field.l && at.unit.r <= field.r + 0.5 && mid(at.unit) > field.t && mid(at.unit) < field.b && near(field.l, amount.l) && near(field.r, amount.r))) wrong.push("the amount's unit is not in its field, or the field is not the amount's whole box");
                 if (avail && !(avail.t >= amount.b - 1 && avail.l >= amount.l - 0.5 && avail.r <= amount.r + 0.5 && at.availTokens === 0)) wrong.push("what the place has is not a figure alone under the amount");
-                if (!(dlg.l >= 0 && dlg.t >= 0 && dlg.r <= at.window[0] && dlg.b <= at.window[1] && [from, to, amount, token].every((b) => b.l >= dlg.l && b.r <= dlg.r))) wrong.push("the dialog, or a box of it, is not whole within the window");
+                if (!(dlg.l >= 0 && dlg.t >= 0 && dlg.r <= at.window[0] && dlg.b <= at.window[1] && [from, to, amount, token].every((b) => !b || (b.l >= dlg.l && b.r <= dlg.r)))) wrong.push("the dialog, or a box of it, is not whole within the window");
                 return wrong;
             };
             /** What the mock's margin account of the market holds now, in whole tokens; and, of the quote token, what the exchange balance and the wallet have. */
@@ -1415,12 +1421,17 @@ for (const engine of ENGINES) {
                 await page.waitForSelector(".pos [data-add]");
                 words = await page.evaluate(() => [document.querySelector(".pos [data-out]").disabled, document.querySelector(".pos .pwhy")?.textContent ?? null]);
                 ok(same(words, [true, "Withdraw: 1.25x needed"]), `a position's row, ${scheme}, the funds not carrying the loan: "Withdraw" is not off with its reason`, words);
+                // (into it a transfer goes, and the press that would turn it round is off, the reason under the pointer; opened out of it, as by the address, the button is off with that reason)
                 await tap(page, ".pos [data-add]");
                 await opened(page);
-                await tap(page, "#mv-swap");
+                await until(page, () => document.querySelector("#dlg #mv-swap")?.disabled === true);
+                at = (await dialog(page)) ?? NONE;
+                ok(at.to === "MARGIN" && at.swapOff && at.swapSays === "Margin level under 1.25x" && at.why === "", `the transfer, ${scheme}, into an account whose funds do not carry its loan: the press that turns From and To round is not off with that reason`, { to: at.to, off: at.swapOff, says: at.swapSays, why: at.why });
+                await page.close();
+                page = await fresh(`scheme=${scheme}&margin=risk&atab=positions&sheet=transfer&dir=out`, { tab: "account" });
                 await until(page, () => document.querySelector("#mv")?.dataset.from === "MARGIN");
-                at = await dialog(page);
-                ok(at.off && at.why === "Margin level under 1.25x", `the transfer, ${scheme}, out of an account whose funds do not carry its loan: its button is not off with that reason`, { off: at.off, why: at.why });
+                at = (await dialog(page)) ?? NONE;
+                ok(at.from === "MARGIN" && at.off && at.why === "Margin level under 1.25x" && !at.swapOff, `the transfer, ${scheme}, out of an account whose funds do not carry its loan: its button is not off with that reason, or the turn back into it is off`, { from: at.from, off: at.off, why: at.why, swapOff: at.swapOff });
                 await page.close();
 
                 // ---- names at their limit: the grid holds, the token's choice may stand under the field, nothing is wider than the dialog
@@ -1428,6 +1439,82 @@ for (const engine of ENGINES) {
                 at = await opened(page);
                 ok(amiss(at, true).length === 0 && at.rows[1].presses === 0 && at.rows[1].cut === false && at.tokens.length === 2, `the transfer, ${scheme}, names at their limit: its grid is not as drawn, or something is wider than the dialog`, { amiss: amiss(at, true), rows: at.rows, boxes: at.boxes });
                 await page.close();
+            }
+
+            // ---- DEPOSIT AND WITHDRAW ARE THE SAME DIALOG: the wallet a plain value, and the other place Spot, or the choice
+            // Spot | the market's margin account where that market's margin is open and the token is one of its two. Between
+            // the wallet and Spot the token is the amount's unit, in the field, and nothing is chosen; with the margin account
+            // chosen it is chosen at the amount and the account's lines stand. Where the wallet has not let the page read,
+            // "Show" stands for its figure. The press between From and To is off where nothing could go the other way.
+            {
+                const DEPOSIT = '#acct tr[data-token="2"] [data-fund="deposit"]', WITHDRAW = '#acct tr[data-token="2"] [data-fund="withdraw"]'; // prettier-ignore
+                const open = async (query, button) => { const p = await fresh(query, { tab: "account" }); await p.waitForSelector(button); await tap(p, button); await until(p, () => !!document.querySelector("#dlg #mv-r-avail")); return p; }; // prettier-ignore
+                const available = (p) => p.evaluate(() => document.querySelector('#acct tr[data-token="2"] [data-available]')?.textContent ?? null);
+                // (no margin: Spot is a plain value)
+                let p = await open("atab=balances", DEPOSIT), d = (await dialog(p)) ?? NONE; // prettier-ignore
+                ok(d.title === "Transfer" && d.ok === "Transfer" && d.from === "WALLET" && d.to === "SPOT" && d.rows?.[0].plain === "Wallet" && d.rows[1].plain === "Spot" && d.rows[0].presses + d.rows[1].presses === 0 && d.tokens.length === 0 && !d.lines && amiss(d).length === 0 && d.off && d.why === "" && /[1-9]/.test(d.avail ?? "") && d.maxOn && !d.show && !d.swapOff, "Deposit: it is not the Transfer dialog from the wallet to Spot, both plain values, the token the amount's unit, on the one grid", { amiss: amiss(d), d });
+                await tap(p, "#mv-swap");
+                await until(p, () => document.querySelector("#dlg #mv")?.dataset.from === "SPOT");
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "SPOT" && d.to === "WALLET" && d.rows?.[0].plain === "Spot" && d.rows[1].plain === "Wallet" && amiss(d).length === 0 && /[1-9]/.test(d.avail ?? "") && d.maxOn, "Deposit, turned round: it is not the transfer from Spot to the wallet, with what Spot has", { amiss: amiss(d), d });
+                const whole = d.avail;
+                await tap(p, "#mv-max");
+                await until(p, () => !document.querySelector("#dlg #ok").disabled);
+                d = (await dialog(p)) ?? NONE;
+                await tap(p, "#dlg #ok");
+                let word = await said(p);
+                await until(p, () => document.querySelector('#acct tr[data-token="2"] [data-available]')?.textContent === "0");
+                ok(d.typed === whole && word === "Transferred" && (await available(p)) === "0" && (await p.locator(WITHDRAW).count()) === 0, "Withdraw by Max: the amount is not all that Spot has, or it did not go, or Withdraw is still offered with none at Spot", { typed: d.typed, whole, word, available: await available(p) });
+                await p.close();
+                p = await open("atab=balances", WITHDRAW);
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "SPOT" && d.to === "WALLET" && d.rows?.[0].plain === "Spot" && d.rows[1].plain === "Wallet" && amiss(d).length === 0 && d.title === "Transfer", "Withdraw: it is not the Transfer dialog from Spot to the wallet", { amiss: amiss(d), d });
+                await p.close();
+
+                // (the market's margin is open and the token is one of its two: Spot | Margin; the account chosen, the token is chosen at the amount, and 100 goes from the wallet into the account, which owes nothing)
+                p = await open("margin=none&atab=balances", DEPOSIT);
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "WALLET" && d.to === "SPOT" && d.rows?.[0].plain === "Wallet" && d.rows[1].choice?.join("|") === "Spot*|Margin BTC/USD" && !d.spills && d.tokens.length === 0 && !d.lines && amiss(d).length === 0, "Deposit where the market's margin is open: the other place is not the choice Spot | Margin, Spot chosen, on the one grid", { amiss: amiss(d), d });
+                const before = await holds(p);
+                await tap(p, '#mv-place [data-v="MARGIN"]');
+                await until(p, () => !!document.querySelector("#dlg #mv-token") && !!document.querySelector("#dlg #mv-avail"));
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "WALLET" && d.to === "MARGIN" && d.rows?.[1].choice?.join("|") === "Spot|Margin BTC/USD*" && !d.spills && d.tokens.length === 2 && d.token === "USD" && d.unit === null && amiss(d, narrow).length === 0 && !d.swapOff, "Deposit, the margin account chosen: the token is not chosen at the amount from the market's two, or the grid is not as drawn", { amiss: amiss(d, narrow), d });
+                await p.fill("#mv-amt", "100");
+                await until(p, () => !document.querySelector("#dlg #ok").disabled);
+                await tap(p, "#dlg #ok");
+                word = await said(p);
+                const after = await holds(p);
+                ok(word === "Transferred" && Math.abs(after.quote - before.quote - 100) < 1e-6 && Math.abs(before.wallet - after.wallet - 100) < 1e-6 && after.spot === before.spot, "Deposit into the margin account: 100 did not go from the wallet into the account", { word, before, after });
+                await p.close();
+
+                // (both tokens by names longer than names are shown: the choice holds within its box, and the dialog within the window)
+                p = await open("margin=long&tokens=longest&atab=balances", DEPOSIT);
+                d = (await dialog(p)) ?? NONE;
+                ok(d.rows?.[1].choice?.length === 2 && !d.spills && amiss(d, true).length === 0, "Deposit, names at their limit: the choice of places is wider than its box, or the grid is not as drawn", { amiss: amiss(d, true), d });
+                await tap(p, '#mv-place [data-v="MARGIN"]');
+                await until(p, () => !!document.querySelector("#dlg #mv-token"));
+                d = (await dialog(p)) ?? NONE;
+                ok(d.to === "MARGIN" && d.rows?.[1].choice?.length === 2 && !d.spills && amiss(d, true).length === 0, "Deposit into the margin account, names at their limit: the choice of places is wider than its box, or the grid is not as drawn", { amiss: amiss(d, true), d });
+                await p.close();
+
+                // (a margin account that holds nothing: nothing could go the other way, and the press between From and To is off)
+                p = await open("margin=empty&atab=balances", DEPOSIT);
+                await tap(p, '#mv-place [data-v="MARGIN"]');
+                await until(p, () => document.querySelector("#dlg #mv-swap")?.disabled === true);
+                d = (await dialog(p)) ?? NONE;
+                ok(d.to === "MARGIN" && d.swapOff && d.swapSays === "Nothing in Margin", "Deposit into a margin account that holds nothing: the press that turns From and To round is not off, or does not say why under the pointer", { off: d.swapOff, says: d.swapSays, to: d.to });
+                await p.close();
+
+                // (the wallet has not let the page read: "Show" stands for its figure; pressed and allowed, the figure and Max)
+                p = await open("show=nowallet&atab=balances", DEPOSIT);
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "WALLET" && d.show && d.avail === null && !d.maxOn && amiss(d).length === 0, "Deposit, the wallet not shown: \"Show\" does not stand for the wallet's figure, or a figure is drawn", { amiss: amiss(d), d });
+                await tap(p, "#mv-read");
+                await until(p, () => !!document.querySelector("#dlg #mv-avail"));
+                d = (await dialog(p)) ?? NONE;
+                ok(!d.show && /[1-9]/.test(d.avail ?? "") && d.maxOn && d.why === "" && amiss(d).length === 0, "Deposit, the wallet shown from the dialog: its figure and Max are not drawn where Show was", { amiss: amiss(d), d });
+                await p.close();
             }
         }
         // ---- "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (the mock's `show=norows`:
@@ -1582,40 +1669,46 @@ for (const engine of ENGINES) {
             ok(it.figure === "—" && !it.press && receives[0] === "—" && receives[1] === "—" && it.off && it.why === WORDS + "Details" && it.whole, "Enter pool, the balances not read: a figure is drawn, or the button is not off with the reason", { it, receives });
             await page.close();
 
-            // A DEPOSIT RESTS ON THE WALLET'S OWN FIGURE. The balances lost with its sheet open: where the wallet still says its
-            // own list the sheet is as on any day, its figure a press and a deposit going; where it cannot say that either,
-            // a dash and the button off with the reason. A WITHDRAWAL rests on the balances: off, with a dash.
+            // FROM THE WALLET TO SPOT (Deposit: the one Transfer dialog) THE TRANSFER RESTS ON THE WALLET'S OWN FIGURE. The
+            // balances lost with the dialog open: where the wallet still says its own list the dialog is as on any day, Max
+            // to press and a transfer going; where it cannot say that either, a dash and the button off with the reason.
+            // FROM SPOT TO THE WALLET (Withdraw) it rests on the balances: off, with a dash.
+            /** The dialog's way and its Max: from where to where, and whether Max can be pressed. */
+            const way = (page) => page.evaluate(() => { const g = document.querySelector("#dlg #mv"), max = document.querySelector("#dlg #mv-max"); return { from: g?.dataset.from ?? null, to: g?.dataset.to ?? null, max: !!max && !max.disabled, show: !!document.querySelector("#dlg #mv-read"), unit: document.querySelector("#dlg #mv-unit")?.textContent ?? null }; }); // prettier-ignore
             for (const own of [true, false]) {
                 page = await fresh("atab=balances", { tab: "account" });
                 await page.waitForSelector('#acct tr[data-token="2"] [data-fund="deposit"]');
                 await tap(page, '#acct tr[data-token="2"] [data-fund="deposit"]');
-                await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
-                const before = await sheet(page, "#d-max");
+                await until(page, () => /[1-9]/.test(document.querySelector("#dlg #mv-avail")?.textContent ?? ""));
+                const before = { ...(await sheet(page, "#mv-avail")), ...(await way(page)) };
+                ok(before.title === "Transfer" && before.from === "WALLET" && before.to === "SPOT" && before.max && !before.show && !!before.unit, "a deposit: the walk's premise, the Transfer dialog from the wallet to Spot, with the wallet's figure and Max to press", before);
                 await rows(page, WHY, own);
-                await until(page, (own) => (document.querySelector("#dlg #d-max")?.tagName === "BUTTON") === own, own);
-                await page.fill("#d-amt", "1");
-                await until(page, () => document.querySelector("#d-amt").value === "1");
-                it = await sheet(page, "#d-max");
+                await until(page, (own) => (document.querySelector("#dlg #mv-avail")?.textContent !== "—") === own, own);
+                await page.fill("#mv-amt", "1");
+                await until(page, () => document.querySelector("#mv-amt").value === "1");
+                it = { ...(await sheet(page, "#mv-avail")), ...(await way(page)) };
                 if (own) {
-                    ok(it.title === before.title && it.figure === before.figure && it.press && !it.off && it.why === "", "a deposit, the balances not read and the wallet's own figure said: the sheet is not as on any day", { before, it });
+                    ok(it.from === "WALLET" && it.to === "SPOT" && it.unit === before.unit && it.figure === before.figure && it.max && !it.off && it.why === "", "a deposit, the balances not read and the wallet's own figure said: the dialog is not as on any day", { before, it });
                     // (a button that is off is not pressed: the line above has said so)
                     if (!it.off) await tapNow(page, "#dlg #ok");
-                    const done = !it.off && (await until(page, () => !document.querySelector("#dlg") && document.querySelector("#toast")?.textContent === "Deposited"));
+                    const done = !it.off && (await until(page, () => !document.querySelector("#dlg") && document.querySelector("#toast")?.textContent === "Transferred"));
                     ok(done, "a deposit, the balances not read and the wallet's own figure said: a press did not deposit", await page.evaluate(() => [!!document.querySelector("#dlg"), document.querySelector("#toast")?.textContent ?? null]));
                 } else {
-                    ok(it.title === before.title && it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole && (await page.locator("#d-read").count()) === 0, "a deposit, the wallet's own figure not read either: a figure or \"Show\" is drawn, or the button is not off with the reason", it);
+                    ok(it.from === "WALLET" && it.to === "SPOT" && it.unit === before.unit && it.figure === "—" && !it.max && it.off && it.why === WORDS + "Details" && it.whole && !it.show, "a deposit, the wallet's own figure not read either: a figure or \"Show\" is drawn, or the button is not off with the reason", it);
                 }
                 await page.close();
             }
             page = await fresh("atab=balances", { tab: "account" });
             await page.waitForSelector('#acct tr[data-token="2"] [data-fund="withdraw"]');
             await tap(page, '#acct tr[data-token="2"] [data-fund="withdraw"]');
-            await until(page, () => document.querySelector("#dlg #d-max")?.tagName === "BUTTON");
+            await until(page, () => /[1-9]/.test(document.querySelector("#dlg #mv-avail")?.textContent ?? ""));
+            it = await way(page);
+            ok(it.from === "SPOT" && it.to === "WALLET" && it.max, "a withdrawal: the walk's premise, the Transfer dialog from Spot to the wallet, with Max to press", it);
             await rows(page, WHY);
-            await until(page, () => document.querySelector("#dlg #d-max")?.tagName !== "BUTTON");
-            await page.fill("#d-amt", "1");
-            it = await sheet(page, "#d-max");
-            ok(it.figure === "—" && !it.press && it.off && it.why === WORDS + "Details" && it.whole, "a withdrawal, the balances not read: a figure is drawn, or the button is not off with the reason", it);
+            await until(page, () => document.querySelector("#dlg #mv-avail")?.textContent === "—");
+            await page.fill("#mv-amt", "1");
+            it = { ...(await sheet(page, "#mv-avail")), ...(await way(page)) };
+            ok(it.from === "SPOT" && it.to === "WALLET" && it.figure === "—" && !it.max && it.off && it.why === WORDS + "Details" && it.whole, "a withdrawal, the balances not read: a figure is drawn, or the button is not off with the reason", it);
             await page.close();
 
             // SIGNED OUT, and AN ACCOUNT TRULY EMPTY, are drawn as they were: the sign-in; the offer of funds
