@@ -5,7 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { accountKeys, bytesToHex, rootOfSeed, seedOf } from "./account-keys";
-import { type FallbackUi, NotThePassword, type PasswordFormParts, newPassword, passwordForm, secretWithoutPrf, whyNotPassword } from "./fallback";
+import { type FallbackUi, NotThePassword, newPassword, secretWithoutPrf, whyNotPassword } from "./fallback";
 import { worksWithPassword } from "./hints";
 import { createPasskey, onPasskeyWithoutSecret, readPasskey, unlockWith } from "./passkey";
 import { exportedSecretKey, inPlaceOfPasskey, secretKeyOf } from "./secret-key";
@@ -170,7 +170,8 @@ describe("what a password screen says beside its dead button", () => {
     });
 
     it("says a typo is one, and where the right password is", () => {
-        expect(whyNotPassword(TYPO, "alice1", "alice1")).toBe("There is a typo: the check does not match. Check the entry for alice1 in your password manager.");
+        expect(whyNotPassword(TYPO, "alice1", "alice1")).toBe("There is a typo in this password. Check the entry for alice1 in your password manager.");
+        expect(whyNotPassword(TYPO, "this passkey", "vault.example")).toBe("There is a typo in this password. Check the entry for vault.example in your password manager.");
     });
 
     it("says of anything else that it is not the password, whose password is asked for, and which entry to look at", () => {
@@ -179,100 +180,5 @@ describe("what a password screen says beside its dead button", () => {
         expect(whyNotPassword(PASSWORD + "5", "this passkey", "vault.example")).toBe(
             "That is not the password this site made for this passkey. Check the entry for vault.example in your password manager.",
         );
-    });
-});
-
-/** A password screen's elements, as much of them as the form touches; `press`: what a browser does at a press of the button. */
-const screenParts = (held = "") => {
-    const did = { prevented: 0, focused: 0 };
-    const field = { value: held, oninput: null as null | (() => void), onchange: null as null | (() => void), focus: () => void did.focused++ };
-    const form = { onsubmit: null as null | ((event: { preventDefault(): void }) => void) };
-    const go = { attributes: {} as Record<string, string>, disabled: false, setAttribute: (name: string, value: string) => void (go.attributes[name] = value) };
-    const why = { textContent: "left from before", className: "small notice", hidden: false };
-    const press = () => {
-        // (A button a browser holds disabled takes no press.)
-        if (!go.disabled) form.onsubmit?.({ preventDefault: () => void did.prevented++ });
-    };
-    const given: string[] = [];
-    const asked: string[] = [];
-    passwordForm(
-        { form, field, go, why } as unknown as PasswordFormParts,
-        (text) => {
-            asked.push(text);
-            return text ? `why: ${text.length}` : "";
-        },
-        (text) => void given.push(text),
-    );
-    /** Whether the button is off for a person, and what is beside it where anything is: its words, and whether they are said as a fault. */
-    const shown = () => ({ off: go.attributes["aria-disabled"] === "true", said: why.hidden ? undefined : { words: why.textContent, fault: why.className === "small notice" } });
-    return { did, field, form, go, why, press, given, asked, shown };
-};
-
-describe("a password screen's form", () => {
-    it("starts with the button off and nothing beside it, whatever the screen showed before", () => {
-        expect(screenParts().shown()).toEqual({ off: true, said: undefined });
-        // (A field that already holds the password: the button is on from the start.)
-        expect(screenParts(PASSWORD).shown()).toEqual({ off: false, said: undefined });
-    });
-
-    it("turns the button on at a password and off at anything else, with the reason beside it, as it is typed", () => {
-        const s = screenParts();
-        s.field.value = PASSWORD.slice(0, 31);
-        s.field.oninput!();
-        expect(s.shown()).toEqual({ off: true, said: { words: "why: 31", fault: false } });
-        s.field.value = PASSWORD;
-        s.field.oninput!();
-        expect(s.shown()).toEqual({ off: false, said: undefined });
-        s.field.value = TYPO;
-        s.field.oninput!();
-        expect(s.shown()).toEqual({ off: true, said: { words: "why: 52", fault: true } });
-        s.field.value = "";
-        s.field.oninput!();
-        expect(s.shown()).toEqual({ off: true, said: undefined });
-    });
-
-    it("hears of a field a password manager fills as it hears of a typed character, and puts what is filled in right", () => {
-        const s = screenParts();
-        s.field.value = ` ${PASSWORD.slice(0, 20)} ${PASSWORD.slice(20)}\n`;
-        s.field.onchange!();
-        expect(s.field.value).toBe(PASSWORD);
-        expect(s.shown()).toEqual({ off: false, said: undefined });
-        // (The reason is asked for with the text as it was put right.)
-        s.field.value = " K w d ";
-        s.field.onchange!();
-        expect(s.asked[s.asked.length - 1]).toBe("Kwd");
-    });
-
-    it("gives the password at a press, once, and the button is off from then on", () => {
-        const s = screenParts();
-        s.field.value = PASSWORD;
-        s.field.oninput!();
-        s.press();
-        expect(s.given).toEqual([PASSWORD]);
-        expect(s.did.prevented).toBe(1);
-        expect(s.shown().off).toBe(true);
-        s.press();
-        s.field.oninput!();
-        expect(s.shown().off).toBe(true);
-        s.press();
-        expect(s.given).toEqual([PASSWORD]);
-    });
-
-    it("A PRESS READS THE FIELD AGAIN: a field that was filled with nothing said to the page is taken at the press", () => {
-        const s = screenParts();
-        s.field.value = `${PASSWORD} `;
-        // (Nothing was heard: the button still shows off. It is a button a press reaches.)
-        expect(s.shown().off).toBe(true);
-        s.press();
-        expect(s.given).toEqual([PASSWORD]);
-    });
-
-    it("gives nothing at a press with no password in the field: the reason stays beside the button, and the field is where the person is", () => {
-        const s = screenParts();
-        s.field.value = TYPO;
-        s.press();
-        expect(s.given).toEqual([]);
-        expect(s.did).toEqual({ prevented: 1, focused: 1 });
-        expect(s.shown()).toEqual({ off: true, said: { words: "why: 52", fault: true } });
     });
 });

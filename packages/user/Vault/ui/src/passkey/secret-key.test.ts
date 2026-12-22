@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { accountNumber, activeSecret, bytesToHex, hexToBytes, ownerSecret, publicKeyHex } from "./account-keys";
 import { toB64Url } from "./labels";
 import { type PrfResult, type Unlocked, readPasskey, unlockWith } from "./passkey";
-import { WORDS, type Ways, asTyped, exportedSecretKey, inPlaceOfPasskey, passkeyOrKey, readSecretKey, secretKeyForm, secretKeyOf, standInId, typedSoFar } from "./secret-key";
+import { type GatedParts, WORDS, type Ways, asTyped, exportedSecretKey, gatedForm, inPlaceOfPasskey, passkeyOrKey, readSecretKey, secretKeyForm, secretKeyOf, standInId, typedSoFar } from "./secret-key";
 
 type Made = { chainId: string; account: string; seed: string; secretKey: string; standInId: string; root: string; guest: Record<string, { publicKey: string }>; owner: Record<string, { publicKey: string }>; active: Record<string, { publicKey: string }> };
 const VECTORS = JSON.parse(readFileSync(new URL("../../../vectors/derivation-v3.json", import.meta.url), "utf8")) as {
@@ -221,12 +221,114 @@ describe("what is said of what is typed so far", () => {
 
     it("says each other reason in its own words", () => {
         expect(typedSoFar("")).toEqual({ key: false, why: "empty", words: "" });
-        expect(typedSoFar(KEY + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 53 characters, and a secret key has 52." });
-        expect(typedSoFar(VECTORS.secretKeys[3].typed + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 52 characters, and a secret key has 51." });
-        expect(typedSoFar(refused("a typo: one character is another"))).toEqual({ key: false, why: "check", words: "There is a typo: the check does not match." });
-        expect(typedSoFar(refused("a first character that no secret key starts with"))).toEqual({ key: false, why: "start", words: "A secret key starts with K or L." });
+        expect(typedSoFar(KEY + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 53 of 52 characters." });
+        expect(typedSoFar(VECTORS.secretKeys[3].typed + "3")).toEqual({ key: false, why: "too-long", words: "Too long: 52 of 51 characters." });
+        expect(typedSoFar(refused("a typo: one character is another"))).toEqual({ key: false, why: "check", words: "There is a typo in this key." });
+        // (A text that starts as no key starts, what a secret key once was among them, is no key: said as any other that is none.)
+        expect(typedSoFar(refused("a first character that no secret key starts with"))).toEqual({ key: false, why: "start", words: "This is not a secret key." });
+        expect(typedSoFar(refused("128 hex characters"))).toEqual({ key: false, why: "start", words: "This is not a secret key." });
         expect(typedSoFar(refused("a test network's key (52"))).toEqual({ key: false, why: "test-network", words: "This key is for a test network. It cannot be used here." });
         expect(typedSoFar(refused("zero as the key number"))).toEqual({ key: false, why: "not-a-key", words: "This is not a secret key." });
+    });
+});
+
+// ------------------------------------------- a form that takes a key (`gatedForm`)
+
+/** A form's elements, as much of them as `gatedForm` touches; `press`: what a browser does at a press of the button. */
+const gated = (held = "") => {
+    const did = { prevented: 0, focused: 0 };
+    const field = { value: held, oninput: null as null | (() => void), onchange: null as null | (() => void), focus: () => void did.focused++ };
+    const form = { onsubmit: null as null | ((event: { preventDefault(): void }) => void) };
+    const go = { attributes: {} as Record<string, string>, disabled: false, setAttribute: (name: string, value: string) => void (go.attributes[name] = value) };
+    const why = { textContent: "left from before", className: "small notice", hidden: false };
+    const press = () => {
+        // (A button a browser holds disabled takes no press.)
+        if (!go.disabled) form.onsubmit?.({ preventDefault: () => void did.prevented++ });
+    };
+    const given: string[] = [];
+    const asked: string[] = [];
+    gatedForm(
+        { form, field, go, why } as unknown as GatedParts,
+        (text) => {
+            asked.push(text);
+            return text ? `why: ${text.length}` : "";
+        },
+        (text) => void given.push(text),
+    );
+    /** Whether the button is off for a person, and what is beside it where anything is: its words, and whether they are said as a fault. */
+    const shown = () => ({ off: go.attributes["aria-disabled"] === "true", said: why.hidden ? undefined : { words: why.textContent, fault: why.className === "small notice" } });
+    return { did, field, form, go, why, press, given, asked, shown };
+};
+
+/** A key with one character changed: a key's length, and its check does not match. */
+const TYPO = KEY.slice(0, 20) + (KEY[20] === "x" ? "y" : "x") + KEY.slice(21);
+
+describe("a form that takes a key", () => {
+    it("starts with the button off and nothing beside it, whatever the screen showed before", () => {
+        expect(gated().shown()).toEqual({ off: true, said: undefined });
+        // (A field that already holds a key: the button is on from the start.)
+        expect(gated(KEY).shown()).toEqual({ off: false, said: undefined });
+    });
+
+    it("turns the button on at a key and off at anything else, with the reason beside it, as it is typed: quietly while the key is not whole, as a fault otherwise", () => {
+        const s = gated();
+        s.field.value = KEY.slice(0, 31);
+        s.field.oninput!();
+        expect(s.shown()).toEqual({ off: true, said: { words: "why: 31", fault: false } });
+        s.field.value = KEY;
+        s.field.oninput!();
+        expect(s.shown()).toEqual({ off: false, said: undefined });
+        s.field.value = TYPO;
+        s.field.oninput!();
+        expect(s.shown()).toEqual({ off: true, said: { words: "why: 52", fault: true } });
+        s.field.value = "";
+        s.field.oninput!();
+        expect(s.shown()).toEqual({ off: true, said: undefined });
+    });
+
+    it("hears of a field a password manager fills as it hears of a typed character, and puts what is filled in right", () => {
+        const s = gated();
+        s.field.value = PASTED;
+        s.field.onchange!();
+        expect(s.field.value).toBe(KEY);
+        expect(s.shown()).toEqual({ off: false, said: undefined });
+        // (The reason is asked for with the text as it was put right.)
+        s.field.value = " K w d ";
+        s.field.onchange!();
+        expect(s.asked[s.asked.length - 1]).toBe("Kwd");
+    });
+
+    it("gives the text at a press, once, and the button is off from then on", () => {
+        const s = gated();
+        s.field.value = KEY;
+        s.field.oninput!();
+        s.press();
+        expect(s.given).toEqual([KEY]);
+        expect(s.did.prevented).toBe(1);
+        expect(s.shown().off).toBe(true);
+        s.press();
+        s.field.oninput!();
+        expect(s.shown().off).toBe(true);
+        s.press();
+        expect(s.given).toEqual([KEY]);
+    });
+
+    it("A PRESS READS THE FIELD AGAIN: a field that was filled with nothing said to the page is taken at the press", () => {
+        const s = gated();
+        s.field.value = `${KEY} `;
+        // (Nothing was heard: the button still shows off. It is a button a press reaches.)
+        expect(s.shown().off).toBe(true);
+        s.press();
+        expect(s.given).toEqual([KEY]);
+    });
+
+    it("gives nothing at a press with no key in the field: the reason stays beside the button, and the field is where the person is", () => {
+        const s = gated();
+        s.field.value = TYPO;
+        s.press();
+        expect(s.given).toEqual([]);
+        expect(s.did).toEqual({ prevented: 1, focused: 1 });
+        expect(s.shown()).toEqual({ off: true, said: { words: "why: 52", fault: true } });
     });
 });
 
@@ -238,7 +340,6 @@ type Fake = {
     listeners: Record<string, ((event: { preventDefault(): void }) => void)[]>;
     children: Fake[];
     value: string;
-    disabled: boolean;
     textContent: string;
     hidden?: boolean;
     type?: string;
@@ -246,10 +347,12 @@ type Fake = {
     className?: string;
     htmlFor?: string;
     noValidate?: boolean;
+    focused: number;
     setAttribute(name: string, value: string): void;
-    removeAttribute(name: string): void;
+    getAttribute(name: string): string | null;
     addEventListener(kind: string, run: (event: { preventDefault(): void }) => void): void;
     append(...children: Fake[]): void;
+    focus(): void;
     fire(kind: string): void;
 };
 
@@ -262,13 +365,19 @@ const fakePage = () => {
             listeners: {},
             children: [],
             value: "",
-            disabled: false,
             textContent: "",
+            focused: 0,
             setAttribute: (name, value) => void (el.attributes[name] = value),
-            removeAttribute: (name) => void delete el.attributes[name],
+            getAttribute: (name) => el.attributes[name] ?? null,
             addEventListener: (kind, run) => void (el.listeners[kind] ??= []).push(run),
             append: (...children) => void el.children.push(...children),
-            fire: (kind) => (el.listeners[kind] ?? []).forEach((run) => run({ preventDefault: () => undefined })),
+            focus: () => void el.focused++,
+            // (What a browser does for an event: the listeners, and the handler set as a property.)
+            fire: (kind) => {
+                const event = { preventDefault: () => undefined };
+                (el.listeners[kind] ?? []).forEach((run) => run(event));
+                (el as unknown as Record<string, ((event: { preventDefault(): void }) => void) | undefined>)[`on${kind}`]?.(event);
+            },
         };
         made.push(el);
         return el;
@@ -276,131 +385,162 @@ const fakePage = () => {
     return { made, page: { createElement } as unknown as { createElement(tag: string): HTMLElement } };
 };
 
-const drawn = (onKey: (secret: Uint8Array) => void = () => undefined, onBack: () => void = () => undefined) => {
+const drawn = (onKey: (secret: Uint8Array) => void = () => undefined, onBack: () => void = () => undefined, account = "alice1") => {
     const { made, page } = fakePage();
-    const form = secretKeyForm({ own: true }, page, onKey, onBack) as unknown as Fake;
-    const field = made.find((el) => el.tag === "input")!;
-    const [go, back] = made.filter((el) => el.tag === "button");
-    const [hint, why] = made.filter((el) => el.tag === "p");
+    const form = secretKeyForm({ own: true }, page, account, onKey, onBack) as unknown as Fake;
+    const [name, field] = made.filter((el) => el.tag === "input");
+    const [show, go, back] = made.filter((el) => el.tag === "button");
+    const [nameLabel, label] = made.filter((el) => el.tag === "label");
+    const [row, why] = made.filter((el) => el.tag === "p");
     const type = (text: string) => {
         field.value = text;
         field.fire("input");
     };
+    /** Whether the button is off for a person. */
+    const off = () => go.attributes["aria-disabled"] === "true";
     /** What is beside the button: its words where it is shown, and whether it is said as a fault. */
     const said = () => (why.hidden ? undefined : { words: why.textContent, fault: why.className === "small notice" });
-    return { made, form, field, go, back, hint, why, type, said };
+    return { made, form, name, field, show, go, back, nameLabel, label, row, why, type, off, said };
 };
 
 describe("the form the key is typed in", () => {
     it("IS NOT MADE IN A FRAME: nothing is created and nothing is given back", () => {
         const { made, page } = fakePage();
-        expect(secretKeyForm({ own: false }, page, () => undefined, () => undefined)).toBeUndefined();
+        expect(secretKeyForm({ own: false }, page, "alice1", () => undefined, () => undefined)).toBeUndefined();
         expect(made).toEqual([]);
     });
 
-    it("is one field, one primary button and the way back, on the vault's own page", () => {
-        const { made, form, field, go, back, hint, why } = drawn();
-        expect(made.filter((el) => el.tag === "input").length).toBe(1);
-        expect(form.children).toEqual([made.find((el) => el.tag === "label"), hint, field, why, go, back]);
+    it("is the account's name, its key with Show beside it, the reason's line, one primary button and the way back, on the vault's own page", () => {
+        const { made, form, name, field, show, go, back, nameLabel, label, row, why } = drawn();
+        expect(made.filter((el) => el.tag === "input")).toEqual([name, field]);
+        expect(form.children).toEqual([nameLabel, name, label, field, row, why, go, back]);
+        expect(row.children).toEqual([show]);
         expect(made.filter((el) => el.className === "primary")).toEqual([go]);
-        expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", WORDS.go, "button", WORDS.back]);
+        expect([go.type, go.textContent, back.type, back.textContent]).toEqual(["submit", "Continue", "button", "Use a passkey instead"]);
+        expect([nameLabel.textContent, nameLabel.htmlFor, label.textContent, label.htmlFor]).toEqual(["Username", name.attributes.id, "Secret key", field.attributes.id]);
+        expect([show.type, show.className, row.className]).toEqual(["button", "link", "row"]);
     });
 
-    it("says what a key looks like in one line above the field, and nothing beside the button while nothing is typed", () => {
-        const { field, hint, why, said } = drawn();
-        expect([hint.textContent, hint.className]).toEqual(["52 characters, starts with K or L", "small"]);
-        expect(said()).toBeUndefined();
+    it("IS A USERNAME AND A PASSWORD AS EVERY SIGN-IN'S ARE, so that a password manager fills the key in and saves it under the account's name", () => {
+        const { form, name, field } = drawn();
+        expect(form.attributes.autocomplete).toBe("on");
+        expect([name.attributes.name, name.attributes.type, name.attributes.autocomplete, name.value]).toEqual(["username", "text", "username", "alice1"]);
+        expect([field.attributes.name, field.attributes.type, field.attributes.autocomplete]).toEqual(["password", "password", "current-password"]);
+        // (Nothing a browser would change in a name or a key as it is typed.)
+        expect([name.attributes.autocapitalize, name.attributes.spellcheck, field.attributes.autocapitalize, field.attributes.autocorrect, field.attributes.spellcheck]).toEqual(["none", "false", "none", "off", "false"]);
+        // (What a key looks like is the field's example: the start of one.)
+        expect(field.attributes.placeholder).toBe("KwdMAjGmerYanjeui5SH…");
+        // (Where the page does not know the account, the name is the person's to give.)
+        expect(drawn(undefined, undefined, "").name.value).toBe("");
+    });
+
+    it("hides the key as a password is hidden, with Show beside it; shown at a press, hidden at the next, and hidden again as it is sent", () => {
+        const { form, field, show, type } = drawn();
+        expect([field.attributes.type, show.textContent]).toEqual(["password", "Show"]);
+        show.fire("click");
+        expect([field.attributes.type, show.textContent]).toEqual(["text", "Hide"]);
+        show.fire("click");
+        expect([field.attributes.type, show.textContent]).toEqual(["password", "Show"]);
+        show.fire("click");
+        type(KEY);
+        form.fire("submit");
+        expect([field.attributes.type, show.textContent]).toEqual(["password", "Show"]);
+    });
+
+    it("says nothing beside the button while nothing is typed, in a line that is the field's and is said as it changes", () => {
+        const { field, why, off, said } = drawn();
+        expect([off(), said()]).toEqual([true, undefined]);
         expect(why.textContent).toBe("");
-        // (Both lines are the field's, for someone who hears the page; the one beside the button is said as it changes.)
-        expect(field.attributes["aria-describedby"]).toBe(`${hint.id} ${why.id}`);
-        expect([hint.id, why.id, why.attributes.role]).toEqual(["sk-hint", "sk-why", "status"]);
+        expect([why.id, why.attributes.role, field.attributes["aria-describedby"]]).toEqual(["sk-why", "status", "sk-why"]);
     });
 
-    it("SAYS BESIDE THE DEAD BUTTON WHY IT IS OFF, AS IT IS TYPED: a count while the key is not whole, a fault for what more typing cannot put right", () => {
-        const { go, type, said } = drawn();
-        type(KEY.slice(0, 31));
-        expect([go.disabled, said()]).toEqual([true, { words: "Too short: 31 of 52 characters.", fault: false }]);
-        type(KEY.slice(0, 51));
-        expect([go.disabled, said()]).toEqual([true, { words: "Too short: 51 of 52 characters.", fault: false }]);
-        // (A key: the button is on and nothing is beside it.)
-        type(PASTED);
-        expect([go.disabled, said()]).toEqual([false, undefined]);
-        type(KEY + "3");
-        expect([go.disabled, said()]).toEqual([true, { words: "Too long: 53 characters, and a secret key has 52.", fault: true }]);
-        type(refused("a typo: two characters changed places"));
-        expect([go.disabled, said()]).toEqual([true, { words: "There is a typo: the check does not match.", fault: true }]);
-        type("x");
-        expect([go.disabled, said()]).toEqual([true, { words: "A secret key starts with K or L.", fault: true }]);
-        type(refused("a test network's key, not yet whole"));
-        expect([go.disabled, said()]).toEqual([true, { words: "This key is for a test network. It cannot be used here.", fault: true }]);
-        type(refused("the group's order as the key number"));
-        expect([go.disabled, said()]).toEqual([true, { words: "This is not a secret key.", fault: true }]);
-        // (Emptied again: nothing is said.)
-        type("  ");
-        expect([go.disabled, said()]).toEqual([true, undefined]);
-    });
-
-    it("has a field a browser and a password manager leave alone: text, no name, an example, nothing completed", () => {
-        const { field } = drawn();
-        expect(field.attributes.type).toBe("text");
-        expect("name" in field.attributes).toBe(false);
-        expect(field.attributes.autocomplete).toBe("off");
-        expect(field.attributes.placeholder).toBe(WORDS.example);
-        expect(field.attributes["data-form-type"]).toBe("other");
-        expect(field.attributes.spellcheck).toBe("false");
-        // (Nothing a manager reads as a sign-in's field: common-lib quiet-field.ts.)
-        for (const word of [field.attributes.id, field.attributes.placeholder]) expect(word).not.toMatch(/user|name|account|login|sign-?in|e-?mail|password|passkey/i);
-    });
-
-    it("puts what is typed right as it is typed, and enables the button at exactly a key", () => {
-        const { field, go, type } = drawn();
-        expect(go.disabled).toBe(true);
+    it("puts what is typed right as it is typed, and turns the button on at exactly a key", () => {
+        const { field, off, type } = drawn();
         type(" " + KEY.slice(0, 4) + " " + KEY.slice(4, 30) + "\n");
         expect(field.value).toBe(KEY.slice(0, 30));
-        expect(go.disabled).toBe(true);
+        expect(off()).toBe(true);
         type(KEY.slice(0, 51));
-        expect(go.disabled).toBe(true);
+        expect(off()).toBe(true);
         type(PASTED);
         expect(field.value).toBe(KEY);
-        expect(go.disabled).toBe(false);
+        expect(off()).toBe(false);
         // (One character more, and a key's length with a typo in it: the button is off again.)
         type(KEY + "3");
-        expect(go.disabled).toBe(true);
+        expect(off()).toBe(true);
         type(KEY);
-        expect(go.disabled).toBe(false);
-        type(KEY.slice(0, 20) + (KEY[20] === "x" ? "y" : "x") + KEY.slice(21));
+        expect(off()).toBe(false);
+        type(TYPO);
         expect(field.value).toHaveLength(52);
-        expect(go.disabled).toBe(true);
+        expect(off()).toBe(true);
         // (The older form of 51 characters is a key too.)
         type(VECTORS.secretKeys[3].typed);
-        expect(go.disabled).toBe(false);
+        expect(off()).toBe(false);
     });
 
-    it("gives the 32 bytes once, empties the field as it reads them, and gives nothing for less than a key", () => {
+    it("SAYS BESIDE THE DEAD BUTTON WHY IT IS OFF, AS IT IS TYPED, hidden or shown: a count while the key is not whole, a fault for what more typing cannot put right", () => {
+        const { show, off, type, said } = drawn();
+        type(KEY.slice(0, 31));
+        expect([off(), said()]).toEqual([true, { words: "Too short: 31 of 52 characters.", fault: false }]);
+        show.fire("click");
+        type(KEY.slice(0, 51));
+        expect([off(), said()]).toEqual([true, { words: "Too short: 51 of 52 characters.", fault: false }]);
+        // (A key: the button is on and nothing is beside it.)
+        type(PASTED);
+        expect([off(), said()]).toEqual([false, undefined]);
+        type(KEY + "3");
+        expect([off(), said()]).toEqual([true, { words: "Too long: 53 of 52 characters.", fault: true }]);
+        type(refused("a typo: two characters changed places"));
+        expect([off(), said()]).toEqual([true, { words: "There is a typo in this key.", fault: true }]);
+        type("x");
+        expect([off(), said()]).toEqual([true, { words: "This is not a secret key.", fault: true }]);
+        type(refused("a test network's key, not yet whole"));
+        expect([off(), said()]).toEqual([true, { words: "This key is for a test network. It cannot be used here.", fault: true }]);
+        type(refused("the group's order as the key number"));
+        expect([off(), said()]).toEqual([true, { words: "This is not a secret key.", fault: true }]);
+        // (Emptied again: nothing is said.)
+        type("  ");
+        expect([off(), said()]).toEqual([true, undefined]);
+    });
+
+    it("gives the 32 bytes once, and leaves the field as it was sent: the page empties it once the form is out of view", () => {
         const given: Uint8Array[] = [];
-        const { form, field, go, type } = drawn((secret) => given.push(secret));
+        const { form, field, off, type } = drawn((secret) => given.push(secret));
         type(KEY.slice(2));
         form.fire("submit");
         expect(given).toEqual([]);
         type(PASTED);
         form.fire("submit");
         expect(given.map((secret) => bytesToHex(secret))).toEqual([TYPED.seed]);
-        expect(field.value).toBe("");
-        expect(go.disabled).toBe(true);
+        expect(field.value).toBe(KEY);
+        expect(off()).toBe(true);
         // (A second press, or the same text again, gives nothing more.)
         type(KEY);
-        expect(go.disabled).toBe(true);
+        expect(off()).toBe(true);
         form.fire("submit");
         expect(given.length).toBe(1);
     });
 
-    it("goes back to the passkey with nothing given, and the field emptied", () => {
+    it("takes a key that was filled in with nothing said to the page, at the press", () => {
+        const given: Uint8Array[] = [];
+        const { form, field, off } = drawn((secret) => given.push(secret));
+        field.value = KEY;
+        expect(off()).toBe(true);
+        form.fire("submit");
+        expect(given.map((secret) => bytesToHex(secret))).toEqual([TYPED.seed]);
+    });
+
+    it("goes back to the passkey with nothing given, and the field emptied; and not at all once the key is given", () => {
         const given: Uint8Array[] = [];
         let back = 0;
         const d = drawn((secret) => given.push(secret), () => back++);
         d.type(KEY);
         d.back.fire("click");
         expect([back, given.length, d.field.value]).toEqual([1, 0, ""]);
+        const sent = drawn((secret) => given.push(secret), () => back++);
+        sent.type(KEY);
+        sent.form.fire("submit");
+        sent.back.fire("click");
+        expect([back, given.length, sent.field.value]).toEqual([1, 1, KEY]);
     });
 });
 

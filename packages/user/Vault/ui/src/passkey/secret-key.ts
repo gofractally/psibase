@@ -31,16 +31,18 @@
 //     them. None are read and none are written, so the sign-in page keeps the account list where it keeps it for a
 //     passkey that cannot carry notes: sealed, with the node, under a locator and a key made from the root.
 //
-// NOTHING OF THE SECRET IS STORED. The bytes are wiped when the root is made of them (passkey.ts `unlockWith`), the
-// field is emptied as it is read, and what is kept between pages is what is kept for a passkey (held.ts).
+// THE VAULT STORES NOTHING OF THE SECRET. The bytes are wiped when the root is made of them (passkey.ts
+// `unlockWith`), the field is emptied once the form is out of view, and what is kept between pages is what is kept
+// for a passkey (held.ts). WHO KEEPS THE KEY IS THE PERSON, AS A PASSWORD IS KEPT: it is typed into a password field
+// with the account's name for its username, so that their password manager offers to fill it in and to save it.
 //
-// ONLY ON THE VAULT'S OWN PAGE, the one place a passkey is presented: the field is made by script, here, and is not
-// made where this code runs in a frame (`secretKeyForm`).
+// ONLY ON THE VAULT'S OWN PAGE, the one place a passkey is presented: the fields are made by script, here, and are
+// not made where this code runs in a frame (`secretKeyForm`).
 import { sha256 } from "@noble/hashes/sha256";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import type { Place } from "../place";
-import { WifError, quietField, wifDecode, wifEncode } from "./common-lib";
+import { WifError, wifDecode, wifEncode } from "./common-lib";
 import type { PrfResult } from "./passkey";
 
 /** What the screen says. Plain words: nothing of how keys are made. */
@@ -48,27 +50,30 @@ export const WORDS = {
     link: "Other options",
     title: "Use a secret key instead",
     lede: (host: string) => `This key is the account: anyone who has it can use the account. Only ${host} ever asks for it. If any other site asks, do not give it.`,
+    /** The account's name, as every sign-in calls it: a password manager keeps the key under it. */
+    name: "Username",
     label: "Secret key",
-    /** What a key looks like: a line above the field, where nothing a browser draws under a field covers it. */
-    hint: "52 characters, starts with K or L",
+    show: "Show",
+    hide: "Hide",
     go: "Continue",
     back: "Use a passkey instead",
-    /** An example of what is typed, never a description (a password manager reads descriptions). */
+    /** What a key looks like: the start of one. */
     example: "KwdMAjGmerYanjeui5SH…",
 } as const;
 
 /**
- * WHY THE BUTTON IS OFF, IN WORDS, for each reason what is typed is not a secret key (`NotAKey`). `typed`: how many
- * characters of a key are typed; `whole`: how many a key has. Nothing for nothing typed: the label and the line
- * above the field say what goes there.
+ * WHY THE BUTTON IS OFF, IN WORDS, for each reason what is typed is not a secret key (`NotAKey`): what a person can
+ * act on, and nothing of how a key is checked. `typed`: how many characters of a key are typed; `whole`: how many
+ * a key has. Nothing for nothing typed: the label and the field's example say what goes there. A text that starts
+ * as no key starts is no key, and is said so as any other text that is none.
  */
 export const REASON: Record<NotAKey, (typed: number, whole: number) => string> = {
     empty: () => "",
     "test-network": () => "This key is for a test network. It cannot be used here.",
-    start: () => "A secret key starts with K or L.",
+    start: () => "This is not a secret key.",
     "too-short": (typed, whole) => `Too short: ${typed} of ${whole} characters.`,
-    "too-long": (typed, whole) => `Too long: ${typed} characters, and a secret key has ${whole}.`,
-    check: () => "There is a typo: the check does not match.",
+    "too-long": (typed, whole) => `Too long: ${typed} of ${whole} characters.`,
+    check: () => "There is a typo in this key.",
     "not-a-key": () => "This is not a secret key.",
 };
 
@@ -170,86 +175,148 @@ export const inPlaceOfPasskey = (secret: Uint8Array, userId?: Uint8Array): PrfRe
     userId,
 });
 
+/** A form's own elements: the form, the field a key is typed or filled into, its one button, and the line beside the button. */
+export interface GatedParts {
+    form: HTMLFormElement;
+    field: HTMLInputElement;
+    go: HTMLElement;
+    why: HTMLElement;
+}
+
+/**
+ * A FORM THAT TAKES A SECRET KEY, or a passkey's password, which is written as one (fallback.ts): THE BUTTON IS OFF,
+ * WITH THE REASON BESIDE IT (`words`), WHILE THE FIELD DOES NOT HOLD A KEY. Nothing is refused after a press. What is
+ * typed or filled in is put right as a key is written (`asTyped`): nobody is asked to take a space out. `onText` is
+ * given the text once.
+ *
+ * The field is one a password manager fills, and the page hears of that as a typed character is heard of (`input`,
+ * `change`). The button is off for a person (`aria-disabled`, drawn as a disabled one) and is still a button that
+ * can be pressed: A PRESS READS THE FIELD AGAIN, so a manager that fills a field and tells the page nothing leaves
+ * nobody with a filled field and a button that does nothing. A press with no key in the field changes nothing: why
+ * is already beside the button.
+ *
+ * A key that is not whole yet is said quietly; what more typing cannot put right is said as a fault (`notice`).
+ */
+export const gatedForm = (parts: GatedParts, words: (text: string) => string, onText: (text: string) => void): void => {
+    const { form, field, go, why } = parts;
+    let given = false;
+    const look = (): boolean => {
+        const typed = asTyped(field.value);
+        if (typed !== field.value) field.value = typed;
+        const so = typedSoFar(typed);
+        const reason = so.key ? "" : words(typed);
+        why.textContent = reason;
+        why.className = !so.key && so.why !== "too-short" ? "small notice" : "small";
+        why.hidden = !reason;
+        go.setAttribute("aria-disabled", so.key && !given ? "false" : "true");
+        return so.key;
+    };
+    field.oninput = () => void look();
+    field.onchange = () => void look();
+    form.onsubmit = (event) => {
+        event.preventDefault();
+        if (given) return;
+        if (!look()) return field.focus();
+        given = true;
+        go.setAttribute("aria-disabled", "true");
+        onText(field.value);
+    };
+    look();
+};
+
 /** What `secretKeyForm` needs of a page. */
 export type Maker = { createElement(tag: string): HTMLElement };
 
 /**
- * THE FORM: one field and one primary button, and under them the way back to the passkey. Made here by script and
- * NOT MADE IN A FRAME (`place.own`: this code's page is the top-level page, the vault's own): nothing is created,
- * and nothing is returned.
+ * THE FORM: the account's name and its secret key AS A USERNAME AND A PASSWORD, one primary button, and under them
+ * the way back to the passkey. Made here by script and NOT MADE IN A FRAME (`place.own`: this code's page is the
+ * top-level page, the vault's own): nothing is created, and nothing is returned.
  *
- * The field is a quiet one (common-lib quiet-field.ts): no `name`, an example for a placeholder, no completion,
- * and plain text, not `type="password"`: a password field is what makes a browser offer to save what was typed
- * and lay its list of saved passwords over it, and this key must be in no such list.
+ * A SECRET KEY IS KEPT AS A PASSWORD IS. The two fields are marked as every sign-in's are (`username`,
+ * `current-password`), the pair a passkey's password has on its screen (passkey.html), so that a person's password
+ * manager offers to fill the key in and to save it. The key is hidden as a password is, with "Show" beside it, and
+ * is hidden again as it is sent. `account`: the name the key is typed for, where the page knows it, so that a
+ * manager matches its entry and saves no key without a name.
  *
- * WHAT A KEY LOOKS LIKE is one line above the field (`WORDS.hint`). What is typed is put right as it is typed
- * (`asTyped`): nobody is asked to take a space out.
+ * What a key looks like is the field's example. The button, and why it is off, beside it: `gatedForm`, with the
+ * count of characters as they are typed, hidden or shown.
  *
- * THE BUTTON IS ON ONLY WHILE THE FIELD HOLDS EXACTLY A KEY, AND WHY IT IS OFF IS SAID BESIDE IT, as it is typed
- * (`typedSoFar`): how many characters there are of how many, a typo, a key for a test network. Nothing is refused
- * after a press. A key that is not whole yet is said quietly; what more typing cannot put right is said as a
- * fault (`notice`). `onKey` is given the 32 bytes, once, and the field is emptied as they are read.
+ * `onKey` is given the 32 bytes, once. THE FIELD IS NOT EMPTIED HERE: the page empties it a little after the form
+ * is out of view, for a manager that reads a form late (page.ts). Going back to the passkey empties it at once.
  */
-export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
+export const secretKeyForm = (place: Pick<Place, "own">, page: Maker, account: string, onKey: (secret: Uint8Array) => void, onBack: () => void): HTMLFormElement | undefined => {
     if (!place.own) return undefined;
     const form = page.createElement("form") as HTMLFormElement;
     form.noValidate = true;
-    form.setAttribute("autocomplete", "off");
+    form.setAttribute("autocomplete", "on");
+    const nameLabel = page.createElement("label") as HTMLLabelElement;
+    nameLabel.textContent = WORDS.name;
+    nameLabel.htmlFor = "sk-name";
+    const name = page.createElement("input") as HTMLInputElement;
+    for (const [mark, value] of Object.entries({ id: "sk-name", name: "username", type: "text", autocomplete: "username", autocapitalize: "none", spellcheck: "false" })) name.setAttribute(mark, value);
+    name.value = account;
     const label = page.createElement("label") as HTMLLabelElement;
     label.textContent = WORDS.label;
     label.htmlFor = "sk-field";
-    const hint = page.createElement("p");
-    hint.id = "sk-hint";
-    hint.className = "small";
-    hint.textContent = WORDS.hint;
-    const field = quietField(page.createElement("input") as HTMLInputElement, { example: WORDS.example, id: "sk-field" });
-    field.setAttribute("inputmode", "text");
-    field.setAttribute("aria-describedby", "sk-hint sk-why");
+    const field = page.createElement("input") as HTMLInputElement;
+    for (const [mark, value] of Object.entries({
+        id: "sk-field",
+        name: "password",
+        type: "password",
+        autocomplete: "current-password",
+        autocapitalize: "none",
+        autocorrect: "off",
+        spellcheck: "false",
+        placeholder: WORDS.example,
+        "aria-describedby": "sk-why",
+    }))
+        field.setAttribute(mark, value);
+    const row = page.createElement("p");
+    row.className = "row";
+    const show = page.createElement("button") as HTMLButtonElement;
+    show.type = "button";
+    show.id = "sk-show";
+    show.className = "link";
+    show.textContent = WORDS.show;
+    row.append(show);
     const why = page.createElement("p");
     why.id = "sk-why";
-    why.className = "small";
     why.setAttribute("role", "status");
-    why.hidden = true;
     const go = page.createElement("button") as HTMLButtonElement;
     go.type = "submit";
     go.id = "sk-go";
     go.className = "primary";
     go.textContent = WORDS.go;
-    go.disabled = true;
     const back = page.createElement("button") as HTMLButtonElement;
     back.type = "button";
     back.id = "sk-back";
     back.textContent = WORDS.back;
     let given = false;
-    const say = (words: string, fault: boolean) => {
-        why.textContent = words;
-        why.className = fault ? "small notice" : "small";
-        why.hidden = !words;
+    const hide = (hidden: boolean) => {
+        field.setAttribute("type", hidden ? "password" : "text");
+        show.textContent = hidden ? WORDS.show : WORDS.hide;
     };
-    field.addEventListener("input", () => {
-        const typed = asTyped(field.value);
-        if (typed !== field.value) field.value = typed;
-        const so = typedSoFar(typed);
-        go.disabled = given || !so.key;
-        if (so.key) say("", false);
-        else say(so.words, so.why !== "too-short");
-    });
-    form.addEventListener("submit", (event) => {
-        event.preventDefault();
-        if (given) return;
-        const secret = secretKeyOf(field.value);
-        if (!secret) return;
-        given = true;
-        field.value = "";
-        go.disabled = true;
-        onKey(secret);
-    });
+    show.addEventListener("click", () => hide(field.getAttribute("type") !== "password"));
+    gatedForm(
+        { form, field, go, why },
+        (text) => {
+            const so = typedSoFar(text);
+            return so.key ? "" : so.words;
+        },
+        (text) => {
+            const secret = secretKeyOf(text);
+            if (!secret) return;
+            given = true;
+            hide(true);
+            onKey(secret);
+        },
+    );
     back.addEventListener("click", () => {
         if (given) return;
         field.value = "";
         onBack();
     });
-    form.append(label, hint, field, why, go, back);
+    form.append(nameLabel, name, label, field, row, why, go, back);
     return form;
 };
 

@@ -38,7 +38,7 @@
             <button id="cancel" hidden>Cancel</button>
 
             <!-- Another way than a passkey (src/passkey/secret-key.ts): a small link wherever the page waits for a
-                 passkey, and the form it opens. The form and its field are made by script, on this page only. -->
+                 passkey, and the form it opens. The form and its fields are made by script, on this page only. -->
             <div id="sk" hidden></div>
             <p class="other" id="other" hidden><button class="link" id="other-way" type="button">Other options</button></p>
 
@@ -80,7 +80,7 @@
                     <label for="fb-input">Password</label>
                     <input id="fb-input" name="password" type="password" autocomplete="current-password" spellcheck="false" aria-describedby="fb-why" />
                     <!-- Off, with the reason beside it, while the field does not hold the password
-                         (src/passkey/fallback.ts `passwordForm`). -->
+                         (src/passkey/secret-key.ts `gatedForm`). -->
                     <p class="small" id="fb-why" role="status" hidden></p>
                     <button class="primary" id="fb-go" type="submit" aria-disabled="true">Continue</button>
                 </form>

@@ -153,15 +153,13 @@ ul.safe li {
 }
 
 /* Another way than a passkey (passkey.html, src/passkey/secret-key.ts): the small link, with room to press it, and
-   the field a key is typed in, in which a browser draws no button of its own (common-lib quiet-field.ts). */
+   the field a key is typed in. */
 .other { margin: 10px 0 0; text-align: center; font-size: 13.5px; }
 .other button.link { display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px; color: var(--dim); }
 #sk-field { font: 13.5px ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-/* What a field takes, in one line above it. And why a form's button is off, in one line between the field and the
-   button: quiet while what is typed is only not whole yet, in the colour of a fault where more typing cannot put it
-   right (src/passkey/secret-key.ts `secretKeyForm`, src/passkey/fallback.ts `passwordForm`). */
-#sk-hint { margin: 0 0 8px; }
+/* Why a form's button is off, in one line between the field and the button: quiet while what is typed is only not
+   whole yet, in the colour of a fault where more typing cannot put it right (src/passkey/secret-key.ts
+   `gatedForm`). */
 #sk-why, #fb-why, #pw-why { margin: 6px 0 0; }
 .small.notice { color: var(--bad); }
-input[data-form-type="other"]::-webkit-credentials-auto-fill-button, input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }

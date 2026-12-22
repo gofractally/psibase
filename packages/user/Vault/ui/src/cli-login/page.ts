@@ -143,7 +143,8 @@ let asking = "";
 let passwordWasUsed = false;
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf, passwordForm, whyNotPassword } = await import("../passkey/fallback");
+    const { secretWithoutPrf, whyNotPassword } = await import("../passkey/fallback");
+    const { gatedForm } = await import("../passkey/secret-key");
     return secretWithoutPrf(evidence, {
         keep: () => Promise.reject(new Error("This page does not make passkeys.")),
         ask: () =>
@@ -154,9 +155,9 @@ onPasskeyWithoutSecret(async (evidence) => {
                 input.value = "";
                 $("pw-lede").textContent = `The passkey of ${asking} works together with a password that this site made when the passkey was created. Look in your password manager for the entry for ${window.location.hostname} under ${asking}.`;
                 // The button is off, and why is said beside it, while the
-                // field does not hold the password (fallback.ts
-                // `passwordForm`).
-                passwordForm(
+                // field does not hold the password (secret-key.ts
+                // `gatedForm`).
+                gatedForm(
                     { form: $<HTMLFormElement>("pw-form"), field: input, go: $("pw-go"), why: $("pw-why") },
                     (text) => whyNotPassword(text, asking, asking),
                     (text) => {

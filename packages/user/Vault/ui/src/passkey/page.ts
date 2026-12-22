@@ -91,7 +91,7 @@ import {
     readPasskey,
     unlockWith,
 } from "./passkey";
-import { WORDS as KEY_WORDS, passkeyOrKey, secretKeyForm } from "./secret-key";
+import { WORDS as KEY_WORDS, gatedForm, passkeyOrKey, secretKeyForm } from "./secret-key";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = new URLSearchParams(location.search);
@@ -130,8 +130,9 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-ask").hidden = true;
     $("export").hidden = true;
     $("other").hidden = true;
+    // (Out of view, and still in the page: a password manager that reads a form late finds the key's form as it was
+    // sent. Its field is emptied a little after: `submittedToPasswordManager`.)
     $("sk").hidden = true;
-    $("sk").replaceChildren();
     $("wait").hidden = true;
     $("why").hidden = true;
 };
@@ -186,7 +187,7 @@ const submittedToPasswordManager = (field: HTMLInputElement) => {
 };
 
 onPasskeyWithoutSecret(async (evidence) => {
-    const { secretWithoutPrf, passwordForm, whyNotPassword } = await import("./fallback");
+    const { secretWithoutPrf, whyNotPassword } = await import("./fallback");
     passwordUsed = true;
     return secretWithoutPrf(evidence, {
         keep: ({ password, account: name }) =>
@@ -239,9 +240,9 @@ onPasskeyWithoutSecret(async (evidence) => {
                 // The password is one that was made here. Anything else is
                 // a slip (a wrong entry filled in, part of it lost in a
                 // copy): the button is off and why is said beside it, here,
-                // where another entry can be chosen (fallback.ts
-                // `passwordForm`).
-                passwordForm(
+                // where another entry can be chosen (secret-key.ts
+                // `gatedForm`).
+                gatedForm(
                     { form: $<HTMLFormElement>("fb-form"), field: input, go: $("fb-go"), why: $("fb-why") },
                     (text) => whyNotPassword(text, name.value || "this passkey", name.value || location.hostname),
                     (text) => {
@@ -379,19 +380,24 @@ const offerOther = (onPress: () => void) => {
 const askSecretKey = () =>
     new Promise<Uint8Array | undefined>((resolve, reject) => {
         screen(KEY_WORDS.title, KEY_WORDS.lede(location.hostname));
+        // (The account's name where it is known: the username a password manager keeps the key under.)
+        const named = ACCOUNT_NAME.test(account) ? account : "";
         const form = secretKeyForm(
             here(),
             document,
+            named,
             (secret) => {
+                const field = form?.querySelector<HTMLInputElement>("#sk-field");
+                if (field) submittedToPasswordManager(field);
                 screen("One moment", "Making your keys.", true);
                 resolve(secret);
             },
             () => resolve(undefined),
         );
         if (!form) return reject(new Error("A secret key is asked for on the vault's own page only."));
-        $("sk").append(form);
+        $("sk").replaceChildren(form);
         $("sk").hidden = false;
-        form.querySelector("input")?.focus();
+        form.querySelector<HTMLInputElement>(named ? "#sk-field" : "#sk-name")?.focus();
     });
 
 /**

@@ -8,6 +8,3 @@ export {
     wifDecode,
     wifEncode,
 } from "../../../../CommonApi/common/packages/common-lib/src/wif";
-
-// A field a browser and a password manager leave alone (secret-key.ts): the same way, that one module.
-export { quietField } from "../../../../CommonApi/common/packages/common-lib/src/quiet-field";
