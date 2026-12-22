@@ -312,6 +312,16 @@ add_test(
 )
 set_tests_properties(rs-test-client-plugin-runtime PROPERTIES TIMEOUT 1200)
 
+# The runtime's doc examples. Among them are the ones that must NOT compile
+# (a settings record with no cap, with another most than its cap, of version
+# 0, and a record that was only lent, written back): `--lib --tests` above
+# does not run a doc example.
+add_test(
+    NAME rs-doctest-client-plugin-runtime
+    COMMAND cargo test -r --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p psibase_client_plugin --doc
+)
+set_tests_properties(rs-doctest-client-plugin-runtime PROPERTIES TIMEOUT 1200)
+
 # Unit tests of the browser signing plugin, run natively.
 add_test(
     NAME plugin-web-crypto-tests

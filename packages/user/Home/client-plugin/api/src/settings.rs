@@ -8,29 +8,33 @@
 //! `settings-vectors.txt` (records as text and as bytes) and
 //! `settings.schema.json` (psio's schema of the record).
 //!
-//! THE RULES OF THE RECORD:
+//! THE RULES OF THE RECORD (those of every settings record,
+//! `psibase_client_plugin::settings`, and its own):
 //! - `v` first, then members that are ALL optional. A new member goes at
 //!   the end and is optional; none is taken out, moved or retyped. A
 //!   member that is not set, with none set after it, takes no byte.
+//! - A NEW CASE NEEDS A NEW `v`: a fourth [`Appearance`], a third
+//!   [`Slot`]. A build that does not know a case cannot skip it; with a
+//!   new `v` it answers that the settings are a newer version's, which
+//!   the page can word, and with the same `v` the bytes would only be no
+//!   record to it.
 //! - AN APP IS ITS ACCOUNT'S NUMBER (8 bytes), never a text.
 //! - ONE WRITTEN FORM PER VALUE. A map from apps is written as the list of
 //!   its pairs in the ascending order of the apps' NUMBERS, which is not
 //!   the order of their names. Bytes with the pairs in another order, or
 //!   with an app twice, are no record: psio's reader refuses them.
-//! - THE CAP. The record declares psio's cap, [`MOST`] bytes, and takes no
+//! - THE CAP. The record declares psio's cap, 16,256 bytes, and takes no
 //!   more: psio refuses a packed form past it, on the way out and on the
-//!   way in. Every list, map and text has a bound of its own besides, the
-//!   page's own. The bounds do NOT add up to the cap (filled to their
-//!   bounds the members would take far more): the cap holds the whole,
+//!   way in. It is the record's most (`Record::MOST`, taken from the
+//!   declaration) and THE REAL LIMIT. Every list, map and text has a
+//!   bound of its own besides, the page's own; the bounds do NOT add up
+//!   to the cap (filled to their bounds the members would take far more),
 //!   and a person whose settings pass it is told that they are not kept.
 
 use psibase_client_plugin::settings::Record;
 use psibase_client_plugin::AccountNumber;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::BTreeMap;
-
-/// The most plain bytes of the record: the cap it declares.
-pub const MOST: usize = 16_256;
 
 /// How things look. The numbers are the record's and do not change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -77,21 +81,26 @@ pub struct Launcher {
 ///
 /// (`favourites`, which the page's older form names, is not here: nothing
 /// writes it.)
-#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+///
+/// (It is psio's JSON text too, `JsonText`: the vectors file has each
+/// record as text, and the terminal's settings view prints the record.)
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[pssz(max_dynamic_data = 16256)]
 pub struct HomeSettings {
-    /// The version of what the members MEAN: 1.
+    /// The version of what the members MEAN: [`Record::V`], 1.
     pub v: u8,
     pub appearance: Option<Appearance>,
     /// "May reach me when closed", app by app, where the account said so.
-    #[psio(max = 64)]
+    /// (As many apps as the home screen's page holds, here and in the two
+    /// maps below.)
+    #[psio(max = 1024)]
     pub reach: Option<BTreeMap<AccountNumber, bool>>,
     /// "May use the camera and microphone", app by app, where the account
     /// said so.
-    #[psio(max = 64)]
+    #[psio(max = 1024)]
     pub media: Option<BTreeMap<AccountNumber, bool>>,
     /// "May ask for approvals", app by app, where the account said so.
-    #[psio(max = 64)]
+    #[psio(max = 1024)]
     pub asks: Option<BTreeMap<AccountNumber, bool>>,
     /// "Asked and not allowed", app by app: the domains the person
     /// refused, in the order they refused them. A domain is at most 253
@@ -102,6 +111,24 @@ pub struct HomeSettings {
 }
 
 impl Record for HomeSettings {
-    const NAME: &'static str = crate::SETTINGS_FILE;
-    const MOST: usize = MOST;
+    const V: u8 = 1;
+    fn v(&self) -> u8 {
+        self.v
+    }
+}
+
+/// The record with nothing set: of the version this build knows, so that
+/// it is one that can be written.
+impl Default for HomeSettings {
+    fn default() -> HomeSettings {
+        HomeSettings {
+            v: <HomeSettings as Record>::V,
+            appearance: None,
+            reach: None,
+            media: None,
+            asks: None,
+            hosts_refused: None,
+            launcher: None,
+        }
+    }
 }
