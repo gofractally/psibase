@@ -3252,6 +3252,36 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
 
 // ---- who pays for a request's row -------------------------------------------
 
+/// THE BILLED BYTES OF THE REQUEST `id`: of its row, and of each of its four
+/// index entries (by status, by owner, by the time it finished, by owner and
+/// that time), each as the node counts a stored row (`psibase::storage_cost`
+/// of its whole key and its value, read here from the chain's state at the
+/// key a table writes it at: a key that is not there fails).
+fn request_billed_bytes(chain: &Chain, id: u64) -> (u64, Vec<u64>) {
+    use psibase::{Table, TableRecord};
+    let row = request(chain, id).expect("the request");
+    let table = psibase::psio::to_key(&(APP, RequestTable::TABLE_INDEX));
+    let stored = |index: u8, key: &psibase::RawKey| {
+        let mut whole = table.clone();
+        whole.extend_from_slice(&psibase::psio::to_key(&index));
+        whole.extend_from_slice(&psibase::psio::to_key(key));
+        let value = chain
+            .kv_get_bytes(psibase::DbId::Service, &whole)
+            .unwrap_or_else(|| panic!("request {id}: nothing stored at its key {index}"));
+        psibase::storage_cost(whole.len() as u64, value.len() as u64)
+    };
+    let entries = row.get_secondary_keys();
+    assert_eq!(entries.len(), 4);
+    (
+        stored(0, &row.get_primary_key()),
+        entries
+            .iter()
+            .enumerate()
+            .map(|(n, key)| stored(n as u8 + 1, key))
+            .collect(),
+    )
+}
+
 /// WHO PAYS FOR A REQUEST'S ROW, AND WHAT A CANCEL GIVES BACK: NOTHING. With
 /// billing on, the billing service's record of a transaction (`Billed`, told
 /// to the account that sent its first action) says what the transaction did
@@ -3285,36 +3315,6 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
 /// The faults this catches: `cancel` removing the request's row (bytes come
 /// back to whoever cancels, and the request is gone); the row's bytes billed
 /// to another account than the one that asks, or to nobody.
-/// THE BILLED BYTES OF THE REQUEST `id`: of its row, and of each of its four
-/// index entries (by status, by owner, by the time it finished, by owner and
-/// that time), each as the node counts a stored row (`psibase::storage_cost`
-/// of its whole key and its value, read here from the chain's state at the
-/// key a table writes it at: a key that is not there fails).
-fn request_billed_bytes(chain: &Chain, id: u64) -> (u64, Vec<u64>) {
-    use psibase::{Table, TableRecord};
-    let row = request(chain, id).expect("the request");
-    let table = psibase::psio::to_key(&(APP, RequestTable::TABLE_INDEX));
-    let stored = |index: u8, key: &psibase::RawKey| {
-        let mut whole = table.clone();
-        whole.extend_from_slice(&psibase::psio::to_key(&index));
-        whole.extend_from_slice(&psibase::psio::to_key(key));
-        let value = chain
-            .kv_get_bytes(psibase::DbId::Service, &whole)
-            .unwrap_or_else(|| panic!("request {id}: nothing stored at its key {index}"));
-        psibase::storage_cost(whole.len() as u64, value.len() as u64)
-    };
-    let entries = row.get_secondary_keys();
-    assert_eq!(entries.len(), 4);
-    (
-        stored(0, &row.get_primary_key()),
-        entries
-            .iter()
-            .enumerate()
-            .map(|(n, key)| stored(n as u8 + 1, key))
-            .collect(),
-    )
-}
-
 #[psibase::test_case(packages(
     "BtcBridge",
     "BtcRelay",
