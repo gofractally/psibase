@@ -87,6 +87,13 @@
 /* (with its header and the line under Max the margin form is taller than the spot one: its summary is set closer, so the
    Limit tab with the fold closed is all in a 900 px window) */
 #form[data-mode=margin] .sum{margin-top:6px;padding-top:6px;gap:2px}
+/* THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (margin.tsx `useHeldLines`): held to the room there is, they
+   scroll inside their own height, and a shade at an edge says there is more that way (it goes when the lines are
+   scrolled to that edge). Nothing of this where the form fits. */
+#mlines[data-held]{overflow:hidden auto;overscroll-behavior:contain;align-content:start;
+  background:linear-gradient(var(--panel),var(--panel)) top/100% 9px no-repeat local,linear-gradient(var(--panel),var(--panel)) bottom/100% 9px no-repeat local,
+    linear-gradient(color-mix(in srgb,var(--ink) 24%,transparent),transparent) top/100% 7px no-repeat scroll,linear-gradient(transparent,color-mix(in srgb,var(--ink) 24%,transparent)) bottom/100% 7px no-repeat scroll}
+#mlines[data-held]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #form[data-mode=margin] .sides{padding-top:8px}
 #form[data-mode=margin] #go{margin-top:9px}
 /* A DENSER MARGIN FORM IN A SHORT WINDOW. With its head and its lines the margin form with a position is taller than

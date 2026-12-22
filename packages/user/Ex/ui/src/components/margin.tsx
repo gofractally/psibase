@@ -24,10 +24,11 @@
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
+import { heldHeight } from "../lib/held";
 import { first } from "../lib/history";
 import { about, amount as exact, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
@@ -254,6 +255,8 @@ export function MarginForm(props: {
     const nextKey = useRef(1);
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
+    // (the lines give way before the form leaves the window)
+    const lines = useHeldLines();
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
     useShown("advbox", adv && type !== "stop" ? type : "");
     useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
@@ -654,7 +657,7 @@ export function MarginForm(props: {
                     </div>
                 </>
             )}
-            <div className="sum" id="mlines">
+            <div className="sum" id="mlines" ref={lines}>
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && parsed && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(parsed.limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 {type !== "stop" && (
@@ -696,6 +699,57 @@ export function MarginForm(props: {
             </div>
         </section>
     ); // prettier-ignore
+}
+
+/**
+ * THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (a layout choice of the page's, changeable; lib/held.ts).
+ * Where the form, with the page not scrolled, would end under the window's bottom edge, the lines between the fields
+ * and the button are held to the room there is and scroll inside it (margin.css `#mlines[data-held]`; the box can
+ * take the focus then, so that keys scroll it): the fields, Advanced and the button stay in view, none of them under
+ * the button's box. NEVER TO LESS THAN THREE LINES: with less room than that nothing is held and the form is as it
+ * was, the button kept at the window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and
+ * nothing scrolls.
+ * MEASURED BY THE FORM ITSELF with nothing held (the hold is taken off for the measure and put back before anything
+ * is painted, and the lines stay scrolled to where they were): after every drawing of the form, when the window
+ * changes its size, and when the strip over the form does. Where the lines are held and nothing has changed, the
+ * box is left alone. No timer.
+ */
+function useHeldLines() {
+    const lines = useRef<HTMLDivElement>(null);
+    // (what the lines are held to now, and what they hold then: null where nothing is held)
+    const now = useRef<{ high: number; holds: number } | null>(null);
+    const measure = useRef(() => {
+        const el = lines.current, form = el?.parentElement; // prettier-ignore
+        if (!el || !form) return;
+        /** The room: the window's height under the form's top, the page not scrolled, less all of the form that is not the lines. */
+        const room = () => { const all = form.getBoundingClientRect(); return window.innerHeight - (all.top + window.scrollY) - (all.height - el.getBoundingClientRect().height); }; // prettier-ignore
+        // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held): the box is not touched. A
+        // drawing of the form that changes nothing (a price that moved) then breaks off no scroll that is under way.
+        if (now.current && Math.floor(room()) === now.current.high && el.scrollHeight === now.current.holds) return;
+        const at = el.scrollTop;
+        el.style.maxHeight = "";
+        const high = heldHeight(el.getBoundingClientRect().height, room());
+        el.toggleAttribute("data-held", high !== null);
+        if (high === null) return void (el.removeAttribute("tabindex"), (now.current = null));
+        el.style.maxHeight = `${high}px`;
+        el.tabIndex = 0;
+        el.scrollTop = at;
+        now.current = { high, holds: el.scrollHeight };
+    }).current;
+    useLayoutEffect(measure);
+    useLayoutEffect(() => {
+        // (what stands over the form and moves its top: the strip. Nothing whose size the lines' own height changes is
+        // watched: the measure would then answer itself)
+        const over = document.getElementById("strip");
+        const sized = typeof ResizeObserver === "undefined" || !over ? null : new ResizeObserver(measure);
+        if (over) sized?.observe(over);
+        window.addEventListener("resize", measure);
+        return () => {
+            sized?.disconnect();
+            window.removeEventListener("resize", measure);
+        };
+    }, [measure]);
+    return lines;
 }
 
 // ------------------------------------------------------------- positions

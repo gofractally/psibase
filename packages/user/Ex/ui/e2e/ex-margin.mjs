@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,figure,transfer,rows,level (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -49,6 +49,12 @@
 //     an answer of a later block, and until the word is said the position's row is marked as being worked (a thin
 //     moving bar along its bottom edge, under its buttons and clear of the tab strip, that takes no room and turns
 //     nothing off; where the device asks for less motion it stands still, drawn whole);
+//   - "held": THE MARGIN FORM'S LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW: where the form does not fit and there
+//     is room for three lines, the lines are held to that room and scroll inside it, and nothing of the form is
+//     behind the button's box; where the form fits nothing is held; where there is less room the form is as it was
+//     and the cell is named with its pixels (a "note" line, no failure); the measure is taken again when the window
+//     or the strip over the form changes, the lines staying where they were scrolled to; a drawing of the form that
+//     changes none of its heights leaves the held lines alone;
 //   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
 //     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
 //     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
@@ -855,6 +861,138 @@ for (const engine of ENGINES) {
                 ok(Object.entries(short.heights).every(([name, v]) => v < tall.heights[name] && v >= 28), "the margin form in a short window (756): a press area is no lower than in a tall one, or is lower than 28 px", short.heights);
             }
         }
+        // ---- "held": THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (a layout choice, changeable). The margin form in
+        // five states (opening a position; with a position a market order, a limit order; each of those two with
+        // Advanced open), in windows 756, 800 and 900 high and on a phone, the page not scrolled. The walk measures each
+        // cell itself: the lines' own height (from the first line's top to the last one's bottom) and the room the
+        // window leaves for them under the form's top with the rest of the form.
+        // THE FORM FITS: nothing is held: no scroll bar, no height set, nothing behind the button's box.
+        // IT DOES NOT, AND THERE IS ROOM FOR THREE LINES (56 px): the lines are held to the room and scroll inside it; the
+        // form ends within the window; no field, nothing of Advanced and nothing else of the form is behind the button's
+        // box, the lines' box neither; three lines at least are whole in view; scrolled to its end the box shows the
+        // last line whole; it takes the focus and the keys scroll it; nothing scrolls sideways.
+        // LESS ROOM THAN THAT: nothing is held, the form is as it was (the page scrolls under the kept box), and THE CELL
+        // IS NAMED HERE WITH ITS PIXELS (a "note" line, no failure).
+        // Which cell is which is also written down (measured in both engines): a cell that changes its kind is said.
+        // THE MEASURE IS TAKEN AGAIN when the window changes its height and when the strip over the form grows, with no
+        // drawing of the form between, and the lines stay scrolled to where they were; a drawing of the form that
+        // changes none of its heights leaves the held lines' box alone.
+        if (part("held") && !keptOnly) {
+            const CELLS = [
+                ["opening a position", "margin=none&type=market&amount=0.03", false],
+                ["with a position, a market order", "margin=long&type=market&amount=0.05", false],
+                ["with a position, a limit order", "margin=long&type=limit&amount=0.01&price=60000", false],
+                ["with a position, a limit order, Advanced open", "margin=long&type=limit&amount=0.01&price=60000", true],
+                ["with a position, a market order, Advanced open", "margin=long&type=market&amount=0.05", true],
+            ];
+            const KINDS = narrow ? { [height]: ["fits", "held", "over", "over", "over"] } : { 756: ["fits", "fits", "fits", "over", "held"], 800: ["fits", "fits", "fits", "over", "held"], 900: ["fits", "fits", "fits", "over", "held"] };
+            const LEAST = 56;
+            const measure = (page) =>
+                page.evaluate(() => {
+                    const form = document.querySelector("#form"), lines = document.querySelector("#mlines"), box = document.querySelector("#gobox").getBoundingClientRect(), f = form.getBoundingClientRect(), l = lines.getBoundingClientRect(), style = getComputedStyle(lines); // prettier-ignore
+                    const rows = [...lines.children].filter((e) => e.getBoundingClientRect().height > 0), first = rows[0].getBoundingClientRect(), last = rows.at(-1).getBoundingClientRect(); // prettier-ignore
+                    const px = (v) => parseFloat(v) || 0;
+                    // (the lines' own height with nothing held, and the room the window leaves for them)
+                    const whole = last.bottom - first.top + px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth);
+                    const room = innerHeight - (f.top + scrollY) - (f.height - l.height);
+                    const under = [...form.querySelectorAll("#mhead>*, .modes, .sides, .types, .fld, .pct, .fold, #advbox>*, #mlines")].filter((e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.bottom > box.top + 0.5; }).map((e) => e.id || e.className); // prettier-ignore
+                    // (the lines whole in view: inside the lines' box and over the button's box, to a pixel and a half: heights are not whole pixels)
+                    const whole3 = rows.filter((e) => { const b = e.getBoundingClientRect(); return b.top >= l.top - 1.5 && b.bottom <= Math.min(l.bottom, box.top) + 1.5; }).map((e) => e.id); // prettier-ignore
+                    return { window: innerHeight, scrolled: Math.round(scrollY), bottom: +f.bottom.toFixed(1), whole: +whole.toFixed(1), room: +room.toFixed(1), held: lines.hasAttribute("data-held"), set: lines.style.maxHeight, high: +l.height.toFixed(1), scroll: [lines.scrollHeight, lines.clientHeight, Math.round(lines.scrollTop)], sideways: lines.scrollWidth - lines.clientWidth, overflow: style.overflowY, tab: lines.getAttribute("tabindex"), under, lines: rows.length, seen: whole3, last: rows.at(-1).id };
+                });
+            /** The form at an address in a window so high, Advanced opened by its press where asked, the page not scrolled. */
+            const stands = async (query, high, adv) => {
+                const page = await fresh(query, { high });
+                await page.waitForFunction(() => /\d/.test(document.querySelector("#form #est")?.textContent ?? ""));
+                if (adv) {
+                    await tap(page, "#form #adv");
+                    await page.waitForSelector("#form #advbox");
+                    await page.evaluate(() => scrollTo(0, 0));
+                    await page.waitForFunction(() => scrollY === 0);
+                }
+                return page;
+            };
+            const kindOf = (at) => (at.whole <= at.room + 0.5 ? "fits" : at.room >= LEAST ? "held" : "over");
+            for (const high of Object.keys(KINDS).map(Number)) {
+                for (const [i, [state, query, adv]] of CELLS.entries()) {
+                    const cell = `the margin form in a window ${high} high, ${state}`, page = await stands(query, high, adv), at = await measure(page), kind = kindOf(at); // prettier-ignore
+                    ok(at.scrolled === 0 && at.lines >= 3 && kind === KINDS[high][i], `${cell}: the walk's premise, the page not scrolled and the cell as it was measured (${KINDS[high][i]}: its lines ${kind === "fits" ? "fit" : kind === "held" ? "do not fit and have room for three" : "have no room for three"})`, at);
+                    if (kind === "fits") ok(!at.held && at.set === "" && at.overflow === "visible" && at.tab === null && at.under.length === 0 && at.bottom <= at.window + 0.5, `${cell}: the form fits, and its lines are held all the same (a height is set, or they scroll), or something of it is behind the button's box`, at);
+                    if (kind === "over") {
+                        ok(!at.held && at.set === "" && at.overflow === "visible" && at.tab === null, `${cell}: there is no room for three lines, and the lines are held all the same`, at);
+                        results.push(`note  ${where}: ${cell}: NOT HELD: the lines (${Math.round(at.whole)} px) have room for ${Math.round(at.room)} px, under the least of ${LEAST}; the form ends ${Math.round(at.bottom - at.window)} px under the window's edge and the page scrolls, as before`);
+                    }
+                    if (kind === "held") {
+                        ok(at.held && Math.abs(at.high - Math.floor(at.room)) <= 1 && at.high >= LEAST && at.high <= at.room + 0.5, `${cell}: the lines are not held to the room the window leaves for them`, at);
+                        ok(at.bottom <= at.window + 0.5 && at.under.length === 0, `${cell}: with its lines held the form does not end within the window, or a field, something of Advanced or the lines' box is behind the button's box`, at);
+                        ok(at.overflow === "auto" && at.scroll[0] > at.scroll[1] && at.sideways <= 0 && at.seen.length >= 3, `${cell}: the held lines do not scroll inside their own height, or scroll sideways, or fewer than three of them are whole in view`, at);
+                        // (scrolled to its end, by a key: the box takes the focus and End brings the last line whole into view)
+                        const key = await page.evaluate(() => { const lines = document.querySelector("#mlines"); lines.focus(); return { tab: lines.getAttribute("tabindex"), has: document.activeElement === lines }; }); // prettier-ignore
+                        await page.keyboard.press("End");
+                        const ended = await page.waitForFunction(() => { const lines = document.querySelector("#mlines"); return lines.scrollTop > 0 && Math.abs(lines.scrollTop + lines.clientHeight - lines.scrollHeight) <= 1; }, null, { timeout: 3000 }).then(() => true, () => false); // prettier-ignore
+                        const end = await measure(page);
+                        ok(key.tab === "0" && key.has && ended && end.seen.includes(end.last) && end.scrolled === 0 && end.under.length === 0, `${cell}: the held lines do not take the focus, or the End key does not bring their last line whole into view above the button's box, or the page moved`, { key, ended, end });
+                    }
+                    await page.close();
+                }
+            }
+            // THE MEASURE IS TAKEN AGAIN with no drawing of the form between (the market stands still): a lower window (the
+            // lines scrolled to their end before it: they stay where they were), a little taller, tall enough, and the strip over the form grown.
+            if (!narrow) {
+                const [, query] = CELLS[4];
+                const page = await stands(query, 900, true);
+                await page.evaluate(() => { const lines = document.querySelector("#mlines"); lines.scrollTop = lines.scrollHeight; }); // prettier-ignore
+                const first = await measure(page);
+                await page.setViewportSize({ width, height: 756 });
+                const lower = await page.waitForFunction((was) => document.querySelector("#mlines").style.maxHeight !== was, first.set, { timeout: 3000 }).then(() => true, () => false); // prettier-ignore
+                const low = await measure(page);
+                ok(first.held && lower && low.held && low.high < first.high - 20 && Math.abs(low.high - Math.floor(low.room)) <= 1 && low.bottom <= low.window + 0.5 && low.under.length === 0, "the margin form, its lines held, the window made lower (900 to 756): the lines are not held anew to the room there is now", { first, low });
+                // (a lower window draws the form denser: the lines are a few px nearer one another, and so is where they were scrolled to)
+                ok(first.scroll[2] > 8 && low.scroll[2] > 0 && low.scroll[2] <= first.scroll[2] + 1 && low.scroll[2] >= first.scroll[2] - 8, "the margin form, its lines held and scrolled to their end, the window made lower: the lines are back at their top, or not near where they were scrolled to", { first: first.scroll, low: low.scroll });
+                // (a little taller: there is more room, and still not enough: the lines are held to the more there is)
+                await page.setViewportSize({ width, height: 800 });
+                const more = await page.waitForFunction((was) => document.querySelector("#mlines").style.maxHeight !== was, low.set, { timeout: 3000 }).then(() => true, () => false); // prettier-ignore
+                const mid = await measure(page);
+                ok(more && mid.held && mid.high > low.high && Math.abs(mid.high - Math.floor(mid.room)) <= 1 && mid.overflow === "auto" && mid.bottom <= mid.window + 0.5 && mid.under.length === 0, "the margin form, its lines held, the window made a little taller (756 to 800): the lines are let go, or not held anew to the room there is now", { low, mid });
+                await page.setViewportSize({ width, height: 1100 });
+                const freed = await page.waitForFunction(() => !document.querySelector("#mlines").hasAttribute("data-held"), null, { timeout: 3000 }).then(() => true, () => false); // prettier-ignore
+                const tall = await measure(page);
+                ok(freed && tall.set === "" && tall.overflow === "visible" && tall.tab === null && tall.scroll[0] <= tall.scroll[1] && tall.bottom <= tall.window + 0.5, "the margin form, its lines held, the window made tall enough (1100): the lines are still held, or still scroll", tall);
+                await page.setViewportSize({ width, height: 900 });
+                await page.waitForFunction(() => document.querySelector("#mlines").hasAttribute("data-held"), null, { timeout: 3000 }).catch(() => null);
+                const back = await measure(page);
+                // (the strip over the form made 24 px higher: the form's top moves down, and the room is that much less)
+                const grown = await page.evaluate(() => { const strip = document.querySelector("#strip"); strip.style.minHeight = `${strip.getBoundingClientRect().height + 24}px`; return true; }); // prettier-ignore
+                const again = await page.waitForFunction((was) => document.querySelector("#mlines").style.maxHeight !== was, back.set, { timeout: 3000 }).then(() => true, () => false); // prettier-ignore
+                const less = await measure(page);
+                ok(back.held && grown && again && less.held && Math.abs(back.high - less.high - 24) <= 1.5 && less.bottom <= less.window + 0.5 && less.under.length === 0, "the margin form, its lines held, the strip over it grown by 24 px: the lines are not held anew to the room that is left", { back, less });
+                await page.close();
+            }
+            // A DRAWING OF THE FORM THAT CHANGES NONE OF ITS HEIGHTS LEAVES THE HELD LINES ALONE (somebody's trade moves the
+            // price: "You pay" is another figure, the lines are as many and as high): their box is not set anew, so that a
+            // scroll under way is not broken off, and they stay where they were scrolled to. (The walk counts every change
+            // to the box itself, and lets others trade until the form's figure has moved.)
+            {
+                const high = narrow ? height : 756, [, query, adv] = CELLS[narrow ? 1 : 4]; // prettier-ignore
+                const page = await stands(query, high, adv);
+                const was = await page.evaluate(() => {
+                    const lines = document.querySelector("#mlines");
+                    lines.scrollTop = lines.scrollHeight;
+                    window.walkSet = 0;
+                    new MutationObserver((all) => void (window.walkSet += all.length)).observe(lines, { attributes: true, attributeFilter: ["style", "data-held", "tabindex"] });
+                    return { top: Math.round(lines.scrollTop), held: lines.hasAttribute("data-held"), says: document.querySelector("#form #est").textContent };
+                });
+                const drawn = await page.evaluate(async (said) => {
+                    const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+                    for (let i = 0; i < 40 && document.querySelector("#form #est").textContent === said; i++) (globalThis.exMock.tick_once(), await frame());
+                    return document.querySelector("#form #est").textContent !== said;
+                }, was.says);
+                const now = await measure(page), set = await page.evaluate(() => window.walkSet); // prettier-ignore
+                ok(was.held && was.top > 0 && drawn && now.held && now.lines >= 3, "the margin form, its lines held and scrolled to their end: the walk's premise, lines that are held and a trade of somebody's that moved the form's figure", { was, drawn, now });
+                ok(set === 0 && Math.abs(now.scroll[2] - was.top) <= 1, "the margin form, its lines held and scrolled to their end: a drawing of the form that changes none of its heights (a price that moved) sets the lines' box anew, or the lines are not where they were scrolled to", { was, set, now });
+                await page.close();
+            }
+        }
         // ---- "figure": A FIELD A FIGURE IS TYPED IN WRITES ITS OWN THOUSANDS COMMAS. 100000 typed key by key reads
         // 100,000, the caret after each digit; a key in the middle leaves the caret at its digit whatever commas come
         // or go; Backspace just after a comma takes the digit before it, Delete just before one the digit after it.
@@ -1543,10 +1681,13 @@ for (const engine of ENGINES) {
         // choice opens (Advanced's fields, the date of "A date", the fields of an order type) stands so at once, the
         // walk not scrolling; and a press at the date field's place goes to the date field, never to the button.
         {
-            /** The controls of the form that are drawn, each marked to be found again. */
+            /**
+             * The controls of the form that are drawn, each marked to be found again. And THE LINES' BOX WHERE THE LINES ARE
+             * HELD (the "held" part): it takes the focus, so that the keys scroll it, and is a stop like the others.
+             */
             const controls = (page) =>
                 page.evaluate(() =>
-                    [...document.querySelectorAll("#form input, #form select, #form button")]
+                    [...document.querySelectorAll("#form input, #form select, #form button, #form #mlines[tabindex]")]
                         .filter((e) => e.getBoundingClientRect().width > 0)
                         .map((e, i) => {
                             e.setAttribute("data-walk", String(i));
@@ -1587,10 +1728,11 @@ for (const engine of ENGINES) {
                 return place(page, selector);
             };
             const right = (at) => at.there && at.whole && at.itself;
-            let hidden = 0, crossed = 0; // prettier-ignore
+            let hidden = 0, crossed = 0, stops = 0; // prettier-ignore
             /** Every control of the form as it stands: scrolled to going down, scrolled to going up, and tabbed to. */
             const sweep = async (page, state) => {
                 const all = await controls(page), bad = [];
+                if (all.some((c) => c.name === "mlines")) stops++;
                 await page.evaluate(() => window.scrollTo(0, 0));
                 for (const c of all) {
                     // (at the page's top, before anything is scrolled to: is it under the box, or below the window?)
@@ -1761,6 +1903,8 @@ for (const engine of ENGINES) {
             ok(hidden > 0 || (!narrow && height > 800), "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
             // (a wide window 900 high has the date field above the box as the page opens: there is nothing to cross there)
             if (height <= 800 || narrow) ok(crossed > 0, "the kept box never crossed the date field: the walk did not measure a press on a field half under it", crossed);
+            // (and in a wide window 800 high the lines of a limit order with an expiry are held: their box was one of the stops)
+            if (!narrow && height === 800) ok(stops > 0, "the lines' box was never one of the form's stops: the walk did not scroll and tab to lines that are held", stops);
         }
         if (keptOnly) {
             results.push(`done  ${where}: ${checks} checks`);
