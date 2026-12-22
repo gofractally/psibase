@@ -143,6 +143,23 @@ describe("what installing is called: one source, the device's own place for it",
                 expect(keeps.title).toBe("Keeps what is yours.");
                 expect(keeps.text).toBe(text);
             });
+        it("HOW A TAB'S IS CLEARED AND THE INSTALLED APP'S IS NOT, by itself (`how`): the text without what it comes to, for where the dock's warning has said the rest", () => {
+            expect(matrix.map(([what, keeps]) => [what, keeps.how])).toEqual([
+                ["Safari on an iPhone", "Safari clears what a site has stored on this device when about seven days of using Safari pass without a visit to it. An app on your Home Screen is not cleared that way."],
+                ["Safari on a Mac", "Safari clears what a site has stored on this device when about seven days of using Safari pass without a visit to it. An app in your Dock is not cleared that way."],
+                ["another browser on an iPhone: only \"may\"", "A browser tab may clear what a site has stored on this device when the site has not been visited for about a week. An app on your Home Screen is not cleared that way."],
+                ["Chrome on a computer", "Chrome may clear what a site has stored on this device when the device runs short of room. The installed app asks Chrome to keep it, which it grants an installed app."],
+                ["Edge", "Edge may clear what a site has stored on this device when the device runs short of room. The installed app asks Edge to keep it, which it grants an installed app."],
+                ["Chrome on Android", "Chrome may clear what a site has stored on this device when the device runs short of room. An app on your Home Screen asks Chrome to keep it, which it grants an installed app."],
+                ["Firefox: what is said holds whether or not installing changes it there", "Firefox may clear what a site has stored on this device when the device runs short of room, until you allow it to keep it (“Keep what is stored here”, in Settings)."],
+                ["a browser that is not known: nothing is promised", "A browser tab may clear what a site has stored on this device when the site has not been visited for a while, or the device runs short of room. The installed app asks the browser not to."],
+            ]);
+            for (const [what, keeps] of matrix) {
+                // (It is the text's own beginning, word for word; and it does not say what the warning says: that the app keeps what is here.)
+                expect(keeps.text.startsWith(keeps.how.slice(0, -1)), what).toBe(true);
+                expect(keeps.how, what).not.toMatch(/keeps your settings and data|Keeps what is yours/);
+            }
+        });
         it("SEVEN DAYS IS SAFARI'S ALONE; running short of room is the others'; and NO LARGER QUOTA is claimed of any", () => {
             for (const [what, keeps] of matrix) {
                 expect(/seven days/.test(keeps.text), what).toBe(/^Safari on/.test(what));

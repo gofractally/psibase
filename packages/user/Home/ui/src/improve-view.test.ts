@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import { IMPROVE_CLOSES, IMPROVE_OPENS, type ImproveSaid, improveRow, improveSheet } from "./improve-view";
-import { HERE_WEB, HISTORY_WARNING, warningOf } from "./ways-core";
+import { APP, HERE_WEB, HISTORY_WARNING, warningOf } from "./ways-core";
 
 type Made = { tag: string; attrs: Record<string, string>; kids: (Made | string)[] };
 const el = ((tag: string, attrs: Record<string, string> = {}, ...kids: (Made | string)[]) => ({ tag, attrs, kids })) as unknown as Parameters<typeof improveSheet>[0];
@@ -25,11 +25,16 @@ const byId = (nodes: Made[], id: string) => all(nodes).find((node) => node.attrs
 /** The sheet's parts that have a name, in the order they are drawn. */
 const order = (nodes: Made[]) => all(nodes).flatMap((node) => (node.attrs.id ? [node.attrs.id] : []));
 
-const WARNING = "Your history on this device may be lost in a browser tab. Install the app or run a full node to keep it.";
+const WARNING = "Your history on this device may be lost in a browser tab. Install the app or use the desktop app to keep it.";
 
 describe("the warning of a browser tab, in words", () => {
     it("says plainly that the history on this device may be lost in a browser tab, and the two ways out", () => {
         expect(HISTORY_WARNING).toBe(WARNING);
+    });
+    it("names its second way out as that way's card is named, and by no other name: the desktop app", () => {
+        expect([HISTORY_WARNING.toLowerCase().includes(APP.title.toLowerCase()), /node/i.test(HISTORY_WARNING)]).toEqual([true, false]);
+        const sheet = drawn();
+        expect(text(byId(sheet, "improve-warn")!).toLowerCase()).toContain(text(byId(sheet, "improve-app-head")!).toLowerCase());
     });
     it("is given in a browser tab, and neither in the installed app nor on a node of the person's own", () => {
         expect([warningOf("web"), warningOf("installed"), warningOf("light"), warningOf("full")]).toEqual([WARNING, undefined, undefined, undefined]);
@@ -77,8 +82,18 @@ describe('the sheet "Improve your experience"', () => {
     it("what installing gives: the first reason first, for this browser; then the rest, with what only a kept shell gives said only where the shell is kept", () => {
         const gains = (said: Partial<ImproveSaid>) => byId(drawn(said), "improve-gains")!.kids.map(text);
         const lead = "Keeps what is yours. Chrome may clear what a site has stored on this device when the device runs short of room. The installed app asks Chrome to keep it, which it grants an installed app: it is then not cleared to make room, and keeps your settings and data on this device.";
-        expect(gains({})).toEqual([lead, "Remembers your settings from one visit to the next.", "Opens with no network (some apps inside still need it today).", "A window of its own: apps stay inside it.", "Starts faster."]);
-        expect(gains({ shellKept: false })).toEqual([lead, "Remembers your settings from one visit to the next.", "A window of its own: apps stay inside it."]);
+        expect(gains({ level: "installed" })).toEqual([lead, "Remembers your settings from one visit to the next.", "Opens with no network (some apps inside still need it today).", "A window of its own: apps stay inside it.", "Starts faster."]);
+        expect(gains({ level: "installed", shellKept: false })).toEqual([lead, "Remembers your settings from one visit to the next.", "A window of its own: apps stay inside it."]);
+    });
+    it("UNDER THE WARNING THE FIRST REASON IS NOT SAID A SECOND TIME: the card's first line says only what the warning does not, how this browser clears a tab's and not the installed app's, with no line in bold over it", () => {
+        const lead = (said: Partial<ImproveSaid>) => byId(drawn(said), "improve-gains")!.kids[0] as Made;
+        const under = lead({});
+        expect([text(under), under.kids.map((kid) => (typeof kid === "string" ? "words" : kid.tag))]).toEqual(["Chrome may clear what a site has stored on this device when the device runs short of room. The installed app asks Chrome to keep it, which it grants an installed app.", ["words"]]);
+        expect(text(lead({ device: IPHONE }))).toBe("Safari clears what a site has stored on this device when about seven days of using Safari pass without a visit to it. An app on your Home Screen is not cleared that way.");
+        // (The rest of the card is as it is anywhere.)
+        expect(byId(drawn(), "improve-gains")!.kids.slice(1).map(text)).toEqual(["Remembers your settings from one visit to the next.", "Opens with no network (some apps inside still need it today).", "A window of its own: apps stay inside it.", "Starts faster."]);
+        // (With no warning over the card, the reason whole, under its line in bold.)
+        for (const level of ["installed", "light", "full"] as const) expect([level, lead({ level }).kids.map((kid) => (typeof kid === "string" ? "words" : kid.tag))]).toEqual([level, ["b", "words", "words"]]);
     });
     it("how to install stands at the foot of the first card, and the download at the foot of the second; with no download, a line says where the desktop app is had", () => {
         const feet = (said: ImproveSaid) => {

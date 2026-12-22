@@ -28,6 +28,9 @@ const WARN_STYLE = ".up-warn { display: flex; align-items: flex-start; gap: 8px;
 const WARN_WORDS_STYLE = ".up-warn span { min-width: 0; overflow-wrap: anywhere; }";
 const OFFER_AT = `at.level !== "web" || !at.who ? undefined : at.width === "narrow" ? "row" : "bar";`;
 const SEEN = `const say = () => questions.seen(!waits && document.visibilityState === "visible");`;
+/** The installed app's card, its first reason: under the warning, and with none over it. */
+const LEAD_UNDER = `warning ? el("li", { class: "up-lead" }, keeps.how) : `;
+const LEAD_WHOLE = `: el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), `;
 
 const FAULTS = [
     // ---- the sheet's top: its name, the network, "Done", under the bar ----
@@ -43,7 +46,15 @@ const FAULTS = [
     { name: "who the provider is is not said", file: VIEW, find: "say(hereOf(said.level, said.device), said.host)", put: "hereOf(said.level, said.device)" },
     { name: "in the installed app the sheet still says a browser tab", file: WORDS, find: "(level === \"web\" ? HERE_WEB : `You are here: ${levelName(level, device)}.`)", put: "(level !== \"full\" ? HERE_WEB : `You are here: ${levelName(level, device)}.`)" },
     // ---- the warning ----
-    { name: "the warning names one way out", file: WORDS, find: "Install the app or run a full node to keep it.", put: "Install the app to keep it." },
+    { name: "the warning names one way out", file: WORDS, find: "Install the app or use the desktop app to keep it.", put: "Install the app to keep it." },
+    { name: "the warning calls its second way out a full node, and that way's card the desktop app", file: WORDS, find: "Install the app or use the desktop app to keep it.", put: "Install the app or run a full node to keep it." },
+    // ---- said once: the installed app's card under the warning ----
+    { name: "under the warning the card says its first reason whole, a second time", file: VIEW, find: LEAD_UNDER, put: "" },
+    { name: "under the warning the card's first line is in bold", file: VIEW, find: LEAD_UNDER, put: `warning ? el("li", { class: "up-lead" }, el("b", {}, keeps.how)) : ` },
+    { name: "under the warning the card says again that installing keeps what is here", file: VIEW, find: LEAD_UNDER, put: `warning ? el("li", { class: "up-lead" }, keeps.text) : ` },
+    { name: "under the warning the card's first line says nothing of how a tab's is cleared", file: VIEW, find: LEAD_UNDER, put: `warning ? el("li", { class: "up-lead" }, "The installed app is the way out.") : ` },
+    { name: "with no warning over it the card says only how a tab's is cleared", file: VIEW, find: LEAD_WHOLE, put: `: el("li", { class: "up-lead" }, keeps.how), ` },
+    { name: "with no warning over it the card's first reason has no line in bold", file: VIEW, find: LEAD_WHOLE, put: `: el("li", { class: "up-lead" }, keeps.text), ` },
     { name: "in a browser tab nothing is warned of, and in the installed app it is", file: WORDS, find: WARN_AT, put: WARN_AT.replace(`level === "web"`, `level === "installed"`) },
     { name: "the warning is said at every level", file: WORDS, find: WARN_AT, put: WARN_AT.replace(`(level === "web" ? HISTORY_WARNING : undefined)`, `(level ? HISTORY_WARNING : undefined)`) },
     { name: "the warning has no mark", file: VIEW, find: WARN_LINE, put: WARN_LINE.replace("glyph(), ", "") },

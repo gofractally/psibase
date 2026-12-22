@@ -4,9 +4,10 @@
 //
 // THE SHEET, top to bottom: its name and "Done"; the network, by its name and logo; where the person is (ways-core.ts
 // `hereOf`); IN A BROWSER TAB, THE WARNING (ways-core.ts `HISTORY_WARNING`), marked with the offer's own triangle: the
-// history kept on this device may be lost there, and the two ways out; then those two ways, a card each: the installed
-// app (the next step from a tab) and the desktop app with its modes. The warning is the dock's, said once for every
-// app; in the installed app and on a node of the person's own it is not there.
+// history kept on this device may be lost there, and the two ways out, each by the name its card has; then those two
+// ways, a card each: the installed app (the next step from a tab) and the desktop app with its modes. The warning is
+// the dock's, said once for every app, AND ONCE ON THE SHEET: under it the installed card does not say it again; in the
+// installed app and on a node of the person's own it is not there.
 //
 // Built with the dock's own `el`, handed in, and a glyph handed in: nothing here touches a page until it is called,
 // and the sheet and the row are tested without one. Every word is ways-core.ts's and pwa-core.ts's.
@@ -98,8 +99,10 @@ export const improveSheet = (el: El, glyph: () => Node, said: ImproveSaid): Node
                 ...(said.level === "web" ? [el("span", { class: "up-tag" }, "Next step")] : []),
                 // (The title is the device's own name for it; the technical name is a quiet note beside it, never in it.)
                 el("div", { class: "up-title" }, el("h3", { id: "improve-installed-head" }, installTitle(said.device)), el("small", { class: "up-note" }, PWA_NOTE)),
-                // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps.)
-                el("ul", { id: "improve-gains" }, el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), ...installedGains(said.shellKept).map((gain) => el("li", gain.lesser ? { class: "up-lesser" } : {}, gain.text))),
+                // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps. UNDER THE
+                // WARNING, which has said that what is kept here may be lost in a tab and that installing keeps it, the
+                // card says only what the warning does not: how this browser clears a tab's and not the installed app's.)
+                el("ul", { id: "improve-gains" }, warning ? el("li", { class: "up-lead" }, keeps.how) : el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), ...installedGains(said.shellKept).map((gain) => el("li", gain.lesser ? { class: "up-lesser" } : {}, gain.text))),
                 said.how,
             ),
             el(

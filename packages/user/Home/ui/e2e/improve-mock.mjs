@@ -53,10 +53,13 @@ const STOP = process.env.WALK_STOP === "1";
 const IMPROVE = "Improve your experience";
 const NETWORK = "Psibase";
 const HERE = "You are here: Web, a browser tab. It works, but you take the word of the provider (psibase.example) for everything.";
-const WARNING = "Your history on this device may be lost in a browser tab. Install the app or run a full node to keep it.";
+const WARNING = "Your history on this device may be lost in a browser tab. Install the app or use the desktop app to keep it.";
 const NEXT = "Next step";
 const DESKTOP = "Desktop app";
 const MODES = ["Light", "Full State", "Full Validator"];
+/** What the installed app's card says first, where no warning stands over it: its line in bold, and what that comes to. */
+const KEEPS = "Keeps what is yours.";
+const KEPT = /keeps your settings and data on this device\.$/;
 /** Anything that says what is kept on this device may go: the warning says it, and nothing else of the sheet's top does. */
 const MAY_GO = /may be (lost|cleared)/g;
 /** The room the bar's item keeps clear on each side (src/pwa-core.ts). */
@@ -101,6 +104,8 @@ const sheetNow = (page) =>
             warn: text(warn),
             warnWords: text(warn?.querySelector("span")),
             warnMark: warn?.firstElementChild?.matches("svg.tri") ?? false,
+            // (The installed app's card: the first of its reasons, and the line in bold over it where it has one.)
+            lead: { says: text(one("#improve-installed .up-lead")), bold: text(one("#improve-installed .up-lead b")) },
             top: [...sheet.querySelector(".up").children].map((kid) => kid.id || kid.className),
             presses: [...sheet.querySelectorAll(".up-top button")].map((press) => press.textContent.trim()),
             cards: [...sheet.querySelectorAll(".up-card")].map((card) => ({ id: card.id, title: text(card.querySelector("h3")), tag: text(card.querySelector(".up-tag")), modes: [...card.querySelectorAll(".up-mode b")].map((mode) => mode.textContent), box: box(card) })),
@@ -191,6 +196,11 @@ async function warns(t) {
     check(now?.warn === WARNING && now.warnWords === WARNING && now.warnMark && inSight, `then THE WARNING, in Home's words, after the mark of a warning, whole in sight: "${WARNING}" (${now?.warn}; mark ${now?.warnMark})`);
     const times = await saidTimes(page, WARNING);
     check(times.warning === 1 && times.mayGo === 1, `it is said once: the page says once that what is kept here may be lost, and that is the warning (${JSON.stringify(times)})`);
+    const lead = now?.lead ?? {};
+    check(
+        lead.bold === null && typeof lead.says === "string" && /\bclears?\b/.test(lead.says) && !/keeps (your|what)/i.test(lead.says),
+        `and THE CARD UNDER IT DOES NOT SAY IT A SECOND TIME: its first line has no line in bold over it, and says only how this browser clears what a tab has stored, not again that installing keeps it (${JSON.stringify(lead)})`,
+    );
     const [first, second] = now?.cards ?? [];
     const beside = Boolean(first && second) && (narrow ? first.box.bottom <= second.box.top + 0.5 && Math.abs(first.box.left - second.box.left) < 1 : first.box.right <= second.box.left + 0.5 && Math.abs(first.box.top - second.box.top) < 1);
     check(
@@ -298,6 +308,7 @@ async function installedSheet(t) {
         /^You are here: Installed .+\.$/.test(now?.here ?? "") && now.warn === null && same(now.top, ["up-top", "improve-net", "improve-here", "up-cards"]) && now.cards[0]?.tag === null,
         `once the app is installed the sheet says where the person now is, and the warning is not there: nothing between that line and the two cards, and installing is no longer marked "${NEXT}" (${JSON.stringify([now?.here, now?.warn, now?.top, now?.cards[0]?.tag])})`,
     );
+    check(now?.lead.bold === KEEPS && KEPT.test(now.lead.says ?? ""), `with no warning over it, the installed app's card says its first reason whole: "${KEEPS}", how this browser clears a tab's, and that the app keeps what is here (${JSON.stringify(now?.lead)})`);
     await t.picture("sheet");
     await done(t);
     noErrors(t);

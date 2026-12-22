@@ -131,6 +131,12 @@ export const installTitle = (device: Parameters<typeof placeOf>[0]) => INSTALL_T
 export interface Keeps {
     title: string;
     text: string;
+    /**
+     * HOW THIS BROWSER CLEARS A TAB'S AND NOT THE INSTALLED APP'S: the text without what it comes to (that the app
+     * keeps what is on the device). What is left to say where the dock's warning stands over the card and has said
+     * the rest (improve-view.ts).
+     */
+    how: string;
 }
 export const KEEPS_TITLE = "Keeps what is yours.";
 const WHERE_KEPT: Readonly<Record<Place, string>> = { "home-screen": "An app on your Home Screen", dock: "An app in your Dock", app: "The installed app" };
@@ -139,17 +145,18 @@ export const keepsOf = (device: Parameters<typeof placeOf>[0]): Keeps => {
     const where = WHERE_KEPT[placeOf(device)];
     const name = browserName(browser);
     const kept = "keeps your settings and data on this device";
-    const text = (() => {
+    // (Each: how a tab's is cleared here and the installed app's is not; then what that comes to.)
+    const [how, so] = ((): [string, string] => {
         if (browser.family === "safari" && (browser.os === "ios" || browser.os === "mac"))
-            return `Safari clears what a site has stored on this device when about seven days of using Safari pass without a visit to it. ${where} is not cleared that way: it ${kept}.`;
+            return [`Safari clears what a site has stored on this device when about seven days of using Safari pass without a visit to it. ${where} is not cleared that way`, `: it ${kept}.`];
         // (Another browser on an iPhone is WebKit too; that the same seven days hold in it is not known here, so it is "may".)
-        if (browser.os === "ios") return `A browser tab may clear what a site has stored on this device when the site has not been visited for about a week. ${where} is not cleared that way: it ${kept}.`;
+        if (browser.os === "ios") return [`A browser tab may clear what a site has stored on this device when the site has not been visited for about a week. ${where} is not cleared that way`, `: it ${kept}.`];
         // (Whether installing changes it in Firefox is not known here, so nothing is said of that: what is said holds either way.)
-        if (browser.family === "firefox") return `Firefox may clear what a site has stored on this device when the device runs short of room, until you allow it to keep it (“Keep what is stored here”, in Settings): then it ${kept}.`;
-        if (isChromium(browser)) return `${name} may clear what a site has stored on this device when the device runs short of room. ${where} asks ${name === "This browser" ? "the browser" : name} to keep it, which it grants an installed app: it is then not cleared to make room, and ${kept}.`;
-        return `A browser tab may clear what a site has stored on this device when the site has not been visited for a while, or the device runs short of room. ${where} asks the browser not to, and where the browser grants that it ${kept}.`;
+        if (browser.family === "firefox") return [`Firefox may clear what a site has stored on this device when the device runs short of room, until you allow it to keep it (“Keep what is stored here”, in Settings)`, `: then it ${kept}.`];
+        if (isChromium(browser)) return [`${name} may clear what a site has stored on this device when the device runs short of room. ${where} asks ${name === "This browser" ? "the browser" : name} to keep it, which it grants an installed app`, `: it is then not cleared to make room, and ${kept}.`];
+        return [`A browser tab may clear what a site has stored on this device when the site has not been visited for a while, or the device runs short of room. ${where} asks the browser not to`, `, and where the browser grants that it ${kept}.`];
     })();
-    return { title: KEEPS_TITLE, text };
+    return { title: KEEPS_TITLE, text: `${how}${so}`, how: `${how}.` };
 };
 /**
  * AFTER THE LEAD, in the owner's order: settings, then offline IN HIS WORDS, then the two lesser points, each by
