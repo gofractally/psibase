@@ -1727,6 +1727,110 @@ fn mine_answers_the_50_newest_open_requests_newest_first(chain: Chain) -> Result
     Ok(())
 }
 
+/// A 64-bit number of an answer, written as a number or as its digits.
+fn number(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|digits| digits.parse().ok()))
+}
+/// One page of `who`'s open requests as `mine` answers it, asked `after`
+/// the last number of the page before (none: the first page): each one's
+/// number and status in the order answered, and the cursor to the next
+/// page (none: there is no more).
+fn mine_page(
+    chain: &Chain,
+    who: AccountNumber,
+    after: Option<u64>,
+) -> (Vec<(u64, u8)>, Option<u64>) {
+    let read = ask(
+        chain,
+        Some(who),
+        &format!(
+            r#"query {{ mine(owner: "{who}"{}) {{ withdrawals {{ id status }} withdrawalsNext }} }}"#,
+            after.map_or(String::new(), |after| format!(", after: {after}"))
+        ),
+    );
+    let mine = &read["data"]["mine"];
+    let rows = mine["withdrawals"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{read}"))
+        .iter()
+        .map(|w| {
+            (
+                number(&w["id"]).unwrap_or_else(|| panic!("{read}")),
+                w["status"].as_u64().unwrap_or_else(|| panic!("{read}")) as u8,
+            )
+        })
+        .collect();
+    let next = &mine["withdrawalsNext"];
+    assert!(next.is_null() || number(next).is_some(), "{read}");
+    (rows, number(next))
+}
+
+/// The faults this catches: AN ACCOUNT'S OPEN REQUESTS BEYOND ITS 50 NEWEST
+/// REACHED BY NO READ (the oldest are the ones not shown: what the bridge
+/// has owed longest, and no Cancel for it); a page that begins with its
+/// cursor's request again, or skips the one below it; a cursor said where
+/// there is no more, or none where there is; a finished request on a later
+/// page.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn mine_reaches_every_open_request_by_its_cursor_50_a_page(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let coin = paid(&chain, &mut world, alice, &[2_000_000])?;
+    coin.deposit(&chain, &world, 0)?;
+    // 51 open requests, with a finished one before each.
+    let (mut open, mut finished) = (vec![], vec![]);
+    for n in 0..51 {
+        finished.push(cancelled(&chain, &world, alice, 20_000 + n)?);
+        open.push(withdraw(&chain, &world, alice, 10_000 + n)?);
+    }
+    let newest_first: Vec<(u64, u8)> = open.iter().rev().map(|id| (*id, status::QUEUED)).collect();
+
+    // THE FIRST PAGE: the 50 newest, and the cursor to the next, which is
+    // the last number answered.
+    let (first, next) = mine_page(&chain, alice, None);
+    assert_eq!(first, newest_first[..50]);
+    assert_eq!(next, Some(open[1]));
+    // THE SECOND PAGE, by that cursor: the one left, and no cursor.
+    let (second, end) = mine_page(&chain, alice, next);
+    assert_eq!(second, [(open[0], status::QUEUED)]);
+    assert_eq!(end, None);
+    // NOTHING TWICE, NOTHING MISSED.
+    assert_eq!([first.clone(), second].concat(), newest_first);
+    // (Asked as the plugin asks, with no cursor: the first page.)
+    assert_eq!(mine_withdrawals(&chain, alice), first);
+
+    // A cursor is a number, and the page is what is below it: from the
+    // middle; from a finished request's number, which is between two open
+    // ones; from the oldest, and from below everything.
+    assert_eq!(
+        mine_page(&chain, alice, Some(open[10])),
+        (newest_first[41..].to_vec(), None)
+    );
+    assert!(open[9] < finished[10] && finished[10] < open[10]);
+    assert_eq!(
+        mine_page(&chain, alice, Some(finished[10])),
+        (newest_first[41..].to_vec(), None)
+    );
+    assert_eq!(mine_page(&chain, alice, Some(open[0])), (vec![], None));
+    assert_eq!(mine_page(&chain, alice, Some(0)), (vec![], None));
+    // (From above everything: the first page.)
+    assert_eq!(
+        mine_page(&chain, alice, Some(open[50] + 1)),
+        (first.clone(), Some(open[1]))
+    );
+
+    // EXACTLY 50 OPEN: one page, and no cursor (there is none after it).
+    Wrapper::push_from(&chain, alice).cancel(open[50]).get()?;
+    assert_eq!(
+        mine_page(&chain, alice, None),
+        (newest_first[1..].to_vec(), None)
+    );
+    Ok(())
+}
+
 // ---- what the worst `complete` costs ----------------------------------------
 
 use psibase::services::token_types::{Precision, Quantity, TID};
