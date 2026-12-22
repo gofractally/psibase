@@ -165,6 +165,11 @@ if(DEFINED IS_WASM)
     # order, the events against the queries, and the package's own site and
     # store listing.
     add_usr_cargo_psibase_test(Psi)
+    # LuckyBlock: a round's program installed and called as ordinary code and
+    # compared with its reference, wins and what refuses them, the pot shared
+    # by weight, the events against the queries, and the package's own site
+    # and store listing.
+    add_usr_cargo_psibase_test(LuckyBlock)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.

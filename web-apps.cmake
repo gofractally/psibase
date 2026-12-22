@@ -123,6 +123,7 @@ set(UI_PROJECTS
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Psi/ui:Psi_js
+    user/LuckyBlock/ui:LuckyBlock_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -440,6 +441,15 @@ psibase_page_queries(Psi_js
     SDL ${PSI_DIR}/client-plugin/api/schema.graphql
     QUERIES ${PSI_DIR}/ui/src/queries
     OUT ${PSI_DIR}/ui/src/generated
+)
+# LuckyBlock's page: its two live queries (packages/user/LuckyBlock/ui/src/queries),
+# prepared the same way against the schema LuckyBlock's client plugin publishes.
+set(LUCKYBLOCK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/LuckyBlock)
+psibase_page_queries(LuckyBlock_js
+    SCHEMA ${LUCKYBLOCK_DIR}/client-plugin/api/schema.bin
+    SDL ${LUCKYBLOCK_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${LUCKYBLOCK_DIR}/ui/src/queries
+    OUT ${LUCKYBLOCK_DIR}/ui/src/generated
 )
 
 # The example and test of the step above (tools/page-queries-example): a
