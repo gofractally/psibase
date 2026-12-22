@@ -1226,6 +1226,186 @@ fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
     Ok(())
 }
 
+/// The store's `listIfReady` as this package's install script sends it,
+/// sent by the mining service; the error it failed with, if any. (The
+/// store's own crate is not a dependency of the tests: the action is
+/// named and its arguments packed here, the record of its four texts, as
+/// packages/user/AppStore/service declares them.)
+fn list_if_ready(
+    chain: &Chain,
+    folder: &str,
+    name: &str,
+    line: &str,
+    category: &str,
+) -> Option<String> {
+    #[derive(psio::PsszPack)]
+    struct ListIfReady {
+        folder: String,
+        name: String,
+        line: String,
+        category: String,
+    }
+    let mut trx = Transaction {
+        tapos: Default::default(),
+        actions: vec![Action {
+            sender: MINE,
+            service: account!("appstore"),
+            method: method!("listIfReady"),
+            rawData: psio::to_pssz(&ListIfReady {
+                folder: folder.into(),
+                name: name.into(),
+                line: line.into(),
+                category: category.into(),
+            })
+            .into(),
+        }],
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    chain.start_block();
+    trace.error_text()
+}
+
+/// THE PACKAGE BRINGS THE WHOLE APP: its site (the page, the client
+/// plugin, the page's miner and the store's listing), kept in Files and
+/// served by the query service, and its row in the store, which it asks
+/// for itself: ONE app, with its icon, its banner, its screenshots and
+/// its terms. (The page's script and sheet are named by their content:
+/// the document that names them is what is asked for here.)
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn the_package_brings_its_site_and_lists_itself_in_the_store(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let ask_for = |file: &str| {
+        // Files keeps them compressed, so they are asked for as a browser asks.
+        chain.http(&HttpRequest {
+            host: "minewasm.psibase.io".into(),
+            method: "GET".into(),
+            target: file.into(),
+            contentType: "".into(),
+            body: Vec::new().into(),
+            headers: vec![HttpHeader::new(
+                "Accept-Encoding",
+                "gzip, deflate, br, zstd",
+            )],
+        })
+    };
+    for (file, kind) in [
+        ("/", "text/html"),
+        ("/index.html", "text/html"),
+        ("/client/client-plugin.wasm", "application/wasm"),
+        ("/miner.wasm", "application/wasm"),
+        ("/profile.json", "application/json"),
+        ("/terms-of-service.md", "text/markdown"),
+        ("/appstore/listing.md", "text/markdown"),
+        ("/appstore/img/icon.svg", "image/svg+xml"),
+        ("/appstore/img/banner.svg", "image/svg+xml"),
+        ("/appstore/img/screenshot-1.jpg", "image/jpeg"),
+    ] {
+        let reply = ask_for(file)?;
+        assert_eq!(reply.status, 200, "{file}");
+        assert_eq!(reply.contentType, kind, "{file}");
+    }
+    // THE PAGE'S CONTENT POLICY is the site's own (../site-settings/_csp):
+    // the page's background thread compiles the round's program, which the
+    // default policy does not allow.
+    let page = ask_for("/")?;
+    let policy = page
+        .headers
+        .iter()
+        .find(|header| header.matches("Content-Security-Policy"))
+        .map(|header| String::from_utf8_lossy(header.value.as_bytes()).into_owned())
+        .unwrap_or_default();
+    assert!(
+        policy.contains("script-src 'self' 'wasm-unsafe-eval';")
+            && policy.contains("worker-src 'self';"),
+        "{policy}"
+    );
+    // A path that is no file of the site, and is not the service's own.
+    assert_eq!(chain.get(MINE, "/client/other.wasm")?.status, 404);
+    // The queries are still the query service's own.
+    assert_eq!(chain.get(MINE, "/pql-schema")?.status, 200);
+
+    // THE STORE. The package's scripts send `appstore.listIfReady` as the
+    // mining service, with the words of the listing's own profile.json. A
+    // chain made for a test installs the package after its boot and stores
+    // the site after the postinstall, so nothing is listed here yet; the
+    // same action sent now is what the install script sends where the site
+    // is there first.
+    let profile: Value = serde_json::from_str(include_str!("../../listing/profile.json")).unwrap();
+    let (name, line, category) = (
+        profile["name"].as_str().unwrap(),
+        profile["summary"].as_str().unwrap(),
+        profile["category"].as_str().unwrap(),
+    );
+    let script = format!(
+        r#"{{ sender = "minewasm", service = "appstore", method = "listIfReady", data = {{ folder = "/site", name = "{name}", line = "{line}", category = "{category}" }} }}"#
+    );
+    assert_eq!(
+        include_str!("../Cargo.toml").matches(&script).count(),
+        2,
+        "the postinstall and the postboot say the words of listing/profile.json: {script}"
+    );
+    let ask = r#"{ app(account: "minewasm") { card { account name line category icon banner } about shots terms source } }"#;
+    let before: Value = chain.graphql(account!("appstore"), ask).unwrap();
+    assert_eq!(before["data"]["app"], Value::Null, "{before}");
+    assert_eq!(list_if_ready(&chain, "/site", name, line, category), None);
+    // (Words the store could never list are refused, so the action above
+    // was read as the store reads it.)
+    assert!(
+        list_if_ready(&chain, "/site", name, line, "no such category")
+            .is_some_and(|why| why.contains("not a category of the store"))
+    );
+    let listed: Value = chain.graphql(account!("appstore"), ask).unwrap();
+    let app = &listed["data"]["app"];
+    // The icon and the banner are drawings the store shows (AppStore/ICONS.md).
+    assert_eq!(
+        app["card"],
+        json!({ "account": "minewasm", "name": name, "line": line, "category": category, "icon": true, "banner": true }),
+        "{listed}"
+    );
+    // The store reads its words from the site's own listing.
+    assert!(
+        app["about"]
+            .as_str()
+            .unwrap()
+            .contains("A slot machine that mines"),
+        "{listed}"
+    );
+    assert!(
+        app["terms"].as_str().unwrap().contains("Using LuckyBlock"),
+        "{listed}"
+    );
+    assert_eq!(app["shots"], json!([1, 2, 3]), "{listed}");
+    assert_eq!(app["source"], profile["links"]["source"], "{listed}");
+    // ONE APP: the package asks for one listing, the mining service's (its
+    // two scripts, counted above), and the store lists nothing else of it.
+    assert_eq!(
+        include_str!("../Cargo.toml").matches("listIfReady").count()
+            + include_str!("../../query-service/Cargo.toml")
+                .matches("listIfReady")
+                .count(),
+        2
+    );
+    let all: Value = chain
+        .graphql(
+            account!("appstore"),
+            r#"{ apps(first: 48) { edges { node { account } } } }"#,
+        )
+        .unwrap();
+    assert_eq!(
+        all["data"]["apps"]["edges"],
+        json!([{ "node": { "account": "minewasm" } }]),
+        "{all}"
+    );
+    Ok(())
+}
+
 /// NOT A RULE: figures a reviewer asks for, printed. The times are what
 /// this tester measured on the machine it ran on, a whole transaction
 /// each; nothing here says what a network bills for them.

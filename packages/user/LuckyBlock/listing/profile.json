@@ -1,5 +1,8 @@
 {
     "name": "LuckyBlock",
-    "summary": "Spin for local points in your browser. Sign in to mine POW on the same spins.",
-    "category": "games"
+    "summary": "Mine in this browser and win the network's token.",
+    "category": "games",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
 }

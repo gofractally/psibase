@@ -1,19 +1,42 @@
 # LuckyBlock
 
-Pull the red handle to search for a lucky hash. Each spin runs WebAssembly in your browser for up to three seconds. Play for points on your own or sign in to mine POW while the reels spin.
+A slot machine that mines. Pull the red handle: for up to three seconds
+your browser makes tries in WebAssembly while the reels spin. Play for
+points on your own, or sign in and the same spins mine the network's
+token.
 
-## How to win points
+## Points
 
-- **Match two symbols anywhere** to score. Three matching symbols pay more. Three different symbols score zero.
-- **About 12.05% of spins** earn points. The odds stay the same across devices. More attempts increase the points you earn on a win.
-- **Proof details** shows the best hash behind your spin, the nonce and the gas used.
+- **Two alike anywhere** score. Three alike pay more. Three different
+  score nothing.
+- **About 12.05% of spins** pay, on every device. A longer spin pays
+  more.
+- Points stay on your device. They cost nothing and have no value.
 
-The [three-credit award frequencies](https://easy.vegas/games/slots/par_sheets/Blazing7s.pdf) give a top award of 5,000 points per 1,000 attempts about once in 93,312 spins. LuckyBlock charges no credits. Points have no cash or token value. Once the game has loaded, you can keep playing offline.
+The frequencies are those of a
+[three-credit table](https://easy.vegas/games/slots/par_sheets/Blazing7s.pdf):
+the top award, 5,000 points per 1,000 tries, comes about once in 93,312
+spins.
 
-## Mining POW
+## Mining the network's token
 
-Sign in on a Psibase network with the shared `verify-wsm` service. A live spin can trigger a **POW jackpot** even when the reels miss. The celebration means your browser found one or more proofs that meet the network target. You can win points whether or not a proof is submitted.
+Every seven minutes the network opens a round, with a pot of its token
+and a program made for that round alone. A try runs the round's program
+and hashes what it gives. A try good enough is a **lucky block**.
 
-Every five minutes with accepted work, miners split **100 POW** in proportion to their confirmed shares. Check **Rewards** after the period closes to claim yours.
+The page sends your lucky blocks together. The network checks each one
+by running the round's program itself, and the round's pot is shared
+among its lucky blocks, a better one counting for more.
 
-Spins use processor time and battery power. **Auto pull** is optional. Press **Stop** or hide the tab to stop mining. LuckyBlock can submit live proofs automatically in batches. Submissions and reward claims may cost network resources.
+**Rewards** shows what you earned and what you hold in rounds still
+open. **Collect** pays it to your balance once a round has closed,
+fourteen minutes after it opened.
+
+## Good to know
+
+- Spins use processor time and battery. **Auto pull** is optional.
+  **Stop**, or hiding the tab, ends a spin at once.
+- Sending lucky blocks and collecting are transactions of your account
+  and use its resources.
+- What a lucky block is paid depends on everybody's in its round. No
+  amount is promised.
