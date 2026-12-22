@@ -119,6 +119,21 @@ add_test(
 )
 set_tests_properties(section-bodies-do-not-send section-bodies-do-not-send-unit PROPERTIES TIMEOUT 300)
 
+# No tracked file holds a path under a person's home folder (/Users/<name>/,
+# /home/<name>/): by pattern, never by a name (gofractally/psibase#3122). The
+# script lists what it allows and what it leaves alone. Reads the tracked
+# files, so it needs no build. -unit is the pattern's own cases.
+add_test(
+    NAME no-home-paths
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-no-home-paths.py ${CMAKE_SOURCE_DIR}
+)
+add_test(
+    NAME no-home-paths-unit
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check-no-home-paths.py --self-test
+)
+# Exit 3 is "not a git checkout": shown as skipped, never as passed.
+set_tests_properties(no-home-paths no-home-paths-unit PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 3)
+
 # The entering page's script (`/common/enter.js`, a string in
 # packages/user/CommonApi/src/CommonApi.cpp), run as it is served in a
 # stand-in for the browser: an app's own fragment survives the round by the
@@ -261,7 +276,9 @@ add_test(
 # NONE of these had an entry: `rs-tests` names six crates and not these, so the gate knew the terminal and the
 # key code by the drivers (clpsi-drivers) and the walks alone. In the same target folder as `rs-tests`.
 # clpsi's tests/vault_peer.rs runs the real vault process and needs the vault module the tree builds (the
-# `rust` step of the top CMakeLists.txt). On Linux that one test is red today: gofractally/psibase#2716.
+# `rust` step of the top CMakeLists.txt); so does one test of clpsi's own crate, which starts a vault
+# process from its own program (vaultd.rs: the sign-out with the vault unlocked). On Linux vault_peer.rs
+# is red today: gofractally/psibase#2716.
 add_test(
     NAME rs-test-terminal
     COMMAND env CLPSI_VAULT_WASM=${CMAKE_CURRENT_BINARY_DIR}/wasm32-unknown-unknown/release/psibase_vault.wasm cargo test -r --no-fail-fast --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} -p clpsi -p psibase_vault -p psibase_app_keys -p psibase_names -p reserved-names -p psibase-load
@@ -609,7 +626,7 @@ add_user_workspace_tests(TerminalViews-tests
     key-notes-cli-view mail-cli-view mailbox-cli-view teams-cli-view union-vote-cli-view www-cli-view)
 # The crates that hold an app's rules apart from its service and its plugin, and the wire formats.
 add_user_workspace_tests(UserCores-tests
-    bridge-core chat-core chat-wire cli-host escrow-core event-wire forum-core merkle-core mining-core
+    bridge-core chat-core chat-wire cli-host escrow-core event-wire favor-core forum-core merkle-core mining-core
     relay-core tokens-core tokens-terms xfiles-client xfiles-wire xnotify-wire)
 # The query services' tests that need no chain (their chain tests are the service's rs-test-<Package>).
 add_user_workspace_tests(QueryServices-host-tests r-appstore r-escrow r-favor r-forum r-invite-pql r-nft r-tokens)

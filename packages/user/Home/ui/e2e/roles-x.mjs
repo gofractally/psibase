@@ -100,10 +100,12 @@ const APP = "profiles";
 const calls = (as) => [
     ["host", "accounts", "api", "getCurrentUser", []],
     ["host", "accounts", "api", "isLoggedIn", []],
-    ["host", "accounts", "activeApp", "getConnectedAccounts", []],
-    ["host", "accounts", "admin", "knownAccounts", []],
+    ["host", "accounts", "api", "getConnectedAccounts", []],
     ["host", "accounts", "admin", "getConnectedAccounts", [APP]],
     ["host", "accounts", "admin", "getConnectedApps", [as]],
+    ["host", "login", "admin", "knownAccounts", []],
+    ["host", "login", "admin", "getConnectedAccounts", [APP]],
+    ["host", "login", "admin", "getConnectedApps", [as]],
     ["host", "auth", "api", "getActiveQueryToken", [APP, as]],
     ["host", "client", "api", "getSender", []],
     ["host", "client", "api", "getReceiver", []],
@@ -113,7 +115,7 @@ const calls = (as) => [
     ["host", "http", "api", "getJson", ["/common/rootdomain"]],
     ["host", "vault", "keys", "status", []],
     ["host", "vault", "keys", "listImported", []],
-    ["transact", "plugin", "auth", "getQueryToken", [APP, as]],
+    ["transact", "query-auth", "api", "getQueryToken", [APP, as]],
     ["transact", "plugin", "authorized", "graphql", ["{ __typename }"]],
 ];
 /** THE VAULT'S EXPORTS THAT READ OR USE THE PERSON'S SECRETS: called in the role only (as the person some would make or ask for things). */

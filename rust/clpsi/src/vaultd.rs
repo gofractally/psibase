@@ -56,9 +56,12 @@ pub(crate) struct Ask {
     /// `has_roots` (a flag), `app_decap`
     /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
     /// answers a packed `Vec<Vec<u8>>`), `app_pub` (the same `Use` with
-    /// no items; answers a public key). `put_aside` forgets them (they
-    /// are made again from the passkey at the next sign-in through the
-    /// browser).
+    /// no items; answers a public key). `put_aside` forgets them and the
+    /// account's unlocked signing key (the roots are made again from the
+    /// passkey at the next sign-in through the browser). `forget` is THE
+    /// SIGN-OUT (`name`: the account): the same two are forgotten and the
+    /// key's file stays; with `text` `aside` the file is put aside too,
+    /// and its new name is answered.
     ///
     /// THE LOCK. Answered while locked: `status` (a packed [`Status`]),
     /// `unlock_vault` (`passphrase`: the vault's password), `set_password`
@@ -68,8 +71,9 @@ pub(crate) struct Ask {
     /// `passphrase`: what to keep that key's file under, `roots`:
     /// `psibase_vault::roots::Handed`, JSON; answers the signing key's
     /// public key, and `flag`: whether the vault is unlocked, so the keys
-    /// usable). Only unlocked: `lock_now`, `set_idle` (`text`: seconds),
-    /// and every operation above.
+    /// usable), and `forget`, which opens nothing and only removes:
+    /// signing out needs no password. Only unlocked: `lock_now`,
+    /// `set_idle` (`text`: seconds), and every other operation above.
     ///
     /// `export` IS ASKED THE VAULT'S PASSWORD EVERY TIME (`password`),
     /// unlocked or not: the password is what stands between a keyboard
@@ -143,6 +147,7 @@ pub(crate) const OPS: &[&str] = &[
     "import",
     "put_aside",
     "discard",
+    "forget",
     "take_in",
     "has_roots",
     "app_decap",
@@ -168,12 +173,14 @@ pub(crate) const OPS: &[&str] = &[
 
 /// THE OPERATIONS A LOCKED VAULT ANSWERS: these and no other. (`take_in`
 /// by its own rule; `set_password` only while none is set; `lock_now` is
-/// nothing to a locked vault.)
+/// nothing to a locked vault; `forget` opens nothing and only removes:
+/// signing out needs no password.)
 pub(crate) const WHILE_LOCKED: &[&str] = &[
     "status",
     "unlock_vault",
     "set_password",
     "take_in",
+    "forget",
     "lock_now",
     "stop",
 ];
@@ -290,12 +297,15 @@ impl Wasm {
 
 /// WHAT THE VAULT PROCESS AND clpsi SAY TO EACH OTHER, numbered: raised
 /// whenever an operation's meaning changes (2: `export` is asked the
-/// vault's password every time). The process outlives the program that
+/// vault's password every time; 3: `put_aside` forgets the account's
+/// unlocked signing key too, and `forget` is new, which a process from
+/// before does not know: the sign-out then says that the vault did not
+/// forget the account). The process outlives the program that
 /// started it, so after clpsi is replaced an older process may still run,
 /// with the older rules. clpsi does not talk to it: every answer carries
 /// the number, and another number is refused IN WORDS that say what to do
 /// (`VaultClient::ask`). `stop` is the one thing still said to it.
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 
 /// What clpsi says of a vault process of another version.
 fn other_version(theirs: Option<u32>) -> String {
@@ -648,6 +658,37 @@ impl Server {
         })
     }
 
+    /// THE SIGN-OUT, LOCKED OR NOT: what the process holds of the account
+    /// `name` goes.
+    /// The box of its key roots is dropped, so that no unlock brings them
+    /// back, and the module forgets its unlocked signing key and its
+    /// roots. With `text` `aside` the key's file is put aside too, as
+    /// `put_aside` does (no such file: nothing to put aside, and that is
+    /// no refusal). NOTHING IS OPENED OR READ, no password and no
+    /// passphrase is taken, and nothing is answered but the new name of
+    /// that file.
+    fn forget(&mut self, ask: &Ask) -> Result<Answer> {
+        let aside = match ask.text.as_str() {
+            "" => false,
+            "aside" => true,
+            _ => bail!("forget takes `aside` or nothing"),
+        };
+        // What is held goes first: whatever becomes of the file, the roots and the key are gone.
+        self.lock.boxes.remove(&ask.name);
+        self.module(Request {
+            method: method::FORGET.to_string(),
+            name: ask.name.clone(),
+            ..Request::default()
+        })?;
+        Ok(Answer {
+            text: match aside && self.key_path(&ask.name)?.exists() {
+                true => set_aside(&self.home, &ask.name)?,
+                false => String::new(),
+            },
+            ..Answer::default()
+        })
+    }
+
     fn key_path(&self, name: &str) -> Result<PathBuf> {
         if name.is_empty()
             || !name
@@ -737,6 +778,7 @@ impl Server {
                 return Ok(Answer::default());
             }
             "take_in" => self.take_in(ask)?,
+            "forget" => self.forget(ask)?,
             "set_idle" => {
                 let seconds: u64 = ask
                     .text
@@ -810,8 +852,9 @@ impl Server {
             // that it is no longer a key of the vault under that name.
             "put_aside" => {
                 let aside = set_aside(&self.home, &ask.name)?;
-                // The account's key roots go with its key: forgotten, and their box with them.
-                let _ = self.module.ask(&request(method::ROOTS_FORGET));
+                // The account's key roots and its unlocked signing key go with the file: the module
+                // forgets both at once, and the roots' box goes with them.
+                let _ = self.module.ask(&request(method::FORGET));
                 self.lock.boxes.remove(&ask.name);
                 Answer {
                     text: aside,
@@ -993,7 +1036,7 @@ impl Server {
 }
 
 /// A key's name, as a file's: nothing that is a path.
-fn key_name(name: &str) -> Result<&str> {
+pub(crate) fn key_name(name: &str) -> Result<&str> {
     if name.is_empty()
         || !name
             .bytes()
@@ -1598,6 +1641,18 @@ impl VaultClient {
             .home
             .path("keys")
             .join(self.ask(Self::named("put_aside", name))?.text))
+    }
+    /// THE SIGN-OUT (`forget`): the vault process forgets the account,
+    /// LOCKED OR NOT: its key roots and its unlocked signing key, and with
+    /// `aside` its key's file is put aside too (where it is now; none: the
+    /// vault has no such file). Nothing is opened and nobody is asked
+    /// anything.
+    pub fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>> {
+        let answer = self.ask(Ask {
+            text: if aside { "aside" } else { "" }.to_string(),
+            ..Self::named("forget", name)
+        })?;
+        Ok((!answer.text.is_empty()).then(|| self.home.path("keys").join(answer.text)))
     }
     /// Whether a passphrase opens a key. Nothing is unlocked by asking.
     pub fn opens(&self, name: &str, passphrase: &str) -> bool {
@@ -2481,8 +2536,9 @@ mod tests {
                 },
                 true,
             ),
-            // (Last: it forgets the roots.)
+            // (Last: they forget the roots.)
             (named("put_aside"), true),
+            (named("forget"), true),
         ];
         let mut asked = std::collections::BTreeSet::new();
         for (ask, answered) in asks {
@@ -2893,6 +2949,399 @@ mod tests {
         tidy(&dir);
     }
 
+    /// What the sign-in hands over for `account`, all of it from the vault secret `[p; 32]`.
+    fn handed_for(account: &str, p: u8) -> String {
+        format!(
+            r#"{{"chain":"{}","account":"{}","secret":"{}"}}"#,
+            "c4".repeat(32),
+            psibase::AccountNumber::from_exact(account).unwrap().value,
+            format!("{p:02x}").repeat(32)
+        )
+    }
+
+    /// What every request that needs the signing key or the key roots of `name` is answered, each in words:
+    /// the refusal, or what was answered. (`sealed`: something sealed for `name` in notes-x; every answer
+    /// here is the same each time it is asked.)
+    fn answered_for(server: &mut super::Server, name: &str, sealed: &[u8]) -> Vec<String> {
+        answers_of(|ask| server.handle(ask), name, sealed)
+    }
+
+    /// ([`answered_for`], of whoever answers: a vault's code in this thread, or a vault process through
+    /// its client.)
+    fn answers_of(
+        mut asked: impl FnMut(super::Ask) -> anyhow::Result<super::Answer>,
+        name: &str,
+        sealed: &[u8],
+    ) -> Vec<String> {
+        use psibase_vault::roots::{key, Item, Use};
+        let named = |op: &str| super::Ask {
+            op: op.to_string(),
+            name: name.to_string(),
+            ..super::Ask::default()
+        };
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let (public, signed) = (
+            psio::to_pssz(&Use {
+                app,
+                kind: key::PLAIN,
+                label: "enc".into(),
+                ..Use::default()
+            }),
+            psio::to_pssz(&Use {
+                app,
+                items: vec![Item {
+                    value: vec![9; 32],
+                    context: b"note/1".to_vec(),
+                }],
+                ..Use::default()
+            }),
+        );
+        [
+            named("unlocked"),
+            named("spki"),
+            super::Ask {
+                bytes: vec![9; 32],
+                ..named("sign")
+            },
+            named("has_roots"),
+            super::Ask {
+                bytes: public,
+                ..named("app_pub")
+            },
+            super::Ask {
+                bytes: signed,
+                ..named("app_sign")
+            },
+            super::Ask {
+                bytes: sealing("notes-x", "settings", sealed),
+                ..named("app_open")
+            },
+        ]
+        .into_iter()
+        .map(|ask| {
+            let op = ask.op.clone();
+            match asked(ask) {
+                Ok(answer) => format!("{op}: {} {:?}", answer.flag, answer.bytes),
+                Err(error) => format!("{op}: REFUSED {error:#}"),
+            }
+        })
+        .collect()
+    }
+
+    /// alice signed in on a home of the test's own (as [`with_alice`]) and bob beside her, his signing key
+    /// under a passphrase of his own and his roots from another secret. The server; what is sealed for
+    /// alice and for bob in notes-x; what alice's sign-in handed over.
+    fn with_alice_and_bob(dir: &std::path::Path) -> (super::Server, Vec<u8>, Vec<u8>, String) {
+        let (mut server, _, handed, _) = with_alice(dir);
+        server
+            .handle(super::Ask {
+                op: "take_in".into(),
+                name: "bob".into(),
+                passphrase: "bob's own".into(),
+                text: signing_key(8),
+                roots: handed_for("bob", 2),
+                ..super::Ask::default()
+            })
+            .unwrap();
+        let mut sealed = |name: &str| {
+            server
+                .handle(super::Ask {
+                    op: "app_seal".into(),
+                    name: name.into(),
+                    bytes: sealing("notes-x", "settings", b"what was sealed"),
+                    ..super::Ask::default()
+                })
+                .unwrap()
+                .bytes
+        };
+        let (alices, bobs) = (sealed("alice"), sealed("bob"));
+        (server, alices, bobs, handed)
+    }
+
+    /// What a home that `name` never signed in on answers ([`answered_for`]): an unlocked vault with no key.
+    fn never_answered_for(tag: &str, name: &str, sealed: &[u8]) -> Vec<String> {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-never-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let answered = answered_for(&mut opened(&dir), name, sealed);
+        tidy(&dir);
+        answered
+    }
+
+    /// A KEY PUT ASIDE SIGNS NOTHING MORE, AT ONCE: the module forgets the account's unlocked signing key
+    /// with its roots, and every request that needs either is answered as on a home the account never
+    /// signed in on. The other account of the vault is answered as before, answer for answer.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `put_aside` telling the module to
+    /// forget the roots alone, as before; the module's `forget` leaving the unlocked key; leaving the
+    /// roots; forgetting every account's keys; every account's roots.
+    #[test]
+    fn a_key_put_aside_signs_nothing_more_and_the_other_account_is_answered_as_before() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-signs-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let before = answered_for(&mut server, "alice", &alices);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        // (Signed in, each of them is answered: what follows is not a comparison of refusals.)
+        for answers in [&before, &bob] {
+            assert!(
+                answers.iter().all(|answer| !answer.contains("REFUSED"))
+                    && answers[0].starts_with("unlocked: true")
+                    && answers[3].starts_with("has_roots: true"),
+                "{answers:?}"
+            );
+        }
+        server
+            .handle(super::Ask {
+                op: "put_aside".into(),
+                name: "alice".into(),
+                ..super::Ask::default()
+            })
+            .unwrap();
+        assert_eq!(
+            answered_for(&mut server, "alice", &alices),
+            never_answered_for("aside", "alice", &alices)
+        );
+        assert_eq!(answered_for(&mut server, "bob", &bobs), bob);
+        tidy(&dir);
+    }
+
+    /// The vault process a test's client asks ([`super::VaultClient::within`]), to ask it directly.
+    fn inside(client: &super::VaultClient) -> std::sync::MutexGuard<'_, super::Server> {
+        client.within.as_ref().unwrap().lock().unwrap()
+    }
+
+    /// The vault locks and is unlocked again: what it holds then is what its boxes held.
+    fn locked_and_unlocked(server: &mut super::Server) {
+        for (op, passphrase) in [("lock_now", ""), ("unlock_vault", PASSWORD)] {
+            server
+                .handle(super::Ask {
+                    op: op.into(),
+                    passphrase: passphrase.into(),
+                    ..super::Ask::default()
+                })
+                .unwrap();
+        }
+    }
+
+    /// `forget`, THE OPERATION: of one account, by a name that is a key's name, with its key's file or
+    /// without it.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): a text that is neither `aside`
+    /// nor nothing taken for nothing; the module taking what is no name; the file put aside unasked; the
+    /// file left where it was asked aside; an account with no file refused.
+    #[test]
+    fn forget_is_of_one_account_by_its_name_with_its_keys_file_or_without() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-forget-{}", std::process::id()));
+        let (mut server, _, bobs, _) = with_alice_and_bob(&dir);
+        let forget = |server: &mut super::Server, name: &str, text: &str| {
+            server.handle(super::Ask {
+                op: "forget".into(),
+                name: name.into(),
+                text: text.into(),
+                ..super::Ask::default()
+            })
+        };
+        let both = vec!["alice".to_string(), "bob".to_string()];
+        let bob = answered_for(&mut server, "bob", &bobs);
+        // What is no name, and a word that is neither `aside` nor nothing: refused, nothing forgotten or moved.
+        for (name, text, why) in [
+            ("", "", "a key's name is"),
+            ("../bob", "", "a key's name is"),
+            ("bob.key", "", "a key's name is"),
+            ("bob", "all", "forget takes `aside` or nothing"),
+        ] {
+            let said = refusal(forget(&mut server, name, text));
+            assert!(said.starts_with(why), "{name:?} {text:?}: {said}");
+        }
+        assert_eq!(
+            (answered_for(&mut server, "bob", &bobs), server.names()),
+            (bob, both.clone())
+        );
+        // Without its file: the file stays where it is, and nothing is answered.
+        let answer = forget(&mut server, "alice", "").unwrap();
+        assert_eq!((answer.text.as_str(), server.names()), ("", both));
+        // With it: the file is put aside, and its new name is the answer.
+        let answer = forget(&mut server, "bob", "aside").unwrap();
+        assert_eq!(
+            (answer.text, server.names()),
+            (
+                format!("bob.aside-{}", std::process::id()),
+                vec!["alice".to_string()]
+            )
+        );
+        // An account the vault has no file of: nothing to put aside, and that is no refusal.
+        assert_eq!(refusal(forget(&mut server, "carol", "aside")), "ANSWERED");
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT, THE KEY UNDER A PASSPHRASE THE PERSON TYPED (clpsi keeps nothing for it): the key's file
+    /// is the person's own and stays, and the vault forgets the account all the same. Every request that
+    /// needs her roots or her signing key is answered as on a home she never signed in on, at once and
+    /// after the vault locked and was unlocked again; nothing is said, for nothing remains; and the other
+    /// account is answered as before.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the sign-out telling the vault
+    /// only where a key goes aside, as before; `forget` leaving the roots' box (the unlock brings them
+    /// back); not telling the module; dropping every account's box; putting the file aside unasked.
+    #[test]
+    fn signing_out_forgets_the_account_where_its_key_is_the_persons_own_and_stays() {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-out-typed-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("typed", "alice", &alices);
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        assert!(said.is_empty(), "{said:?}");
+        let mut server = inside(&client);
+        assert_eq!(answered_for(&mut server, "alice", &alices), never);
+        assert_eq!(
+            (answered_for(&mut server, "bob", &bobs), server.names()),
+            (bob.clone(), vec!["alice".to_string(), "bob".to_string()])
+        );
+        // (Locked, the module forgot every signing key: of bob, what his roots answer is compared.)
+        locked_and_unlocked(&mut server);
+        assert_eq!(answered_for(&mut server, "alice", &alices), never);
+        assert_eq!(answered_for(&mut server, "bob", &bobs)[3..], bob[3..]);
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT, THE KEY UNDER A PASSPHRASE clpsi MADE AND KEPT: the vault forgets the account and puts
+    /// its key aside in the one operation, and with the passphrase confirmed gone that file is deleted:
+    /// nothing of the key remains, and nothing is said.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `forget` leaving the file where
+    /// it was asked aside; the sign-out asking it without the file.
+    #[test]
+    fn signing_out_deletes_the_key_clpsi_kept_a_passphrase_for_and_the_vault_forgets_the_account() {
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-out-kept-{}", std::process::id()));
+        let (server, alices, _, _) = with_alice_and_bob(&dir);
+        let never = never_answered_for("kept", "alice", &alices);
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        keep.keep("alice", "correct horse").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        assert!(said.is_empty(), "{said:?}");
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir.join("keys"), &dir.join("keys"), &mut left);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["bob.key"]);
+        assert_eq!(answered_for(&mut inside(&client), "alice", &alices), never);
+        // (Asked aside once more, there is no file of hers: the client reads no name as no file.)
+        assert_eq!(
+            client
+                .forget("alice", true)
+                .map_err(|error| format!("{error:#}")),
+            Ok(None)
+        );
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT WITH THE VAULT LOCKED. Nobody is asked the vault's password and nothing is opened: the
+    /// vault stays locked, forgets the account (the box of its roots goes, so that no unlock brings them
+    /// back) and puts aside the key clpsi kept a passphrase for. That file is KEPT, because a locked vault
+    /// does not say whether the passphrase opened it, and the user is told where it is. Unlocked
+    /// afterwards, every request that needs her roots or her signing key is answered as on a home she
+    /// never signed in on, and the other account's roots as before. HER NEXT SIGN-IN, with the same
+    /// secret and another signing key, is taken in while the vault is still locked (it replaces nothing),
+    /// and what was sealed before the sign-out opens. Unlocked, the vault does say: a key that what is
+    /// kept does not open stays, and nothing is said.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `forget` not among what a locked
+    /// vault answers; a locked vault's silence taken for "does not open"; an unlocked vault's "does not
+    /// open" taken for silence; `forget` moving no file while locked; leaving the roots' box.
+    #[test]
+    fn signing_out_with_the_vault_locked_forgets_the_account_and_the_next_sign_in_opens_the_same_data(
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-out-locked-{}", std::process::id()));
+        let (mut server, alices, bobs, handed) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("locked", "alice", &alices);
+        let asked = |op: &str, passphrase: &str| super::Ask {
+            op: op.into(),
+            passphrase: passphrase.into(),
+            ..super::Ask::default()
+        };
+        server.handle(asked("lock_now", "")).unwrap();
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        keep.keep("alice", "correct horse").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        let aside = format!("alice.aside-{}", std::process::id());
+        assert!(
+            said.len() == 1 && said[0].contains("the vault is locked") && said[0].contains(&aside),
+            "{said:?}"
+        );
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir.join("keys"), &dir.join("keys"), &mut left);
+        assert_eq!(left.keys().collect::<Vec<_>>(), [aside.as_str(), "bob.key"]);
+        {
+            let mut server = inside(&client);
+            assert!(status_of(&mut server).locked, "the sign-out opened nothing");
+            server.handle(asked("unlock_vault", PASSWORD)).unwrap();
+            assert_eq!(answered_for(&mut server, "alice", &alices), never);
+            assert_eq!(answered_for(&mut server, "bob", &bobs)[3..], bob[3..]);
+            server.handle(asked("lock_now", "")).unwrap();
+        }
+        let usable = client.take_in("alice", &signing_key(11), "correct horse", &handed);
+        assert_eq!(usable.map_err(|error| format!("{error:#}")), Ok(false));
+        let opened = {
+            let mut server = inside(&client);
+            server.handle(asked("unlock_vault", PASSWORD)).unwrap();
+            server.handle(super::Ask {
+                op: "app_open".into(),
+                name: "alice".into(),
+                bytes: sealing("notes-x", "settings", &alices),
+                ..super::Ask::default()
+            })
+        };
+        assert_eq!(opened.unwrap().bytes, b"what was sealed");
+        keep.keep("bob", "of a key from before").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "bob");
+        assert!(
+            said.is_empty() && inside(&client).names().contains(&"bob".to_string()),
+            "{said:?}"
+        );
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
+    /// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`) is a sign-out like the home's own: the
+    /// session beside the home's own goes, and the vault forgets that network's account. A network nobody
+    /// is signed in on: nothing is removed and nothing forgotten.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the session's file removed and
+    /// the vault not told, as before; a sign-out answered where no session was there to remove.
+    #[test]
+    fn signing_out_of_another_network_forgets_that_networks_account_in_the_vault() {
+        use crate::networks;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-out-side-{}", std::process::id()));
+        let (mut server, alices, bobs, _) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("side", "alice", &alices);
+        let home = crate::config::Home(dir.clone());
+        let client = super::VaultClient::within(&home, server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        let alice = crate::config::Session {
+            api: Some("https://side.example".into()),
+            user: Some("alice".into()),
+            key: Some("alice".into()),
+            ..Default::default()
+        };
+        networks::save_side(&home, "side.example", &alice).unwrap();
+        assert!(crate::keep::sign_out_side(&home, "other.example", &keep, &client).is_none());
+        let out = crate::keep::sign_out_side(&home, "side.example", &keep, &client);
+        assert!(
+            matches!(&out, Some((was, said)) if was.user == alice.user && said.is_empty()),
+            "{:?}",
+            out.map(|(_, said)| said)
+        );
+        assert!(networks::side(&home, "side.example").is_none());
+        assert_eq!(answered_for(&mut inside(&client), "alice", &alices), never);
+        assert_eq!(answered_for(&mut inside(&client), "bob", &bobs), bob);
+        for made in ["networks", "passphrases"] {
+            let _ = std::fs::remove_dir(dir.join(made));
+        }
+        tidy(&dir);
+    }
+
     // ------------------------------------------------------------------
     // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
     // seen to fail with (planted with the operations unchanged, then taken out).
@@ -3208,7 +3657,7 @@ mod tests {
 
     /// WHICH OPERATIONS A LOCKED VAULT ANSWERS IS SAID HERE, NOT TAKEN FROM THE TABLE. The test above asks
     /// every operation that is NOT in [`super::WHILE_LOCKED`], so a name ADDED to that table left its sight.
-    /// This one has its own two lists: the six a locked vault answers, which the table must equal exactly,
+    /// This one has its own two lists: the seven a locked vault answers, which the table must equal exactly,
     /// and every other operation, each asked of a locked vault (one that was unlocked and locked again with
     /// alice's key and roots in it, and one freshly started) and each refused with the one sentence, which
     /// names no account. The two lists together must be the table of all operations ([`super::OPS`]): a
@@ -3217,13 +3666,14 @@ mod tests {
     /// `discard` or `export` added to `WHILE_LOCKED` (each caught by THIS test only); `names` or `has_roots`
     /// added (caught here and by a neighbour).
     #[test]
-    fn a_locked_vault_answers_these_six_operations_and_refuses_each_of_the_others_by_name() {
+    fn a_locked_vault_answers_these_seven_operations_and_refuses_each_of_the_others_by_name() {
         use super::{Ask, OPS, WHILE_LOCKED};
-        const ANSWERED: [&str; 6] = [
+        const ANSWERED: [&str; 7] = [
             "status",
             "unlock_vault",
             "set_password",
             "take_in",
+            "forget",
             "lock_now",
             "stop",
         ];
@@ -3257,7 +3707,7 @@ mod tests {
         assert_eq!(
             sorted(WHILE_LOCKED),
             sorted(&ANSWERED),
-            "the table of what a locked vault answers is not the six"
+            "the table of what a locked vault answers is not the seven"
         );
         assert_eq!(
             sorted(OPS),
@@ -4120,5 +4570,211 @@ mod tests {
         assert!(same_file(&mine_marked, &me, true));
         assert!(!same_file(&mine_marked, &me, false));
         assert!(!same_file(&mine_marked, Path::new("/bin/sh"), true));
+    }
+
+    /// THE VAULT PROCESS OF THE TEST BELOW, and no test by itself: that test starts this test program once
+    /// more with this one test named and the home to serve in `CLPSI_TEST_VAULT_HOME`. It is
+    /// [`super::serve`], as `clpsi vault serve` runs it: the socket, the look at who asks, the module as it
+    /// is shipped (vault.wasm). Without that variable (run by hand with `--ignored`) it does nothing.
+    #[test]
+    #[ignore = "the vault process of another test, which starts it"]
+    fn the_vault_process_of_a_test() {
+        let Some(home) = std::env::var_os("CLPSI_TEST_VAULT_HOME") else {
+            return;
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(super::serve(crate::config::Home(home.into())))
+            .unwrap();
+    }
+
+    /// A vault process of a test's own on a home of its own: THIS TEST PROGRAM started once more, as
+    /// [`the_vault_process_of_a_test`]. The process answers the program it is itself, so the test's
+    /// [`super::VaultClient`] is answered over the socket. It is ended, and its home taken away file by
+    /// file (nothing is removed by a tree), whatever the test does. THE MODULE IS WHERE
+    /// `CLPSI_VAULT_WASM` SAYS, as the suite's command names it: a test program has no clpsi beside it,
+    /// and so no vault.wasm.
+    struct Process(std::process::Child, std::path::PathBuf);
+    impl Process {
+        fn started(tag: &str) -> Process {
+            use std::process::Stdio;
+            // (A short path: a socket's name is at most about a hundred bytes.)
+            let home =
+                std::path::PathBuf::from(format!("/tmp/clpsi-vs-{tag}-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let mut process = Process(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "vaultd::tests::the_vault_process_of_a_test",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("CLPSI_TEST_VAULT_HOME", &home)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+                home,
+            );
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::os::unix::net::UnixStream::connect(process.1.join("vault.sock")).is_err() {
+                assert!(
+                    std::time::Instant::now() < end && process.0.try_wait().unwrap().is_none(),
+                    "the vault process did not open its socket: it needs the vault's module, vault.wasm, named by CLPSI_VAULT_WASM (rust/clpsi/dev-build.sh builds one)"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            process
+        }
+    }
+    impl Drop for Process {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            // (The socket is no file to read. Then each file by its own path, and the folders they were in.)
+            let _ = std::fs::remove_file(self.1.join("vault.sock"));
+            tidy(&self.1);
+            for made in ["passphrases", "networks"] {
+                let _ = std::fs::remove_dir(self.1.join(made));
+            }
+            let _ = std::fs::remove_dir(&self.1);
+        }
+    }
+
+    /// THE SIGN-OUT WITH THE VAULT UNLOCKED, THROUGH A VAULT PROCESS: its socket, its look at who asks, and
+    /// its module as it is shipped (vault.wasm). alice and bob are signed in to one process, each with an
+    /// unlocked signing key and key roots in the module. Then what `clpsi logout` calls is called for
+    /// alice ([`crate::signed_out`]: the store of kept passphrases is given, a file store, where the
+    /// command finds the system's). Nothing is left to say; the process answers for her as for an account
+    /// that never signed in (a signing request is refused, her roots are not there); bob's key still
+    /// signs, he is answered as before, answer for answer; and the key her kept passphrase opened is gone
+    /// from the vault's folder. THE NEXT SIGN-IN with the same secret opens what was sealed for her
+    /// before. And the session on another network, by what `clpsi logout --network <address>` calls
+    /// ([`crate::keep::sign_out_side`]). AT THE END each sign-out has left the other account's: bob's key
+    /// is gone from the vault's folder too (what was kept for it was still there to open it), and alice's
+    /// key of the sign-in since, with what is kept for it, is there.
+    ///
+    /// WHAT THIS IS NOT: the `clpsi` binary itself. The process is this test program started once more
+    /// ([`Process`]) and the sign-out is the function the command's arm calls, not the command; the
+    /// binary's own arms are run, with the vault locked, by tests/vault_peer.rs.
+    ///
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the client not sending `forget`;
+    /// the process answering `forget` and not telling the module; the module, as it is built for the
+    /// process, leaving the unlocked key at `forget`, leaving the roots, forgetting every account's key,
+    /// every account's roots; what the command calls signing nobody out; an unlocked vault taken for one
+    /// that did not say; the file a key was put aside as not deleted; the key left in the vault's list; a
+    /// process that takes no key in again under a name it forgot; another network's sign-out asking the
+    /// vault nothing, or not finding the session; a store that removes every kept passphrase at one
+    /// sign-out. (And, for the line that says both are signed in: the module not keeping a key it sealed
+    /// unlocked.)
+    #[test]
+    fn a_sign_out_through_an_unlocked_vault_process_forgets_that_account_and_no_other() {
+        let process = Process::started("so");
+        let home = crate::config::Home(process.1.clone());
+        let client = super::VaultClient::new(&home);
+        let keep = crate::keep::Keep::with(None, home.path("passphrases"));
+        client.set_password("", PASSWORD).unwrap();
+        let (alices_roots, _, _) = root_secrets();
+        let answers = |name: &str, sealed: &[u8]| answers_of(|ask| client.ask(ask), name, sealed);
+        let session = |address: &str, name: &str| crate::config::Session {
+            api: Some(crate::networks::api_of(address)),
+            user: Some(name.to_string()),
+            key: Some(name.to_string()),
+            ..crate::config::Session::default()
+        };
+        // Both sign in as the terminal's sign-in does: the key and the roots go to the vault, and the
+        // passphrase the key's file is under is kept. alice on the home's own network, bob on another.
+        for (name, seed, passphrase, roots) in [
+            ("alice", 7, "correct horse", alices_roots.clone()),
+            ("bob", 8, "bob's own", handed_for("bob", 2)),
+        ] {
+            client
+                .take_in(name, &signing_key(seed), passphrase, &roots)
+                .unwrap();
+            keep.keep(name, passphrase).unwrap();
+        }
+        session("home.example", "alice").save(&home).unwrap();
+        crate::networks::save_side(&home, "side.example", &session("side.example", "bob")).unwrap();
+        let sealed_for = |name: &str| {
+            client
+                .ask(super::Ask {
+                    op: "app_seal".into(),
+                    name: name.into(),
+                    bytes: sealing("notes-x", "settings", b"what was sealed"),
+                    ..super::Ask::default()
+                })
+                .unwrap()
+                .bytes
+        };
+        let (alices, bobs) = (sealed_for("alice"), sealed_for("bob"));
+        let (before, bob) = (answers("alice", &alices), answers("bob", &bobs));
+        // (Signed in, each of them is answered: what follows is not a comparison of refusals.)
+        for answers in [&before, &bob] {
+            assert!(
+                answers.iter().all(|answer| !answer.contains("REFUSED"))
+                    && answers[0].starts_with("unlocked: true")
+                    && answers[3].starts_with("has_roots: true"),
+                "{answers:?}"
+            );
+        }
+
+        // `clpsi logout`: the home's own session, as the command reads it.
+        let said = crate::signed_out(&keep, &home, &crate::config::Session::load(&home));
+        assert_eq!(said, Vec::<String>::new());
+        assert_eq!(
+            answers("alice", &alices),
+            never_answered_for("process", "alice", &alices)
+        );
+        assert_eq!(answers("bob", &bobs), bob);
+        let keys = || {
+            let mut keys = std::collections::BTreeMap::new();
+            files_under(&home.path("keys"), &home.path("keys"), &mut keys);
+            keys.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), ["bob.key"]);
+
+        // THE NEXT SIGN-IN: a key made anew, as a sign-in through the browser makes one, and the same secret.
+        let words = |error: anyhow::Error| format!("{error:#}");
+        let again = client
+            .take_in("alice", &signing_key(11), "another", &alices_roots)
+            .map_err(words);
+        keep.keep("alice", "another").unwrap();
+        let opened = client
+            .ask(super::Ask {
+                op: "app_open".into(),
+                name: "alice".into(),
+                bytes: sealing("notes-x", "settings", &alices),
+                ..super::Ask::default()
+            })
+            .map(|answer| answer.bytes)
+            .map_err(words);
+        assert_eq!((again, opened), (Ok(true), Ok(b"what was sealed".to_vec())));
+
+        // `clpsi logout --network side.example`: bob's session, beside the home's own.
+        let said = crate::keep::sign_out_side(
+            &home,
+            "side.example",
+            &keep,
+            &super::VaultClient::new(&home),
+        )
+        .map(|(_, said)| said);
+        assert_eq!(
+            (said, answers("bob", &bobs)),
+            (
+                Some(Vec::new()),
+                never_answered_for("process-side", "bob", &bobs)
+            )
+        );
+
+        // WHAT IS LEFT. alice's sign-out left what is kept for bob's key: so his key left the vault at HIS
+        // sign-out. And his left hers, the one of her sign-in since, with what is kept for it.
+        assert_eq!(
+            (keys(), keep.kept("alice")),
+            (vec!["alice.key".to_string()], vec!["another".to_string()])
+        );
     }
 }

@@ -492,19 +492,29 @@ impl std::fmt::Display for StillKept {
 
 impl std::error::Error for StillKept {}
 
-/// The vault's files of a key, as signing out needs them (the vault
+/// The vault's side of an account, as signing out needs it (the vault
 /// process's client; a test's own).
 pub trait Keys {
-    /// Whether `secret` opens the key `name`. Nothing is unlocked by asking.
-    fn opens(&self, name: &str, secret: &str) -> bool;
-    /// Takes the key out of the vault's list: its file is renamed. Where it is now.
-    fn put_aside(&self, name: &str) -> Result<PathBuf>;
+    /// Whether `secret` opens the key `name`. None: the vault does not say,
+    /// because it is LOCKED and opens nothing. Nothing is unlocked by
+    /// asking.
+    fn opens(&self, name: &str, secret: &str) -> Option<bool>;
+    /// THE VAULT FORGETS THE ACCOUNT `name`, locked or not: its key roots
+    /// and its unlocked signing key. With `aside` its key is taken out of
+    /// the vault's list too: the file is renamed, and where it is now is
+    /// answered (none: the vault has no such file).
+    fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>>;
     /// Deletes the file a key was put aside as.
     fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()>;
 }
 
-/// The account whose key is `name` is signed out of this home. What clpsi
-/// kept for the key is removed, and:
+/// The account whose key is `name` is signed out of this home. THE VAULT
+/// FORGETS IT FIRST, ALWAYS, whether it is locked or not and whatever is
+/// kept ([`Keys::forget`]): the account's key roots and its unlocked
+/// signing key, so that nothing signs for it and nothing is opened for it
+/// until it signs in again.
+/// Nobody is asked for anything. Then what clpsi kept for the key is
+/// removed, and:
 ///
 /// - the key it opened is put aside (it is no account of this vault any
 ///   more), and once the passphrase is CONFIRMED gone from every store
@@ -513,52 +523,63 @@ pub trait Keys {
 /// - where a store did not let go of the passphrase, the key's file is
 ///   kept, put aside, and the user is told both: what to remove by hand
 ///   and where the file is;
+/// - A LOCKED VAULT opens nothing, so whether what was kept opens the key
+///   is not asked of it: the key is put aside all the same, its file is
+///   KEPT, and the user is told where it is;
 /// - a key that what was kept does NOT open (it is under a passphrase
-///   somebody typed), or for which nothing is kept, stays in the vault,
-///   as it did before clpsi made passphrases.
+///   somebody typed), or for which nothing is kept, stays in the vault:
+///   that file is the person's own. (The roots are the vault's, and went.)
 ///
 /// What is returned is said to the USER (not only written in the
 /// developer's log): each a sentence of what remains on this machine.
 /// Nothing: nothing of the key or its passphrase remains.
 pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
     let kept = keep.kept(name);
-    let (read, opened) = (
-        !kept.is_empty(),
-        kept.iter().any(|secret| keys.opens(name, secret)),
-    );
+    let read = !kept.is_empty();
+    // Whether what is kept opens the key: yes, no, or (none) not said by a locked vault.
+    let opened = kept.iter().try_fold(false, |opened, secret| {
+        Some(opened || keys.opens(name, secret)?)
+    });
     drop(kept);
     let mut said = Vec::new();
-    let put_aside = |said: &mut Vec<String>| match keys.put_aside(name) {
-        Ok(aside) => Some(aside),
+    let forget = |aside: bool, said: &mut Vec<String>| match keys.forget(name, aside) {
+        Ok(aside) => aside,
         Err(error) => {
-            said.push(format!("the key `{name}` could not be put aside ({error:#}): it is still in this terminal's vault (`clpsi key list`)"));
+            // (Said once: where the kept passphrase went unread the vault is asked a second time.)
+            let line = format!("the vault did not forget `{name}` ({error:#}): what it holds of the account goes when the vault process ends (`clpsi vault stop`), and the account's key may still be in this terminal's vault (`clpsi key list`)");
+            if !said.contains(&line) {
+                said.push(line);
+            }
             None
         }
     };
-    // Out of the vault's list first: from here on no clpsi signs in with it.
-    let aside = match opened {
-        true => put_aside(&mut said),
-        false => None,
-    };
+    // The vault first: from here on nothing signs for the account and nothing of its roots is answered. Its key
+    // goes out of the vault's list with them where what is kept opens it, and where a locked vault did not say.
+    let aside = forget(opened != Some(false), &mut said);
     match keep.forget(name) {
         // A store held something it did not give out (the Keychain, for
         // an item of another build's), and let it be removed: whether it
         // opened the key cannot be told any more. The key is put aside,
         // as it was before this; its file is NOT deleted.
         Ok(true) if !read => {
-            if let Some(aside) = put_aside(&mut said) {
+            if let Some(aside) = forget(true, &mut said) {
                 said.push(format!(
                     "what clpsi kept for the key `{name}` was removed without having been read (its store did not give it out), so whether it opened the key was not checked: the key's file is kept, put aside as {}. If you never put this key under a passphrase of your own, nothing opens that file and it can be deleted",
                     aside.display()
                 ));
             }
         }
-        Ok(_) if !opened => {}
         Ok(_) => {
+            // (None: the key stays, it is not one that what was kept opens; or the vault did not forget, which is said.)
             let Some(aside) = aside else { return said };
             if !keep.gone(name) {
                 said.push(format!(
                     "the passphrase clpsi kept for the key `{name}` could not be confirmed removed: the key's file is kept, put aside as {}; delete it once the passphrase is gone",
+                    aside.display()
+                ));
+            } else if opened.is_none() {
+                said.push(format!(
+                    "the vault is locked, so whether the passphrase clpsi kept for the key `{name}` opened it was not asked: the key's file is kept, put aside as {}. If you never put this key under a passphrase of your own, nothing opens that file and it can be deleted",
                     aside.display()
                 ));
             } else if let Err(error) = keys.discard(name, &aside) {
@@ -567,18 +588,78 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
         }
         Err(still) => {
             let mut line = format!("the passphrase clpsi kept for the key `{name}` could not be removed from {} ({}): {}.", still.place, still.why, still.by_hand);
-            match &aside {
-                Some(aside) => line.push_str(&format!(
+            match (&aside, opened) {
+                (Some(aside), Some(true)) => line.push_str(&format!(
                     " Until then it still opens the key's file, which is kept, put aside as {}: delete that file too once the passphrase is gone.",
                     aside.display()
                 )),
-                None if opened => {}
-                None => line.push_str(" The key in the vault is not one it opens, and stays."),
+                (Some(aside), _) => line.push_str(&format!(
+                    " The vault is locked, so whether it opens the key's file was not asked: that file is kept, put aside as {}.",
+                    aside.display()
+                )),
+                (None, Some(false)) => line.push_str(" The key in the vault is not one it opens, and stays."),
+                (None, _) => {}
             }
             said.push(line);
         }
     }
     said
+}
+
+/// A SESSION IS SIGNED OUT OF THIS HOME, the home's own or another
+/// network's: every name the vault can hold something of it under is
+/// signed out ([`sign_out`]). That is its key's name and its account's:
+/// the account's key roots are held under the account's name, and a
+/// sign-in through the browser makes a key of that name. `places`: the
+/// sessions of this home ([`crate::networks::signed_in`]). ANOTHER one
+/// that is in the vault under a name signed out here is said: the vault
+/// forgot it too, and it signs and opens nothing until it signs in again.
+pub fn sign_out_session(
+    keep: &Keep,
+    keys: &dyn Keys,
+    session: &crate::config::Session,
+    places: &[crate::networks::Place],
+) -> Vec<String> {
+    let own = session.api.as_deref().map(crate::networks::address_of);
+    let mut names: Vec<&str> = Vec::new();
+    for name in [session.key.as_deref(), session.user.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        // (An account's name that can be no key's: the vault holds nothing under it.)
+        if crate::vaultd::key_name(name).is_ok() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let mut said = Vec::new();
+    for name in names {
+        said.extend(sign_out(keep, keys, name));
+        for place in places {
+            let named = |other: &Option<String>| other.as_deref() == Some(name);
+            if Some(&place.address) != own.as_ref()
+                && (named(&place.session.key) || named(&place.session.user))
+            {
+                said.push(format!("the session on {} is in this terminal's vault under the name `{name}` too: the vault forgot it with this one, and it signs and opens nothing until it signs in again", place.address));
+            }
+        }
+    }
+    said
+}
+
+/// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`): the session
+/// beside the home's own for `address` is removed, and the vault forgets
+/// its account as at every sign-out ([`sign_out_session`]). The session
+/// that was there, and what is said to the user; none: nobody was signed
+/// in on that network.
+pub fn sign_out_side(
+    home: &crate::config::Home,
+    address: &str,
+    keep: &Keep,
+    keys: &dyn Keys,
+) -> Option<(crate::config::Session, Vec<String>)> {
+    let session = crate::networks::remove_side(home, address)?;
+    let said = sign_out_session(keep, keys, &session, &crate::networks::signed_in(home));
+    Some((session, said))
 }
 
 #[cfg(target_os = "macos")]
@@ -1022,6 +1103,12 @@ mod tests {
     struct Files {
         home: crate::config::Home,
         opens_with: String,
+        /// A locked vault: it does not say whether a passphrase opens a key.
+        locked: bool,
+        /// A vault that cannot be told anything, and why.
+        deaf: Option<&'static str>,
+        /// What the vault was told to forget, in order: the account, and whether its key's file too.
+        forgot: std::cell::RefCell<Vec<(String, bool)>>,
     }
 
     impl Files {
@@ -1033,7 +1120,14 @@ mod tests {
             Files {
                 home: crate::config::Home(scratch.0.clone()),
                 opens_with: opens_with.to_string(),
+                locked: false,
+                deaf: None,
+                forgot: Default::default(),
             }
+        }
+
+        fn forgot(&self) -> Vec<(String, bool)> {
+            self.forgot.take()
         }
 
         /// The files in `keys/`, sorted.
@@ -1048,14 +1142,24 @@ mod tests {
     }
 
     impl Keys for Files {
-        fn opens(&self, name: &str, secret: &str) -> bool {
-            self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
+        fn opens(&self, name: &str, secret: &str) -> Option<bool> {
+            (!self.locked).then(|| {
+                self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
+            })
         }
-        fn put_aside(&self, name: &str) -> Result<PathBuf> {
-            Ok(self
-                .home
-                .path("keys")
-                .join(crate::vaultd::set_aside(&self.home, name)?))
+        fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>> {
+            if let Some(why) = self.deaf {
+                bail!("{why}");
+            }
+            self.forgot.borrow_mut().push((name.to_string(), aside));
+            if !aside || !self.home.path(format!("keys/{name}.key")).exists() {
+                return Ok(None);
+            }
+            Ok(Some(
+                self.home
+                    .path("keys")
+                    .join(crate::vaultd::set_aside(&self.home, name)?),
+            ))
         }
         fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
             crate::vaultd::discard_aside(
@@ -1167,6 +1271,168 @@ mod tests {
         assert_eq!(
             files.list(),
             vec!["alice.key".to_string(), "bob.key".to_string()]
+        );
+        // THE VAULT WAS TOLD TO FORGET BOTH ACCOUNTS all the same (their key roots, their unlocked signing
+        // keys): each once, and neither with its file.
+        assert_eq!(
+            files.forgot(),
+            vec![("alice".to_string(), false), ("bob".to_string(), false)]
+        );
+    }
+
+    /// SIGNING OUT WITH THE VAULT LOCKED. The vault does not say whether what clpsi kept opens the key, and is
+    /// told to forget the account all the same: with its key's file where something is kept for the key (the
+    /// file is put aside and KEPT, and the user is told where it is), without it where nothing is kept (a key
+    /// under a passphrase somebody typed stays, and nothing is said).
+    #[test]
+    fn with_the_vault_locked_the_account_is_forgotten_and_the_key_is_put_aside_kept_and_said() {
+        let scratch = Scratch::new("locked");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files {
+            locked: true,
+            ..Files::new(&scratch, &["alice", "bob"], "made-for-alice")
+        };
+        keep.keep("alice", "made-for-alice").unwrap();
+        let said = sign_out(&keep, &files, "alice");
+        let list = files.list();
+        assert_eq!(
+            (
+                list.len(),
+                list[0].starts_with("alice.aside-"),
+                &list[1][..]
+            ),
+            (2, true, "bob.key"),
+            "alice's key is out of the vault's list and its file is kept: {list:?}"
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in [
+            "the vault is locked",
+            "whether the passphrase clpsi kept for the key `alice` opened it was not asked",
+            "the key's file is kept, put aside as",
+            list[0].as_str(),
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+        assert!(keep.gone("alice"), "what was kept for the key is removed");
+        assert_eq!(files.forgot(), vec![("alice".to_string(), true)]);
+        // Nothing is kept for bob: his key stays where it is, nothing is said, and the vault forgets him too.
+        assert!(sign_out(&keep, &files, "bob").is_empty());
+        assert_eq!(files.list(), list);
+        assert_eq!(files.forgot(), vec![("bob".to_string(), false)]);
+    }
+
+    #[test]
+    fn with_the_vault_locked_and_a_store_that_does_not_let_go_both_are_said_in_one_sentence() {
+        let scratch = Scratch::new("locked-holds-on");
+        let items = Arc::new(Mutex::new(HashMap::from([(
+            "alice".to_string(),
+            "made-for-alice".to_string(),
+        )])));
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items,
+                refuses: false,
+                holds_on: true,
+            })),
+            scratch.0.join("passphrases"),
+        );
+        let files = Files {
+            locked: true,
+            ..Files::new(&scratch, &["alice"], "made-for-alice")
+        };
+        let said = sign_out(&keep, &files, "alice");
+        let aside = files.list();
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in [
+            "the passphrase clpsi kept for the key `alice` could not be removed from the Keychain",
+            "The vault is locked, so whether it opens the key's file was not asked: that file is kept, put aside as",
+            aside[0].as_str(),
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+    }
+
+    fn place(address: &str, user: &str, key: &str) -> crate::networks::Place {
+        crate::networks::Place {
+            address: address.to_string(),
+            session: crate::config::Session {
+                api: Some(format!("https://{address}")),
+                user: Some(user.to_string()),
+                key: Some(key.to_string()),
+                ..Default::default()
+            },
+            home: false,
+        }
+    }
+
+    /// A SESSION'S SIGN-OUT is of every name the vault can hold something of it under: its key's and its
+    /// account's, each once; an account's name that can be no key's is not asked of the vault. Another
+    /// session of the home that is in the vault under such a name is said, with its network; the session
+    /// itself and a session under other names are not.
+    #[test]
+    fn a_session_is_signed_out_under_its_keys_name_and_its_accounts_and_who_else_went_is_said() {
+        let scratch = Scratch::new("session");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files::new(&scratch, &["mine", "alice", "bob"], "typed");
+        let places = [
+            place("one.example", "alice", "mine"),
+            place("two.example", "alice", "other"),
+            place("three.example", "carol", "mine"),
+            place("four.example", "bob", "bob"),
+        ];
+        let said = sign_out_session(&keep, &files, &places[0].session, &places);
+        assert_eq!(
+            files.forgot(),
+            vec![("mine".to_string(), false), ("alice".to_string(), false)]
+        );
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[0].contains("the session on three.example is in this terminal's vault under the name `mine` too")
+                && said[1].contains("the session on two.example is in this terminal's vault under the name `alice` too"),
+            "{said:?}"
+        );
+        // One name for both: once. An account whose name is no key's name: its key's alone.
+        for user in ["bob", "#lahl5g6q6hxia"] {
+            let session = place("five.example", user, "bob").session;
+            let said = sign_out_session(&keep, &files, &session, &[]);
+            assert!(said.is_empty(), "{user}: {said:?}");
+            assert_eq!(files.forgot(), vec![("bob".to_string(), false)], "{user}");
+        }
+    }
+
+    /// A VAULT THAT CANNOT BE TOLD (its process is of another version, or does not start):
+    /// the sign-out says so in words, with the vault's own reason and what ends what it holds, and what
+    /// was kept for the key is removed all the same.
+    #[test]
+    fn where_the_vault_does_not_forget_signing_out_says_so_and_why() {
+        let scratch = Scratch::new("deaf");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files {
+            deaf: Some("the vault process that runs is of another version of clpsi"),
+            ..Files::new(&scratch, &["alice"], "made-for-alice")
+        };
+        keep.keep("alice", "made-for-alice").unwrap();
+        let said = sign_out(&keep, &files, "alice");
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in [
+            "the vault did not forget `alice`",
+            "(the vault process that runs is of another version of clpsi)",
+            "`clpsi vault stop`",
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+        assert!(keep.gone("alice"));
+        // Asked a second time (what was kept went unread, so the key is asked aside): said once, and the
+        // key's file is where it was.
+        let keep = Keep::with(
+            Some(Box::new(Mute(Mutex::new(true)))),
+            scratch.0.join("passphrases"),
+        );
+        let said = sign_out(&keep, &files, "alice");
+        assert_eq!(
+            (said.len(), files.list()),
+            (1, vec!["alice.key".to_string()]),
+            "{said:?}"
         );
     }
 

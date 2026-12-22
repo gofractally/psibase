@@ -262,10 +262,12 @@ unlock` (the first time: choose it), or any clpsi command that needs a key,
 or `clpsi` itself before it takes the screen. clpsi keeps it nowhere: no
 file, no Keychain, no variable (`~/.clpsi/vault.lock` holds a salt, scrypt's
 cost and a public key). A program with no terminal cannot unlock: it is
-told to run `clpsi vault unlock` in a terminal. The one thing a locked vault
-takes is a sign-in through the browser, and then only where it replaces
+told to run `clpsi vault unlock` in a terminal. A locked vault takes two
+things. A sign-in through the browser, and then only where it replaces
 nothing; the terminal does not act as that account until the vault is
-unlocked, and the unlock says which accounts were taken in meanwhile.
+unlocked, and the unlock says which accounts were taken in meanwhile. And a
+SIGN-OUT, which needs no password: it opens nothing and only removes (the
+account's sealed box, and its key from the vault's list).
 While unlocked, other programs you run can ask this vault to open sealed
 data. `clpsi vault lock`, `status`, `password` (another one), `reset` (for a
 password nobody has: the lock and what the process held are dropped, the
@@ -354,7 +356,13 @@ protects the key at rest, not a session that is open.
 - `clpsi key passphrase <name>` puts a key under a passphrase of the user's own (asked for
   twice on the terminal; or one line of the input where that is no terminal; never an
   argument) and removes what clpsi kept: from then on it is asked for.
-- Signing out (`o`, `clpsi logout`, a view's sign-out) removes what is kept for the session's
+- Signing out (`o`, `clpsi logout`, a view's sign-out) FIRST HAS THE VAULT FORGET THE ACCOUNT,
+  ALWAYS (the vault process's `forget`): its key roots and its unlocked signing key go from
+  the vault's memory whatever becomes of the key's file, so nothing signs for the account and
+  nothing sealed for it is opened until it signs in again. Nobody is asked for anything. What
+  was sealed is not deleted: the next sign-in with the same secret gives the same roots and
+  opens it.
+  Then it removes what is kept for the session's
   key (`keep::sign_out`). Nobody ever knew that passphrase, so once it is gone the key's file
   can never be opened again: the key is taken out of the vault (its file renamed, as a
   replaced key's is) and, when every store has CONFIRMED that it keeps nothing for the key
@@ -373,13 +381,35 @@ protects the key at rest, not a session that is open.
     the user having refused the read): whether that opened the key was not checked, so the
     key is put aside and NOT deleted, and its path is said.
   - the file could not be deleted: its path is said.
+  - the vault is LOCKED. It forgets the account all the same, and nobody is asked its
+    password. But a locked vault opens nothing, so it does not say whether what clpsi kept
+    opens the key: the key is put aside and its file is KEPT, and its path is said: "the
+    vault is locked, so whether the passphrase clpsi kept for the key `<name>` opened it was
+    not asked: the key's file is kept, put aside as `<home>/keys/<name>.aside-<digits>`. If
+    you never put this key under a passphrase of your own, nothing opens that file and it
+    can be deleted". (Nothing kept for the key: its file stays in the vault, as when
+    unlocked, and nothing is said.)
+  - the vault could not be told (its process is of another version of clpsi, or does not
+    start): "the vault did not forget `<name>` (…): what it holds of the account
+    goes when the vault process ends (`clpsi vault stop`), and the account's key may still be
+    in this terminal's vault (`clpsi key list`)".
 
   A key under a passphrase somebody typed (nothing is kept for it, or what is kept does not
-  open it) stays in the vault at sign-out, as before. Files put aside for other reasons (a
+  open it) stays in the vault at sign-out, as before: that file is the person's own. The
+  account's roots and its unlocked key are forgotten all the same. Files put aside for other reasons (a
   key replaced by a new hand-off, a hand-off of the wrong key: `<home>/keys/<name>.aside-*`)
   are not this sign-out's and are never deleted by clpsi: they are files under passphrases
-  that may be the user's own, and are the user's to delete. The vault process still holds a
-  key it had unlocked until it ends (`clpsi vault stop`, or idle), as it did before this.
+  that may be the user's own, and are the user's to delete. The vault process forgets a key
+  that is put aside AT ONCE: its unlocked signing key goes from the vault module with the
+  account's key roots, and nothing signs with it from then on.
+  SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`) is the same sign-out, of that
+  network's session: the vault forgets its account, what is kept for its key goes, and the
+  key with it by the rules above. An account is in the vault under its key's name and under
+  its own (its key roots), and both are signed out. The vault's names carry no network: where
+  ANOTHER session of this home is in the vault under the same name, the vault has forgotten
+  it too, and that is said ("the session on <network> is in this terminal's vault under the
+  name `<name>` too: the vault forgot it with this one, and it signs and opens nothing until
+  it signs in again").
   Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
   in the vault, and what is kept for its key is what opens it when the user switches back.
 - SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`

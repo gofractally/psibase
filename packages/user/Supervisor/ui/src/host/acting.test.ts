@@ -87,7 +87,7 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
         expect(legacySaid("union-vote", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
         // (An app's plugin that asks through the accounts app's plugin is answered the same.)
         expect(legacySaid("accounts", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
-        expect(legacySaid("union-vote", told, "active-app", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
+        expect(legacySaid("union-vote", told, "api", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
     });
     it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
         expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
@@ -98,12 +98,12 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
     });
     it("no role for this call: the accounts plugin answers as ever", () => {
         expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });
-        expect(legacySaid("union-vote", undefined, "active-app", "login")).toEqual({ do: "run" });
+        expect(legacySaid("union-vote", undefined, "api", "login")).toEqual({ do: "run" });
     });
     it("rather nothing than the person: a role with no account named, and whatever changes or lists the person's session", () => {
         expect(legacySaid("union-vote", { as: undefined }, "api", "get-current-user")).toMatchObject({ do: "refuse" });
-        expect(legacySaid("union-vote", told, "active-app", "login")).toMatchObject({ do: "refuse" });
-        expect(legacySaid("union-vote", told, "active-app", "connect-account")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "api", "login")).toMatchObject({ do: "refuse" });
+        expect(legacySaid("union-vote", told, "api", "connect-account")).toMatchObject({ do: "refuse" });
         // (`admin` is the accounts plugin's own to gate: it answers only the network's privileged plugins.)
         expect(legacySaid("accounts", told, "admin", "get-connected-accounts")).toEqual({ do: "run" });
         expect(legacySaid("union-vote", told, "api", "is-logged-in")).toEqual({ do: "run" });

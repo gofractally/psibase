@@ -5,8 +5,9 @@
 //! a test node, and its wake-ups are written down and answered as a push
 //! service that says what the test chose (`POST /test`). What is written
 //! down is the request a real node would send, checked here as a push
-//! service checks it. The service's clock is the wall's; the test moves
-//! it ahead through the same door.
+//! service checks it. The service's clock is the wall's, moved ahead
+//! through the same door: `set_up` moves it to the one time of day every
+//! case begins at (`BEGINS_MS`), and a case moves it on from there.
 //!
 //! A simulated node fires no timer either, and x-notify sends a wake-up
 //! in a timer's call only: the tests make the calls the node's timer
@@ -134,10 +135,62 @@ fn now(chain: &Chain) -> u64 {
     test(chain)["now"].as_u64().unwrap()
 }
 
+/// THE TIME OF DAY EVERY CASE BEGINS AT by the service's clock,
+/// milliseconds after midnight UTC: 0, the first of a day. The service's
+/// clock is the wall's, and the service counts by the clock's minute,
+/// hour and day (a push service's minute, an app's hour and day for an
+/// account, the day's figures). Begun at whatever time a run happened to
+/// start, a case that counts, lets time pass and reads was red when a
+/// day or an hour ended in between (issue 3078: run at 23:35 UTC, the
+/// case that walks an hour found 4 of its 11 tries in the last day's
+/// figures). Begun here, a case has a whole minute, hour and day before
+/// the first end of each, and where the ends fall after that is its own
+/// moves. THE WALL'S CLOCK STILL RUNS UNDERNEATH: the seconds a case
+/// takes to run are added to its moves (the cases are as green begun 30
+/// and 55 seconds into the day).
+const BEGINS_MS: u64 = 0;
+
+thread_local! {
+    /// How far ahead of the wall's clock `set_up` put the service's clock
+    /// for the case that runs: what `later` and `moved` move it on from.
+    /// (The cases of a run are one after the other, and each has its own
+    /// `set_up`.)
+    static BEGUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Puts the service's clock at the next `BEGINS_MS` of a day (ahead
+/// only: the door moves the clock no other way), with no look.
+fn begin(chain: &Chain) {
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let of_day = u64::try_from(wall % u128::from(wire::DAY_MS)).unwrap();
+    let by = (wire::DAY_MS + BEGINS_MS - of_day) % wire::DAY_MS;
+    BEGUN.with(|begun| begun.set(by));
+    operator(
+        chain,
+        "POST",
+        "/test",
+        Some(json!({ "skewMs": by, "look": false })),
+    );
+}
+
+/// What the test's door is told for a clock `skew` ahead of where the
+/// case began.
+fn ahead(skew: u64) -> u64 {
+    BEGUN.with(|begun| begun.get()) + skew
+}
+
 /// Moves the service's clock `ms` further ahead than it is.
 fn later(chain: &Chain, skew: &mut u64, ms: u64) {
     *skew += ms;
-    operator(chain, "POST", "/test", Some(json!({ "skewMs": *skew })));
+    operator(
+        chain,
+        "POST",
+        "/test",
+        Some(json!({ "skewMs": ahead(*skew) })),
+    );
 }
 
 struct People {
@@ -146,11 +199,14 @@ struct People {
 }
 
 /// A chain with x-notify installed by an administrator who signed in (the
-/// node's vault is made and open), two people signed in, and the node's
-/// wake-ups answered `201`.
+/// node's vault is made and open), the service's clock at the time of day
+/// every case begins at (before the service is asked anything else: no
+/// row of it is written at another time), two people signed in, and the
+/// node's wake-ups answered `201`.
 fn set_up(chain: &mut Chain) -> People {
     chain.unlock_vault();
     chain.install_local(&["XNotify"]);
+    begin(chain);
     let wall = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -3751,7 +3807,7 @@ fn moved(chain: &Chain, skew: &mut u64, ms: u64) {
         chain,
         "POST",
         "/test",
-        Some(json!({ "skewMs": *skew, "look": false })),
+        Some(json!({ "skewMs": ahead(*skew), "look": false })),
     );
 }
 

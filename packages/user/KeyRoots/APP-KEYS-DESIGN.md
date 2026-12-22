@@ -204,9 +204,10 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   what was sealed to keys made from P outside the vault).
   REQUIRED ON BOTH SIDES: a page or a clpsi of another version does not sign a terminal in with the other, and
   says so; there is no half hand-off.
-- THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on `roots-forget`, which the sign-out
-  sends, and at its end; while LOCKED, in a box sealed to the lock's public key, in memory; no file, no form to
-  store). A restart of the vault process needs a new sign-in through the browser. A use of a key (`roots::Use`)
+- THE VAULT PROCESS holds P and what it derived IN ITS MEMORY ONLY (wiped on the module's `forget`, which the
+  sign-out sends and which takes the account's unlocked signing key with them, and at its end; while LOCKED,
+  in a box sealed to the lock's public key, in memory; no file, no form to store). A restart of the vault
+  process needs a new sign-in through the browser. A use of a key (`roots::Use`)
   names WHICH key with the plugin runtime's own selector (kind, label, child); the APP is the broker's stamp.
   `app-decap` answers a box's secret under: the app's plain key under a label, a child of its extended key, the
   app's child of the first-contact key, or (the older form) its child of the `enc` root; each derived for the
@@ -303,7 +304,9 @@ and no protection of its file.
    not scrubbed, and a debugger or root is not stopped.)
 3. LOCKED, EVERY OPERATION IS REFUSED with one sentence ("the vault is locked: unlock it with its password
    (`clpsi vault unlock`, in a terminal)"), but these, which are ONE TABLE in the code (`WHILE_LOCKED`):
-   `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `lock_now`; `stop`.
+   `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `forget`; `lock_now`; `stop`.
+   (`forget` is the SIGN-OUT, which needs no password: it opens nothing and only removes, the account's box and,
+   where asked, its key's file from the vault's list by a rename. It answers nothing but that file's new name.)
    LOCKED, `status` NAMES NO ACCOUNT: whether a password is set, locked or not, the idle time, the seconds
    left, the wrong tries since the last unlock, the wait before the next try, and HOW MANY accounts were taken
    in while locked. So a program of the same user cannot learn from a locked vault which accounts are signed
