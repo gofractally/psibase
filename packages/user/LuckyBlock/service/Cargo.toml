@@ -32,15 +32,16 @@ postinstall = [
     { sender = "minewasm", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "LuckyBlock", line = "Mine in this browser and win the network's token.", category = "games" } },
     # A FAUCET OF THE NETWORK'S TOKEN: 34.0277 of the token the network bills in for each window of seven
     # minutes, which is 7,000 a day (the design's budget line for this account); the first round at one try in
-    # 4,096, a second or so of one browser, and each later round set from the one before. `startFaucet` does nothing,
+    # 16,384 (about 15 seconds of one browser; no later round is easier, so a win stays an occasional find however few
+    # are mining; `setLeast` changes it), and each later round set from the one before. `startFaucet` does nothing,
     # with no error, where the network bills in no token yet or mining has been started, so it is safe in BOTH
     # scripts and when the package is installed again. THE POT IS NOT FILLED HERE: the service pays from its
     # own balance, which whoever funds mining fills.
-    { sender = "minewasm", service = "minewasm", method = "startFaucet", data = { pot = 340277, difficulty = 12 } },
+    { sender = "minewasm", service = "minewasm", method = "startFaucet", data = { pot = 340277, difficulty = 14 } },
 ]
 postboot = [
     { sender = "minewasm", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "LuckyBlock", line = "Mine in this browser and win the network's token.", category = "games" } },
-    { sender = "minewasm", service = "minewasm", method = "startFaucet", data = { pot = 340277, difficulty = 12 } },
+    { sender = "minewasm", service = "minewasm", method = "startFaucet", data = { pot = 340277, difficulty = 14 } },
 ]
 
 [dependencies]

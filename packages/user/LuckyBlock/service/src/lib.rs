@@ -66,8 +66,9 @@ pub mod tables {
     pub struct State {
         pub token: u32,
         pub pot: u64,
-        /// The difficulty of the first round. Every later round's is
-        /// set from the round before it.
+        /// The first rung: the first round is at this difficulty (one try
+        /// in `2^first`), every later round's is set from the round
+        /// before it, and none is easier than this. `setLeast` moves it.
         pub first: u8,
         /// The window of the newest round, and of the one opened before
         /// it. 0: none yet.
@@ -278,7 +279,8 @@ pub mod service {
 
     /// STARTS MINING: a round shares `pot` of `token` (its smallest
     /// units), paid from this account's balance, which is to accept
-    /// deposits of the token itself; the first round is of `difficulty`.
+    /// deposits of the token itself; the first round is of `difficulty`,
+    /// and no later round is easier (`setLeast` changes that).
     /// Only this account, once.
     ///
     /// Emits `Pot` (public).
@@ -325,6 +327,37 @@ pub mod service {
         true
     }
 
+    /// SETS THE LEAST DIFFICULTY OF A ROUND OPENED FROM NOW ON: no such
+    /// round is easier than one try in `2^difficulty`, however few are
+    /// mining. Only this account. A round already open keeps its own.
+    ///
+    /// Why there is a least: with few miners, or one who comes and goes,
+    /// the rule that sets a round's difficulty sinks until every spin of
+    /// one browser wins a full batch, and a win is to be an occasional
+    /// find. 14 is where one ordinary browser, spinning without a pause,
+    /// wins about once in 15 seconds.
+    ///
+    /// Emits nothing: no query says the least, and a round says its own
+    /// difficulty when it opens (`Round`).
+    ///
+    /// Refused: "only the service's own account sets the least
+    /// difficulty"; "a difficulty is 4 to 64"; "mining has not been
+    /// started".
+    #[action]
+    fn setLeast(difficulty: u8) {
+        require(
+            get_sender() == get_service(),
+            "only the service's own account sets the least difficulty",
+        );
+        require(
+            (MIN_DIFFICULTY..=MAX_DIFFICULTY).contains(&difficulty),
+            "a difficulty is 4 to 64",
+        );
+        let mut state = state();
+        state.first = difficulty;
+        StateTable::new().put(&state).unwrap();
+    }
+
     /// SETS WHAT A ROUND OPENED FROM NOW ON SHARES. Only this account. A
     /// round already open keeps the pot it opened with.
     ///
@@ -364,7 +397,12 @@ pub mod service {
         let rounds = RoundTable::new();
         let (difficulty, parent) = match rounds.get_index_pk().get(&state.newest) {
             Some(prior) => (
-                adjust(prior.difficulty, prior.early, now.window - prior.window - 1),
+                adjust(
+                    prior.difficulty,
+                    prior.early,
+                    now.window - prior.window - 1,
+                    state.first,
+                ),
                 prior.best,
             ),
             None => (state.first, [0xff; 32]),

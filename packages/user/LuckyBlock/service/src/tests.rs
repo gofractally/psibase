@@ -869,6 +869,9 @@ fn a_rounds_difficulty_and_seed_come_from_the_round_before(
         (first.difficulty, t.state().newest, t.state().before),
         (13, w, 0)
     );
+    // (Mining was started at 13 and no round would be easier: the least
+    // is put down, so that the rule is seen.)
+    Wrapper::push_from(&chain, MINE).setLeast(4).get()?;
     // Nobody wins in it: the next round is three bits easier.
     t.next_window();
     let second = t.open(alice);
@@ -925,6 +928,45 @@ fn a_rounds_difficulty_and_seed_come_from_the_round_before(
 }
 
 #[psibase::test_case(packages("Tokens", "LuckyBlock"))]
+fn no_round_is_easier_than_the_least_the_service_sets(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, 13)?;
+    let alice = account!("alice");
+    assert_eq!(t.open(alice).difficulty, 13);
+    // Nobody wins in it. By the wins alone the next round would be three
+    // bits easier; it is no easier than mining was started at.
+    t.next_window();
+    assert_eq!(t.open(alice).difficulty, 13);
+
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, alice).setLeast(4)),
+        "only the service's own account sets the least difficulty"
+    );
+    for difficulty in [0, 3, 65] {
+        assert_eq!(
+            err0(Wrapper::push_from(&chain, MINE).setLeast(difficulty)),
+            "a difficulty is 4 to 64"
+        );
+    }
+    // Put down: the next round is as easy as the wins say, and no easier
+    // than the least. The round already open keeps its own.
+    Wrapper::push_from(&chain, MINE).setLeast(11).get()?;
+    assert_eq!(t.round(t.state().newest).unwrap().difficulty, 13);
+    t.next_window();
+    assert_eq!(t.open(alice).difficulty, 11);
+    // Put up, past where the rounds are: the next round is at it.
+    Wrapper::push_from(&chain, MINE).setLeast(20).get()?;
+    t.next_window();
+    assert_eq!(t.open(alice).difficulty, 20);
+    // Nothing is said of it to anybody: a round says its own difficulty.
+    t.said();
+    Wrapper::push_from(&chain, MINE).setLeast(4).get()?;
+    assert_eq!(t.said(), vec![]);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "LuckyBlock"))]
 fn only_the_service_starts_mining_and_sets_the_pot(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
@@ -952,6 +994,10 @@ fn only_the_service_starts_mining_and_sets_the_pot(
             "a difficulty is 4 to 64"
         );
     }
+    assert_eq!(
+        err0(Wrapper::push_from(&chain, MINE).setLeast(14)),
+        "mining has not been started"
+    );
     // This chain bills in no token: the package's own start did nothing, and says so.
     assert!(!Wrapper::push_from(&chain, MINE)
         .startFaucet(POT, 12)

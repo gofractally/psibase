@@ -99,7 +99,8 @@ pub type Hash = [u8; 32];
 pub const WINDOW_SECONDS: u32 = 420;
 /// The wins a round is steered to: one each 15 seconds.
 pub const TARGET_WINS: u32 = WINDOW_SECONDS / 15;
-/// One try in 16, at the least.
+/// One try in 16: no setting of the service is easier. (The least a
+/// network's rounds are at is the service's own setting, `least`.)
 pub const MIN_DIFFICULTY: u8 = 4;
 pub const MAX_DIFFICULTY: u8 = 64;
 /// The most a round's difficulty differs from the one before it.
@@ -249,8 +250,11 @@ pub fn weight(digest: &Hash, difficulty: u8) -> u64 {
 /// its own window: a bit harder for each doubling past one and a half
 /// times [`TARGET_WINS`], a bit easier for each halving below three
 /// quarters of it, [`MAX_STEP`] at most; then a bit easier for each
-/// window since in which no round was opened at all.
-pub fn adjust(difficulty: u8, wins: u32, empty: u32) -> u8 {
+/// window since in which no round was opened at all. Never easier than
+/// `least`: with few miners, or one who comes and goes, the rule alone
+/// sinks until every spin of one browser wins, and a win is to be an
+/// occasional find.
+pub fn adjust(difficulty: u8, wins: u32, empty: u32, least: u8) -> u8 {
     let wins = u64::from(wins);
     let target = u64::from(TARGET_WINS);
     let mut next = difficulty;
@@ -262,6 +266,7 @@ pub fn adjust(difficulty: u8, wins: u32, empty: u32) -> u8 {
         }
     }
     next.saturating_sub(empty.min(255) as u8)
+        .max(least)
         .clamp(MIN_DIFFICULTY, MAX_DIFFICULTY)
 }
 
@@ -369,21 +374,38 @@ mod tests {
     fn the_difficulty_follows_the_wins() {
         // Within half as many again and three quarters: as it was.
         for wins in [21, 28, 42] {
-            assert_eq!(adjust(12, wins, 0), 12);
+            assert_eq!(adjust(12, wins, 0, 4), 12);
         }
-        assert_eq!(adjust(12, 43, 0), 13);
-        assert_eq!(adjust(12, 85, 0), 14);
-        assert_eq!(adjust(12, 169, 0), 15);
-        assert_eq!(adjust(12, 100_000, 0), 15);
-        assert_eq!(adjust(12, 20, 0), 11);
-        assert_eq!(adjust(12, 10, 0), 10);
-        assert_eq!(adjust(12, 5, 0), 9);
-        assert_eq!(adjust(12, 0, 0), 9);
+        assert_eq!(adjust(12, 43, 0, 4), 13);
+        assert_eq!(adjust(12, 85, 0, 4), 14);
+        assert_eq!(adjust(12, 169, 0, 4), 15);
+        assert_eq!(adjust(12, 100_000, 0, 4), 15);
+        assert_eq!(adjust(12, 20, 0, 4), 11);
+        assert_eq!(adjust(12, 10, 0, 4), 10);
+        assert_eq!(adjust(12, 5, 0, 4), 9);
+        assert_eq!(adjust(12, 0, 0, 4), 9);
         // A window nobody opened a round in: a bit easier each.
-        assert_eq!(adjust(12, 28, 3), 9);
-        assert_eq!(adjust(12, 0, 1_000), MIN_DIFFICULTY);
-        assert_eq!(adjust(MAX_DIFFICULTY, 100_000, 0), MAX_DIFFICULTY);
-        assert_eq!(adjust(MIN_DIFFICULTY, 0, 0), MIN_DIFFICULTY);
+        assert_eq!(adjust(12, 28, 3, 4), 9);
+        assert_eq!(adjust(12, 0, 1_000, 4), MIN_DIFFICULTY);
+        assert_eq!(adjust(MAX_DIFFICULTY, 100_000, 0, 4), MAX_DIFFICULTY);
+        assert_eq!(adjust(MIN_DIFFICULTY, 0, 0, 4), MIN_DIFFICULTY);
+    }
+
+    #[test]
+    fn no_round_is_easier_than_the_least() {
+        // Nobody wins, and nobody opens a round for a long while.
+        assert_eq!(adjust(14, 0, 0, 14), 14);
+        assert_eq!(adjust(15, 0, 0, 14), 14);
+        assert_eq!(adjust(20, 28, 1_000, 14), 14);
+        assert_eq!(adjust(12, 0, 0, 11), 11);
+        // Above the least the rule is the rule.
+        assert_eq!(adjust(14, 43, 0, 14), 15);
+        assert_eq!(adjust(20, 0, 0, 14), 17);
+        // A least raised past where the rounds are: the next round is at it.
+        assert_eq!(adjust(12, 28, 0, 20), 20);
+        // And it is a difficulty there is.
+        assert_eq!(adjust(12, 0, 1_000, 0), MIN_DIFFICULTY);
+        assert_eq!(adjust(12, 0, 0, 200), MAX_DIFFICULTY);
     }
 
     #[test]

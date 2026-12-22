@@ -59,8 +59,13 @@ installed code's hash with the round's, and refuses the whole
 transaction if any is not a win.
 
 The difficulty of a round is set from the round before it, toward 28
-wins a window (one every 15 seconds), by at most 3 bits a round, between
-4 and 64.
+wins a window (one every 15 seconds), by at most 3 bits a round, and is
+never easier than the service's LEAST: what mining was started at, which
+`setLeast` (the service's own account) changes. The install script
+starts at 14, one try in 16,384, where one ordinary browser spinning
+without a pause wins about once in 15 seconds: however few are mining,
+a win is an occasional find and not every spin's. (With no least a
+quiet network sank to one try in 16, and every spin won a full batch.)
 
 A round's pot is fixed when it opens. When the round takes no more
 wins, `credit(window, account)` adds the account's share (the pot by its
@@ -90,7 +95,10 @@ program it made with the hash the chain says before running it.
 
 Lucky blocks (the page's word for wins) are sent together: when 16
 wait, a minute after the first, or 20 seconds before their round takes
-no more.
+no more. The page says a lucky block's SHARES wherever it says a lucky
+block: its weight over 10,000, which is how many times it beats the
+round's target. A spin's points (the reels' own game, on the device
+only) are shown and added whether or not the spin found one.
 
 The machine's moving parts, three reels and the lever, are drawn on a
 canvas over the cabinet's picture: directly with WebGL2
@@ -109,7 +117,8 @@ once the cabinet's shows.
 
 The package's install script lists the app in the store and sends
 `startFaucet(pot, difficulty)`: 34.0277 of the token the network bills
-in for each window (7,000 a day), the first round at one try in 4,096.
+in for each window (7,000 a day), the first round at one try in 16,384,
+and no later round easier.
 It does nothing where the network bills in no token yet. `start` and
 `setPot` are the service's own to send.
 
