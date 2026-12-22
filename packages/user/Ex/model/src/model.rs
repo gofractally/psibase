@@ -1473,6 +1473,27 @@ impl Run {
     }
 
     /// Rule 9's legs (TS 9 with A1, A8, G1, H2, N1, Q1, X2).
+    /// THE POOL'S BOOK, which every price is worked from: its two reserves and the kept
+    /// product. NEVER what its row holds. While covered borrowers have yet to hand over,
+    /// the row stands under its book (it has advanced what a cover's orders earned, or is
+    /// owed what a cover cost); the price the pool quotes, its leg of a trade, the bands
+    /// and the stop are the same to the atom for it (the owner, 22 Dec: the advance
+    /// "shouldn't impact the pools pricing algorithm").
+    pub(crate) fn book(&self, mk: u32) -> (u64, u64, u128) {
+        let m = &self.m.markets[&mk];
+        // PLANTED (CaPriceFromRow): the reserves less what the rows have yet to be handed.
+        if self.f().has(Fault::CaPriceFromRow) {
+            let book = &self.m.s2.margin;
+            let less = |reserve: u64, token: u32| {
+                let short = book.owed(mk, token) - book.paid_due(mk, token) as i128;
+                reserve - (short.max(0) as u64).min(reserve - 1)
+            };
+            let (x, y) = (less(m.x, m.base), less(m.y, m.quote));
+            return (x, y, x as u128 * y as u128);
+        }
+        (m.x, m.y, m.k)
+    }
+
     pub(crate) fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
         let f = self.f();
         let (ppm, pays) = {
@@ -1532,10 +1553,7 @@ impl Run {
                 }
             }
             let level = found.filter(|(k, _)| within(side, Price::from_rank(k.2), limit, f));
-            let (x, y, k) = {
-                let m = &self.m.markets[&mk];
-                (m.x, m.y, m.k)
-            };
+            let (x, y, k) = self.book(mk);
             // 9b (stage 2): one more bound on the pool leg.
             let band = self.band2(mk, x, y);
             l.band_cut = false;

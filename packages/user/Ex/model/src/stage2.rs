@@ -596,7 +596,7 @@ impl Run {
             m2.params.speed_ppm
         };
         Band {
-            stop: Some(clock::stops(self.m.markets[&mk].k, slow, speed)),
+            stop: Some(clock::stops(self.book(mk).2, slow, speed)),
         }
     }
 
@@ -608,8 +608,8 @@ impl Run {
     pub(crate) fn chase2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> Option<clock::Schedule> {
         let d = if base_in { 0 } else { 1 };
         let standing = self.chase_now(mk, d)?;
-        let m = &self.m.markets[&mk];
-        let reserve = if base_in { m.x } else { m.y };
+        let (x, y, k) = self.book(mk);
+        let reserve = if base_in { x } else { y };
         let f = self.f();
         // PLANTED (ChaseCapOff): a band pays whatever it comes to.
         let cap = if f.has(Fault::ChaseCapOff) {
@@ -617,7 +617,7 @@ impl Run {
         } else {
             clock::CHASE_CAP_PPM
         };
-        let mut chase = clock::chase_schedule(m.k, standing, reserve, (fee_ppm, cap), base_in)?;
+        let mut chase = clock::chase_schedule(k, standing, reserve, (fee_ppm, cap), base_in)?;
         if f.has(Fault::ChaseBandOffByOne) {
             // PLANTED: each band begins where the next one should.
             for i in 1..chase.bands.len() - 1 {
@@ -671,7 +671,7 @@ impl Run {
             m2.params.surcharge_cap_ppm
         };
         let one = m2.dev.one(m2.params.deviation_floor_ppm);
-        let mut sc = clock::schedule(m.k, slow, one, (fee_ppm, cap, 0), base_in);
+        let mut sc = clock::schedule(self.book(mk).2, slow, one, (fee_ppm, cap, 0), base_in);
         if f.has(Fault::BandRateOfBandBefore) {
             // PLANTED: every band pays the rate of the band before it.
             for i in (1..sc.bands.len()).rev() {

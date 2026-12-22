@@ -11571,3 +11571,36 @@ owed is two transfers and about as much again in rows and events. If a transacti
 about a thousand transfers, 250 to 330 hand-overs fill one that does nothing else: 64 is
 about a quarter of a transaction, 256 a whole one.
 
+## 22 Dec, 06:45: THE POOL'S PRICE IS ITS BOOK'S, WHATEVER ITS ROW HOLDS (the owner's first condition; a test, no rule changed)
+
+The owner, 22 Dec: the pool advances what a cover's orders earned and is paid back as the
+covered hand over, and "it shouldn't impact the pools pricing algorithm". It does not, and
+never did: every price is worked from the pool's BOOK (its two reserves and the kept
+product, `Market.x`, `.y`, `.k`), and a hand-over moves tokens between rows and writes no
+book. What is new is that it is held, and that the book is read for a price in one place.
+
+**ONE PLACE FOR A TRADE.** `Run::book(market)` answers the reserves and the kept product. The
+legs of a take, the stop of the speed limit, the surcharge's bands and the no chase bands
+read it. (A cover's own purchase, the clock's average and the tests of a loan read the same
+two figures of the market's row where they stood, as before; none reads a ledger row.)
+
+**THE TEST** (`the_pools_price_is_its_books_whatever_its_row_holds`). Forty covered in a pool
+whose quote nobody has borrowed; the cover bought from the asks and the pool's row paid
+their owners at once. One book, three states of the pool's row of the collateral token:
+ADVANCED (as the cover's action left it: the row holds less than before the cover and is
+owed), OWED (twenty more have handed over), PAID BACK (everybody has). In each, on a copy,
+to the atom the same:
+- the price the pool quotes: what the least sale is paid, all of it by the pool;
+- the pool's leg of a trade: a sale of 1% of its base, through the pool and on into the bid
+  (the answer, what moved between the seller and the exchange, the reserves after);
+- the bands a trade is given either way (`Model::bands`) and the stops of the speed limit
+  (`State::limits`).
+The play is held to be the play: the row holds more from state to state and is owed less,
+nothing at the end; the market's two rows (stage 1's and stage 2's) are equal in all three.
+
+**PLANTED** (`CaPriceFromRow`, family ""): the reserves less what the rows have yet to be
+handed, and the kept product of those. Each of the three comparisons is red by itself.
+
+**NOT HERE.** A trade the row cannot pay until it has collected (the owner's fourth
+condition): the same test is run over such a trade with that rule.
+

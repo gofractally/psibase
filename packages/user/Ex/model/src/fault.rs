@@ -351,6 +351,7 @@ faults! {
     CaStartTwoUnder = "", "a cover in part starts from two atoms a member under what its group holds for certain";
     CaPartSmaller = "", "a cover in part takes one part of 2^20 less than the least that holds";
     CaSlackOver = "", "a cover in part marks one atom more of its group's count as kept for roundings than one a member but one";
+    CaPriceFromRow = "", "the pool's price, its leg of a trade, its bands and its stop are worked from its reserves less what its row has yet to be handed, not from its book";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

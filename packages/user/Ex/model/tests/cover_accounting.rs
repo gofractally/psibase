@@ -1626,6 +1626,151 @@ fn how_long_an_order_waits_for_the_covered() {
     }
 }
 
+// ----- the pool's price is its book's ------------------------------------------------------
+
+/// THE PRICE IS UNTOUCHED BY WHAT THE POOL'S ROW HOLDS (the owner, 22 Dec: the advance
+/// "shouldn't impact the pools pricing algorithm"). The case of `a_covered_group` with
+/// forty in a pool ten times `a_tiny_pool`'s whose quote nobody has borrowed: the cover
+/// buys base from the asks, and the pool's row pays the asks' owners at once. ONE book,
+/// and THREE states of the pool's row of the collateral token:
+/// - ADVANCED, as the cover's action left it: the row holds less than before the cover by
+///   what it paid the orders' pot, and is owed what the cover cost;
+/// - OWED: some have handed over and the row holds more, others are behind;
+/// - PAID BACK: everybody has handed over, and the row holds more than before the cover.
+/// In each, on a copy, to the atom the same:
+/// 0. the price the pool quotes: what the least sale is paid, all of it by the pool;
+/// 1. the pool's leg of a trade: a sale of 1% of its base, through the pool and on into
+///    the bid (the answer, what moved between the seller and the exchange, the reserves
+///    after);
+/// 2. the bands a trade is given either way (`Model::bands`) and the stops of the speed
+///    limit (`State::limits`).
+/// `only`: that one of the three alone (so that each is seen red by itself).
+fn the_price_whatever_the_row_holds(f: Faults, only: Option<usize>) -> Play {
+    let pool_row = |m: &Model| m.ledger.balance(&Address::pool(MK), QUOTE);
+    let c = a_covered_group_in(f, 40, 1, 10, false)?;
+    let mut w = c.w;
+    let row = |m: &Model| (pool_row(m), m.s2.margin.owed(MK, QUOTE));
+    let advanced = w.m.clone();
+    for _ in 0..20 {
+        w.poke("the collection")?;
+    }
+    let owed = w.m.clone();
+    w.collect_all("the collection")?;
+    let back = w.m.clone();
+    let states = [&advanced, &owed, &back];
+    let rows = states.map(row);
+    let book = |m: &Model| (m.markets[&MK].clone(), m.s2.markets[&MK].clone());
+    let one_book = states.iter().all(|m| book(m) == book(&back));
+    check(
+        "the play",
+        rows[0].0 < rows[1].0
+            && rows[1].0 < rows[2].0
+            && rows[0].1 > rows[1].1
+            && rows[1].1 > 0
+            && rows[2].1 == 0
+            && one_book,
+        || {
+            format!(
+                "the pool's row (holds, is owed) in the three states: {rows:?}; the book the \
+                 same in all: {one_book}"
+            )
+        },
+    )?;
+    let now = w.now;
+    // A sale by "lp" on a copy: the answer, what moved between the seller and the
+    // exchange (the token, from him or to him, the amount), the pool's reserves after.
+    let sells = |m: &Model, size: u64| {
+        let (next, out) = m.step(now, "lp", &take(0, SELL, size))?;
+        let lp = Address::spot("lp");
+        let moved: Vec<(u32, bool, u64)> = out
+            .transfers
+            .iter()
+            .filter(|t| t.from == lp || t.to == lp)
+            .map(|t| (t.token, t.from == lp, t.amount))
+            .collect();
+        let pool = &next.markets[&MK];
+        Ok::<_, String>((out.result.clone(), moved, (pool.x, pool.y, pool.k)))
+    };
+    let x = back.markets[&MK].x;
+    // The plays are plays: with the row paid back the least sale moves the pool alone, and
+    // the larger one moves it further and goes on into the bid.
+    let (least, leg) = (sells(&back, 10_000), sells(&back, x / 100));
+    let after = |sale: &Result<(Answer, Vec<(u32, bool, u64)>, (u64, u64, u128)), String>| {
+        sale.as_ref().ok().map(|s| s.2 .0)
+    };
+    let levels =
+        |sale: &Result<(Answer, Vec<(u32, bool, u64)>, (u64, u64, u128)), String>| match sale {
+            Ok((Answer::Take(t), _, _)) => Some(t.levels),
+            _ => None,
+        };
+    check(
+        "the play",
+        after(&least) == Some(x + 10_000)
+            && levels(&least) == Some(0)
+            && after(&leg).is_some_and(|x1| x1 > x + 10_000 && x1 < x + x / 100)
+            && levels(&leg) == Some(1),
+        || format!("the sales with the row paid back, pool's base {x}: {least:?}; {leg:?}"),
+    )?;
+    let the_same = |label: &str, what: &dyn Fn(&Model) -> String| {
+        let said = states.map(what);
+        check(label, said[0] == said[2] && said[1] == said[2], || {
+            format!(
+                "advanced: {}\nowed: {}\npaid back: {}",
+                said[0], said[1], said[2]
+            )
+        })
+    };
+    let wanted = |i: usize| only.map_or(true, |o| o == i);
+    if wanted(0) {
+        the_same(
+            "the pool quotes the same price whatever its row holds",
+            &|m| format!("{:?}", sells(m, 10_000)),
+        )?;
+    }
+    if wanted(1) {
+        the_same(
+            "the pool's leg of a trade is the same whatever its row holds",
+            &|m| format!("{:?}", sells(m, x / 100)),
+        )?;
+    }
+    if wanted(2) {
+        the_same(
+            "the bands and the speed limit are the same whatever the pool's row holds",
+            &|m| {
+                format!(
+                    "{:?}; {:?}; {:?}",
+                    m.bands(MK, true, now),
+                    m.bands(MK, false, now),
+                    m.s2.limits(MK, m.markets[&MK].k),
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_pools_price_is_its_books_whatever_its_row_holds() {
+    the_price_whatever_the_row_holds(Faults::NONE, None).unwrap_or_else(|t| panic!("{t}"));
+    // No vanity: the price read from what the row holds turns each of the three red.
+    for (i, label) in [
+        "[the pool quotes the same price whatever its row holds]",
+        "[the pool's leg of a trade is the same whatever its row holds]",
+        "[the bands and the speed limit are the same whatever the pool's row holds]",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match the_price_whatever_the_row_holds(Faults::one(Fault::CaPriceFromRow), Some(i)) {
+            Ok(()) => panic!("CaPriceFromRow is planted and {label} is not red"),
+            Err(t) => assert!(
+                t.starts_with(label),
+                "CaPriceFromRow is planted and another check is red: {t}"
+            ),
+        }
+    }
+}
+
 // ----- what an action needs collected ------------------------------------------------------
 
 /// `a` by `who` on a copy of `m` with the collection at `k` positions an action (set past
