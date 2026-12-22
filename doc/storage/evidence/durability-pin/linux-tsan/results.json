@@ -18,14 +18,14 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Debug",
         "-DCMAKE_C_COMPILER=/usr/bin/clang-20",
         "-DCMAKE_CXX_COMPILER=/usr/bin/clang++-20",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/.caches/psitri-sources/psitri-6cff821fdf34",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/.caches/psitri-sources/ucc-cd2e2e305363",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=<home>/psibase-migration-20261121/psitri-serialized-caller/.caches/psitri-sources/psitri-6cff821fdf34",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=<home>/psibase-migration-20261121/psitri-serialized-caller/.caches/psitri-sources/ucc-cd2e2e305363",
         "-DCMAKE_C_FLAGS=-fsanitize=thread -fno-omit-frame-pointer",
         "-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer",
         "-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread"
@@ -38,7 +38,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
         "--parallel",
         "4"
       ],
@@ -50,7 +50,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux",
         "--verbose",
         "--output-on-failure"
       ],
@@ -62,7 +62,7 @@
       "argv": [
         "nm",
         "-C",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux/storage_contract"
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-durable-tsan-linux/storage_contract"
       ],
       "exit_code": 0,
       "seconds": 0.01721879467368126

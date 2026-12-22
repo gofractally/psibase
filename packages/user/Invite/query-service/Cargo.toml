@@ -12,4 +12,7 @@ psibase.workspace = true
 psibase_service.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Favor's table of units: the places and the letters of `PSI`, the unit a
+# gift invite's favor is recorded in. Written nowhere in this crate.
+favor-core = { path = "../../Favor/core", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true

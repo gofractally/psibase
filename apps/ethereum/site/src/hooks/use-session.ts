@@ -3,7 +3,9 @@
 // test gives its own, so no screen reaches for the supervisor by itself.
 import { createContext, useContext } from "react";
 
+import type { AskHosts } from "@/lib/ask-home";
 import type { EthPlugin } from "@/lib/plugin";
+import type { VaultPages } from "@/lib/vault-pages";
 
 export type Session = {
     /** The app's own client plugin. */
@@ -14,6 +16,16 @@ export type Session = {
     signIn: { href: string; go: () => void };
     /** How a time is written: the device's own way. */
     times?: Intl.DateTimeFormat;
+    /**
+     * THE PERSON CAME BACK TO THIS PAGE (its window to the front; in Home,
+     * this app in front): `handler` is told each time. Returns the stop.
+     * It is an event of the person's, never a clock.
+     */
+    onFront: (handler: () => void) => () => void;
+    /** The client's own pages for the vault, each a link that opens a tab of its own (lib/vault-pages.ts). */
+    vaultPages: VaultPages;
+    /** Home's question about hosts outside the network; undefined: this network cannot ask yet (lib/ask-home.ts). */
+    askHosts: AskHosts | undefined;
 };
 
 export const SessionContext = createContext<Session | undefined>(undefined);

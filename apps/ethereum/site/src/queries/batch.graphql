@@ -1,9 +1,14 @@
-# One batch, as its sheet shows it: what it pays, whose signature is
-# published, and whether its call to the vault can be said yet (`call` is
-# not empty: the sheet then asks the plugin for the call, `batch_call`).
+# One batch, as its sheet shows it: what it pays, each payment with its
+# coin, whose signature is published, and whether its call to the vault can
+# be said yet (`call` is not empty: the sheet then asks the plugin for the
+# call, `batch_call`).
 query ($nonce: UInt64!) {
     batch(nonce: $nonce) {
         payments {
+            coin {
+                label
+                places
+            }
             address
             amount
         }
