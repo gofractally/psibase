@@ -27,7 +27,7 @@ pub fn number_of(name: &str) -> Option<u64> {
 /// (`psibase_client_plugin::names`): a hashed account's name and the text
 /// of its number are different texts.
 pub fn account(text: &str) -> Option<AccountNumber> {
-    AccountNumber::of_account(text).filter(|account| account.subaccount() == 0)
+    AccountNumber::from_text(text).filter(|account| account.subaccount() == 0)
 }
 
 fn same_account(one: &str, other: &str) -> bool {

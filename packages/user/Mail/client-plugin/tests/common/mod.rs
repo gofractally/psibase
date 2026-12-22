@@ -148,7 +148,7 @@ impl World {
     /// THE ACCOUNT `text` SAYS, as this world keeps it (the name it was made with): the node and the host
     /// take an account by its name or by the text of its number, and both are the one account.
     pub fn who(&self, text: &str) -> String {
-        let asked = AccountNumber::of_account(text).map(|account| account.value);
+        let asked = AccountNumber::from_text(text).map(|account| account.value);
         self.people
             .keys()
             .chain(self.keyless.iter())
@@ -274,8 +274,7 @@ impl World {
                         let (account, path): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
                         // (Files takes an account as its name or as the text of its number.)
-                        let asked =
-                            AccountNumber::of_account(&account).map(|account| account.value);
+                        let asked = AccountNumber::from_text(&account).map(|account| account.value);
                         let found = self
                             .files
                             .iter()

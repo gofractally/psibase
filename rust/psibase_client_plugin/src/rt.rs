@@ -144,7 +144,7 @@ pub fn user() -> String {
 /// number, so nothing compares equal to it.
 #[inline]
 pub fn user_number() -> crate::names::AccountNumber {
-    crate::names::AccountNumber::of_account(&user()).unwrap_or_default()
+    crate::names::AccountNumber::from_text(&user()).unwrap_or_default()
 }
 
 /// The service this wasm was fetched from: the module's own name.

@@ -72,6 +72,13 @@ pub struct AccountNumber {
 /// The text of a number in JSON: [`AccountNumber::text`] out, and in the
 /// text of an account or the empty text of the null account, as
 /// `psibase::AccountNumber` reads it. Any other text is refused.
+///
+/// ITS `from_text` ANSWERS THE NULL ACCOUNT FOR THE EMPTY TEXT, where
+/// [`AccountNumber::from_text`] answers none: the chain's type writes the
+/// null account as `""` in JSON, and this one reads what that one wrote.
+/// NEVER IMPORT THIS TRAIT TO CALL IT BY HAND: use
+/// [`AccountNumber::from_text`], which is the one a path to the type
+/// finds, with the trait in scope or without.
 impl psio::json::TextForm for AccountNumber {
     fn to_text(&self, out: &mut String) {
         out.push_str(&self.text());
@@ -93,12 +100,12 @@ impl AccountNumber {
     /// The number of the account `text` is: a name, a name with `+N`, or
     /// the `#` text of a number. None: text that is no account's, AND THE
     /// EMPTY TEXT, which is no account's either (it is the null account's
-    /// text in JSON, and only there: psio's `TextForm::from_text` on this
-    /// type, which no caller of this crate needs by name).
+    /// text in JSON, and only there: the function of the same name of
+    /// psio's `TextForm` on this type, which no caller needs by name).
     /// NOTHING IS ASKED: the number of a name nobody registered is a number
     /// all the same. For a name a person typed use
     /// [`crate::host::account_of`], which says whether the account exists.
-    pub fn of_account(text: &str) -> Option<AccountNumber> {
+    pub fn from_text(text: &str) -> Option<AccountNumber> {
         match codec::account_number_from_str(text) {
             0 => None,
             value => Some(AccountNumber { value }),

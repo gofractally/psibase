@@ -68,7 +68,7 @@ fn a_number_and_its_text_are_the_shared_coders() {
     for row in &vectors.names {
         let n = AccountNumber::new(number(&row.number));
         assert_eq!(
-            AccountNumber::of_account(&row.spelling),
+            AccountNumber::from_text(&row.spelling),
             Some(n),
             "{}",
             row.spelling
@@ -77,23 +77,18 @@ fn a_number_and_its_text_are_the_shared_coders() {
         assert_eq!(n.to_string(), row.text, "{}", row.spelling);
         assert_eq!(n.is_hashed(), row.hashed, "{}", row.spelling);
         // The text of a number reads back to the number.
-        assert_eq!(
-            AccountNumber::of_account(&row.text),
-            Some(n),
-            "{}",
-            row.text
-        );
+        assert_eq!(AccountNumber::from_text(&row.text), Some(n), "{}", row.text);
     }
     // A numbered account: its primary and which one.
-    let sub = AccountNumber::of_account("alice+3").unwrap();
+    let sub = AccountNumber::from_text("alice+3").unwrap();
     assert_eq!(
         (sub.base(), sub.subaccount()),
-        (AccountNumber::of_account("alice").unwrap(), 3)
+        (AccountNumber::from_text("alice").unwrap(), 3)
     );
-    assert_eq!(AccountNumber::of_account("alice").unwrap().subaccount(), 0);
+    assert_eq!(AccountNumber::from_text("alice").unwrap().subaccount(), 0);
     // No account's text.
     for text in ["", "Alice", "a--b", "alice+0", "alice+256", "#nothing"] {
-        assert_eq!(AccountNumber::of_account(text), None, "{text:?}");
+        assert_eq!(AccountNumber::from_text(text), None, "{text:?}");
     }
     // The null account has no text.
     assert_eq!(AccountNumber::default().text(), "");
@@ -203,7 +198,7 @@ fn only_a_text_is_an_account_number_in_json() {
             read("null")
         ],
         [
-            AccountNumber::of_account("alice"),
+            AccountNumber::from_text("alice"),
             None,
             None,
             None,
@@ -224,17 +219,33 @@ fn only_eight_bytes_are_an_account_number() {
     );
 }
 
-/// THE EMPTY TEXT IS NO ACCOUNT'S: `of_account` answers none for it. Only
-/// in JSON is it a number's text, the null account's.
+/// THE EMPTY TEXT IS NO ACCOUNT'S: `AccountNumber::from_text` answers
+/// none for it. Only in JSON is it a number's text, the null account's:
+/// that is psio's `TextForm::from_text` on the type, a function of the
+/// same name. A path to the type finds the type's own, with the trait in
+/// scope too, so the two answers stay apart.
 #[test]
 fn the_empty_text_is_no_account_and_is_the_null_account_in_json_only() {
+    use psio::json::TextForm;
     assert_eq!(
         (
-            AccountNumber::of_account(""),
+            AccountNumber::from_text(""),
             psio::from_ijson::<AccountNumber>("\"\"").ok(),
-            AccountNumber::of_account("alice").map(|n| n.text())
+            AccountNumber::from_text("alice").map(|n| n.text())
         ),
         (None, Some(AccountNumber::new(0)), Some("alice".to_string()))
+    );
+    assert_eq!(
+        (
+            <AccountNumber as TextForm>::from_text(""),
+            <AccountNumber as TextForm>::from_text("alice"),
+            <AccountNumber as TextForm>::from_text("Alice")
+        ),
+        (
+            Some(AccountNumber::new(0)),
+            AccountNumber::from_text("alice"),
+            None
+        )
     );
 }
 
@@ -299,7 +310,7 @@ fn the_played_host_answers_every_case_of_the_shared_vectors() {
 fn what_is_kept_is_bounded_for_each_app_and_the_oldest_goes_first() {
     let mut directory = names::Directory::new();
     let name = |i: usize| format!("kept-account-number-{i:04}");
-    let base = |i: usize| AccountNumber::of_account(&name(i)).unwrap().value;
+    let base = |i: usize| AccountNumber::from_text(&name(i)).unwrap().value;
     assert!(AccountNumber::new(base(0)).is_hashed());
     // One more than is kept, learned 64 at a time.
     let all: Vec<usize> = (0..=names::NAMES_KEPT).collect();
@@ -347,7 +358,7 @@ fn what_is_kept_is_bounded_for_each_app_and_the_oldest_goes_first() {
 #[test]
 fn what_the_node_answers_after_a_fork_to_a_question_from_before_it_is_given_and_not_kept() {
     let mut directory = names::Directory::new();
-    let long = AccountNumber::of_account("a-very-long-account-name")
+    let long = AccountNumber::from_text("a-very-long-account-name")
         .unwrap()
         .value;
     let said = [Some("a-very-long-account-name".to_string())];
@@ -372,7 +383,7 @@ fn what_the_node_answers_after_a_fork_to_a_question_from_before_it_is_given_and_
 #[test]
 fn an_answer_that_is_not_one_entry_for_each_number_asked_is_a_failure_and_keeps_nothing() {
     let mut directory = names::Directory::new();
-    let long = AccountNumber::of_account("a-very-long-account-name")
+    let long = AccountNumber::from_text("a-very-long-account-name")
         .unwrap()
         .value;
     for said in [vec![], vec![None, None]] {
@@ -386,7 +397,7 @@ fn an_answer_that_is_not_one_entry_for_each_number_asked_is_a_failure_and_keeps_
         assert_eq!(why.kind(), kind::HOST, "{why}");
     }
     // The query names each number by its own text, in order.
-    let alice = AccountNumber::of_account("alice").unwrap().value;
+    let alice = AccountNumber::from_text("alice").unwrap().value;
     assert_eq!(
         names::names_query(&[long, alice | 3]),
         r##"{ accountNames(accountNames:["#mi6grdblmssia","alice+3"]) }"##

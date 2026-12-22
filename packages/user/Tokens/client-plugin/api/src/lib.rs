@@ -694,8 +694,8 @@ pub fn same_account(a: impl AsRef<str>, b: impl AsRef<str>) -> bool {
     let (a, b) = (a.as_ref(), b.as_ref());
     // (The number of a text: of a spelling, or of the `#` text of a number.)
     match (
-        psibase_client_plugin::AccountNumber::of_account(a),
-        psibase_client_plugin::AccountNumber::of_account(b),
+        psibase_client_plugin::AccountNumber::from_text(a),
+        psibase_client_plugin::AccountNumber::from_text(b),
     ) {
         (Some(x), Some(y)) => x == y,
         _ => a.is_empty() && b.is_empty(),

@@ -219,7 +219,7 @@ fn account_of(account: &str) -> Result<String> {
 /// Nobody signed in: nothing is anybody's own.
 fn is_users(account: &str) -> bool {
     let me = pcp::rt::user_number();
-    me.value != 0 && pcp::AccountNumber::of_account(account) == Some(me)
+    me.value != 0 && pcp::AccountNumber::from_text(account) == Some(me)
 }
 
 /// A path as the service takes it: `/a/b`; the top folder is `/`.

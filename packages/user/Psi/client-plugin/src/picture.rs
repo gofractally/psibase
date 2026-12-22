@@ -767,8 +767,7 @@ impl State {
     /// coder: nothing is asked. For nobody there is no number, and no
     /// event is theirs.
     fn is_the_persons(&self, account: AccountNumber) -> bool {
-        pcp::names::AccountNumber::of_account(&self.user)
-            .is_some_and(|me| me.value == account.value)
+        pcp::names::AccountNumber::from_text(&self.user).is_some_and(|me| me.value == account.value)
     }
 
     /// An event of `block` changed what is held of `part`: it is as of

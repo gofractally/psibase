@@ -80,8 +80,8 @@ pub enum Group {
 /// account's is nobody's.
 pub fn same(one: &str, other: &str) -> bool {
     match (
-        pcp::AccountNumber::of_account(one),
-        pcp::AccountNumber::of_account(other),
+        pcp::AccountNumber::from_text(one),
+        pcp::AccountNumber::from_text(other),
     ) {
         (Some(a), Some(b)) => a.value == b.value,
         _ => false,
@@ -109,7 +109,7 @@ fn said_of(account: &mut Account) -> Vec<&mut String> {
 pub fn unnamed(accounts: &mut [Account]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for text in accounts.iter_mut().flat_map(said_of) {
-        let is_one = pcp::AccountNumber::of_account(text)
+        let is_one = pcp::AccountNumber::from_text(text)
             .is_some_and(|number| number.is_hashed() && number.text() == *text);
         if is_one && !out.contains(text) {
             out.push(text.clone());

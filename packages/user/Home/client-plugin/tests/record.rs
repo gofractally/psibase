@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 const MOST: usize = <HomeSettings as Record>::MOST;
 
 fn app(name: &str) -> AccountNumber {
-    AccountNumber::of_account(name).expect("the text of an account")
+    AccountNumber::from_text(name).expect("the text of an account")
 }
 
 /// `count` apps, each another account.

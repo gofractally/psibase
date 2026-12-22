@@ -305,7 +305,7 @@ mod played {
 
     /// An account as the service says it: the text of its number.
     fn said(name: &str) -> String {
-        AccountNumber::of_account(name).unwrap().text()
+        AccountNumber::from_text(name).unwrap().text()
     }
 
     fn text(frame: &Frame) -> String {

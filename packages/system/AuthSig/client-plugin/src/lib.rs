@@ -181,7 +181,7 @@ pub fn read_status(account: &str, answer: &str) -> Result<Status> {
     // whose name does not fit the number (a hashed one) is `#...` and
     // never that name: the two texts are not compared
     // (`psibase_client_plugin::names`, gofractally/psibase#2718).
-    let number = psibase_client_plugin::AccountNumber::of_account;
+    let number = psibase_client_plugin::AccountNumber::from_text;
     if number(account).is_none() || number(&status.account) != number(account) {
         return Err(bad("not the account that was asked about"));
     }
