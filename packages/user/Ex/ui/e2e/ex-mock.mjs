@@ -503,6 +503,15 @@ async function stage1(context, narrow, scheme, tag) {
     await w.until("BTC/USD shown", async () => (await w.pair()) === "BTC/USD");
     // (a market that is there by itself keeps its star: it is on, and cannot be taken off)
     ok((await w.attr("#strip .star", "aria-pressed")) === "true" && (await page.isDisabled("#strip .star")), "the star of a market she has orders in is not on and kept");
+    // WHERE THE STAR STANDS. Wide: against the market's name, before the price, on the name's line. Narrow (a name with
+    // its handles leaves no room beside it): it ends the strip, after Live, on Live's line, and that line is no higher
+    // for it than the figures beside it.
+    const star = await page.evaluate(() => {
+        const box = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, r: b.right, b: b.bottom, mid: (b.top + b.bottom) / 2 }; }; // prettier-ignore
+        return { star: box("#strip .star"), name: box("#pick"), last: box("#last"), live: box("#live"), strip: box("#strip") };
+    });
+    if (narrow) ok(star.star.l >= star.live.r - 12 && Math.abs(star.star.mid - star.live.mid) <= 3 && star.strip.b - star.last.b <= 9, `on a narrow window the star does not end the strip after Live, on its line, the line no higher for it: ${JSON.stringify(star)}`);
+    else ok(star.star.l >= star.name.r - 1 && star.star.r <= star.last.l + 12 && Math.abs(star.star.mid - star.name.mid) <= 3, `on a wide window the star does not stand against the market's name, before the price: ${JSON.stringify(star)}`);
 
     // ---- a price picked in the book goes into the form
     await w.section("book");
