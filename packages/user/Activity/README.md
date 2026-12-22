@@ -60,6 +60,18 @@ settings with `signedKeep(account, keep)`.
   **Walked on a scratch chain, inside Home, in Chromium**
   (`packages/user/Supervisor/ui/e2e/signed-log.mjs`, steps 9 and 10): a
   transfer's three actions, each read with the schema the node served.
+- A transaction's screen says **what it was billed**, where this browser
+  heard the network's bill for it and is certain whose it is: the CPU
+  time, the bytes it added to the network's records and those it removed,
+  its size, and what that cost in fuel (counted in the fuel token's
+  smallest unit). The network tells the paying account once, as the block
+  is made, and its bill names no transaction: where the block held more
+  than one bill, or more than one transaction of the account from this
+  browser, the screen says they were not told apart and shows no figures;
+  where none was heard it says "Not heard on this device."
+  (`packages/user/Supervisor/SIGNED-LOG.md`, "What a transaction was
+  billed", lists when that is.) A transaction with no block has no such
+  section.
 - **In a browser tab** the screen says "your history may be lost" and how
   to keep it. It says so only where Home's greeting says the network runs
   in a tab (`level: "web"`), and Home does not say yet: until it does,

@@ -218,6 +218,48 @@
         return { json: setOut(reading.json), note: "as the service's schema reads them today" };
     };
 
+    /** Digits (a whole number, "-" before one below nought) as a BigInt; undefined: not that. The figures of a bill are 64-bit numbers, handed as digits. */
+    const whole = (digits) => (typeof digits === "string" && /^-?\d+$/.test(digits) ? BigInt(digits) : undefined);
+    const grouped = (n) => (n < 0n ? "-" : "") + String(n < 0n ? -n : n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    /** A time in nanoseconds as milliseconds with three places: 1234567 -> "1.235 ms". Below a microsecond: "812 ns". */
+    const ranFor = (ns) => {
+        if (ns < 1000n) return `${ns} ns`;
+        const micro = (ns + 500n) / 1000n;
+        return `${grouped(micro / 1000n)}.${String(micro % 1000n).padStart(3, "0")} ms`;
+    };
+    const bytesOf = (n) => `${grouped(n)} ${n === 1n ? "byte" : "bytes"}`;
+
+    /**
+     * WHAT THE PAGE SAYS OF WHAT A TRANSACTION WAS BILLED. The network tells the account that pays, once, as the
+     * block is made, and names no transaction; the supervisor puts a bill on a row ONLY where it is certain whose it
+     * is (one bill heard for that account in the block, and one transaction of its from this browser in it):
+     *   row.billed      whole numbers as digits: cpuNs, netBytes, diskAdded, diskRemoved, cost
+     *   row.billShared  { bills, sent }: that many bills and that many transactions from here in the block; not told apart
+     * Answers null (the network named no block: there is no bill to speak of), `{ lines }` or `{ sentence }`.
+     * A figure that is missing or no whole number is never shown as nought: the bill then reads as not heard.
+     */
+    const billOf = (row) => {
+        if (!row.answer || !row.answer.block) return null;
+        const shared = row.billShared;
+        if (shared && (shared.bills > 1 || shared.sent > 1)) {
+            const n = Math.max(Math.trunc(Number(shared.bills) || 0), Math.trunc(Number(shared.sent) || 0));
+            return { key: "shared", sentence: `Billed with ${count(n - 1)} other${n === 2 ? "" : "s"} of this account in this block: not told apart.` };
+        }
+        const b = row.billed || {};
+        const [cpu, added, removed, net, cost] = [b.cpuNs, b.diskAdded, b.diskRemoved, b.netBytes, b.cost].map(whole);
+        if ([cpu, added, removed, net, cost].some((n) => n === undefined) || [cpu, added, removed, net].some((n) => n < 0n)) return { key: "none", sentence: "Not heard on this device." };
+        const disk = added === 0n && removed === 0n ? "none" : [added > 0n ? `+${bytesOf(added)}` : "", removed > 0n ? `-${bytesOf(removed)}` : ""].filter(Boolean).join(", ");
+        return {
+            key: "billed",
+            lines: [
+                ["CPU time", ranFor(cpu)],
+                ["Disk", disk],
+                ["Network", bytesOf(net)],
+                ["Fuel", cost < 0n ? `${grouped(-cost)} given back` : grouped(cost)],
+            ],
+        };
+    };
+
     /** A size in bytes for a person: "812 bytes", "12.4 KiB", "3.0 MiB", "1.25 GiB". Cut, never rounded up to the next unit's 1,024. */
     const sizeOf = (bytes) => {
         const n = Math.max(0, Math.trunc(Number(bytes) || 0));
@@ -311,6 +353,7 @@
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
         space: { text: "What is removed for age or space leaves half of its id and its date.", to: "how-space" },
         read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
+        bill: { text: "Told once to the account that pays, as the block is made. A browser not listening has no bill.", to: "how-bill" },
     };
 
     /** What the page says while Home has its question up. */
@@ -318,7 +361,7 @@
 
     const ways = {
         where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip,
-        keptOf, largeOf, setOut, argumentsOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
+        keptOf, largeOf, setOut, argumentsOf, billOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
         TIPS, ASKING, WAITED_MS, KEEP_CHOICES, QUOTA_CHOICES,
     };
     if (typeof module === "object" && module.exports) module.exports = ways;

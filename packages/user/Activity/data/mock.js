@@ -50,6 +50,13 @@
     const hostile = [
         row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5], [MARKUP, MARKUP, 70000]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
     ];
+    // What the supervisor puts on a row of its bill: the figures where one bill and one transaction met in a block,
+    // that they were not told apart where more did, and nothing where none was heard (rows 4 and 9).
+    const bill = (cpuNs, diskAdded, diskRemoved, netBytes, cost) => ({ billed: { cpuNs: String(cpuNs), netBytes: String(netBytes), diskAdded: String(diskAdded), diskRemoved: String(diskRemoved), cost: String(cost) } });
+    Object.assign(all[1], bill(1834207, 96, 0, 226, 4100));
+    Object.assign(all[2], bill(2671090, 148, 61, 241, -250));
+    Object.assign(all[5], { billShared: { bills: 2, sent: 1 } });
+    Object.assign(hostile[0], { billed: { cpuNs: MARKUP, netBytes: MARKUP, diskAdded: MARKUP, diskRemoved: MARKUP, cost: MARKUP }, billShared: { bills: MARKUP, sent: MARKUP } });
     // A transaction too large to be kept whole: its small part as it is, and of the large one the size and the hash.
     Object.assign(all[8], { size: 1340112, holds: "pruned", actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
     // The one row asked for: the bytes where the row is held whole, and the hash of a large part.

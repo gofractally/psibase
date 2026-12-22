@@ -166,6 +166,59 @@ test("a count has separators and is never a word", () => {
     assert.equal(ways.count("12.9"), "12");
 });
 
+const inBlock = (more) => row(Object.assign({ state: "in-block", answer: { at: NOW, status: 200, level: "block", outcome: "ok", block: { number: 9, id: "cd" } } }, more || {}));
+const BILL = { cpuNs: "1234567", netBytes: "312", diskAdded: "2048", diskRemoved: "0", cost: "4100" };
+const NOT_HEARD = { key: "none", sentence: "Not heard on this device." };
+
+test("the bill, one bill and one transaction: the figures the supervisor put on the row, as whole numbers", () => {
+    assert.deepEqual(ways.billOf(inBlock({ billed: BILL })), { key: "billed", lines: [["CPU time", "1.235 ms"], ["Disk", "+2,048 bytes"], ["Network", "312 bytes"], ["Fuel", "4,100"]] });
+    const lines = (more) => Object.fromEntries(ways.billOf(inBlock({ billed: Object.assign({}, BILL, more) })).lines);
+    assert.equal(lines({ cpuNs: "0" })["CPU time"], "0 ns");
+    assert.equal(lines({ cpuNs: "812" })["CPU time"], "812 ns");
+    assert.equal(lines({ cpuNs: "999" })["CPU time"], "999 ns");
+    assert.equal(lines({ cpuNs: "1000" })["CPU time"], "0.001 ms");
+    assert.equal(lines({ cpuNs: "1499" })["CPU time"], "0.001 ms");
+    assert.equal(lines({ cpuNs: "1500" })["CPU time"], "0.002 ms");
+    assert.equal(lines({ cpuNs: "999500" })["CPU time"], "1.000 ms");
+    assert.equal(lines({ cpuNs: "2000000000" })["CPU time"], "2,000.000 ms");
+    assert.equal(lines({ diskAdded: "0", diskRemoved: "0" }).Disk, "none");
+    assert.equal(lines({ diskAdded: "1", diskRemoved: "512" }).Disk, "+1 byte, -512 bytes");
+    assert.equal(lines({ diskAdded: "0", diskRemoved: "1" }).Disk, "-1 byte");
+    assert.equal(lines({ netBytes: "1" }).Network, "1 byte");
+    assert.equal(lines({ netBytes: "0" }).Network, "0 bytes");
+    // More was paid for bytes given back than was charged: said so, not shown as a cost below nought.
+    assert.equal(lines({ cost: "-250" }).Fuel, "250 given back");
+    assert.equal(lines({ cost: "-1234567" }).Fuel, "1,234,567 given back");
+    assert.equal(lines({ cost: "0" }).Fuel, "0");
+    // Above 2^53: every digit.
+    assert.equal(lines({ cost: "18446744073709551615" }).Fuel, "18,446,744,073,709,551,615");
+    assert.equal(lines({ netBytes: "9007199254740993" }).Network, "9,007,199,254,740,993 bytes");
+});
+
+test("the bill, more than one in the block: the row says only that they were not told apart", () => {
+    assert.deepEqual(ways.billOf(inBlock({ billShared: { bills: 2, sent: 2 } })), { key: "shared", sentence: "Billed with 1 other of this account in this block: not told apart." });
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 2, sent: 1 } })).sentence, "Billed with 1 other of this account in this block: not told apart.");
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 3, sent: 1 } })).sentence, "Billed with 2 others of this account in this block: not told apart.");
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 1, sent: 4 } })).sentence, "Billed with 3 others of this account in this block: not told apart.");
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 1201, sent: 1 } })).sentence, "Billed with 1,200 others of this account in this block: not told apart.");
+    // Figures beside it are not shown.
+    assert.deepEqual(Object.keys(ways.billOf(inBlock({ billed: BILL, billShared: { bills: 2, sent: 1 } }))), ["key", "sentence"]);
+});
+
+test("the bill, none heard: said, never shown as nought; and with no block named there is no bill to speak of", () => {
+    assert.deepEqual(ways.billOf(inBlock()), NOT_HEARD);
+    assert.deepEqual(ways.billOf(inBlock({ billShared: { bills: 1, sent: 1 } })), NOT_HEARD);
+    assert.deepEqual(ways.billOf(inBlock({ billShared: { bills: "<b>", sent: null } })), NOT_HEARD);
+    // A figure that is missing, or is not a whole number as digits, is not nought.
+    for (const bad of [{ cpuNs: undefined }, { cpuNs: "1.5" }, { diskAdded: "" }, { netBytes: "-1" }, { cost: "four" }, { diskRemoved: null }, { cpuNs: "-3" }, { diskAdded: "-1" }, { diskRemoved: "-1" }, { cost: 4100 }, { cpuNs: 12 }, { netBytes: "1e3" }, { cost: " 5" }])
+        assert.deepEqual(ways.billOf(inBlock({ billed: Object.assign({}, BILL, bad) })), NOT_HEARD, JSON.stringify(bad));
+    assert.deepEqual(ways.billOf(inBlock({ billed: "1234" })), NOT_HEARD);
+    // A row the network named no block for has no bill at all, whatever is on it.
+    assert.equal(ways.billOf(row({ state: "sent" })), null);
+    assert.equal(ways.billOf(row({ state: "accepted", answer: { at: NOW, status: 200 }, billed: BILL })), null);
+    assert.equal(ways.billOf(row({ state: "not-in", answer: { at: NOW, status: 500, error: "no" }, billShared: { bills: 2, sent: 2 } })), null);
+});
+
 test("every i links to a part of the write-up that is there, and the write-up's numbers are the supervisor's", () => {
     const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
     const parts = [...page.matchAll(/\["(how-[a-z]+)", "/g)].map((m) => m[1]);
