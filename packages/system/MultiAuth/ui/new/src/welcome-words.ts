@@ -9,7 +9,7 @@
 //   an account made with people added            system/MultiAuth/service/src/lib.rs (the shared-account service's
 //                                                `newAccount`)
 //   what an account of one person sends goes     NOT ON THE MAIN BRANCH YET: draft PR 2626 (the owned account's
-//   out at that person's own press               direct send); draft PR 3056 is the same for a shared account whose
+//   out at that person's own press               direct send); PR 3056 is the same for a shared account whose
 //                                                one member alone satisfies it. ONE SENTENCE LEANS ON IT: the second
 //                                                of the write-up's "An account of your own"
 //   people are added later on the account's      the shared-account service (`inviteMembers`, `setRecord`) and

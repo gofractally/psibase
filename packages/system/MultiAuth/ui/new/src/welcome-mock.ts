@@ -155,7 +155,7 @@ document.body.append(
             {},
             el("li", {}, "Open: the app is named “Shared accounts”, and its first page is now for every account."),
             el("li", {}, "The price is a stand-in for the rule (issue 2784, draft PR 2785): the proposed opening prices by length, plus up to 100% for likely letters by a simple measure of the mock's own. Nobody is charged them today: no market for names exists on any chain yet, and on the main branch a name of 8 letters and more is still made for free."),
-            el("li", {}, "“Sent at your own press” (the write-up, “An account of your own”) is not on the main branch yet: draft PR 2626; draft PR 3056 is the same for a shared account whose one member alone satisfies it."),
+            el("li", {}, "“Sent at your own press” (the write-up, “An account of your own”) is not on the main branch yet: draft PR 2626; PR 3056 is the same for a shared account whose one member alone satisfies it."),
             el("li", {}, "Not built yet: that adding a second person turns an account with one owner into a shared account, and back at one. In the sample data savings2 is the one kind and shop4 the other, and nothing drawn says which."),
         ),
     ),
