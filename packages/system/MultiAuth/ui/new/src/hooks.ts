@@ -65,6 +65,23 @@ export type NameRule = {
 export type Draft = { name: string; people: string[]; needed: number };
 
 /**
+ * A token as a person knows it: its name and its coin (a picture's address; a `data:` address where the coin is a
+ * generated one). NEVER A HANDLE OR A NUMBER: what a token is called and which coin it has is not a page's to work
+ * out, and the hooks hand it on as it is to be shown.
+ */
+export type Token = { name: string; coin: string };
+
+/** An amount of a token: a whole number of its smallest part, of which `precision` digits stand after the point. */
+export type Amount = { units: number; precision: number; token: Token };
+
+/**
+ * WHAT A NAME COSTS, as whatever prices names says it. A page shows `total` and nothing else of it. The parts are
+ * there where they are said: the price of the name's length, what the name's own letters add to that, and the
+ * length's band as the rule numbers them.
+ */
+export type NameQuote = { total: Amount; base?: Amount; letters?: Amount; band?: number };
+
+/**
  * Something that waits in a shared account, for approval or (approved) to be sent: A NOTICE OF IT, and no more.
  * What it would send is not here: the account's own page shows that, as its service describes it, and takes the
  * approval and the send (`review`).
@@ -87,6 +104,12 @@ export type Waiting = {
 /** A shared account the person is in. */
 export type Group = {
     account: string;
+    /**
+     * What the account is underneath, where that is said: the light form of an account with one owner, or a shared
+     * account. NO PAGE DRAWS IT, AND NOTHING DRAWN DEPENDS ON IT: an account one person runs reads the same
+     * whichever it is.
+     */
+    kind?: "one-owner" | "shared";
     /** It is being made: the network has not confirmed it yet. */
     pending: boolean;
     /** Who approves, by account: those who are in it. Empty: its people are not shown to the person. */
@@ -123,6 +146,17 @@ export type SharedHooks = {
     making?: {
         /** The rule of a new shared account's name: now, and whenever it changes. Returns the stop. */
         watchRule(onItem: (item: Live<NameRule>) => void): () => void;
+        /**
+         * WHAT `name` COSTS TO MAKE: asked anew at each key, and answered for that name (at once where the answer
+         * is held, a moment later where it is asked for). Returns the stop: the answer for a name that is no
+         * longer the one typed is not handed over. ABSENT where names have no price: a page then shows none.
+         */
+        watchQuote?: (name: string, onItem: (item: Live<NameQuote>) => void) => () => void;
+        /**
+         * WHAT THE PERSON HAS of the token a name is paid in: now, and whenever it changes. Returns the stop.
+         * ABSENT where that is not known: a page then cannot say that a name is more than the person has.
+         */
+        watchFunds?: (onItem: (item: Live<Amount>) => void) => () => void;
         /**
          * One press of "Create shared account": one transaction of the person's. Resolves when the network has
          * it; rejects with words for a person (a name that is taken, somebody who is not an account).
