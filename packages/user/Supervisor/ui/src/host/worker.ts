@@ -28,6 +28,8 @@ const connect = serveHost(
                 refused: services.refused,
                 outside: services.outside,
                 appKeys: services.appKeys,
+                // (A worker's own refused making collects only the worker: the memories in the way are its pages'.)
+                makeRoom: services.makeRoom,
                 log: (line) => console.debug(`client host (worker): ${line}`),
             }),
         ),

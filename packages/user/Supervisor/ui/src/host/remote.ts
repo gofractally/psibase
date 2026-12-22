@@ -31,6 +31,7 @@ import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
 import type { AppKeyDoor, AppKeyRequest, AppKeySaid } from "./app-keys";
+import { makeOneMemory } from "./room";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
@@ -95,6 +96,8 @@ export type ToHost =
     | { t: "outside-answer"; n: number; ok: false; error: string }
     /** What the vault's frame said of `app-keys` number `n` (app-keys.ts), as it came. */
     | { t: "app-keys-answer"; n: number; said: AppKeySaid }
+    /** This frame has made room, as `make-room` number `n` asked. */
+    | { t: "room-made"; n: number }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
 
@@ -112,6 +115,11 @@ export type FromHost =
     | { t: "outside"; n: number; ch: string; via: string; request: OutsideRequest }
     /** The user's key in an app is to be used by the vault's frame beside this one (app-keys.ts): for the frame's own user, and the app the host names. */
     | { t: "app-keys"; n: number; request: AppKeyRequest }
+    /**
+     * The host was refused a Wasm memory (./room.ts): the frame makes one of no page and drops it, which collects
+     * the frame's own context if the tab is full, and says `room-made`.
+     */
+    | { t: "make-room"; n: number }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
@@ -196,6 +204,8 @@ export const serveHost = (
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
             /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
             appKeys(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
+            /** Has every frame that is on this host make room for a Wasm memory (./room.ts): resolves when each has, or is gone. */
+            makeRoom(): Promise<void>;
         },
     ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
@@ -275,6 +285,25 @@ export const serveHost = (
             waitingKeys.set(n, { resolve, frame });
             frame.port.post({ t: "app-keys", n, request });
         });
+
+    // ROOM FOR A WASM MEMORY (./room.ts). EVERY frame on this host is asked: the memories in the way are those of
+    // the page the host shares its tab with, and which frame that is the host cannot see (they are all this
+    // origin's own code, and a making where there is room costs nothing). The start that asked waits for each of
+    // them, as a signature waits for its frame: a frame that goes meanwhile has answered. No frame: nobody to ask.
+    const waitingRoom = new Map<number, { left: Set<Connected>; resolve(): void }>();
+    const makeRoom = () =>
+        new Promise<void>((resolve) => {
+            if (frames.size === 0) return resolve();
+            const n = ++lastSubmit;
+            waitingRoom.set(n, { left: new Set(frames), resolve });
+            for (const frame of frames) frame.port.post({ t: "make-room", n });
+        });
+    const roomMade = (n: number, frame: Connected) => {
+        const asked = waitingRoom.get(n);
+        if (!asked || !asked.left.delete(frame) || asked.left.size > 0) return;
+        waitingRoom.delete(n);
+        asked.resolve();
+    };
 
     const needToken = () => !!first && first.user !== "" && token === undefined;
 
@@ -391,7 +420,7 @@ export const serveHost = (
         signedOut = false;
         attached = new WeakSet();
         // (Told its floor before anybody is given the host: its first read is already held to it.)
-        const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys }).then((h) => {
+        const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys, makeRoom }).then((h) => {
             if (floor) h.notBelow(floor);
             return h;
         });
@@ -477,6 +506,7 @@ export const serveHost = (
                 waitingKeys.delete(n);
                 w.resolve({ ok: false, code: "unavailable" });
             }
+        for (const n of [...waitingRoom.keys()]) roomMade(n, frame);
     };
 
     return (port: Port<ToHost, FromHost>) => {
@@ -534,6 +564,7 @@ export const serveHost = (
                 else asked.reject(new Error(message.error));
                 return;
             }
+            if (message.t === "room-made") return roomMade(message.n, frame);
             if (message.t === "app-keys-answer") {
                 const asked = waitingKeys.get(message.n);
                 if (!asked || asked.frame !== frame) return;
@@ -692,6 +723,8 @@ export const remoteHost = (
     outside: OutsideDoor = () => Promise.reject(new Error(failure("host", "this client makes no outside requests"))),
     /** Has the vault's frame beside this one use the user's key in an app (app-keys.ts). None: this frame has no vault to ask. */
     appKeys: AppKeyDoor = () => Promise.resolve({ ok: false, code: "unavailable" }),
+    /** Makes room for a Wasm memory in this frame's own context, when the host asks (./room.ts). */
+    room: () => void = makeOneMemory,
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
@@ -704,7 +737,10 @@ export const remoteHost = (
                 (token) => port.post({ t: "token", token }),
                 () => port.post({ t: "token", token: undefined }),
             );
-        else if (message.t === "app-keys")
+        else if (message.t === "make-room") {
+            room();
+            port.post({ t: "room-made", n: message.n });
+        } else if (message.t === "app-keys")
             // For THIS frame's user: the account is not the host's to say.
             appKeys(hello.user, message.request).then(
                 (said) => port.post({ t: "app-keys-answer", n: message.n, said }),
