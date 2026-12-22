@@ -49,12 +49,29 @@
 // be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
 // the hooks answer and by no number or letter of this file's own.
 //
+// A BUTTON THAT IS OFF SAYS WHY, AT THE BUTTON: while a name is typed and
+// the account cannot be made, one short line stands right above "Create
+// shared account" with the first thing that is in the way (`reasonOf`), and
+// the button is described by it. Nothing typed: the button is just off, and
+// no line.
+//
 // ONE PRESS, ONE TRANSACTION: `create` and an answer to an invitation are
 // each asked once per press, and not again while one is on its way.
+//
+// THE TWO FIELDS ARE NOBODY'S SIGN-IN (quiet.ts): the account's name is of
+// no account yet, and a person added is somebody else. They say nothing a
+// password manager takes for a sign-in's, and the one the person is in is
+// left as the view changes: at a press that sends or opens something, and
+// as another screen is drawn.
 //
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
 import { type Draft, type Group, type NameRule, type Invite, type Session, type SharedHooks, type Waiting, why } from "./hooks";
+import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
+
+/** The list of what a name still needs, and the field somebody is added in. */
+const NEEDS = `#${NEEDS_ID}`;
+const ADDING = `#${PERSON_WORDS.id}`;
 
 /** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
 export const cleanName = (rule: NameRule, typed: string): string => {
@@ -138,6 +155,29 @@ export const clampNeeded = (needed: number, people: number): number => Math.max(
 export const sendable = (rule: NameRule, draft: Draft): boolean =>
     fits(rule, draft.name) && draft.people.length >= 1 && new Set(draft.people).size === draft.people.length && !draft.people.includes(draft.name) && Number.isInteger(draft.needed) && draft.needed >= 1 && draft.needed <= draft.people.length;
 
+/**
+ * WHY A DRAFT WITH A NAME TYPED CANNOT BE SENT, in one short line for the button it keeps off: the first thing in
+ * the way, the name's own by the facts of the rule. "": no name is typed (the button is just off), or it can be sent.
+ */
+export const reasonOf = (rule: NameRule, draft: Draft): string => {
+    const name = draft.name;
+    if (!name || sendable(rule, draft)) return "";
+    if (!fits(rule, name)) {
+        const missing = marksOf(rule, name).find((mark) => !mark.met);
+        if (missing?.id === "length") return [...name].length < rule.min ? `Name too short: ${rule.min} characters at least` : `Name too long: ${rule.max} characters at most`;
+        if (missing?.id === "digit") return "Name needs a digit";
+        if (missing?.id === "end") return "Name cannot end with a hyphen";
+        // (Every mark is met, and it is still not what typing leaves: the rule changed under what was typed.)
+        return "Name cannot be written this way";
+    }
+    if (draft.people.includes(name)) return "The account cannot be one of its own people";
+    if (new Set(draft.people).size !== draft.people.length) return "Somebody is named twice";
+    if (!draft.people.length) return "Nobody is in it";
+    return `Approvals needed: 1 to ${draft.people.length}`;
+};
+/** The id of that line, which the button is described by while it is there. */
+export const WHY_ID = "create-why";
+
 type Form = { at: "form"; name: string; people: string[]; adding: string; needed: number; chosen: boolean; busy: boolean; problem: string };
 type Done = { at: "done"; draft: Draft; busy: boolean; problem: string };
 type Screen = Form | Done;
@@ -182,6 +222,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         const form = screen;
         const draft = draftOf(form);
         screen = { ...form, busy: true, problem: "" };
+        // (The person goes on to what the press opened: the field they were in is left.)
+        leaveField();
         draw();
         hooks.making.create(draft).then(
             () => {
@@ -198,7 +240,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const setPeople = (form: Form, people: string[]) => {
         screen = { ...form, people, adding: "", problem: "", needed: form.chosen ? clampNeeded(form.needed, people.length) : majority(people.length) };
         draw();
-        card.querySelector<HTMLInputElement>("#add-person")?.focus();
+        card.querySelector<HTMLInputElement>(ADDING)?.focus();
     };
     const addPerson = () => {
         if (screen.at !== "form" || screen.busy || !rule) return;
@@ -214,6 +256,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const mayAskSwitch = (account: string) => !!hooks.switchTo && (hooks.switchable?.(account) ?? true);
     const switchTo = (account: string) => {
         if (!hooks.switchTo) return;
+        // (The dock goes on as another account: the field the person was in is left.)
+        leaveField();
         const before = screen;
         if (before.at === "done") {
             screen = { ...before, busy: true, problem: "" };
@@ -237,6 +281,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     /** [Review]: the proposal's own page is asked for. Opened, this page is gone; not opened, the notice says why. */
     const review = (account: string, id: number) => {
         if (!hooks.review) return;
+        // (Another page is opened in place of this one: the field the person was in is left.)
+        leaveField();
         if (reviewProblem.delete(id)) drawShared();
         hooks.review(account, id).catch((e) => {
             reviewProblem.set(id, why(e));
@@ -246,6 +292,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
 
     const answer = (account: string, accept: boolean) => {
         if (!hooks.invites || answering.has(account)) return;
+        // (The person goes on to what the press opened: the field they were in is left.)
+        leaveField();
         answering.add(account);
         answerProblem.delete(account);
         drawInvites();
@@ -265,37 +313,16 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
     const marks = (now: NameRule, name: string) =>
         el(
             "ul",
-            { class: "marks", id: "name-marks" },
+            { class: "marks", id: NEEDS_ID },
             ...marksOf(now, name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label)),
         );
 
     const form = (now: NameRule, at: Form) => {
-        const input = el("input", {
-            id: "name",
-            type: "text",
-            name: "account-name",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            enterkeyhint: "next",
-            placeholder: "name",
-            "aria-label": "Shared account name",
-            "aria-describedby": "name-marks",
-            disabled: at.busy,
-        });
+        // (Nobody's sign-in, either of them: an example for a placeholder, no `name`, and what else the library has
+        // such a field say.)
+        const input = quietField(el("input", { enterkeyhint: "next", "aria-describedby": NEEDS_ID, disabled: at.busy }), CALLED_WORDS);
         input.value = at.name;
-        const adding = el("input", {
-            id: "add-person",
-            type: "text",
-            name: "person",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            enterkeyhint: "done",
-            placeholder: "add a person",
-            "aria-label": "Add a person",
-            disabled: at.busy,
-        });
+        const adding = quietField(el("input", { enterkeyhint: "done", disabled: at.busy }), PERSON_WORDS);
         adding.value = at.adding;
         const add = button("Add", "add", addPerson, "", at.busy || !at.adding);
         const send = el("button", { class: "primary wide", id: "create", type: "submit", disabled: at.busy || !sendable(now, draftOf(at)) }, at.busy ? "Creating…" : "Create shared account");
@@ -304,7 +331,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
             { class: "card", id: "new-shared", novalidate: true },
             el("div", { class: "hero" }, icon(PEOPLE, "big")),
             el("h1", {}, "New shared account"),
-            el("label", { class: "name-field", for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            el("label", { class: "name-field", for: CALLED_WORDS.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             marks(now, at.name),
             el(
                 "div",
@@ -320,7 +347,7 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                         person === session.user ? null : button(icon(CROSS, "cross"), "", () => screen.at === "form" && !screen.busy && setPeople(screen, screen.people.filter((one) => one !== person)), "icon-only", at.busy, `Remove @${person}`),
                     ),
                 ),
-                el("div", { class: "add" }, el("label", { class: "name-field", for: "add-person" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
+                el("div", { class: "add" }, el("label", { class: "name-field", for: PERSON_WORDS.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding), add),
             ),
             el(
                 "div",
@@ -356,14 +383,24 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
                 ),
             ),
         );
+        /** The line at the button: there, right above it, while a name is typed and `draft` cannot be sent; and the button described by it. */
+        const explain = (draft: Draft) => {
+            const reason = reasonOf(now, draft);
+            made.querySelector(`#${WHY_ID}`)?.remove();
+            if (reason) send.before(el("p", { class: "why", id: WHY_ID }, reason));
+            if (reason) send.setAttribute("aria-describedby", WHY_ID);
+            else send.removeAttribute("aria-describedby");
+        };
+        explain(draftOf(at));
         input.addEventListener("input", () => {
             if (screen.at !== "form") return;
             const name = cleanName(now, input.value);
             if (input.value !== name) input.value = name;
             screen = { ...screen, name, problem: "" };
-            made.querySelector("#name-marks")?.replaceWith(marks(now, name));
+            made.querySelector(NEEDS)?.replaceWith(marks(now, name));
             made.querySelector("#problem")?.remove();
             send.disabled = !sendable(now, draftOf(screen));
+            explain(draftOf(screen));
         });
         adding.addEventListener("input", () => {
             if (screen.at !== "form") return;
@@ -432,6 +469,8 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
 
     const title = (id: string, ...more: Child[]) => el("section", { class: "card", id }, el("div", { class: "hero" }, icon(PEOPLE, "big")), el("h1", {}, hooks.making ? "New shared account" : "Shared accounts"), ...more);
 
+    /** Which screen is up, by the id of what was drawn. */
+    let viewed = "";
     const draw = () => {
         let shown: HTMLElement;
         if (!session.ready) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
@@ -441,7 +480,12 @@ export const mount = (root: HTMLElement, hooks: SharedHooks): Mounted => {
         else if (ruleProblem && !rule) shown = title("unread", el("p", { class: "bad", role: "alert" }, ruleProblem));
         else if (!rule) shown = el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PEOPLE, "big")));
         else shown = form(rule, screen);
-        const focused = card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        // THE SAME SCREEN, DRAWN AGAIN (an answer arrived, somebody was added): the person stays where they are.
+        // ANOTHER SCREEN: the field they were in is left before it goes (a list a browser drew over it goes with the focus).
+        const same = shown.id === viewed;
+        viewed = shown.id;
+        const focused = same && card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
+        if (!same) leaveField();
         card.replaceChildren(shown);
         if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
     };
