@@ -31,6 +31,8 @@ export { type DockRefusedWhy, DockRefused, refusedSentence, type DockScheme, typ
 export { type Appearance, type PreferencesListener, type Scheme, type UserPreferences, DEFAULT_PREFERENCES, keepPreferences, lacksPreferences, learnPreferences, preferences } from "./preferences";
 // An app's settings for a user: a sealed file in the user's own files (DOCK-APPS.md, "An app's settings").
 export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
+// An app's settings as one typed packed record: the judgment between its kept bytes and the record, by the Rust side's rules (settings-record.ts). The packing is psio's, which the caller hands in.
+export { type Psio, type PsioType, type SettingsGot, type SettingsOutcome, type SettingsRecord, type SettingsRefused, settingsRecord, settingsRefusedWords } from "./settings-record";
 // Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
 export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";
 // The block a page's reads are of or after: raised by its plugin's events; `atLeast()` for a request made by other means.
