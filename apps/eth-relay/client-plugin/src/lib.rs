@@ -32,6 +32,12 @@
 //! WHO MAY OPEN ONE: anybody, a view or another app's plugin. What is
 //! answered is public (the relay's state is every node's to read), and
 //! nothing here acts for an account.
+//!
+//! IT ALSO ATTACHES A PROOF to a transaction another app's plugin opened
+//! (`attach`, gofractally/psibase#2954): the evidence for the relay's own
+//! validator, which a client's host takes from this plugin and from no
+//! other. It adds no action and sends nothing of its own; see
+//! [`claim_of`] for what it refuses first.
 
 pub use ethrelay_client_api as api;
 
@@ -47,6 +53,52 @@ use std::cell::{Cell, RefCell};
 
 /// The most headers kept, and answered: the ones the relay took last.
 pub const WINDOW: usize = 100;
+
+/// The most bytes of a fact's text that `attach` takes (the bound the
+/// Ethereum bridge's plugin holds a fact to before it hands one over).
+pub const MAX_FACT: usize = 32_768;
+
+/// WHAT `attach` ATTACHES FOR A FACT AND ITS WITNESS: the claim, which is
+/// the fact's commitment by the code the relay's validator and every
+/// service that looks for the claim use (`ethrelay_core::Fact`). Refused,
+/// in words, before anything is attached: a fact or a witness over its
+/// bound; text that is not a fact of the relay's, or bytes that are not a
+/// witness of the relay's (each read whole, with no member it does not
+/// know); a witness that is not of the fact's kind. WHETHER THE WITNESS
+/// PROVES THE FACT IS NOT LOOKED AT HERE: that is the validator's work, on
+/// the chain, and a transaction whose evidence fails it is refused there.
+pub fn claim_of(fact: &str, witness: &[u8]) -> Result<Vec<u8>> {
+    use ethrelay_core::{Fact, Witness};
+    if fact.len() > MAX_FACT {
+        return Err(Error::new(format!(
+            "a fact is at most {MAX_FACT} bytes: this one is {}",
+            fact.len()
+        )));
+    }
+    if witness.len() > ethrelay_core::MAX_WITNESS {
+        return Err(Error::new(format!(
+            "a witness is at most {} bytes: this one is {}",
+            ethrelay_core::MAX_WITNESS,
+            witness.len()
+        )));
+    }
+    let fact: Fact = serde_json::from_str(fact)
+        .map_err(|e| Error::new(format!("this is not a fact of the relay's: {e}")))?;
+    let witness: Witness = serde_json::from_slice(witness)
+        .map_err(|e| Error::new(format!("this is not a witness of the relay's: {e}")))?;
+    let one_kind = matches!(
+        (&fact, &witness),
+        (Fact::Bootstrap(_), Witness::Bootstrap(_))
+            | (Fact::Update(_), Witness::Update(_))
+            | (Fact::Header(_), Witness::Header(_))
+            | (Fact::Receipt(_), Witness::Receipt(_))
+            | (Fact::Account(_), Witness::Account(_))
+    );
+    if !one_kind {
+        return Err(Error::new("the witness is not of the fact's kind"));
+    }
+    Ok(fact.commitment().to_vec())
+}
 
 /// An execution header of the relay's as it is kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +316,11 @@ fn put(have: &mut Shown, event: RelayUi) -> Took {
             have.blocks.truncate(room(&have.relay));
             Took::Changed
         }
+        // THE RELAY'S FORK SCHEDULE: nothing a query here selects (the
+        // schema has no schedule). What is kept stays as it is, and stays
+        // known: this is an event the plugin knows, not one of a newer
+        // service (`took`).
+        RelayUi::Forks { .. } => Took::Nothing,
     }
 }
 
@@ -603,6 +660,21 @@ impl ApiHandler for RelayPlugin {
     async fn live(&self, query: Vec<u8>) -> Result<Live> {
         serve(query).await
     }
+
+    async fn attach(&self, tx: u64, fact: String, witness: Vec<u8>) -> Result<Vec<u8>> {
+        // Read first: what is not the relay's is refused before the host
+        // is asked anything.
+        let claim = claim_of(&fact, &witness)?;
+        // The evidence goes on the caller's transaction IN THE RELAY'S
+        // NAME: the claim, for the relay's own validator, with the proof
+        // as it was handed over (the validator reads those bytes). The
+        // host refuses it unless this call serves a request the
+        // transaction's opener made, and holds the transaction's bounds.
+        host::join_transaction(tx)
+            .evidence(api::VALIDATOR, claim.clone(), witness)
+            .await?;
+        Ok(claim)
+    }
 }
 
 psibase_client_plugin::export! {
@@ -660,6 +732,42 @@ mod tests {
         );
         assert!(value_of(r#"{"errors":[{"message":"no"}]}"#).is_err());
         assert!(value_of("not json").is_err());
+    }
+
+    /// THE RELAY SAYS ITS FORK SCHEDULE when its own account changes the
+    /// forks still ahead (`setForks`). No query here selects a schedule,
+    /// so what is kept stays as it is and stays known.
+    ///
+    /// The faults this catches: the event read as one of a newer service
+    /// (what is kept would be dropped and read again each time); what is
+    /// kept changed by it.
+    #[test]
+    fn a_change_of_the_fork_schedule_changes_nothing_that_is_shown() {
+        let said = RelayUi::Forks {
+            network_hash: [0xab; 32],
+            forks: psio::pssz::BoundedList(vec![
+                ethrelay::Fork {
+                    epoch: 0,
+                    version: [5, 0, 0, 0],
+                    layout: ethrelay::ForkLayout::Electra,
+                },
+                ethrelay::Fork {
+                    epoch: 282,
+                    version: [7, 0, 0, 0],
+                    layout: ethrelay::ForkLayout::Gloas,
+                },
+            ]),
+        };
+        // It is read as the event it is, by the reader `took` uses.
+        let type_bits = 1u64 << said.ui_event_bit();
+        assert_eq!(
+            RelayUi::decode(type_bits, &said.clone().into_data()),
+            Some(said.clone())
+        );
+        let mut have = value_of(SET_UP).unwrap();
+        let before = have.clone();
+        assert!(matches!(put(&mut have, said), Took::Nothing));
+        assert_eq!(have, before);
     }
 
     #[test]

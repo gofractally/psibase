@@ -8,8 +8,12 @@ publish = false
 # A workspace of its own, with its own lock file: the EVM (revm) is linked
 # into this program and its tests, and into nothing that is built for the
 # chain (the service, the query service, the client plugin, the terminal
-# view). The bridge's own workspace does not name this crate.
+# view). The bridge's own workspace does not name this crate. Its other
+# member is the development node (a TEST TOOL, built on this crate's chain
+# as a library); `cargo test` here runs this crate's tests alone.
 [workspace]
+members = [".", "../devnode"]
+default-members = ["."]
 
 [dependencies]
 # The EVM. No default features: no C library (c-kzg, blst, secp256k1); the

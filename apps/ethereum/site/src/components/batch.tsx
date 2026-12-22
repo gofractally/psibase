@@ -4,17 +4,18 @@ import { batchQuery } from "@/generated/batch.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
 import { useSession } from "@/hooks/use-session";
 import { type EthCall, batchCall, refusalOf } from "@/lib/plugin";
-import { SETTLED, TOKEN, signedText } from "@/lib/words";
+import { SETTLED, signedText } from "@/lib/words";
 
-import { Account, Address, Amount, CallToSend, Failed, Hex } from "./ui";
+import { Account, Address, CallToSend, CoinAmount, Failed, Hex } from "./ui";
 
-/** A batch as the bridge says it among its batches. */
-export type BatchRow = { nonce: bigint; status: number; gathered: number; block: string };
+/** A batch as the bridge says it among its batches: `sums` is what it pays, coin by coin. */
+export type BatchRow = { nonce: bigint; status: number; gathered: number; sums: readonly { coin: { label: string; places: number }; total: bigint }[]; block: string };
 /** One of the vault's signers. */
 export type Signer = { index: number; provider: string; address: string };
 
 /**
- * One batch: what it pays, whose signatures are gathered, and, once two
+ * One batch: what it pays (coin by coin in all, then each payment with its
+ * coin, written with the coin's own places), whose signatures are gathered, and, once two
  * are, the call that executes it on the vault. The call is the plugin's
  * (`batch_call`), asked for when the batch's own answer says there is one
  * and again when it says another; nothing here sends it.
@@ -64,11 +65,22 @@ export const BatchSheet = ({ nonce, row, signers, onClose }: { nonce: bigint; ro
                         </p>
                     )}
                     <h4>Pays</h4>
+                    {row && row.sums.length > 1 && (
+                        <p className="quiet" data-testid="batch-sums">
+                            In all:{" "}
+                            {row.sums.map((sum, at) => (
+                                <span key={sum.coin.label}>
+                                    {at > 0 && ", "}
+                                    <CoinAmount units={sum.total} places={sum.coin.places} /> {sum.coin.label}
+                                </span>
+                            ))}
+                        </p>
+                    )}
                     <ul className="list" data-testid="batch-payments">
                         {batch.payments.map((payment, at) => (
                             <li key={at}>
                                 <span>
-                                    <Amount units={payment.amount} /> {TOKEN}
+                                    <CoinAmount units={payment.amount} places={payment.coin.places} /> {payment.coin.label}
                                 </span>
                                 <small>
                                     to <Address digits={payment.address} />

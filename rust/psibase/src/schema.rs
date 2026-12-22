@@ -438,9 +438,11 @@ pub trait ToServiceSchema {
 
 /// The text forms of psibase's custom types for schema-driven JSON
 /// (`psio::pssz::dynamic`): `AccountNumber`, `MethodNumber` and a token's
-/// `TokenName` as their names, a `ContentId` as the content id's text, and
+/// `TokenName` as their names, a `ContentId` as the content id's text,
 /// the token ledger's `Amount`, `Volume`, `Tag` and `Seq` as their decimal digits
-/// in a string (a JSON number does not hold 64 bits, still less 128).
+/// in a string (a JSON number does not hold 64 bits, still less 128), and a
+/// `Decimal` (an amount with its decimal places) as its decimal number,
+/// `"12.50"`.
 /// The same ids, with the same texts, are in C++ `psibase::psibase_types()`,
 /// in the browser host's table (`packages/user/Supervisor/ui/src/host/
 /// pql.ts`) and in the Config page's (`packages/user/Config/ui/src/lib/
@@ -471,6 +473,9 @@ pub fn schema_handlers() -> CustomHandlers {
     handlers
         .add_type::<crate::services::tokens::Seq>()
         .expect("Seq is a custom type");
+    handlers
+        .add_type::<crate::services::token_types::Decimal>()
+        .expect("Decimal is a custom type");
     handlers
 }
 
