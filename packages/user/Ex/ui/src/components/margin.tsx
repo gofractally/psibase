@@ -4,10 +4,13 @@
 // EVERY FIGURE DRAWN HERE IS THE PLUGIN'S (hooks.ts PART 3: `Position`, `Owes`, `MarginQuote`, `MoveQuote`, `Refusal`):
 // what is owed and its interest, the collateral, the forced-cover price, what an order or a move would do, why one
 // would be refused. NOTHING OF IT IS WORKED OUT HERE, and a figure the plugin does not know (null) is not drawn: no
-// dash, no zero. THE FORM'S HEAD IS THE ONE PLACE WHOSE LINES ALWAYS STAND (Borrowed, the balance, Margin level,
-// Liq. price): a line of it with nothing to say says a dim dash, so that a loan opened or paid back in full moves
-// nothing under the head. Each is as of the newest event heard (a press lands a block later, the interest of the
-// seconds between charged first): what an order, a cancel or a move would leave owed or repay is written with "≈".
+// dash, no zero. THE FORM'S HEAD IS THE ONE PLACE WHOSE LINES ALWAYS STAND, AND ITS HEIGHT IS ONE CONSTANT: Borrowed,
+// the balance (both tokens of the market, a line each), Margin level and Liq. price. A line of it with nothing to say
+// says a dim dash, a token the account has none of says 0, and no line of it takes a second line of text (a token's
+// name gives way first: margin.css). So a loan opened or paid back, and a token that arrives in the account or
+// leaves it, change what the lines say and move nothing under the head. Each is as of the newest event heard (a
+// press lands a block later, the interest of the seconds between charged first): what an order, a cancel or a move
+// would leave owed or repay is written with "≈".
 // Borrowing is never a button: a buy borrows the quote token it lacks, a sell the base token; a trade the other way
 // repays first. No leverage picker, no Borrow, no Lend.
 //
@@ -179,10 +182,21 @@ function Held({ held, market: m }: { held: Two; market: Market }) {
     return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <NoFigure />; // prettier-ignore
 }
 /**
+ * THE BALANCE IN THE FORM'S HEAD: BOTH TOKENS OF THE MARKET, ALWAYS, a line each, the base token first; the balance's
+ * name (`label`) stands beside the first. A token the account has none of says 0, dim. `known` false (nobody signed
+ * in; an account that could not be read, or that has not been said yet): no figure is drawn, and each line says a
+ * dash before its token. So a token that arrives or leaves changes a figure and never the number of lines.
+ */
+function Balance({ label, held, market: m, known }: { label: string; held: Two; market: Market; known: boolean }) {
+    const both = [[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]; // prettier-ignore
+    return <>{both.map(([v, t], i) => <div key={t.id}><span id={i ? undefined : "l-mcoll"}>{i ? "" : label}</span><span className={known && v > 0n ? "of" : "of dim"}>{known ? read(v, t) : "—"} <Tok t={t} m={m} /></span></div>)}</>; // prettier-ignore
+}
+/**
  * A LOAN AND WHAT IT COSTS NOW, ON ONE LINE: what is owed and, where the rate is given (`ppm`: the plugin's
  * `rate_ppm`; null or left out: not said here), the rate it runs at: "4,000 USD @ 2.17% APR". The "@" is read; what
  * is told to one who hears the page is that it is the interest. No money a day is drawn. `stack`: the loan is a line
- * of its own in its place, and the rate goes under it only where the two do not fit beside each other.
+ * of its own in its place, and the rate goes under it only where the two do not fit beside each other. (In the
+ * form's head it is never stacked: there the token's name gives way, margin.css.)
  */
 function Loan({ owed, token, m, ppm, stack, id, mark, near }: { owed: Quantity; token: TokenInfo; m: Market; ppm?: number | null; stack?: boolean; id?: string; mark?: Record<string, string>; near?: boolean }) {
     return (
@@ -228,6 +242,8 @@ function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
 // ------------------------------------------------------------------ the form
 export function MarginForm(props: {
     market: Market; book: Level[]; position: Position | undefined; margin: MarginMarket | null; orders: Order[];
+    /** False while the plugin has not said the person's account of this market (not yet; or nobody is signed in, and there is none to say): no figure of it is drawn until it has (left out: it has). */
+    answered?: boolean;
     setMode: (m: Mode) => void;
     /** A price picked in the book. */
     picked: { price: Price; n: number } | null;
@@ -263,8 +279,6 @@ export function MarginForm(props: {
     const nextKey = useRef(1);
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
-    // (no line of the head gets lower while the form is shown: measured before the lines under the fields are, which take the head's height as it is)
-    const head = useTallest(market.id);
     // (the lines give way before the form leaves the window)
     const lines = useHeldLines();
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
@@ -560,12 +574,14 @@ export function MarginForm(props: {
                 <button aria-pressed={false} onClick={() => props.setMode("SPOT")}>Spot</button>
                 <button aria-pressed={true}>Margin</button>
             </div>
-            {/* THE HEAD ALWAYS HAS ITS FOUR LINES, in this order: a loan opened or paid back in full adds none and takes none
-                away, and nothing under the head moves. A line with nothing to say says a dim dash (`NoFigure`). */}
-            <div className="mhead" id="mhead" data-standing={st} ref={head}>
-                <div><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>
+            {/* THE HEAD ALWAYS HAS ITS LINES, in this order, each one line of text (margin.css): Borrowed, the balance's two
+                (`#mcoll` holds both), Margin level, Liq. price. A loan opened or paid back, a token that arrives or leaves:
+                none adds a line or takes one away, and nothing under the head moves. A line with nothing to say says a
+                dim dash (`NoFigure`). */}
+            <div className="mhead" id="mhead" data-standing={st}>
+                <div><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>
                 {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
-                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : <NoFigure />}</b></span></div>
+                <div className="mbal" id="mcoll"><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} /></div>
                 {/* (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not) */}
                 {owes && features.margin_level && owes.level != null
                     ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
@@ -765,46 +781,6 @@ function useHeldLines() {
         };
     }, [measure]);
     return lines;
-}
-
-/** The lines of the form's head, in their order (the guide to the level's bar, a sheet its line opens, is none of them). */
-const headLines = (head: HTMLElement) => [...head.children].filter((x): x is HTMLElement => x instanceof HTMLElement && x.tagName !== "DIALOG");
-/**
- * LINES THAT DO NOT GET LOWER UNDER A PRESS (the lines of the margin form's head). The head always has its four
- * lines, but a line can need a second line of text: what the account holds of the market's two tokens stands on one
- * line where both fit beside the label and on two where they do not, and a loan's rate goes under the loan where the
- * two do not fit beside each other. When one of the two tokens leaves the account (a transfer out, a sale), or the
- * loan is paid back, that line would lose its second line of text, and every row of the form under it would move up
- * by that much under the pointer of a person about to press one of them. EACH LINE KEEPS THE HEIGHT IT HAD: the
- * tallest it was since the form was drawn for this market in this window. Another market, the form left for Spot,
- * or a window that changes its size begins anew. (A line that needs its second line of text for the first time
- * grows by it: that is not held.) Measured by the head itself with nothing kept (the kept heights are taken off for
- * the measure and put back before anything is painted), after every drawing of the form. No timer.
- */
-function useTallest(of: MarketId) {
-    const head = useRef<HTMLDivElement>(null);
-    const kept = useRef<{ of: MarketId; high: number[] }>({ of, high: [] });
-    useLayoutEffect(() => {
-        if (!head.current) return;
-        if (kept.current.of !== of) kept.current = { of, high: [] };
-        const lines = headLines(head.current), high = kept.current.high; // prettier-ignore
-        for (const line of lines) line.style.minHeight = "";
-        const now = lines.map((line) => line.getBoundingClientRect().height);
-        lines.forEach((line, i) => {
-            if (now[i] >= (high[i] ?? 0)) high[i] = now[i];
-            else line.style.minHeight = `${Math.round(high[i] * 100) / 100}px`;
-        });
-    });
-    useLayoutEffect(() => {
-        // (a window of another size lays the form out anew: what was kept were the heights of another layout)
-        const anew = () => {
-            kept.current.high = [];
-            if (head.current) for (const line of headLines(head.current)) line.style.minHeight = "";
-        };
-        window.addEventListener("resize", anew);
-        return () => window.removeEventListener("resize", anew);
-    }, []);
-    return head;
 }
 
 // ------------------------------------------------------------- positions

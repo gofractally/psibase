@@ -53,6 +53,8 @@ const type = async (selector: string, text: string) => {
 const text = (selector: string) => document.querySelector(selector)?.textContent ?? null;
 const off = (selector: string) => (document.querySelector(selector) as HTMLButtonElement | null)?.disabled ?? null;
 const there = (selector: string) => !!document.querySelector(selector);
+/** The balance in the margin form's head: its two lines, a token each, as they read. */
+const held = () => [...document.querySelectorAll("#mcoll .of")].map((line) => line.textContent);
 /** The wallet says the person's rows from now on, or cannot (`why`), with the page open. */
 const rows = async (why: string | null, own = true) => {
     await act(async () => mock().rows(why, own));
@@ -129,8 +131,8 @@ describe("the mock's state: the wallet could not say the person's rows", () => {
 describe("the order forms: an account that could not be read is not an empty one", () => {
     it("the margin form of a person with a loan: no figure of the account and no nought, the button off and reading that the balances are not available, nothing offered that an empty account is offered, the wallet's words behind Details alone; apart from signed out and from an account truly empty; right again when the rows come, with no reload", async () => {
         await page("show=norows&margin=long");
-        // (no loan line and no collateral figure; the most is not known, and nothing fills an amount)
-        expect([text("#l-mcoll"), text("#mcoll"), there("#mowed"), text("#mmax"), percents()]).toEqual(["Margin balance", "—", false, "—", [true, true, true, true]]);
+        // (no loan line and no collateral figure: a dash before each token; the most is not known, and nothing fills an amount)
+        expect([text("#l-mcoll"), held(), there("#mowed"), text("#mmax"), percents()]).toEqual(["Margin balance", ["— BTC", "— USD"], false, "—", [true, true, true, true]]);
         expect(read().includes(NO_ROWS_WORDS)).toBe(false);
         expect(await button()).toEqual([WORDS, true, "Details", NO_ROWS_WORDS]);
         // (an amount typed changes nothing of it: one reason, the same)
@@ -139,8 +141,8 @@ describe("the order forms: an account that could not be read is not an empty one
         await type("#amount", "");
         // THE ROWS COME: the page is the account's, with nothing pressed
         await rows(null);
-        await until("the account", () => text("#mcoll") !== "—");
-        expect([text("#l-mcoll"), text("#mcoll"), text("#mowed [data-owed]"), text("#go"), off("#go"), text("#msg"), percents().includes(true)]).toEqual(["Collateral", "0.1 BTC", "4,000 USD", "Enter an amount", true, "", false]);
+        await until("the account", () => !held().join().includes("—"));
+        expect([text("#l-mcoll"), held(), text("#mowed [data-owed]"), text("#go"), off("#go"), text("#msg"), percents().includes(true)]).toEqual(["Collateral", ["0.1 BTC", "0 USD"], "4,000 USD", "Enter an amount", true, "", false]);
         // ... AND GO AGAIN, the page open
         await rows("it failed again");
         expect(await button()).toEqual([WORDS, true, "Details", "it failed again"]);
@@ -151,7 +153,26 @@ describe("the order forms: an account that could not be read is not an empty one
         await page("margin=empty");
         expect([text("#go"), off("#go"), text("#msg")]).toEqual(["Add funds", false, ""]);
         await page("show=signedout&margin=long");
-        expect([text("#go"), off("#go"), text("#mcoll"), text("#msg")]).toEqual(["Sign in", false, "—", ""]);
+        expect([text("#go"), off("#go"), held(), text("#msg")]).toEqual(["Sign in", false, ["— BTC", "— USD"], ""]);
+    });
+    it("the margin form before the market's account is first said: a dash before each token of the balance and no loan, never the nought of an account with nothing in it; the account's figures once it is said, with nothing pressed", async () => {
+        let say = () => {};
+        await page("margin=long", (m) => {
+            const positions = m.positions.bind(m);
+            // (the market's own account is answered when the test says so; the list of every market at once, as it is)
+            vi.spyOn(m, "positions").mockImplementation((market) => {
+                if (market === null) return positions(market);
+                return (tell) => {
+                    let stop = () => {}, over = false; // prettier-ignore
+                    say = () => void (over || (stop = positions(market)(tell)));
+                    return () => void ((over = true), stop());
+                };
+            });
+        });
+        expect([text("#l-mcoll"), held(), there("#mowed")]).toEqual(["Margin balance", ["— BTC", "— USD"], false]);
+        await act(async () => say());
+        await until("the account", () => !held().join().includes("—"));
+        expect([text("#l-mcoll"), held(), text("#mowed [data-owed]")]).toEqual(["Collateral", ["0.1 BTC", "0 USD"], "4,000 USD"]);
     });
     it("the margin accounts are one thing to the page: the market's own account alone not read, or the list of every market alone, and the form and the Positions pane both say so", async () => {
         const failing = (which: (market: number | null) => boolean) => (m: Dummy) => {

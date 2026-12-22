@@ -64,9 +64,9 @@ describe("the margin screens name a token one way: the page's component", () => 
         const doc = await page("margin=long&type=limit&amount=0.01");
         await until("what the order borrows", () => !!doc.querySelector("#borrows [data-owed] .tok") && !!doc.querySelector("#owedafter [data-owed] .tok") && !!doc.querySelector("#est .tok"));
         const m = await marginMarket(), names = waysToName(m), [btc, usd] = [m.base.id, m.quote.id]; // prettier-ignore
-        // the account: 4,000 USD owed (its interest is a rate: no token in it); 0.1 BTC held
-        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd], [btc]]);
-        expect([one(doc, "#mowed [data-owed]").textContent, one(doc, "#mcoll").textContent]).toEqual(["4,000 USD", "0.1 BTC"]);
+        // the account: 4,000 USD owed (its interest is a rate: no token in it); 0.1 BTC held, and the balance's other line: none of the USD
+        expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd], [btc, usd]]);
+        expect([one(doc, "#mowed [data-owed]").textContent, [...doc.querySelectorAll("#mcoll .of")].map((line) => line.textContent)]).toEqual(["4,000 USD", ["0.1 BTC", "0 USD"]]);
         // the fields: the price and the total in the quote token, the amount and the most of it in the base token
         expect([toks(doc, "#f-price em"), toks(doc, "#mmax"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [btc], [usd]]);
         // the lines: what it borrows, what is owed after it, and what it pays
@@ -354,7 +354,7 @@ describe("the Positions tab's count", () => {
         expect(held.map((p) => [p.market, p.owes, p.held.quote > 0n])).toEqual([[1, null, true]]);
         expect(tab(doc)).toEqual({ says: "Positions", count: null, rows: 0, none: "No open position" });
         // (the collateral is where the page shows collateral: the margin form's head)
-        expect(one(doc, "#mcoll").textContent).toMatch(/^1,000 /);
+        expect([...doc.querySelectorAll("#mcoll .of")].map((line) => line.textContent)).toEqual(["0 BTC", "1,000 USD"]);
         await act(async () => root?.unmount());
         root = null;
         doc = await page("margin=long&atab=positions");

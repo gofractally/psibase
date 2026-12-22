@@ -292,7 +292,7 @@ export function App() {
                 <Trades market={market} />
                 {mode === "MARGIN" ? (
                     <MarginForm
-                        market={market} book={book} position={own} margin={marginSide} orders={orders} setMode={setMode}
+                        market={market} book={book} position={own} answered={accountAnswer !== undefined} margin={marginSide} orders={orders} setMode={setMode}
                         picked={picked} onPending={onPending} onPlaced={(rested) => { if (rested) setAtab("orders"); }} open={setMsheet}
                     />
                 ) : (

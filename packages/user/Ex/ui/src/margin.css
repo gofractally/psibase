@@ -61,18 +61,42 @@
 .liq [data-drift]{font-size:11px;font-weight:450;color:var(--ink2)}
 .stat .liq{align-items:flex-start}
 
-/* the form: how the account stands, above the order */
-.mhead{margin:6px 12px 0;padding:4px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;gap:2px;font-size:13px;background:var(--bg)}
-.mhead>div,.mhead>.lvrow{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:22px}
-.mhead .mlv{display:inline-flex;align-items:center;gap:8px;min-width:0}
-.mhead>div>span:first-child,.mhead>.lvrow>span:first-child{color:var(--ink2);white-space:nowrap}
-.mhead .mcoll{display:inline-flex;align-items:center;gap:2px;min-width:0}
-.mhead .mcoll b{font-weight:550;text-align:right}
-/* (a line of the head with nothing to say: the dash is no figure, and is not written as one) */
+/* the form: how the account stands, above the order.
+   THE HEAD'S HEIGHT IS ONE CONSTANT (margin.tsx): its lines are always there, each is ONE LINE OF TEXT of the one
+   height `--line`, and the balance is two of them, a token each. Nothing a press changes adds a line, takes one
+   away or makes one taller, so nothing under the head moves.
+   NO LINE TAKES A SECOND LINE OF TEXT, at any width. A line is one row of pieces: its name, then (pushed to the
+   right) a figure, its token, a loan's rate. Where the row has not the room, THE TOKEN'S NAME GIVES WAY FIRST, cut
+   with "…" down to its first letters (the whole of it is the token's tip, under the pointer and at a press:
+   token.tsx; a name of five letters or fewer is never cut); only then the line's own name gives way. A FIGURE AND
+   A LOAN'S RATE NEVER GIVE WAY and nothing hides a part of them.
+   (So that the pieces of a figure with its token, and of a loan with its rate, are pieces of the line itself and
+   give way in that order, what groups them has no box of its own here: `display:contents`.) */
+.mhead{--line:22px;--gap:2px;margin:6px 12px 0;padding:4px 10px;border:1px solid var(--line2);border-radius:8px;display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap);font-size:13px;background:var(--bg)}
+.mhead>.mbal{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--gap)}
+.mhead>div:not(.mbal),.mhead>.lvrow,.mhead>.mbal>div{display:flex;align-items:center;height:var(--line);min-width:0;white-space:nowrap}
+.mhead>div>span:first-child,.mhead>.lvrow>span:first-child,.mhead>.mbal>div>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.mhead .mlv{display:inline-flex;align-items:center;gap:8px;flex:none}
+.mhead .liq,.mhead .dim,.mhead .loan .cost{flex:none}
+.mhead .of,.mhead .loan,.mhead .loan [data-owed]{display:contents}
+.mhead .of{font-weight:550}
+.mhead .tok{flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.3em}
+.mhead .tok:has(>.nm.short){flex:none;min-width:0}
+.mhead .loan .cost{margin-left:5px}
+/* (a line of the head with nothing to say, a token the account has none of: no figure, and not written as one) */
 .mhead .dim{font-weight:400}
+/* ON A PHONE THE HEAD IS AS LOW AS IN THE SHORTEST WINDOW OF THREE COLUMNS (the denser form, below, is for three
+   columns under a pointer that hits small things; this is everywhere else). Its five lines always stand, and a
+   phone's height is short of them: with the head lower an order's lines keep room in the window. No press area is
+   made lower by it: a token and the margin level are pressed over 44 px whatever the line's height. */
+@media (max-width:1100px),(pointer:coarse),(pointer:none){ .mhead{--line:20px;--gap:0px;padding-top:3px;padding-bottom:3px} }
 .mhead[data-standing=near]{border-color:var(--warn);background:var(--warn-soft)}
 .mhead[data-standing=under]{border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
-#form .fld>.lrow{display:flex;justify-content:space-between;gap:10px}
+/* THE AMOUNT'S LABEL ROW IS ONE LINE HIGH WHATEVER IT SAYS: "Max" and its figure are a row of their own, each piece
+   at the row's middle. (Set in a line of text, a token's coin stands at the middle of the letters and makes the line
+   a little higher than a dash does: the amount under it would step each time the most is asked again.) */
+#form .fld>.lrow{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}
+#form .fld>.lrow>span+span,#form .lrow b{display:flex;align-items:center;gap:.3em;min-width:0}
 #form .lrow b{color:var(--ink);font-weight:550}
 .tpline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 12px 0;min-height:22px;font-size:13px;color:var(--ink2)}
 /* (the press area stays 44 high; the line does not grow with it) */
@@ -83,7 +107,7 @@
 /* (ex.css dims every span of the summary: what is owed is a figure, its cost the smaller line under it) */
 #form .sum .loan [data-owed]{color:var(--ink)}
 #form .sum .loan .cost{font-size:12px}
-.mhead .loan{text-align:right;line-height:1.2}
+.mhead .loan{line-height:1.2}
 .mhead .loan .cost{font-size:11.5px}
 #form[data-mode=margin] .sum>div>span:first-child{white-space:nowrap}
 /* (with its header and the line under Max the margin form is taller than the spot one: its summary is set closer, so the
@@ -112,9 +136,8 @@
   #form[data-mode=margin]{--d:clamp(0px,calc((940px - 100vh)/18),10px)}
   #form[data-mode=margin] .modes{margin-top:calc(12px - var(--d)*.4)}
   #form[data-mode=margin] .modes button,#form[data-mode=margin] .sides button,#form[data-mode=margin] .types button,#form[data-mode=margin] .check{min-height:calc(44px - var(--d))}
-  #form[data-mode=margin] .mhead{margin-top:calc(6px - var(--d)*.2);padding-top:calc(4px - var(--d)*.2);padding-bottom:calc(4px - var(--d)*.2)}
-  #form[data-mode=margin] .mhead,#form[data-mode=margin] .sum{gap:calc(2px - var(--d)*.1)}
-  #form[data-mode=margin] .mhead>div,#form[data-mode=margin] .mhead>.lvrow{min-height:calc(22px - var(--d)*.2)}
+  #form[data-mode=margin] .mhead{--line:calc(22px - var(--d)*.2);--gap:calc(2px - var(--d)*.1);margin-top:calc(6px - var(--d)*.2);padding-top:calc(4px - var(--d)*.2);padding-bottom:calc(4px - var(--d)*.2)}
+  #form[data-mode=margin] .sum{gap:calc(2px - var(--d)*.1)}
   #form[data-mode=margin] .mhead .mini{margin-top:calc(-9px - var(--d)*.2);margin-bottom:calc(-9px - var(--d)*.2)}
   #form[data-mode=margin] .sides{padding-top:calc(8px - var(--d)*.2)}
   #form[data-mode=margin] .types{padding-top:calc(8px - var(--d)*.4)}

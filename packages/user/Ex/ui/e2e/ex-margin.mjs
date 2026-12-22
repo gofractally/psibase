@@ -86,7 +86,13 @@
 //   - a press-through, pressing only what is in view: an order placed from the margin account; a refused order with
 //     the button off, and the press it offers; where no amount passes, no press that would fail (the refusal's, Max
 //     and its parts) and the press that mends it (Move) in view; collateral moved in;
-//   - a token leaves the margin account: the rows of the form under its head stand where they stood.
+//   - "stays": NOTHING UNDER THE HEAD OF THE MARGIN FORM MOVES: its lines are always there (a dim dash where there is
+//     nothing to say; the balance both tokens of the market, a line each, a dim 0 of one the account has none of),
+//     each one line of text at every width; a second token arriving, a token leaving, a loan opened, paid back in
+//     full, and paid back by the sale of part of the collateral move no line of the head and none of Buy / Sell, the
+//     kinds of order, the amount and the button; with names longer than their place the token's name gives way (cut
+//     with "…", whole in its tip and at a press), never a figure, the rate or the line's own name; and the amount
+//     stands where it stood while the most of an order is not said (a dash at "Max").
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -832,8 +838,14 @@ for (const engine of ENGINES) {
                     return ["#mowed", "#borrows", "#owedafter"].map((id) => {
                         const loan = document.querySelector(id), owed = loan?.querySelector("[data-owed]"), cost = loan?.querySelector(".cost") ?? null;
                         if (!loan || !owed) return { id, there: false };
-                        const o = owed.getBoundingClientRect(), c = cost?.getBoundingClientRect() ?? null, row = loan.parentElement.getBoundingClientRect(), label = loan.parentElement.firstElementChild.getBoundingClientRect(); // prettier-ignore
-                        return { id, there: true, says: [owed.textContent, cost?.textContent ?? null], heard: cost?.getAttribute("aria-label") ?? null, all: loan.textContent, beside: !!c && c.top < o.bottom - 2 && c.bottom > o.top + 2 && c.left >= o.right, gap: c ? Math.round(c.left - o.right) : null, under: !!c && c.top >= o.bottom - 2, row: Math.round(row.height), whole: Math.min(o.left, c?.left ?? o.left) >= label.right && Math.max(o.right, c?.right ?? o.right) <= row.right + 0.5 && row.right <= form.right && o.width > 0 && (!c || c.width > 0) };
+                        // (the money: the figure's letters and its token's box, as one box. In the form's head what groups the
+                        // two has no box of its own; and a name that is cut is as wide as its box, not as its letters.)
+                        const boxes = [...owed.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim()).map((n) => { if (n.nodeType === 1) return n.getBoundingClientRect(); const letters = document.createRange(); letters.selectNodeContents(n); return letters.getBoundingClientRect(); }); // prettier-ignore
+                        const edge = (pick, side) => pick(...boxes.map((b) => b[side]));
+                        const o = { left: edge(Math.min, "left"), right: edge(Math.max, "right"), top: edge(Math.min, "top"), bottom: edge(Math.max, "bottom"), width: edge(Math.max, "right") - edge(Math.min, "left") };
+                        const name = owed.querySelector(".tok .nm"), named = loan.parentElement.firstElementChild; // prettier-ignore
+                        const c = cost?.getBoundingClientRect() ?? null, row = loan.parentElement.getBoundingClientRect(), label = named.getBoundingClientRect(); // prettier-ignore
+                        return { id, there: true, cut: !!name && name.scrollWidth > name.clientWidth, named: named.scrollWidth <= named.clientWidth, rate: !cost || cost.scrollWidth <= cost.clientWidth, says: [owed.textContent, cost?.textContent ?? null], heard: cost?.getAttribute("aria-label") ?? null, all: loan.textContent, beside: !!c && c.top < o.bottom - 2 && c.bottom > o.top + 2 && c.left >= o.right, gap: c ? Math.round(c.left - o.right) : null, under: !!c && c.top >= o.bottom - 2, row: Math.round(row.height), whole: Math.min(o.left, c?.left ?? o.left) >= label.right && Math.max(o.right, c?.right ?? o.right) <= row.right + 0.5 && row.right <= form.right && o.width > 0 && (!c || c.width > 0) };
                     });
                 });
             /** The rates the mock's plugin says now, as the page writes one: the loan's own (null: nothing owed), and the market's of each token. */
@@ -900,7 +912,9 @@ for (const engine of ENGINES) {
             let page = await fresh("margin=long&tokens=long&type=market&amount=0.05");
             await page.waitForSelector("#form #owedafter [data-owed]");
             let read = (await loans(page)).filter((l) => l.there && l.says[1] !== null);
-            ok(read.length === 1 && read.every((l) => l.whole && (l.beside || l.under) && APR.test(l.says[1])) && (narrow || read.some((l) => l.under)), "the margin form, names at their limit: a loan's interest is neither beside the loan nor whole under it, or something is cut (the walk's premise at three columns: the interest does not fit beside its loan)", read);
+            // (the loan that stands, in the form's head: ONE LINE at every width, the rate and the line's own name whole.
+            // Where the line has not the room, in three columns, it is the token's name that gave way; a phone's line has the room.)
+            ok(read.length === 1 && read[0].id === "#mowed" && read[0].whole && read[0].beside && read[0].row <= 24 && APR.test(read[0].says[1]) && read[0].rate && read[0].named && read[0].cut === !narrow, "the margin form, names at their limit: the loan's interest is not beside the loan on its one line, whole; or the token's name is not what gave way (the walk's premise: in three columns a name at its limit is cut, and on a phone it has the room)", read);
             await page.close();
             page = await fresh("margin=none&tokens=long&type=market&amount=0.03");
             await page.waitForSelector("#form #owedafter [data-owed]");
@@ -959,7 +973,12 @@ for (const engine of ENGINES) {
                 ["with a position, a limit order, Advanced open", "margin=long&type=limit&amount=0.01&price=60000", true],
                 ["with a position, a market order, Advanced open", "margin=long&type=market&amount=0.05", true],
             ];
-            const KINDS = narrow ? { [height]: ["fits", "held", "over", "over", "over"] } : { 756: ["fits", "fits", "fits", "over", "held"], 800: ["fits", "fits", "fits", "over", "held"], 900: ["fits", "fits", "fits", "over", "held"] };
+            // (THE HEAD'S FIVE LINES ALWAYS STAND, 22 Dec: the form that opens a position has four lines more over its own
+            // than it had, the form with a position one more. On a phone the first no longer fits and its lines are held;
+            // in windows 756 and 800 high the limit order with a position no longer fits and its lines are held.)
+            const KINDS = narrow ? { [height]: ["held", "held", "over", "over", "over"] } : { 756: ["fits", "fits", "held", "over", "held"], 800: ["fits", "fits", "held", "over", "held"], 900: ["fits", "fits", "fits", "over", "held"] };
+            // (the order the exchange would refuse, Advanced closed and open: measured likewise)
+            const REFUSED = narrow ? { [height]: ["held"] } : { 756: ["fits", "held"], 800: ["fits", "held"], 900: ["fits", "held"] };
             const measure = (page) =>
                 page.evaluate(() => {
                     const form = document.querySelector("#form"), lines = document.querySelector("#mlines"), box = document.querySelector("#gobox").getBoundingClientRect(), f = form.getBoundingClientRect(), l = lines.getBoundingClientRect(), style = getComputedStyle(lines); // prettier-ignore
@@ -1033,6 +1052,7 @@ for (const engine of ENGINES) {
                         return { pieces, text: +(most.getBoundingClientRect().left + (parseFloat(getComputedStyle(most).paddingLeft) || 0)).toFixed(1), label: +label.left.toFixed(1), inner: [+(form.left + 12).toFixed(1), +(form.right - 12).toFixed(1)] };
                     });
                     ok(at.lines >= 3 && offer.pieces.length === 2, `${cell}: the walk's premise, three lines and an offer of two pieces (the most, and what it borrows)`, { at, offer });
+                    ok(kindOf(at) === REFUSED[high][adv ? 1 : 0], `${cell}: the walk's premise, the cell as it was measured (${REFUSED[high][adv ? 1 : 0]}: its lines ${kindOf(at) === "fits" ? "fit" : kindOf(at) === "held" ? "do not fit and the window has room for one of them or more" : "have no room for one of them"})`, at);
                     ok(at.cut.length === 0 && (at.held ? whole(at) && at.seen.length === at.fit && at.bottom <= at.window + 0.5 : at.set === ""), `${cell}: a line of the form is cut (by the lines' box, or by the button's box over it), or the held box does not end at the foot of the last line the window has room for`, at);
                     ok(Math.abs(offer.text - offer.label) <= 1 && offer.pieces.every((o) => o.boxes === 1 && o.left >= offer.inner[0] - 10.5 && o.right <= offer.inner[1] + 0.5), `${cell}: what the refusal offers does not begin where the form's labels begin, or a piece of it is broken or leaves the form`, offer);
                     ok(Math.abs(offer.pieces[0].mid - offer.pieces[1].mid) <= 3, `${cell}: the most and what it borrows do not stand on one line, with the width for both`, offer);
@@ -1630,7 +1650,7 @@ for (const engine of ENGINES) {
                     for (const e of copy.querySelectorAll("#details, script, style")) e.remove();
                     return {
                         go: go.textContent, off: go.disabled, whole: go.scrollWidth <= go.clientWidth + 1 && b.left >= box.left && b.right <= box.right && b.bottom <= innerHeight && !!top && go.contains(top),
-                        coll: document.querySelector("#mcoll")?.textContent ?? null, owed: !!document.querySelector("#mowed"), avail: document.querySelector("#avail")?.textContent ?? null, max: document.querySelector("#mmax")?.textContent ?? null,
+                        coll: [...document.querySelectorAll("#mcoll .of")].map((line) => line.textContent).join(" | "), owed: !!document.querySelector("#mowed"), avail: document.querySelector("#avail")?.textContent ?? null, max: document.querySelector("#mmax")?.textContent ?? null,
                         parts: [...document.querySelectorAll("#form .pct button")].map((x) => x.disabled), typed: document.querySelector("#amount").value, raw: document.querySelector("#msg .raw")?.textContent ?? null,
                         badge: document.querySelector("#live .badge")?.textContent ?? null, dialog: !!document.querySelector("#dlg"), toast: document.querySelector("#toast")?.textContent ?? null,
                         said: copy.textContent.split(words).length - 1, plumbing: copy.textContent.includes(why), at: [Math.round(b.left + b.width / 2), Math.round(b.top + b.height / 2)],
@@ -1658,7 +1678,7 @@ for (const engine of ENGINES) {
             await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
             let at = await form(page);
             ok(at.go === WORDS && at.off && at.whole, "the margin form, the account not read: the button is not off, whole and in view, with the words", at);
-            ok(at.coll === "—" && !at.owed && at.max === "—" && at.parts.every((x) => x), "the margin form, the account not read: a figure of the account is drawn, or something fills an amount", at);
+            ok(at.coll === "— BTC | — USD" && !at.owed && at.max === "—" && at.parts.every((x) => x), "the margin form, the account not read: a figure of the account is drawn, or something fills an amount", at);
             ok(at.said === 1 && !at.plumbing && at.badge === "Not live", "the margin form, the account not read: the words are not said once, or the wallet's own words are in view, or the page says it is live", at);
             await pressAt(page, at.at);
             await pressAt(page, await centre(page, "#form .pct button:last-child"));
@@ -1674,18 +1694,18 @@ for (const engine of ENGINES) {
             ok(opened.there && opened.top >= 0 && opened.under <= 0 && opened.onTop, "the margin form, the account not read: what Details opens is not in view", opened);
             // THE ROWS COME AT REFRESH (the top bar's, in view): the form is the account's, with no reload
             await tapNow(page, "#refresh");
-            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            await until(page, () => !!document.querySelector("#mcoll .of") && !document.querySelector("#mcoll").textContent.includes("—"));
             at = await form(page);
-            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.max !== "—" && at.parts.every((x) => !x) && at.said === 0 && at.badge === "Live" && at.raw === null, "the margin form: Refresh did not bring the account, with no reload", at);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC | 0 USD" && at.owed && at.max !== "—" && at.parts.every((x) => !x) && at.said === 0 && at.badge === "Live" && at.raw === null, "the margin form: Refresh did not bring the account, with no reload", at);
             // ... AND THEY GO AND COME WITH THE PAGE OPEN, nothing pressed
             await rows(page, WHY);
             await until(page, (words) => document.querySelector("#go")?.textContent === words, WORDS);
             at = await form(page);
-            ok(at.go === WORDS && at.off && at.coll === "—" && !at.owed && at.badge === "Not live", "the margin form: the account lost with the page open is not said so", at);
+            ok(at.go === WORDS && at.off && at.coll === "— BTC | — USD" && !at.owed && at.badge === "Not live", "the margin form: the account lost with the page open is not said so", at);
             await rows(page, null);
-            await until(page, () => document.querySelector("#mcoll")?.textContent !== "—");
+            await until(page, () => !!document.querySelector("#mcoll .of") && !document.querySelector("#mcoll").textContent.includes("—"));
             at = await form(page);
-            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC" && at.owed && at.badge === "Live", "the margin form: the account back with the page open is not drawn", at);
+            ok(at.go === "Enter an amount" && at.coll === "0.1 BTC | 0 USD" && at.owed && at.badge === "Live", "the margin form: the account back with the page open is not drawn", at);
             await page.close();
 
             // THE SPOT FORM: Available is no nought, no Deposit is offered, the button off and saying so
@@ -2010,37 +2030,183 @@ for (const engine of ENGINES) {
             ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
             await other.close();
         }
-        // ---- NO ROW OF THE FORM MOVES UNDER A PRESS WHEN A TOKEN LEAVES THE MARGIN ACCOUNT. What the account holds
-        // stands in the form's head on one line where both tokens fit beside the label, and on two where they do not
-        // (long names here, so that it is two at every width walked: the walk's premise, measured). One of the two is
-        // moved out with the Transfer dialog. The line then names one token and keeps the height it had: Buy / Sell,
-        // the row of the kinds of order, the amount and Advanced stand where they stood, and the page is not scrolled.
+        // ---- "stays": NOTHING UNDER THE HEAD OF THE MARGIN FORM MOVES, WHATEVER THE ACCOUNT DOES. The head's height is one
+        // constant. Its lines are always there: Borrowed, the balance's two (both tokens of the market, the base token
+        // first; one the account has none of says 0, dim), Margin level and Liq. price, each a dim dash where there is
+        // nothing to say; and each is one line of text at every width. WALKED AS ONE ACCOUNT'S DAY, with the names as
+        // they are and with names longer than their place: a second token arrives (a transfer in); a token leaves (all of it
+        // out); a loan is opened (a market purchase of more than the account holds); it is paid back in full (the sale
+        // of what was bought); a loan is opened again and paid back by the sale of PART of the collateral, which
+        // leaves a good part of both tokens in the account. Before and after each, measured as a person finds the form (the same side
+        // and kind chosen, no amount typed): the lines of the head, Buy / Sell, the row of the kinds of order, the
+        // amount and the button stand where they stood, and the page is not scrolled.
+        // NO LINE TAKES A SECOND LINE OF TEXT: in every state walked each line is as high as every other, every piece
+        // of a line stands within its line and within the head with none over another, a figure and a loan's rate are
+        // whole, and so is the line's own name. A token's name that does not fit is cut with "…": the whole of it is
+        // the token's tip, and shows at a press on the token.
         if (part("stays") && !keptOnly) {
-            const page = await fresh("margin=both&tokens=long");
-            await page.waitForSelector("#mcoll .tok");
-            const stands = () =>
-                page.evaluate(() => {
-                    const box = (s) => document.querySelector(s).getBoundingClientRect(), tenth = (v) => Math.round(v * 10) / 10; // prettier-ignore
-                    const rows = [["Buy / Sell", "#form .sides"], ["the kinds of order", "#form .types"], ["the amount", "#amount"], ["Advanced", "#adv"]].map(([name, s]) => [name, tenth(box(s).top)]);
-                    return { tokens: document.querySelectorAll("#mcoll .tok").length, line: tenth(document.querySelector("#l-mcoll").parentElement.getBoundingClientRect().height), words: tenth(box("#l-mcoll").height), rows, scrolled: Math.round(window.scrollY) };
-                });
-            await page.locator("#mmove").scrollIntoViewIfNeeded();
-            const before = await stands();
-            ok(before.tokens === 2 && before.line > before.words * 1.6, "the walk's premise: with both tokens held, the balance in the margin form's head takes two lines", before);
-            await tap(page, "#mmove");
-            await page.waitForSelector("#dlg #mv-amt");
-            await tap(page, "#mv-swap");
-            await page.waitForFunction(() => document.querySelector("#dlg #mv")?.getAttribute("data-from") === "MARGIN");
-            // (the quote token, of which the account holds a little that a purchase left over: all of it leaves)
-            await tap(page, '#mv-token [data-v="2"]');
-            await page.waitForFunction(() => document.querySelector('#mv-token [data-v="2"]')?.getAttribute("aria-pressed") === "true" && !!document.querySelector("#mv-avail"));
-            await tap(page, "#mv-max");
-            await page.waitForFunction(() => document.querySelector("#mv-amt").value !== "" && !document.querySelector("#dlg #ok").disabled);
-            await tap(page, "#dlg #ok");
-            await page.waitForFunction(() => !document.querySelector("#dlg") && document.querySelectorAll("#mcoll .tok").length === 1);
-            const after = await stands();
-            ok(after.tokens === 1 && JSON.stringify(after.rows) === JSON.stringify(before.rows) && after.scrolled === before.scrolled, "a token left the margin account, and the rows of the form under its head did not stay where they stood", { before, after });
-            await page.close();
+            // (the sample market's two tokens, as the mock numbers them: the base token, BTC, and the quote token, USD)
+            const BASE = "3", QUOTE = "2"; // prettier-ignore
+            for (const [names, query] of [["the names as they are", ""], ["names longer than their place", "&tokens=longest"]]) {
+                const page = await fresh("margin=none&type=market" + query);
+                await page.waitForSelector("#mcoll .tok");
+                /**
+                 * A press as a person's, who presses a control where it stands: at its own place while it is wholly in
+                 * the window and on top there, so that nothing is scrolled for it (a control out of the window is
+                 * scrolled to first, as a person would). What scrolls after such a press, the page scrolled.
+                 */
+                const touch = async (selector) => {
+                    const it = await page.evaluate((s) => {
+                        const e = document.querySelector(s), b = e?.getBoundingClientRect(); // prettier-ignore
+                        if (!b) return null;
+                        const x = b.left + b.width / 2, y = b.top + b.height / 2, top = document.elementFromPoint(x, y); // prettier-ignore
+                        return { x, y, within: b.width > 0 && b.top >= 0 && b.bottom <= innerHeight && b.left >= 0 && b.right <= innerWidth && !!top && e.contains(top) };
+                    }, selector);
+                    if (!it?.within) return tap(page, selector);
+                    await page.mouse.click(it.x, it.y);
+                };
+                const stands = (of = page) =>
+                    of.evaluate(() => {
+                        const tenth = (v) => Math.round(v * 10) / 10, ink = (e) => getComputedStyle(e).color; // prettier-ignore
+                        const head = document.querySelector("#mhead"), box = head.getBoundingClientRect(), lines = [...head.querySelectorAll(":scope > div:not(.mbal), :scope > .lvrow, :scope > .mbal > div")]; // prettier-ignore
+                        /** The pieces of a line, in their order: its name, and after it each thing that has a box of its own (a figure is a text that stands by itself among them). */
+                        const pieces = (line) => {
+                            const found = [];
+                            const within = (node) => {
+                                for (const child of node.childNodes) {
+                                    if (child.nodeType === 3 && child.textContent.trim()) { const all = document.createRange(); all.selectNodeContents(child); found.push(["a figure", all.getBoundingClientRect()]); } // prettier-ignore
+                                    else if (child.nodeType === 1 && getComputedStyle(child).display === "contents") within(child);
+                                    else if (child.nodeType === 1) found.push([child === line.children[0] ? "the line's name" : child.matches(".tok") ? "a token" : child.matches(".cost") ? "the rate" : "what the line says", child.getBoundingClientRect()]);
+                                }
+                            };
+                            within(line);
+                            return found.filter(([, b]) => b.width > 0);
+                        };
+                        /** What of a line does not stand where it should: outside its line, outside the head, or over the piece after it. */
+                        const astray = lines.flatMap((line) => {
+                            const l = line.getBoundingClientRect(), all = pieces(line), name = line.children[0].textContent || "the balance's second line"; // prettier-ignore
+                            return all.flatMap(([what, b], i) => [
+                                ...(b.top < l.top - 1.5 || b.bottom > l.bottom + 1.5 ? [`${name}: ${what} stands outside its line`] : []),
+                                ...(b.left < box.left - 0.5 || b.right > box.right + 0.5 ? [`${name}: ${what} stands outside the head`] : []),
+                                ...(i + 1 < all.length && b.right > all[i + 1][1].left + 0.5 ? [`${name}: ${what} stands over ${all[i + 1][0]}`] : []),
+                            ]);
+                        });
+                        const rate = head.querySelector(".cost");
+                        return {
+                            lines: lines.map((line) => [line.children[0].textContent, line.children[1].textContent.replace(/\s+/g, " ").trim()]), dim: lines.map((line) => line.children[1].classList.contains("dim")),
+                            inks: lines.map((line) => ink(line.children[1])), name: ink(lines[0].children[0]), held: [...head.querySelectorAll("#mcoll .tok")].map((token) => token.getAttribute("data-tok")),
+                            tops: lines.map((line) => tenth(line.getBoundingClientRect().top)), highs: lines.map((line) => tenth(line.getBoundingClientRect().height)),
+                            rows: [["Buy / Sell", "#form .sides"], ["the kinds of order", "#form .types"], ["the amount", "#amount"], ["the button", "#go"]].map(([name, s]) => [name, tenth(document.querySelector(s).getBoundingClientRect().top)]),
+                            astray, whole: lines.map((line) => line.children[0].scrollWidth <= line.children[0].clientWidth), rate: rate ? rate.scrollWidth <= rate.clientWidth : null,
+                            tokens: [...head.querySelectorAll(".tok")].map((token) => { const nm = token.querySelector(".nm"); return { says: nm.textContent, cut: nm.scrollWidth > nm.clientWidth, dots: getComputedStyle(nm).textOverflow === "ellipsis", tip: token.getAttribute("title") }; }),
+                            owes: !!document.querySelector("#mowed"), side: document.querySelector("#form .sides [aria-pressed=true]").textContent, typed: document.querySelector("#amount").value, scrolled: Math.round(window.scrollY),
+                            most: document.querySelector("#mmax")?.textContent ?? null,
+                        }; // prettier-ignore
+                    });
+                const stood = (x, y) => JSON.stringify([x.tops, x.rows, x.scrolled]) === JSON.stringify([y.tops, y.rows, y.scrolled]);
+                /** The two lines of the balance: what each says, without its token's name ("0", "1,000"). */
+                const funds = (at) => [at.lines[1][1], at.lines[2][1]].map((says) => says.split(" ")[0]);
+                /**
+                 * A STATE OF THE HEAD IS SOUND: its five lines by their names, the three of a loan a dash where nothing is
+                 * owed and a figure where a loan stands; the balance both tokens, the base token first, a 0 dim and a figure
+                 * not; every line one line of text, as high as every other, each piece where it should stand; the lines'
+                 * names and the rate whole; a name that is cut, cut with "…" and whole in its token's tip.
+                 */
+                const sound = (at, state) => {
+                    const dash = at.lines.map(([, says]) => says === "—");
+                    ok(JSON.stringify(at.lines.map(([name]) => name)) === JSON.stringify(["Borrowed", at.owes ? "Collateral" : "Margin balance", "", "Margin level", "Liq. price"]) && dash[0] === !at.owes && dash[3] === !at.owes && dash[4] === !at.owes, `${names}, ${state}: the head of the margin form does not have its five lines (Borrowed, the balance's two, Margin level, Liq. price), the three of a loan a dash while nothing is owed and a figure while a loan stands`, at.lines);
+                    ok(JSON.stringify(at.held) === JSON.stringify([BASE, QUOTE]) && [1, 2].every((i) => /^[\d,.]+ \S/.test(at.lines[i][1]) && (funds(at)[i - 1] === "0") === at.dim[i]), `${names}, ${state}: the balance is not both tokens of the market, the base token first, a line each, a token the account has none of a dim 0 and no other line dim`, { lines: at.lines.slice(1, 3), dim: at.dim.slice(1, 3), tokens: at.held });
+                    ok(at.highs.every((high) => high === at.highs[0]) && at.astray.length === 0, `${names}, ${state}: a line of the head is not one line of text as high as every other, or a piece of a line stands outside its line, outside the head or over the next piece`, { highs: at.highs, astray: at.astray });
+                    ok(at.whole.every((x) => x) && at.rate !== false && at.tokens.every((token) => !token.cut || (token.dots && (token.tip ?? "").includes(token.says))), `${names}, ${state}: a line's own name or a loan's rate is cut; or a token's name that does not fit is not cut with "…", or its whole is not the token's tip`, { names: at.whole, rate: at.rate, tokens: at.tokens });
+                };
+                /** One move with the Transfer dialog, of the base token: into the margin account (an amount typed) or out of it (all of it, with Max). */
+                const move = async (out, amount) => {
+                    await touch("#mmove");
+                    await page.waitForSelector("#dlg #mv-amt");
+                    if (out) {
+                        await touch("#mv-swap");
+                        await page.waitForFunction(() => document.querySelector("#dlg #mv")?.getAttribute("data-from") === "MARGIN");
+                    }
+                    await touch(`#mv-token [data-v="${BASE}"]`);
+                    await page.waitForFunction((token) => document.querySelector(`#mv-token [data-v="${token}"]`)?.getAttribute("aria-pressed") === "true" && !!document.querySelector("#mv-avail"), BASE);
+                    if (out) await touch("#mv-max");
+                    else await page.locator("#mv-amt").fill(amount);
+                    await page.waitForFunction(() => document.querySelector("#mv-amt").value !== "" && !document.querySelector("#dlg #ok").disabled);
+                    await touch("#dlg #ok");
+                    await page.waitForFunction((gone) => !document.querySelector("#dlg") && document.querySelector("#mcoll > div .of").classList.contains("dim") === gone, out);
+                };
+                /** A market order of the side chosen, of an amount, typed and pressed as a person does; until the head says a loan (or none) and the amount is empty again. */
+                const order = async (amount, owes) => {
+                    await touch("#amount");
+                    await page.keyboard.type(amount);
+                    await page.waitForFunction(() => !document.querySelector("#go").disabled);
+                    await touch("#go");
+                    await page.waitForFunction((owes) => !!document.querySelector("#mowed") === owes && document.querySelector("#amount").value === "", owes);
+                };
+                const side = async (sell) => {
+                    await touch(sell ? "#form .sides .s" : "#form .sides .b");
+                    await page.waitForFunction((sell) => document.querySelector(sell ? "#form .sides .s" : "#form .sides .b").getAttribute("aria-pressed") === "true", sell);
+                };
+
+                // NOTHING OWED, ONE TOKEN HELD (1,000 of the quote token): the dashes are in the dim ink of the lines' names, and so is the 0
+                const one = await stands();
+                sound(one, "nothing owed, one token held");
+                ok(!one.owes && JSON.stringify(funds(one)) === JSON.stringify(["0", "1,000"]) && one.side === "Buy" && one.typed === "", "the walk's premise: the account holds 1,000 of the quote token alone and owes nothing, and the form opens on Buy with no amount", one.lines);
+                ok([0, 1, 3, 4].every((i) => one.inks[i] === one.name) && one.inks[2] !== one.name, `${names}: a dash of the head, or the 0 of a token the account has none of, is not in the dim ink of the lines' names; or a figure is`, { inks: one.inks, name: one.name });
+                // THE MOST OF AN ORDER NOT SAID (an account with nothing in it: a dash at "Max", and no token beside it): the
+                // lines of the head and every row of the form stand where they stand with the most said
+                const bare = await fresh("margin=empty&type=market" + query);
+                await bare.waitForSelector("#mcoll .tok");
+                const none = await stands(bare);
+                sound(none, "nothing in the account");
+                ok(none.most === "—" && one.most !== null && one.most !== "—" && JSON.stringify(funds(none)) === JSON.stringify(["0", "0"]), "the walk's premise: an account with nothing in it has no most of an order (a dash at Max), and one with 1,000 of the quote token has", { nothing: [none.most, none.lines], some: one.most });
+                ok(stood(one, none), `${names}: with the most of an order not said (an account with nothing in it), the lines of the head, Buy / Sell, the kinds of order, the amount and the button do not all stand where they stand with the most said`, { said: one, unsaid: none });
+                await bare.close();
+                // A SECOND TOKEN ARRIVES: 0.15 of the base token is moved in
+                await move(false, "0.15");
+                const both = await stands();
+                sound(both, "nothing owed, both tokens held");
+                ok(JSON.stringify(funds(both)) === JSON.stringify(["0.15", "1,000"]) && stood(one, both), `${names}: a second token arrived in the margin account, and the lines of the head, Buy / Sell, the kinds of order, the amount and the button did not all stay where they stood`, { before: one, after: both });
+                // A TOKEN LEAVES: all of the base token is moved out
+                await move(true);
+                const left = await stands();
+                sound(left, "nothing owed, a token gone");
+                ok(JSON.stringify(funds(left)) === JSON.stringify(["0", "1,000"]) && stood(both, left), `${names}: a token left the margin account, and the lines of the head, Buy / Sell, the kinds of order, the amount and the button did not all stay where they stood`, { before: both, after: left });
+                // A LOAN IS OPENED: 0.03 of the base token at the market costs more than the 1,000 the account holds
+                await order("0.03", true);
+                const opened = await stands();
+                sound(opened, "a loan opened");
+                ok(opened.owes && opened.side === "Buy" && JSON.stringify(funds(opened)) === JSON.stringify(["0.03", "0"]) && stood(left, opened), `${names}: a loan was opened, and the lines of the head, Buy / Sell, the kinds of order, the amount and the button did not all stay where they stood`, { before: left, after: opened });
+                // IT IS PAID BACK IN FULL: what was bought is sold (0.0299: the sale and its fee, which is taken in the token
+                // sold, are within the 0.03 the account holds; a sale of more would be a sale on loan)
+                await side(true);
+                const owing = await stands();
+                await order("0.0299", false);
+                const paid = await stands();
+                sound(paid, "the loan paid back in full");
+                ok(owing.owes && !paid.owes && stood(owing, paid), `${names}: the loan was paid back in full, and the lines of the head, Buy / Sell, the kinds of order, the amount and the button did not all stay where they stood`, { before: owing, after: paid });
+                // A LOAN AGAIN, PAID BACK BY THE SALE OF PART OF THE COLLATERAL: 0.02 of the 0.03 bought pays it, and both tokens are left
+                await side(false);
+                await order("0.03", true);
+                await side(true);
+                const again = await stands();
+                sound(again, "a loan, before the sale of part of the collateral");
+                await order("0.02", false);
+                const part2 = await stands();
+                sound(part2, "the loan paid back by the sale of part of the collateral");
+                ok(again.owes && !part2.owes && funds(part2)[0] !== "0" && funds(part2)[1] !== "0" && stood(again, part2), `${names}: the loan was paid back by the sale of part of the collateral (both tokens are left), and the lines of the head, Buy / Sell, the kinds of order, the amount and the button did not all stay where they stood`, { before: again, after: part2 });
+                // A NAME THAT IS CUT IS WHOLE AT A PRESS ON ITS TOKEN (names longer than their place: each is cut wherever it stands)
+                if (query) {
+                    // (nothing is owed here: the head's tokens are the balance's two, the quote token the second)
+                    const pressed = part2.tokens[1];
+                    ok(part2.tokens.length === 2 && pressed.cut, "the walk's premise, names longer than their place: the quote token's name in the balance is cut", part2.tokens);
+                    await touch(`#mcoll .tok[data-tok="${QUOTE}"]`);
+                    const tip = await page.waitForSelector("#mcoll .tok .whole", { timeout: 3000 }).then(() => page.evaluate(() => { const whole = document.querySelector("#mcoll .tok .whole"), b = whole.getBoundingClientRect(); return { says: whole.textContent, within: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight }; }), () => null); // prettier-ignore
+                    ok(tip !== null && tip.says.includes(pressed.says) && tip.within, "names longer than their place: a press on a token whose name is cut does not show the whole of the name, within the window", { tip, name: pressed.says });
+                    await page.keyboard.press("Escape");
+                }
+                await page.close();
+            }
         }
 
         if (ONLY) {

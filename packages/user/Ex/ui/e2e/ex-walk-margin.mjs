@@ -247,6 +247,8 @@ try {
     };
     let called = ["", ""]; // what the page calls the market's two tokens
     const held = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].filter(([v]) => v > 0n).map(([v, places, name]) => `${reads(v, places)} ${name}`).join(" · ") || "—"; // prettier-ignore
+    /** What the margin form's head says an account holds: BOTH tokens of the market, a line each (here joined), one it has none of as 0. */
+    const inHead = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].map(([v, places, name]) => `${reads(v, places)} ${name}`).join(" · "); // prettier-ignore
     const addressOf = (x) => x.scope.evaluate(() => location.search);
     const asks = (search) => Object.fromEntries(new URLSearchParams(search));
     /** The exchange's frame under the dock, as Home has it now (a reload, Back and Forward may make it anew). */
@@ -282,7 +284,9 @@ try {
     /** The margin form's head, as it stands. */
     const head = async (x) => {
         await x.section("order");
-        return { label: await x.text("#l-mcoll"), coll: await x.text("#mcoll"), owed: await x.text("#mowed [data-owed]"), apr: await x.text("#mowed [data-apr]"), level: await x.text("#mlevel b"), liq: await x.text("#mliqnow"), go: await x.text("#go") };
+        // (the balance: its two lines, a token each, joined as the walk's lines write them)
+        const coll = (await x.scope.locator("#mcoll .of").evaluateAll((lines) => lines.map((line) => line.textContent.replace(/\s+/g, " ").trim()))).join(" · ");
+        return { label: await x.text("#l-mcoll"), coll, owed: await x.text("#mowed [data-owed]"), apr: await x.text("#mowed [data-apr]"), level: await x.text("#mlevel b"), liq: await x.text("#mliqnow"), go: await x.text("#go") };
     };
     /** The places of the market's price line. */
     const places = async (x) => ((await x.text("#last")).split(".")[1] ?? "").length;
@@ -618,8 +622,9 @@ try {
             await until("the form knows the person", async () => !["", "Sign in"].includes(await x.text("#go")), 30000);
             const row = await x.scope.locator("#form .types button").evaluateAll((all) => all.map((b) => b.textContent.trim()));
             hold(p, row.join(", ") === "Limit, Market, Transfer" && (await x.count("#form .types #mmove")) === 1, `(3) TRANSFER DOES NOT STAND BESIDE LIMIT AND MARKET: the row of the kinds of order is "${row.join(", ")}"`);
-            const h = await head(x);
-            hold(p, h.label === "Margin balance" && h.coll === "—" && h.owed === "" && h.go === "Add funds", `(3) THE HEAD OF AN EMPTY MARGIN ACCOUNT: "${h.label}" "${h.coll}", owed "${h.owed}", the button "${h.go}"`);
+            // (until the account is said the balance's lines say a dash before each token: the head is read once it is)
+            const h = await until("the head says the margin account", async () => ((await head(x)).coll.includes("—") ? undefined : head(x)), 30000).catch(() => head(x));
+            hold(p, h.label === "Margin balance" && h.coll === inHead([0n, 0n]) && h.owed === "" && h.go === "Add funds", `(3) THE HEAD OF AN EMPTY MARGIN ACCOUNT: "${h.label}" "${h.coll}", owed "${h.owed}", the button "${h.go}"`);
             return `the address: "${address}"; the kinds of order: ${row.join(", ")}; the head: ${h.label} ${h.coll}; the button: "${h.go}"`;
         });
         const [putToken, putKey, putPlaces, putName, putText] = plan.put;
@@ -642,7 +647,7 @@ try {
             paidIn(who, putToken, amount);
             await did(who, "toMargin", { market: MM, token: theirs(putToken), amount: String(amount) });
             const now = play().of(who);
-            const coll = await shows(p, `${N}'s margin balance in the form's head after the transfer`, async () => (await head(x)).coll, held(now.held));
+            const coll = await shows(p, `${N}'s margin balance in the form's head after the transfer`, async () => (await head(x)).coll, inHead(now.held));
             hold(p, (await head(x)).label === "Margin balance", `(3) THE HEAD OF AN ACCOUNT THAT OWES NOTHING SAYS "${(await head(x)).label}", not "Margin balance"`);
             const table = await balances(p, x, who, `after ${N}'s transfer to Margin`);
             return `the dialog: "${says.slice(0, 200)}" (it proposed ${proposed === String(SILVER) ? "argent" : "aurum"}); the wallet: ${sentence(asked[0])}; THE WALLET'S QUESTIONS: ${read ? "1 to let the exchange read (once a person), " : ""}${asked.length} for the transfer; the head: Margin balance ${coll}; ${table}; ${tally(p, pushes)}`;
@@ -695,7 +700,7 @@ try {
             said.owed = await shows(p, `${N}'s head ${when}: Borrowed`, async () => (await head(x)).owed, `${reads(o.amount, PQ)} ${called[1]}`);
             said.apr = await shows(p, `${N}'s head ${when}: the loan's rate`, async () => (await head(x)).apr, `@ ${pct(o.ratePpm)} APR`);
             hold(p, /^@ \d+\.\d\d% APR$/.test(said.apr), `(3) THE LOAN LINE DOES NOT READ "@ x% APR": "${said.owed} ${said.apr}"`);
-            said.coll = await shows(p, `${N}'s head ${when}: Collateral`, async () => `${(await head(x)).label} ${(await head(x)).coll}`, `Collateral ${held(now.held)}`);
+            said.coll = await shows(p, `${N}'s head ${when}: Collateral`, async () => `${(await head(x)).label} ${(await head(x)).coll}`, `Collateral ${inHead(now.held)}`);
             said.level = await shows(p, `${N}'s head ${when}: Margin level`, async () => (await head(x)).level, times(o.level));
             said.liq = await shows(p, `${N}'s head ${when}: Liq. price`, async () => (await head(x)).liq, `≈ ${priced(o.at, d)}`);
             await x.atab("positions");
@@ -831,7 +836,7 @@ try {
             const none = await until("no open position", async () => ((await x.count("#positions")) === 0 ? x.text("#nopos") : undefined), 20000).catch(() => "");
             hold(p, none === "No open position", `(5) WITH ALL PAID BACK THE POSITIONS TAB STILL SHOWS A POSITION: "${await x.text("#positions")}"`);
             await shot(p, p.page, "5-after-paying-back-all");
-            const coll = await shows(p, `${N}'s head after paying back all`, async () => `${(await head(x)).label} ${(await head(x)).coll}`, `Margin balance ${held(now.held)}`);
+            const coll = await shows(p, `${N}'s head after paying back all`, async () => `${(await head(x)).label} ${(await head(x)).coll}`, `Margin balance ${inHead(now.held)}`);
             const h = await head(x);
             hold(p, h.owed === "" && h.level === "" && h.liq === "", `(5) WITH NOTHING OWED THE HEAD STILL SAYS a loan: Borrowed "${h.owed}", level "${h.level}", Liq. price "${h.liq}"`);
             await shot(p, p.page, "5-form-after-paying-back-all");
@@ -930,8 +935,8 @@ try {
             const now = play().of(who);
             hold(p, now.held.join() === "0,0", `(5) THE MODEL STILL HAS ${now.held.join(" and ")} atoms in ${N}'s margin account after everything was moved out`);
             const table = await balances(p, x, who, "after everything was moved out of Margin");
-            const h = await head(x);
-            hold(p, h.label === "Margin balance" && h.coll === "—" && h.go === "Add funds", `(5) THE HEAD OF THE EMPTIED ACCOUNT: "${h.label}" "${h.coll}", the button "${h.go}"`);
+            const h = await until("the head of the emptied account", async () => ((await head(x)).coll === inHead([0n, 0n]) ? head(x) : undefined), 30000).catch(() => head(x));
+            hold(p, h.label === "Margin balance" && h.coll === inHead([0n, 0n]) && h.go === "Add funds", `(5) THE HEAD OF THE EMPTIED ACCOUNT: "${h.label}" "${h.coll}", the button "${h.go}"`);
             await shot(p, p.page, "5-everything-back-in-the-wallet");
             return `${said.join("; ")}; ${table}; the head: ${h.label} ${h.coll}, the button "${h.go}"; ${tally(p, pushes)}`;
         });

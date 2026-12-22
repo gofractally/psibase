@@ -36,6 +36,8 @@ const settle = async () => {
 };
 const text = (selector: string) => document.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
 const press = (selector: string) => act(async () => (document.querySelector(selector) as HTMLElement).click());
+/** The balance in the margin form's head: its two lines, a token each, as they read. */
+const held = () => [...document.querySelectorAll("#mcoll .of")].map((line) => line.textContent!.replace(/\s+/g, " ").trim());
 const type = async (selector: string, value: string) => {
     const input = document.querySelector(selector) as HTMLInputElement;
     await act(async () => {
@@ -193,7 +195,7 @@ describe("the margin order form, on a network", () => {
         expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), document.querySelector(".pct"), document.querySelector("#tpline")]).toEqual([["Limit", "Market", "Transfer"], null, null, null]);
         // THE LOAN THAT STANDS says its rate, the loan's own as an APR, after an "@" on the line of what is owed: no money a day.
         expect([text("#mowed"), document.querySelector("#mowed .cost")!.getAttribute("aria-label")]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, `interest ${apr(owes.rate_ppm)}`]);
-        expect([text("#mowed [data-owed]"), text("#mowed .cost"), text("#mcoll")]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
+        expect([text("#mowed [data-owed]"), text("#mowed .cost"), held()]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, [coin(position.held.base, 1), coin(position.held.quote, 2)]]);
         // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone)
         expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", coin(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
@@ -1478,7 +1480,7 @@ describe("the entries to the transfer, and the word collateral", () => {
         opened = [];
         const funded: Position = { ...position, owes: null };
         await mount("", LIVE, hold(funded), formWith(funded, opened));
-        expect([text("#l-mcoll"), text("#mcoll"), /collateral/i.test(text("#mhead") ?? "")]).toEqual(["Margin balance", coin(position.held.base, 1) + " · " + coin(position.held.quote, 2), false]);
+        expect([text("#l-mcoll"), held(), /collateral/i.test(text("#mhead") ?? "")]).toEqual(["Margin balance", [coin(position.held.base, 1), coin(position.held.quote, 2)], false]);
         // (a loan stands: what the account holds is its collateral)
         await mount("", LIVE, hold(position), formWith(position, opened));
         expect([text("#l-mcoll"), text("#mmove")]).toEqual(["Collateral", "Transfer"]);
@@ -1818,7 +1820,8 @@ describe("the market shown: the form's lines and the Positions row are of one an
     /** The first figure a text says. */
     const figure = (said: string | null) => /[\d,]*\.?\d+/.exec(said ?? "")?.[0] ?? null;
     const drawn = () => ({
-        form: [figure(text("#mowed")), text("#mcoll")],
+        // (the head's balance names both tokens, one it has none of as 0; the row names what is held: the same figures)
+        form: [figure(text("#mowed")), [...document.querySelectorAll("#mcoll .of:not(.dim)")].map((line) => line.textContent!.replace(/\s+/g, " ").trim()).join(" · ")],
         rows: [...document.querySelectorAll("#positions .pm")].map((pm) => pm.textContent),
         row: [figure(text("#positions [data-borrowed] [data-owed]")), text("#positions [data-coll]")],
         none: !!document.querySelector("#nopos"),
@@ -1862,85 +1865,60 @@ describe("the market shown: the form's lines and the Positions row are of one an
     });
 });
 
-describe("the balance in the margin form's head", () => {
-    it("keeps the height its line had when one of the two tokens leaves the account, so that the rows under it stay where they are; drawn for another market, or in a window that changed its size, the line begins anew", async () => {
-        // (Nothing is laid out here: the line is given two lines' height where it names two tokens, one line's where it names one.)
-        const rect = (height: number) => ({ left: 0, right: 0, top: 0, bottom: height, width: 0, height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
-        const laid = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-            return rect(this.firstElementChild?.id === "l-mcoll" ? (this.querySelectorAll("#mcoll .tok").length > 1 ? 36.4 : 20.4) : 0);
-        });
-        try {
-            const both: Position = { ...position, held: { base: 1_500n, quote: 105_800n }, owes: null }, one: Position = { ...both, held: { base: 0n, quote: 105_800n } }; // prettier-ignore
-            const there = { ...market, id: 7 }, of = (account: Position) => ({ ...account, market: 7 }); // prettier-ignore
-            const kept = () => [document.querySelectorAll("#mcoll .tok").length, (document.querySelector("#l-mcoll")!.parentElement as HTMLElement).style.minHeight];
-            const screen = await mount("", LIVE, answering(null), formOf(market, both));
-            // two tokens, and the line was never taller: nothing is kept
-            expect(kept()).toEqual([2, ""]);
-            // one of them left: the line keeps the two lines' height it had
-            await screen.again(formOf(market, one));
-            expect(kept()).toEqual([1, "36.4px"]);
-            // another market, whose account holds one token: its line is as high as what it says
-            await screen.again(formOf(there, of(one)));
-            expect(kept()).toEqual([1, ""]);
-            // there too a token leaves, and the line keeps its height; the window changes its size: nothing is kept, and
-            // nothing comes back when the form is drawn again
-            await screen.again(formOf(there, of(both)));
-            await screen.again(formOf(there, of(one)));
-            expect(kept()).toEqual([1, "36.4px"]);
-            await act(async () => void window.dispatchEvent(new Event("resize")));
-            expect(kept()).toEqual([1, ""]);
-            await screen.again(formOf(there, of(one)));
-            expect(kept()).toEqual([1, ""]);
-        } finally {
-            laid.mockRestore();
-        }
-    });
-});
-
-describe("the loan lines of the margin form's head", () => {
-    /** The head's lines as a person reads them, in their order: each line's name and what it says. */
-    const lines = () => [...document.querySelectorAll("#mhead > div, #mhead > .lvrow")].map((line) => [line.children[0].textContent, line.children[1].textContent!.replace(/\s+/g, " ").trim()]);
+describe("the lines of the margin form's head", () => {
+    /** The head's lines of text as a person reads them, in their order: each line's name (the balance's second line has none) and what it says. */
+    const lines = () => [...document.querySelectorAll("#mhead > div:not(.mbal), #mhead > .lvrow, #mhead > .mbal > div")].map((line) => [line.children[0].textContent, line.children[1].textContent!.replace(/\s+/g, " ").trim()]);
     /** Which of a loan's own figures the head has: what the page's walks read a loan by. */
     const figures = () => ["#mowed", "#mlevel", "#mliqnow"].filter((id) => document.querySelector(id));
-    const funds = coin(position.held.base, 1) + " · " + coin(position.held.quote, 2);
-    const NOTHING_OWED = [["Borrowed", "—"], ["Margin balance", funds], ["Margin level", "—"], ["Liq. price", "—"]]; // prettier-ignore
+    /** Which lines are dim: a dash, or a token the account has none of. */
+    const dim = () => [...document.querySelectorAll("#mhead > div:not(.mbal), #mhead > .lvrow, #mhead > .mbal > div")].map((line) => line.children[1].classList.contains("dim"));
+    const base = coin(position.held.base, 1), quote = coin(position.held.quote, 2), [baseName, quoteName] = [base, quote].map((said) => said.split(" ")[1]); // prettier-ignore
+    const NOTHING_OWED = [["Borrowed", "—"], ["Margin balance", base], ["", quote], ["Margin level", "—"], ["Liq. price", "—"]]; // prettier-ignore
 
     it("Borrowed, Margin level and Liq. price are lines of the head whether or not a loan stands: with nothing owed each says a dash and is no figure of a loan; with a loan each says the plugin's figure; a figure the plugin does not say of a loan is a dash in its line", async () => {
         const screen = await mount("", LIVE, answering(null), formOf(market, { ...position, owes: null }));
         expect([lines(), figures()]).toEqual([NOTHING_OWED, []]);
-        // A LOAN STANDS: the same four lines in the same order, each with its figure
+        // A LOAN STANDS: the same lines in the same order, each with its figure
         await screen.again(form);
         const loan = lines();
-        expect(loan.map(([name]) => name)).toEqual(["Borrowed", "Collateral", "Margin level", "Liq. price"]);
-        expect([loan[0][1], loan[1][1], loan[2][1], isPrice(loan[3][1], owes.at!, market), figures()]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, funds, times(owes.level), true, ["#mowed", "#mlevel", "#mliqnow"]]);
+        expect(loan.map(([name]) => name)).toEqual(["Borrowed", "Collateral", "", "Margin level", "Liq. price"]);
+        expect([loan[0][1], loan[1][1], loan[2][1], loan[3][1], isPrice(loan[4][1], owes.at!, market), figures()]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, base, quote, times(owes.level), true, ["#mowed", "#mlevel", "#mliqnow"]]);
         // NO PRICE BRINGS A COVER (the plugin says none): the line stays, and says a dash
         await screen.again(formOf(market, { ...position, owes: { ...owes, at: null, in_a_day: null } }));
-        expect([lines()[3], figures()]).toEqual([["Liq. price", "—"], ["#mowed", "#mlevel"]]);
+        expect([lines()[4], figures()]).toEqual([["Liq. price", "—"], ["#mowed", "#mlevel"]]);
         // PAID BACK IN FULL: the dashes again, and no figure of a loan
         await screen.again(formOf(market, { ...position, owes: null }));
         expect([lines(), figures()]).toEqual([NOTHING_OWED, []]);
         // WHERE THE LEVEL IS NOT DRAWN AS A FIGURE (its flag off): of a loan the collateral carries the line says a dash; of
         // one it does not carry, that it does not
         const plain = await mount("", { ...LIVE, margin_level: false }, answering(null), form);
-        expect([lines()[2], figures()]).toEqual([["Margin level", "—"], ["#mowed", "#mliqnow"]]);
+        expect([lines()[3], figures()]).toEqual([["Margin level", "—"], ["#mowed", "#mliqnow"]]);
         await plain.again(formOf(market, { ...position, owes: { ...owes, holds: false } }));
-        expect(lines()[2]).toEqual(["Margin level", "Under 1.25x"]);
+        expect(lines()[3]).toEqual(["Margin level", "Under 1.25x"]);
     });
 
-    it("a line that was taller than one line of text keeps its height when the loan is paid back: Borrowed, whose rate stood under the loan, and Margin level, which said that the collateral did not carry the loan", async () => {
-        // (Nothing is laid out here: a line of the head is given its height by what it says: the rate under the loan, the mark of a loan that is not carried, or one line of text.)
-        const rect = (height: number) => ({ left: 0, right: 0, top: 0, bottom: height, width: 0, height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
-        const laid = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-            return rect(this.parentElement?.id !== "mhead" ? 0 : this.querySelector(".cost") ? 30.4 : this.querySelector("[data-under]") ? 20.2 : 20);
-        });
-        try {
-            const kept = () => [...document.querySelectorAll("#mhead > div, #mhead > .lvrow")].map((line) => (line as HTMLElement).style.minHeight);
-            const screen = await mount("", LIVE, answering(null), formOf(market, { ...position, owes: { ...owes, holds: false } }));
-            expect([text("#mhead [data-under]"), kept()]).toEqual(["Under 1.25x", ["", "", "", ""]]);
-            await screen.again(formOf(market, { ...position, owes: null }));
-            expect(kept()).toEqual(["30.4px", "", "20.2px", ""]);
-        } finally {
-            laid.mockRestore();
-        }
+    it("the balance is both tokens of the market, always, a line each, the base token first: a token the account has none of says 0, dim, and one that arrives or leaves changes a figure and never the lines; with a loan the same two lines are the collateral", async () => {
+        const account = (base: bigint, quote: bigint, loan = false): Position => ({ ...position, held: { base, quote }, owes: loan ? owes : null });
+        const balance = () => [lines().slice(1, 3), dim().slice(1, 3), lines().length];
+        // (both held; the quote token leaves; the base token leaves too; the quote token arrives)
+        const screen = await mount("", LIVE, answering(null), formOf(market, account(position.held.base, position.held.quote)));
+        expect(balance()).toEqual([[["Margin balance", base], ["", quote]], [false, false], 5]);
+        await screen.again(formOf(market, account(position.held.base, 0n)));
+        expect(balance()).toEqual([[["Margin balance", base], ["", `0 ${quoteName}`]], [false, true], 5]);
+        await screen.again(formOf(market, account(0n, 0n)));
+        expect(balance()).toEqual([[["Margin balance", `0 ${baseName}`], ["", `0 ${quoteName}`]], [true, true], 5]);
+        await screen.again(formOf(market, account(0n, position.held.quote)));
+        expect(balance()).toEqual([[["Margin balance", `0 ${baseName}`], ["", quote]], [true, false], 5]);
+        // (a loan: the same two lines, named Collateral)
+        await screen.again(formOf(market, account(0n, position.held.quote, true)));
+        expect(balance()).toEqual([[["Collateral", `0 ${baseName}`], ["", quote]], [true, false], 5]);
+    });
+
+    it("no figure of an account that has not been said yet: each line of the balance says a dash before its token, dim, and the figures stand once the account is said", async () => {
+        const waits = (m: typeof import("./components/margin"), answered: boolean, account: Position | undefined) => <m.MarginForm market={market} book={[]} position={account} answered={answered} margin={side} orders={[]} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />;
+        const screen = await mount("", LIVE, answering(null), (m) => waits(m, false, undefined));
+        expect([held(), dim().slice(1, 3), lines().length]).toEqual([[`— ${baseName}`, `— ${quoteName}`], [true, true], 5]);
+        await screen.again((m) => waits(m, true, { ...position, owes: null }));
+        expect([held(), dim().slice(1, 3), lines().length]).toEqual([[base, quote], [false, false], 5]);
     });
 });
