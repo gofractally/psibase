@@ -3219,3 +3219,232 @@ fn the_heaviest_reads_of_the_query_service_are_measured_on_the_worst_state(
     println!("MEASURED the whole test: {} s", began.elapsed().as_secs());
     Ok(())
 }
+
+// ---- what refuses a `/snapshot` that is too large ---------------------------
+
+/// The node's limits for a service's run on this chain (the row a
+/// transaction's and a query's run are prepared with): its row, or the
+/// default where it has none.
+fn service_limits(chain: &Chain) -> psibase::WasmConfigRow {
+    chain
+        .kv_get::<psibase::WasmConfigRow, _>(
+            psibase::WasmConfigRow::DB,
+            &psibase::WasmConfigRow::key(psibase::TRANSACTION_WASM_CONFIG_TABLE),
+        )
+        .unwrap()
+        .unwrap_or(psibase::WasmConfigRow {
+            numExecutionMemories: 32,
+            vmOptions: psibase::VMOptions::default(),
+        })
+}
+/// A copy of `chain` on which a service's run may have `pages` pages of
+/// memory (64 KiB each). The row is written as the tester writes a row,
+/// between blocks, AND COMMITTED (`commitState`): what a test writes between
+/// blocks is in a session of its own until then, and a request is answered
+/// from the head's state, which does not have it (the next block would drop
+/// it). `committed: false` leaves it uncommitted, as the first experiment
+/// did.
+fn with_memory_as(chain: &Chain, pages: u32, committed: bool) -> Chain {
+    let mut copy = chain.fork();
+    copy.finish_block();
+    let mut row = service_limits(&copy);
+    row.vmOptions.max_pages = pages;
+    copy.kv_put(
+        psibase::WasmConfigRow::DB,
+        &psibase::WasmConfigRow::key(psibase::TRANSACTION_WASM_CONFIG_TABLE),
+        &row,
+    );
+    assert_eq!(service_limits(&copy).vmOptions.max_pages, pages);
+    if committed {
+        let head = copy
+            .kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())
+            .unwrap()
+            .expect("the status row")
+            .head
+            .expect("a head block");
+        // (The head's state delta is named as it was, where it was named.)
+        let reference = copy
+            .delta_ref(&head.blockId)
+            .unwrap_or(psibase::StateDeltaRef {
+                id: Default::default(),
+                size: 0,
+            });
+        copy.commit_state_with_delta(&reference);
+        assert_eq!(service_limits(&copy).vmOptions.max_pages, pages);
+    }
+    copy
+}
+fn with_memory(chain: &Chain, pages: u32) -> Chain {
+    with_memory_as(chain, pages, true)
+}
+/// What one limit has answered and refused so far.
+struct Frontier {
+    pages: u32,
+    largest: Option<Probe>,
+    refused: Option<Probe>,
+}
+
+/// WHAT REFUSES A `/snapshot` WHOSE REPLY PASSES 4 MiB: a control, then the
+/// question. On the way to the worst state (`heavy_batches`), each time 192
+/// more signing links are there, `/snapshot` is asked on copies of the chain
+/// whose limit on a service's memory is LOWERED (8 and 16 MiB), LEFT (32
+/// MiB, written again as it is) and RAISED (64 and 128 MiB), each until it
+/// first refuses. Then the worst state is asked at every limit up to 1 GiB.
+///
+/// THE CONTROL: a state that is answered at 32 MiB and refused at a lower
+/// limit shows that the row reaches a query's run; so does one page, with
+/// which no service runs. Everything is printed in lines that begin
+/// `MEASURED`. Asserted: the control (both forms, and that an uncommitted row
+/// changes nothing), and the worst state's answer at the chain's own limit
+/// (refused) and at 128 MiB and above (answered). Where each limit first
+/// refuses is only printed.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn what_refuses_a_snapshot_is_found_by_lowering_and_raising_a_services_memory(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    world.policy.batch_size = HEAVY_PAID;
+    set_up(&chain, &world)?;
+    let default_pages = service_limits(&chain).vmOptions.max_pages;
+    println!("MEASURED this chain's limit on a service's memory: {default_pages} pages");
+    let frontiers = std::cell::RefCell::new(
+        [128u32, 256, 512, 1024, 2048]
+            .map(|pages| Frontier {
+                pages,
+                largest: None,
+                refused: None,
+            })
+            .into_iter()
+            .collect::<Vec<_>>(),
+    );
+    // THE ROW, UNCOMMITTED, DOES NOT REACH A REQUEST: with one page of memory
+    // written and not committed, a read is answered as before.
+    let reply = with_memory_as(&chain, 1, false)
+        .get(APP, "/explorer/addresses?limit=1")
+        .unwrap();
+    println!(
+        "MEASURED limit 1 page, written and NOT committed: a small read is answered {}",
+        reply.status
+    );
+    assert_eq!(reply.status, 200);
+    // COMMITTED, IT DOES: with one page no service runs.
+    let reply = with_memory(&chain, 1)
+        .get(APP, "/explorer/addresses?limit=1")
+        .unwrap();
+    println!(
+        "MEASURED limit 1 page, written and committed: a small read is answered {}: {}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+            .chars()
+            .take(300)
+            .collect::<String>()
+    );
+    assert_eq!(reply.status, 500);
+    assert!(String::from_utf8_lossy(&reply.body).contains("exceeds max_pages"));
+    // (The module is asked for something small at each limit first: whether
+    // it runs at all there.)
+    for f in frontiers.borrow().iter() {
+        let copy = with_memory(&chain, f.pages);
+        let reply = copy.get(APP, "/explorer/addresses?limit=1").unwrap();
+        println!(
+            "MEASURED limit {} pages ({} MiB): a small read is answered {}: {}",
+            f.pages,
+            f.pages / 16,
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        );
+    }
+    heavy_batches(&chain, &mut world, HEAVY_BATCHES, HEAVY_BUMPS, |_, _| {
+        for f in frontiers.borrow_mut().iter_mut() {
+            if f.refused.is_some() {
+                continue;
+            }
+            let probe = snapshot_probed(&with_memory(&chain, f.pages));
+            if probe.status == 200 {
+                println!(
+                    "MEASURED limit {} pages: answered {} links: {} bytes, {} us",
+                    f.pages, probe.counts.2, probe.bytes, probe.micros
+                );
+                f.largest = Some(probe);
+            } else {
+                println!(
+                    "MEASURED limit {} pages ({} MiB): /snapshot FIRST REFUSED at {}: status {}, after {} us; the words: {}",
+                    f.pages,
+                    f.pages / 16,
+                    probe.state(),
+                    probe.status,
+                    probe.micros,
+                    probe.words.chars().take(300).collect::<String>()
+                );
+                f.refused = Some(probe);
+            }
+        }
+    })?;
+    assert_eq!(heavy_counts(&chain), (16, 144, 27_648));
+    for f in frontiers.borrow().iter() {
+        match &f.largest {
+            Some(probe) => println!(
+                "MEASURED limit {} pages ({} MiB): the largest /snapshot answered: {}: {} bytes, {} us; first refused at {}",
+                f.pages,
+                f.pages / 16,
+                probe.state(),
+                probe.bytes,
+                probe.micros,
+                f.refused
+                    .as_ref()
+                    .map_or("no state: every one was answered".to_string(), Probe::state)
+            ),
+            None => println!(
+                "MEASURED limit {} pages ({} MiB): no /snapshot was answered",
+                f.pages,
+                f.pages / 16
+            ),
+        }
+    }
+    // THE WORST STATE, at every limit.
+    for pages in [512u32, 1024, 2048, 4096, 8192, 16384] {
+        let probe = snapshot_probed(&with_memory(&chain, pages));
+        println!(
+            "MEASURED the worst state ({}) with a limit of {} pages ({} MiB): status {}, {} bytes, {} us; the words: {}",
+            probe.state(),
+            pages,
+            pages / 16,
+            probe.status,
+            probe.bytes,
+            probe.micros,
+            probe.words.chars().take(300).collect::<String>()
+        );
+        // Memory it is: refused at the chain's own limit, answered from four
+        // times it up.
+        assert_eq!(
+            probe.status,
+            match pages {
+                512 => 500,
+                1024 => probe.status,
+                _ => 200,
+            },
+            "at {pages} pages"
+        );
+    }
+    // THE CONTROL: the lowered limits refused a state the chain's own limit
+    // answered.
+    let frontiers = frontiers.borrow();
+    let links = |p: &Option<Probe>| p.as_ref().map(|p| p.counts.2);
+    let (lowest, own) = (&frontiers[0], &frontiers[2]);
+    assert_eq!(own.pages, default_pages);
+    println!(
+        "MEASURED the control: at {} pages the first refused state has {:?} links; at the chain's own {} pages the largest answered has {:?}",
+        lowest.pages,
+        links(&lowest.refused),
+        own.pages,
+        links(&own.largest)
+    );
+    assert!(
+        links(&lowest.refused) < links(&own.largest),
+        "the row does not reach a query's run"
+    );
+    Ok(())
+}
