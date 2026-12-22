@@ -13,10 +13,15 @@
 // which apps may read it, its question when an app's page reads with no line (`signedAsk`, the test's or the mock's
 // hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
+//
+// HOW MUCH OF THAT RECORD THIS DEVICE KEEPS (hooks.ts `SignedKeepHooks`), the same way: the supervisor's two settings
+// for the account, its question when an app's page asks for settings that lower a limit (`signedKeepAsk`, the test's
+// or the mock's hand), what it finds when it works the figures out again at a yes (`then`: more would go than was
+// shown, and it asks once more), and its refusals.
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedKeep, SignedKeepAsked, SignedKeepHooks, SignedKeepOver, SignedLine, SignedMissed, SignedOver, SignedRemoves, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
-import { elsewhereOf } from "./signed-wire";
+import { elsewhereOf, signedKeepAskedOf } from "./signed-wire";
 import type { StoreCard } from "./store";
 
 /** Everything watched, by its name in `HomeHooks`. */
@@ -24,11 +29,11 @@ export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | 
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "signedKeepAnswer";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
-export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
+export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "signedKeepAnswer";
 /** The supervisor's own word for a refusal of each. */
-type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" ? SignedWhy : BackgroundWhy;
+type WhyOf<What extends Turned> = What extends "signedAnswer" | "signedSet" | "signedMissed" | "signedTold" | "signedKeepAnswer" ? SignedWhy : BackgroundWhy;
 /**
  * THE STATE A VALUE IS SHOWN IN. "answered": its answer, followed. "pending": its answer, with something the network
  * has not confirmed yet. "not-followed": its answer, as of when it was read. "waiting": nothing has come yet.
@@ -80,6 +85,8 @@ const sample = () => ({
     signed: [] as SignedLine[],
     /** The supervisor's rows of the transactions applied as an account that this browser did not send, each with whether Home said the person was shown it. None. */
     elsewhere: [] as (SignedRow & { account: string; told: boolean })[],
+    /** For how many days this device keeps the record of what was sent, and in how much space: the supervisor's two settings for the account. No limit. */
+    keep: { keepDays: 0, quota: 0 } as SignedKeep,
 });
 /** The supervisor's own limit: "Allow" pressed on a question that was up for less is refused (`too-soon`). */
 const SHOWN_AT_LEAST_MS = 1200;
@@ -110,6 +117,8 @@ export const hooksDummy = () => {
     const SESSION = 1;
     const heard = new Set<(event: BackgroundAsked | BackgroundOver) => void>();
     const refusals = new Map<Turned, BackgroundWhy | SignedWhy>();
+    /** What the supervisor's frame goes without a word on (`lose`): the page is being left, and the frame with it. */
+    const lost = new Set<Turned>();
     const tell = (event: BackgroundAsked | BackgroundOver) => {
         for (const hear of [...heard]) hear({ ...event });
     };
@@ -138,11 +147,38 @@ export const hooksDummy = () => {
         signedAsks = signedAsks.filter((one) => one.app !== app);
         for (const one of up) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
     };
+    /** The questions "keep less history on this device?" that are up at the supervisor (one for an app), counted apart from the others, and whoever listens for them. */
+    let keepAsks: SignedKeepAsked[] = [];
+    let lastKeepAsk = 0;
+    const keepHeard = new Set<(event: SignedKeepAsked | SignedKeepOver) => void>();
+    const tellKeep = (event: SignedKeepAsked | SignedKeepOver) => {
+        for (const hear of [...keepHeard]) hear({ ...event });
+    };
+    /** By app: what the supervisor finds would go when it works the figures out again at a yes, where that is more than its question showed. */
+    const keepThen = new Map<string, SignedRemoves>();
+    /** A few turns of the queue later: once whoever was answered has had the answer. (No clock is read or waited on.) */
+    const afterAnswer = (run: () => void, turns = 8) => queueMicrotask(() => (turns > 0 ? afterAnswer(run, turns - 1) : run()));
+    /**
+     * The question is put, as the supervisor puts it: its number is the next, and whoever listens is told. TOLD AS HOME'S
+     * READER READS THE FRAME'S MESSAGE (signed-wire.ts `signedKeepAskedOf`, the one reader there is): one that is not in
+     * its shape is told to nobody, as the dock's door drops it. `again`: Home's own mark, put where the dock's door puts it.
+     */
+    const putKeep = (app: string, was: SignedKeep, asked: SignedKeep, removes: SignedRemoves, again: boolean): number | undefined => {
+        const read = signedKeepAskedOf({ kind: "dock-signed-keep", session: SESSION, ask: lastKeepAsk + 1, app, account: data.account, was, asked, removes });
+        if (!read) return undefined;
+        lastKeepAsk = read.ask;
+        const put: SignedKeepAsked = again ? { ...read, again: true } : read;
+        keepAsks = [...keepAsks, put];
+        tellKeep(put);
+        return put.ask;
+    };
     /** Whoever is told of each transaction an app submits in the background. */
     const acts = new Set<(event: BackgroundActed) => void>();
     /** What the supervisor says of an answer or a switch: its refusal where one was set (`refuse`), else what `turn` says having done it. */
     const turned = <What extends Turned>(what: What, args: unknown, turn: () => WhyOf<What> | undefined): Promise<{ ok: true } | { ok: false; why: WhyOf<What> }> => {
         done.push({ did: what, with: args });
+        // (THE FRAME IS GONE BEFORE ITS WORD: what was asked of it was heard, nothing is done, and no word ever comes.)
+        if (lost.has(what)) return new Promise(() => undefined);
         const why = (refusals.get(what) as WhyOf<What> | undefined) ?? turn();
         return Promise.resolve(why ? { ok: false, why } : { ok: true });
     };
@@ -185,7 +221,7 @@ export const hooksDummy = () => {
             said("changedKeys");
         });
 
-    const hooks: HomeHooks = {
+    const hooks: HomeHooks & SignedKeepHooks = {
         connect: () => undefined,
         began(account) {
             if (account !== null) data.account = account;
@@ -319,6 +355,35 @@ export const hooksDummy = () => {
                 for (const row of data.elsewhere) if (row.account === data.account && ids.includes(row.id)) row.told = true;
                 return undefined;
             }),
+
+        // ---- how much of that record this device keeps: the question before a limit is lowered (Supervisor SIGNED-LOG.md) ----
+        signedKeepAsks: (onEvent) => {
+            keepHeard.add(onEvent);
+            return () => void keepHeard.delete(onEvent);
+        },
+        signedKeepAnswer: (of, yes, shown_ms) =>
+            turned("signedKeepAnswer", { session: of.session, ask: of.ask, yes, shown_ms }, () => {
+                // (In the supervisor's own order: the answer's shape, a yes that came too soon, then whether such a question is up.)
+                if (typeof of.ask !== "number" || (yes && (typeof shown_ms !== "number" || Number.isNaN(shown_ms)))) return "not-a-line";
+                if (yes && shown_ms < SHOWN_AT_LEAST_MS) return "too-soon";
+                const up = keepAsks.find((one) => one.session === of.session && one.ask === of.ask);
+                if (!up) return "not-asked";
+                keepAsks = keepAsks.filter((one) => one !== up);
+                // (A no changes nothing.)
+                if (!yes) return undefined;
+                // AT A YES THE FIGURES ARE WORKED OUT AGAIN. More would go than was shown: nothing is written, and the
+                // question is put once more with the new figures, after this answer. Else the settings are written.
+                const more = keepThen.get(up.app);
+                keepThen.delete(up.app);
+                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));
+                else {
+                    data.keep = { ...up.asked };
+                    // (The settings are written: the question the yes was given to is over, said after this answer, as
+                    // the dock's door says it when the supervisor has answered the app's page.)
+                    afterAnswer(() => tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask: up.ask }));
+                }
+                return undefined;
+            }),
     };
 
     return {
@@ -405,6 +470,32 @@ export const hooksDummy = () => {
             return signedAsks.map((one) => ({ ...one }));
         },
         /**
+         * A PAGE OF AN APP THAT HOME CARRIES ASKS FOR SETTINGS THAT LOWER A LIMIT (the page library's `signedKeep`):
+         * `asked`, and what they would take away today (`removes`: the supervisor's own figures). The question is put to
+         * whoever listens, with the settings that hold, and its number said. An app whose question is up has that
+         * question: its number, and nobody is asked a second time. `how.then`: what the supervisor will find would go
+         * when it works the figures out again at the person's yes, where that is more (it then asks once more).
+         * `how.again`: this IS that second asking, as it comes after a yes.
+         */
+        signedKeepAsk(app: string, asked: SignedKeep, removes: SignedRemoves, how: { then?: SignedRemoves; again?: boolean } = {}): number | undefined {
+            const up = keepAsks.find((one) => one.app === app);
+            if (up) return up.ask;
+            if (how.then) keepThen.set(app, how.then);
+            else keepThen.delete(app);
+            return putKeep(app, { ...data.keep }, asked, removes, how.again === true);
+        },
+        /** Nobody answered that question in the supervisor's time for one: it is over, and nothing is changed. */
+        signedKeepOver(ask: number) {
+            const up = keepAsks.find((one) => one.ask === ask);
+            if (!up) return;
+            keepAsks = keepAsks.filter((one) => one !== up);
+            tellKeep({ kind: "dock-signed-keep-over", session: up.session, ask });
+        },
+        /** The questions "keep less history on this device?" that are up, in the order they were put. */
+        get signedKeepAsking() {
+            return keepAsks.map((one) => ({ ...one }));
+        },
+        /**
          * THE SUPERVISOR SAYS THAT A TRANSACTION WAS APPLIED AS AN ACCOUNT WHICH THIS BROWSER DID NOT SEND: it has a
          * row (written once for an id), and whoever listens is told, as it was said, with the row's place (the account
          * is the sample's own unless another is named; an id said twice is told twice: what is made of that is Home's).
@@ -432,6 +523,14 @@ export const hooksDummy = () => {
             if (why === undefined) refusals.delete(what);
             else refusals.set(what, why);
         },
+        /**
+         * THE SUPERVISOR'S FRAME GOES BEFORE ITS WORD on what is asked of it from here on (the page is being left, and
+         * the frame with it): it is heard, nothing is done, and no word comes. `is` false: it answers again.
+         */
+        lose(what: Turned, is: boolean) {
+            if (is) lost.add(what);
+            else lost.delete(what);
+        },
         /** What the person did, in order; and each "Try again" pressed on a value that failed. */
         done,
         retried,
@@ -442,6 +541,7 @@ export const hooksDummy = () => {
             shown.clear();
             answers.clear();
             refusals.clear();
+            lost.clear();
             done.length = 0;
             retried.length = 0;
             // (The questions that were up are over.)
@@ -451,6 +551,10 @@ export const hooksDummy = () => {
             const wereSigned = signedAsks;
             signedAsks = [];
             for (const one of wereSigned) tellSigned({ kind: "dock-signed-over", session: one.session, ask: one.ask });
+            const wereKeep = keepAsks;
+            keepAsks = [];
+            keepThen.clear();
+            for (const one of wereKeep) tellKeep({ kind: "dock-signed-keep-over", session: one.session, ask: one.ask });
             for (const value of [...open.keys()]) said(value);
         },
     };

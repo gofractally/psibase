@@ -66,8 +66,30 @@ const APPS_LINES = `            {lines.map((line) => {
                 );
             })}
 `;
+/** The answer kept across a load of Home's page (signed-kept.ts), and where the sheet hears the supervisor through it. */
+const KEPT = "src/signed-kept.ts";
+const KEPT_HEARD = "const kept = keptAnswers(hooks, { account, store: tabStore(), clock: () => Date.now() });";
+const TAB_STORE = "        return window.sessionStorage;\n";
+const KEPT_AT_PRESS = "            write([...read().filter((one) => one.app !== app), kept]);\n            return send(of, kept);\n";
+const KEPT_SENT = "hooks.signedAnswer(of, kept.answer, kept.shown_ms).then(";
+const KEPT_AGAIN = "                void send(event, kept)\n";
+const KEPT_TOOK = "            (said) => {\n                drop(kept);\n                return said;\n            },\n";
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
+    // ---- the page is left before the supervisor has written the answer ----
+    { name: "Home keeps no answer over a load of its page", file: TSX, find: KEPT_HEARD, put: "const kept = hooks;" },
+    { name: "the tab's own storage is not used, and nothing is kept", file: TSX, find: TAB_STORE, put: "        return undefined;\n" },
+    { name: "an answer is kept for every tab of the browser", file: TSX, find: TAB_STORE, put: "        return window.localStorage;\n" },
+    { name: "an answer is kept only once the supervisor has said that it took it", file: KEPT, find: KEPT_AT_PRESS, put: "            return hooks.signedAnswer(of, answer, shown_ms).then((said) => {\n                write([...read().filter((one) => one.app !== app), kept]);\n                return said;\n            });\n" },
+    { name: "the kept answer is given as if the question had been in view no time", file: KEPT, find: KEPT_SENT, put: "hooks.signedAnswer(of, kept.answer, 0).then(" },
+    { name: "a kept yes is given as a no", file: KEPT, find: KEPT_SENT, put: `hooks.signedAnswer(of, "deny", kept.shown_ms).then(` },
+    { name: "where the page was loaded again, a kept yes is given as a no", file: KEPT, find: KEPT_AGAIN, put: `                void send(event, { ...kept, answer: "deny" })\n` },
+    { name: "where the page was loaded again, the kept answer is given with a longer time in view than it had", file: KEPT, find: KEPT_AGAIN, put: "                void send(event, { ...kept, shown_ms: kept.shown_ms + 1000 })\n" },
+    { name: "the sample's supervisor, given a yes, writes a line that says no", file: DUMMY, find: `                writeLine(up.app, answer === "allow");\n`, put: "                writeLine(up.app, false);\n" },
+    { name: "the supervisor's word on a kept answer does not end it", file: KEPT, find: KEPT_TOOK, put: "            (said) => said,\n" },
+    // (A press is heard by the page where it was aimed, on what it was aimed at: heard-press.mjs.)
+    { name: "the sheet's dimmed ground lets a press through to the icon under it", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask > * { pointer-events: auto; } #signed-ask { pointer-events: none; --signed-w: 520px; position: absolute; top: 0;" },
+    { name: "the notice's words take no press: it goes to what is under them", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-elsewhere .bg-notice-what { pointer-events: none; } #signed-ask { --signed-w: 520px; position: absolute; top: 0;" },
     // ---- where the sheet is, and what it says ----
     { name: "the sheet stands over the bar", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask { --signed-w: 520px; position: absolute; top: calc(-1 * var(--bar-h));" },
     { name: "the sheet hangs loose under the bar", file: CSS, find: "justify-content: flex-start; padding: 0 16px 16px;", put: "justify-content: flex-start; padding: 12px 16px 16px;" },

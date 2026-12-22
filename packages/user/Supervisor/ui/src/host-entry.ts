@@ -37,7 +37,7 @@ import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
 import { isDockOutsideRequest } from "./host/outside-dock";
 import { isDockBackgroundRequest } from "./host/background-dock";
-import { isDockSignedRequest } from "./host/signed-dock";
+import { isDockLevel, isDockSignedRequest } from "./host/signed-dock";
 import { browserDoors, endSession, endSessionAs, notes, signOutOf, vaultLeft } from "./host/sign-out";
 import { forgetArrival } from "./arrived-list";
 import { forgetLeft, noteLeft, noteSignedOut } from "./left-list";
@@ -290,8 +290,8 @@ const accepted = (event: MessageEvent) => {
 
 window.addEventListener("message", (event) => {
     // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
-    // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
-    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
+    // on the background switches, host/background-dock.ts, and its seven on the log, who may read it and its answer about the settings, and its word on how its window runs, host/signed-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data) && !isDockLevel(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;

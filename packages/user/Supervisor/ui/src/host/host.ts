@@ -165,6 +165,9 @@ export type Payload =
     | { kind: "signed"; id: number; asking: true }
     | import("./signed-ask").DockSignedAsk
     | import("./signed-ask").DockSignedOver
+    // (And on the question the dock puts before a limit of the log's settings is lowered: ./signed-keep.ts.)
+    | import("./signed-keep").DockSignedKeep
+    | import("./signed-keep").DockSignedKeepOver
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
     | { kind: "user-preferences"; id: number; ok: false }
     | { kind: "session-changed" }

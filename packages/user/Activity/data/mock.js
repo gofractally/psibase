@@ -1,7 +1,9 @@
 // MADE-UP ROWS, in place of site/js/data.js, for looking at the page with no network behind it (tools/preview.sh).
-// The same two calls, answered from a list written here. `?state=` in the address picks what the page is shown:
+// The same calls, answered from a list written here. `?state=` in the address picks what the page is shown:
 // rows (default), empty, leave (no leave given), ask (Home's question is up, then answered yes), away (Home does
-// not pass the log yet), hostile (every word of a row is markup: the page must show it as the text it is).
+// not pass the log yet), hostile (every word of a row is markup: the page must show it as the text it is),
+// installed (the installed app: everything is kept, no warning), nolevel (a dock that does not say how it runs),
+// nokeep (the person says no to Home's question about a lowered limit).
 (function () {
     const ways = window.ActivityWays;
     const state = new URLSearchParams(location.search).get("state") || "rows";
@@ -25,6 +27,7 @@
                 claims: 1,
                 proofs: 1,
                 size: 180 + actions.length * 60,
+                holds: "whole",
                 answer,
                 differs: false,
             },
@@ -45,8 +48,37 @@
     // What a node, or a page that sent a transaction, could put where the page shows words.
     const MARKUP = '<img src=x onerror="document.title=\'owned\'"><script>document.title="owned"</script>';
     const hostile = [
-        row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
+        row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5], [MARKUP, MARKUP, 70000]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
     ];
+    // A transaction too large to be kept whole: its small part as it is, and of the large one the size and the hash.
+    Object.assign(all[8], { size: 1340112, holds: "pruned", actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
+    // The one row asked for: the bytes where the row is held whole, and the hash of a large part.
+    const one = (found) => {
+        if (!found) return null;
+        const actions = found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { hash: state === "hostile" ? MARKUP : hex(32, i + 91) } : {}));
+        return Object.assign({}, found, { actions }, found.holds === "whole" ? { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff) } : {});
+    };
+    // What this device holds and the two settings, made up. A change that lowers a limit waits on "Home".
+    const day = 24 * 60 * min;
+    let held = { bytes: 13002547, rowBytes: 12776659, whole: 1180, pruned: 3, remembered: 9412, lines: 10595, oldest: now - 61 * day, keepDays: 0, quota: 256 * 1024 * 1024, ceiling: 1024 * 1024 * 1024, kept: false };
+    if (state === "installed") Object.assign(held, { kept: true, quota: 0, ceiling: 0 });
+    if (state === "nolevel") delete held.kept;
+    const level = () => Promise.resolve(state === "installed" ? "installed" : state === "nolevel" ? undefined : "web");
+    let improveAsked = 0;
+    const improve = () => void (document.title = `Activity (the dock was asked for its sheet ${++improveAsked}x)`);
+    const space = () => (state === "leave" ? refuse("no-leave", "") : new Promise((resolve) => setTimeout(() => resolve(Object.assign({}, held)), 150)));
+    const keep = (next, how) =>
+        new Promise((resolve, reject) => {
+            const change = ways.changeOf(held, next.keepDays, next.quota);
+            if (change.lowers && how && how.asking) setTimeout(how.asking, 100);
+            setTimeout(() => {
+                if (change.lowers && state === "nokeep") return reject(Object.assign(new Error("no"), { shown: ways.keepRefusal("refused", "Your records are kept as they were.") }));
+                // (A shorter time removes the older ones here, so the figures move as they would.)
+                const fewer = next.keepDays && next.keepDays < 61 ? { whole: 412, remembered: held.remembered + held.whole - 412, bytes: 4100233, rowBytes: 3845953, oldest: now - (next.keepDays - 1) * day } : {};
+                held = Object.assign({}, held, { keepDays: next.keepDays, quota: next.quota }, fewer);
+                resolve(Object.assign({}, held));
+            }, change.lowers ? 900 : 200);
+        });
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
     let asked = false;
     const rows = (before, how) => {
@@ -66,7 +98,11 @@
     window.ActivityData = {
         who: () => Promise.resolve("alice"),
         rows,
-        row: (at, name) => Promise.resolve(Object.assign({}, all.concat(hostile).find((r) => r.at === at && r.name === name) || null, { bytes: state === "hostile" ? MARKUP : hex(240, at & 0xff) })),
+        row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
+        space,
+        keep,
+        level,
+        improve,
     };
     window.dispatchEvent(new Event("activity-data"));
 })();

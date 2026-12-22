@@ -9,7 +9,7 @@ import { accountName, accountNumber } from "../../../../CommonApi/common/package
 import { fakeIndexedDb, fakeKeyRange } from "./idb-fake";
 import type { Note } from "./signed-log";
 import { toBase64 } from "./signed-log";
-import { type SignedStore, filedAs, idbSigned, isApp, memorySigned, rowOf } from "./signed-rows";
+import { DAY_MS, type SignedStore, filedAs, idbSigned, isApp, memorySigned, rowOf } from "./signed-rows";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
 const CHAIN = "c0ffee";
@@ -74,9 +74,11 @@ describe("an account whose name is too long to be spelled in its number", () => 
                 ["aa02", undefined],
                 ["aa01", 200],
             ]);
-            // The oldest goes first, whichever way it was filed.
-            expect(await store.trim(CHAIN, LONG, 1)).toBe(1);
+            // The person's settings reach both, whichever way each was filed: the one that is too old goes, and both are counted.
+            expect(await store.space(CHAIN, LONG)).toMatchObject({ whole: 2, oldest: 1000 });
+            expect(await store.settle(CHAIN, LONG, { keepDays: 1, quota: 0 }, 1500 + DAY_MS)).toMatchObject({ toRemembered: 1 });
             expect((await store.list(CHAIN, LONG)).map((row) => row.name)).toEqual(["aa02"]);
+            expect(await store.space(CHAIN, LONG)).toMatchObject({ whole: 1, remembered: 1, oldest: 2000 });
         });
     it("only the account asked by is spelled: another long-named sender in the same transaction stays the text of its number", async () => {
         const tx = packTransaction(

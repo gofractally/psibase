@@ -7,7 +7,7 @@
 // ONE ENGINE A RUN. The page is loaded from file:// (no server, no port); anything else it asks for, of anywhere, is a
 // fault. What is expected of the sample (the apps' names, who has a line) is written HERE, not read from the page.
 // The states are the page's own addresses (src/launcher-mock.tsx): #signed-ask, #signed-ask-long, #signed-ask-after,
-// #signed-ask-refused, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
+// #signed-ask-refused, #signed-ask-lost, #settings/apps, #settings/apps/activity-refused, #settings/apps/activity-soon,
 // #settings/apps/activity-failed, #settings/apps/activity-other, #settings/apps/activity-absent, #signed-ask-settings,
 // #signed-elsewhere, #signed-elsewhere-many, #signed-elsewhere-none, #signed-elsewhere-long, #signed-missed,
 // #signed-missed-many, #signed-missed-more, #signed-missed-asked. A page that
@@ -18,8 +18,9 @@
 // runs, signed-faults.mjs, read every red). WALK_STOP=1: each part ends at its first check that fails instead.
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
 //
-// THE WALK PRESSES ONLY WHAT IS IN SIGHT (launcher-steps.mjs `pressOn`), and counts its presses where a count is the
-// point. TWO THINGS WAIT ON A CLOCK, and are marked: a switch's row has to have been in view for the supervisor's
+// THE WALK PRESSES ONLY WHAT IS IN SIGHT, AND EVERY PRESS IS HEARD BY THE PAGE WHERE IT WAS AIMED (heard-press.mjs
+// `pressOn`, `pressAt`: the page's own document notes each press, and the walk reads the note), and counts its
+// presses where a count is the point. TWO THINGS WAIT ON A CLOCK, and are marked: a switch's row has to have been in view for the supervisor's
 // moment before "on" is taken, and the notice's line is drawn for longer than Home's moment where the walk shows that
 // the supervisor is NOT told the person has seen it (`inViewFor`). Where it is told, the walk waits for the page's own
 // note of it (`data-told`), and holds the note's time against Home's moment.
@@ -37,7 +38,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
+import { hearPresses, pressAt, pressOn } from "./heard-press.mjs";
+import { icon, seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -239,6 +241,7 @@ const ready = (page) => page.waitForFunction(() => document.documentElement.data
 /** A person's browser at the page, at one of its addresses. `notify`: the permission the device's notifications have there (none: the engine's own). */
 const open = async (browser, { width, height, scheme = "light", touch = false, reduced = false, fragment = "", tag, notify, hidden = false }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false, reducedMotion: reduced ? "reduce" : "no-preference" });
+    await hearPresses(context);
     // (A page the person is not looking at: a headless browser has none, so the page is told it is hidden until the walk says it is looked at, `looksAt`.)
     if (hidden)
         await context.addInitScript(() => {
@@ -346,8 +349,13 @@ async function onePageReads(t) {
         const box = document.querySelector(selector).getBoundingClientRect();
         return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     }, icon("contacts"));
-    await page.mouse.click(under.x, under.y);
-    check((await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && (await inFront(page)) === "home", "a press on the dimmed ground beside the sheet does nothing: the sheet stays, the icon under it is not opened, nothing is answered");
+    // (THE PRESS IS HEARD BY THE PAGE, at that point and on the sheet's ground itself: only then does "nothing
+    // happened" say anything of the page. heard-press.mjs.)
+    const ground = await pressAt(t, under, "#signed-ask");
+    check(
+        ground.there && ground.onGround && (await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && (await inFront(page)) === "home",
+        `a press on the dimmed ground beside the sheet, over an icon, comes to the ground and does nothing: the sheet stays, the icon under it is not opened, nothing is answered (aimed at ${Math.round(under.x)},${Math.round(under.y)}; the page heard ${ground.on})`,
+    );
 
     // ---- "Allow" ----
     const drawnWhole = await whole(page);
@@ -366,6 +374,51 @@ async function onePageReads(t) {
     const way = await page.evaluate(() => ({ frame: document.querySelector("#here b")?.textContent ?? null, section: document.getElementById("st-title")?.textContent ?? null }));
     check(toldWay === `You can change this at any time in Home / ${way.frame} / ${way.section}.`, `the way the sheet gave is where the switch is (${toldWay} | ${way.frame}, section ${way.section})`);
     await t.picture("settings-after-allow");
+    noErrors(t);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// THE PAGE IS LEFT A MOMENT AFTER "ALLOW", BEFORE THE SUPERVISOR HAS WRITTEN THE LINE (the tab was sent to another
+// address; the supervisor's frame went with the page), and loaded again: the app's page asks again, and THE PERSON IS
+// NOT ASKED WHAT THEY HAVE JUST ANSWERED. Home gives the supervisor the answer that was pressed. No other tab is
+// answered for; and once the supervisor has it, a later question is the person's again.
+// ---------------------------------------------------------------------------------------------------------
+async function leftBeforeWritten(t) {
+    const { page, check, scheme } = t;
+    const context = page.context();
+    await upIs(page, "activity");
+    const drawnWhole = await whole(page);
+    await pressOn(t, "#signed-ask-allow", `"Allow"`);
+    const handed = await until(page, () => JSON.parse(document.documentElement.dataset.reads ?? "[]").length === 1);
+    const first = await reads(page);
+    check(drawnWhole && handed && first[0]?.answer === "allow" && first[0].shown_ms >= HOLD_MS, `"Allow" is pressed once it is drawn whole, and handed to the supervisor; no word on it comes back (${JSON.stringify(first)})`);
+
+    // ---- another tab of the same browser, where the app's page asks too: that person's press was not for this tab ----
+    const other = await context.newPage();
+    await other.goto(`${address}#signed-ask`);
+    await ready(other);
+    check(await upIs(other, "activity"), "in another tab the question is put as ever: an answer pressed in one tab answers for no other");
+    await other.close();
+
+    // ---- the page is loaded again: the app's page asks again, the supervisor is whole ----
+    await page.reload();
+    await ready(page);
+    const given = await until(page, () => JSON.parse(document.documentElement.dataset.reads ?? "[]").length >= 1);
+    // (What the page would draw of a question it was handed, it has drawn two frames on.)
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const up = await sheetsUp(page);
+    check(given && up.length === 0, `the page loaded again, the app's page asks again, and THE PERSON IS NOT ASKED A SECOND TIME: the supervisor is answered, and no question is drawn (${JSON.stringify([given, up])})`);
+    const again = await reads(page);
+    check(again.length === 1 && again[0].answer === "allow" && again[0].shown_ms === first[0]?.shown_ms, `the supervisor is given the answer that was pressed, once, with how long the question had been in view when it was pressed (${JSON.stringify(again)}; pressed: ${JSON.stringify(first)})`);
+    await pressOn(t, "#mock-settings", `the mock's "Settings"`);
+    const on = await rowIs(page, "activity", true, LOOK[scheme].accent);
+    check(on, "and the line is written: in Settings the app has its switch, on");
+    await t.picture("left-before-written");
+
+    // ---- once the supervisor has the answer nothing is kept of it: a later question is the person's to answer ----
+    await page.reload();
+    await ready(page);
+    check((await upIs(page, "activity")) && (await reads(page)).length === 0, `the answer was given once: where the app's page asks at a later load, the question is put, and nothing is answered for the person (${JSON.stringify(await reads(page))})`);
     noErrors(t);
 }
 
@@ -673,8 +726,9 @@ async function nobodyReads(t) {
     const now = await noticeNow(page);
     check(now.line?.what === ELSEWHERE(1) && now.line.opens === null && same(now.line.presses, ["Close"]), `no app may read the record: the notice is words and its × only (${JSON.stringify(now.line?.presses)})`);
     const words = await seen(t, "#signed-elsewhere .bg-notice-what", "the notice's words", false);
-    await page.mouse.click(words.x, words.y);
-    check((await noticeNow(page)).line !== null && (await inFront(page)) === "home", "a press on its words does nothing: nothing opens, and the line stays");
+    // (Heard by the page on the words themselves: heard-press.mjs.)
+    const onWords = words ? await pressAt(t, words, "#signed-elsewhere .bg-notice-what") : { there: false, onGround: false, on: "nothing: the words are not in sight" };
+    check(onWords.there && onWords.onGround && (await noticeNow(page)).line !== null && (await inFront(page)) === "home", `a press on its words comes to them and does nothing: nothing opens, and the line stays (the page heard ${onWords.on})`);
     await pressOn(t, "#signed-elsewhere > .ask-x", "the ×");
     check(await noticeGone(page), "the × closes it");
     noErrors(t);
@@ -862,6 +916,8 @@ const part = (name, size, does) => async (browser) => {
 const parts = [
     part("1280", { width: 1280, height: 900, tag: "1280" }, onePageReads),
     part("1280 dark, no", { width: 1280, height: 900, scheme: "dark", fragment: "#signed-ask", tag: "1280-no" }, saysNo),
+    part("1280, the page is left before the answer is written", { width: 1280, height: 900, fragment: "#signed-ask-lost", tag: "1280-lost" }, leftBeforeWritten),
+    part("390 dark, the page is left before the answer is written", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-ask-lost", tag: "390-lost" }, leftBeforeWritten),
     part("1280, two sheets", { width: 1280, height: 900, fragment: "#signed-ask-after", tag: "1280-turns" }, takesTurns),
     part("390 dark, long", { width: 390, height: 844, scheme: "dark", touch: true, fragment: "#signed-ask-long", tag: "390-long" }, longAt390),
     part("390, nothing can be kept", { width: 390, height: 844, touch: true, fragment: "#signed-ask-refused", tag: "390-refused" }, nothingKept),

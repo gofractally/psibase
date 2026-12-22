@@ -249,6 +249,7 @@ All of it is automatic once the page loads the library:
 | its height | who the dock is signed in as: the page's account |
 | a page of its own the tab should go to (`dock.leave`) | the user's preferences, in its hello and whenever they change (section 10) |
 | | whether it is shown to the person, in its hello and whenever that changes (section 13) |
+| a call for the dock's sheet "Improve your experience" (`dock.improve`, section 15) | how the dock's window runs, in its hello and whenever that changes (section 15) |
 
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
@@ -684,6 +685,72 @@ The same holds on the legacy path for what the dock has the frame ask a
 plugin when a role is used (`render`, `working-on`, `level` and `wrap` of
 the roles hook): the plugin that is asked adds nothing to a transaction
 and nothing is pushed for it; only what the bottom layer signs is sent.
+
+## 15. How the dock runs, and the dock's own way out of a browser tab — there
+
+WHAT IT IS FOR. What your page or your plugin keeps on the device (a history, a draft, a
+cache) is the browser's to clear where the dock runs in a tab of a browser. In the installed
+app and in the desktop app it is kept. The dock knows which of these its window is and tells
+every page it carries. And the ways out of a tab (installing, the desktop app) are the
+dock's to show, on its sheet "Improve your experience", once for every app: no app explains
+installing, names a browser or draws a way of its own.
+
+```ts
+import { dock } from "@psibase/common-lib"; // or "/common/common-lib.js"
+
+const hello = await dock.ready;                     // null: not in the dock
+hello?.level;                                       // "web" | "installed" | "light" | "full" | undefined
+dock.level;                                         // the same word, as the dock last said it
+const stop = dock.onLevel((level) => draw(level));  // it changed while this page was open
+
+button.onclick = () => void dock.improve();         // inside the person's press
+```
+
+| `level` | the dock's window is |
+|---|---|
+| `"web"` | a tab of a browser: what is kept on this device may be cleared by the browser |
+| `"installed"` | the installed app |
+| `"light"`, `"full"` | the desktop app, in that mode |
+| `undefined` | not said: the page is not in the dock, has not been greeted yet, or the dock is from before the word. Nothing is guessed, and no warning is shown for it |
+
+The hello that `dock.ready` resolves with holds the word as the dock LAST said it: after a
+change, `hello.level`, `dock.level` and what `onLevel` was handed are the same.
+
+WHAT A PAGE DOES WITH IT. At `"web"`, a page that keeps something the person would miss says
+so in ONE line of its own, beside that thing, with one press that calls `dock.improve()`.
+At any other level, and where the level is not said, it shows nothing.
+
+`dock.improve()` asks the dock to open its sheet over your page. THE DOCK OPENS IT ONLY:
+
+- for the app in front;
+- inside a press of the person's IN YOUR PAGE. The browser says that somebody has just
+  pressed, and says so for five seconds, for a press in the dock's own page too: so a call
+  is not taken while the dock's own page was pressed, or the sheet was closed, within those
+  five seconds. The press that closed the sheet never opens it again;
+- where the dock itself offers the sheet: in a tab of a browser, with somebody signed in;
+- while the sheet is not open already, and nothing of the dock's own that must be answered
+  first (an approval) is over the page.
+
+It resolves, and never rejects:
+
+| resolves with | when |
+|---|---|
+| `{ shown: true }` | the dock opened the sheet, and the person has closed it |
+| `{ shown: false, why: "not-in-front" }` | this app is not the one in front |
+| `{ shown: false, why: "no-press" }` | the call did not come inside a press in this page |
+| `{ shown: false, why: "not-offered" }` | the dock is not in a browser tab, or nobody is signed in |
+| `{ shown: false, why: "busy" }` | the sheet is open already, or an approval is over the page |
+| `{ shown: false, why: "no-dock" }` | this page is not in the dock, or the dock says no level (it is from before the call). Said by the library: nothing was asked |
+
+ON THE WIRE, for a page that does not load the library. The dock's hello carries `level`. A
+change is `{ dock: 1, type: "level", level }`. The call is `{ dock: 1, type: "improve", id }`
+(`id`: a whole number of the page's own for the call), and its answer
+`{ dock: 1, type: "improved", id, shown, why? }`.
+
+Where: common-lib `src/dock.ts` (`levelOf`, `levelHeard`, `improveOf`; tests
+`test/dock-level.test.mjs`, with planted faults `test/dock-level.faults.mjs`); Home
+`ui/src/app-level.ts` (who is told, when the sheet is opened, every call answered; tests and
+planted faults beside it) and `ui/src/main.ts` (the hello, `tellLevel`, `case "improve"`).
 
 ## Rules that do not change
 

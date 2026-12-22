@@ -20,6 +20,7 @@
 //
 // THE RECORD OF WHAT THIS BROWSER SENT (hooks.ts `SignedHooks`) is the supervisor's own as well: which apps may read it
 // is asked and heard through the same door (carry.ts `signedHeard`, `signedAnswer`, `signedList`, `signedSet`,
+// `signedKeepHeard`, `signedKeepAnswer`,
 // `signedMissed`, `signedTold`;
 // Supervisor SIGNED-LOG.md, "For Home"), and its list of the apps that have a line is kept as the other list is: one
 // live list however many watch it.
@@ -27,7 +28,7 @@ import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/s
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedKeepAsked, SignedKeepOver, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -397,6 +398,9 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     // ---- THE RECORD OF WHAT THIS BROWSER SENT: who may read it, the supervisor's own record too ----
     /** Whoever hears the questions, and whoever hears of a transaction this browser did not send: each told what the door in use says. */
     const signedAskHearers = new Set<(event: SignedAsked | SignedOver) => void>();
+    /** And whoever hears the questions before a limit of that record is lowered. */
+    const keepHearers = new Set<(event: SignedKeepAsked | SignedKeepOver) => void>();
+    let keepUnheard: (() => void) | undefined;
     const elsewhereHearers = new Set<(event: SignedElsewhere) => void>();
     let signedUnheard: (() => void) | undefined;
     /** The apps that have a line, each with whether it may read the record (`signed-list`). */
@@ -419,6 +423,10 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
             signedUnheard = now.signedHeard((event) => {
                 if (event.kind === "dock-signed-elsewhere") for (const hear of [...elsewhereHearers]) hear(event);
                 else for (const hear of [...signedAskHearers]) hear(event);
+            });
+            keepUnheard?.();
+            keepUnheard = now.signedKeepHeard((event) => {
+                for (const hear of [...keepHearers]) hear(event);
             });
             // (A list that is watched is this door's from here on.)
             backgroundRows.open();
@@ -468,6 +476,11 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 else missedAsks.push(ask);
             }),
         signedTold: (ids) => (door ? door.signedTold(ids) : Promise.resolve({ ok: false, why: "no-answer" })),
+        signedKeepAsks: (onEvent) => {
+            keepHearers.add(onEvent);
+            return () => void keepHearers.delete(onEvent);
+        },
+        signedKeepAnswer: (of, yes, shown_ms) => (door ? door.signedKeepAnswer(of, yes, shown_ms) : Promise.resolve({ ok: false, why: "no-answer" })),
 
         // LIVE, AND IT IS: vserver's own view, `fuel` (queries/vserver/fuel.graphql). The plugin answers again when
         // the account pays for a transaction, is refilled, or its top-up level is set on this device.

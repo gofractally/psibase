@@ -103,7 +103,15 @@ export interface DockHello {
     carries?: string[];
     /** Whether the dock is showing this page to the person as it answers (`dock.visible`, below). */
     shown?: boolean;
+    /** How the dock's window runs, as it last said (`dock.level`, below). A dock from before 2026-12-22 says none. */
+    level?: DockLevel;
 }
+
+/**
+ * HOW THE DOCK'S WINDOW RUNS: `web` (a tab of a browser, which may clear what a page keeps on the device), `installed`
+ * (the installed app), `light` and `full` (the desktop app, in that mode).
+ */
+export type DockLevel = "web" | "installed" | "light" | "full";
 
 /** (The name this had while the dock had one look; it is `Scheme` of preferences.ts.) */
 export type DockScheme = Scheme;
@@ -452,6 +460,10 @@ interface Known {
     visibility?: Visibility;
     /** What this page asked the dock about hosts outside the network, by this page's own number for each (`dock.hosts`). */
     hosts?: HostsState;
+    /** Who hears that the dock's window runs another way (`dock.onLevel`). */
+    levelHandlers?: Set<(level: DockLevel) => void>;
+    /** The calls of `dock.improve` that the dock has not answered, by this page's own number for each. */
+    improves?: ImproveState;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
@@ -702,6 +714,9 @@ const start = (): Promise<DockHello | null> => {
             if (typeof said.type === "string" && said.type.startsWith("peer-")) return void (state.inDock && peerHeard(peerState(), said));
             // A host outside the network: the dock's answer to something this page asked (`dock.hosts`).
             if (typeof said.type === "string" && said.type.startsWith("host-")) return void (state.inDock && hostsHeard(hostsState(), said));
+            // How the dock's window runs now, and the dock's answer to `dock.improve`.
+            if (said.type === "level") return void (state.inDock && levelHeard(state, (said as { level?: unknown }).level));
+            if (said.type === "improved") return void (state.inDock && improvedHeard(improveState(), said as { id?: unknown; shown?: unknown; why?: unknown }));
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
                 const asked = state.windows.get(said.id);
@@ -742,7 +757,8 @@ const start = (): Promise<DockHello | null> => {
                 // WHETHER THE DOCK IS SHOWING THIS PAGE (a page loaded in the back is told so here, before it starts anything).
                 const shown = typeof said.shown === "boolean" ? said.shown : undefined;
                 if (shown !== undefined) visibility().dockSaid(shown);
-                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}), ...(shown !== undefined ? { shown } : {}) };
+                const level = levelOf((said as { level?: unknown }).level);
+                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}), ...(shown !== undefined ? { shown } : {}), ...(level ? { level } : {}) };
                 if (over) state.hello = told;
                 end(told);
             } else if (said.type === "shown" && state.inDock && typeof said.shown === "boolean") {
@@ -1216,6 +1232,59 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
     };
 };
 
+/**
+ * HOW THE DOCK'S WINDOW RUNS (`dock.level`), AND ITS SHEET "IMPROVE YOUR EXPERIENCE" (`dock.improve`). What a page
+ * keeps on the device may be cleared by a browser in a tab: the dock says which way it runs to every page it carries,
+ * in its hello and again when that changes, and the ways out of a tab are the dock's to show, on a sheet of its own.
+ * (packages/user/Supervisor/DOCK-APPS.md, "How the dock runs".)
+ */
+const LEVELS: readonly string[] = ["web", "installed", "light", "full"];
+/** The dock's word for how it runs, where it is one of the four; anything else is no word. Exported for its test. */
+export const levelOf = (said: unknown): DockLevel | undefined => (typeof said === "string" && LEVELS.includes(said) ? (said as DockLevel) : undefined);
+/** The dock said that it runs another way (`{ type: "level", level }`): the hello holds it from now on, and whoever hears is told. Exported for its test. */
+export const levelHeard = (state: { hello: DockHello | null; levelHandlers?: Set<(level: DockLevel) => void> }, said: unknown) => {
+    const level = levelOf(said);
+    if (!level || !state.hello || state.hello.level === level) return;
+    state.hello.level = level;
+    for (const handler of [...(state.levelHandlers ?? [])]) handler(level);
+};
+/**
+ * What came of `dock.improve`. `shown: true`: the dock opened its sheet, and the person has closed it. `shown: false`:
+ * it was not opened, and `why` is the dock's name for the reason (`not-in-front`: this app is not the one in front;
+ * `no-press`: the call did not come inside a press of the person's in this page; `not-offered`: the dock offers no
+ * better way from where it runs, or nobody is signed in; `busy`: something of the dock's own is over the page) or
+ * `no-dock` (this page is not in the dock, or the dock is from before the call).
+ */
+export interface DockImproved {
+    shown: boolean;
+    why?: string;
+}
+export interface ImproveState {
+    next: number;
+    waiting: Map<number, (said: DockImproved) => void>;
+}
+const improveState = (): ImproveState => (known().improves ??= { next: 1, waiting: new Map() });
+/** The dock's answer (`{ type: "improved", id, shown, why? }`), for the call with that number. Exported for its test. */
+export const improvedHeard = (state: ImproveState, said: { id?: unknown; shown?: unknown; why?: unknown }) => {
+    if (typeof said.id !== "number") return;
+    const asked = state.waiting.get(said.id);
+    if (!asked) return;
+    state.waiting.delete(said.id);
+    asked(said.shown === true ? { shown: true } : { shown: false, why: typeof said.why === "string" && said.why ? said.why.slice(0, 40) : "refused" });
+};
+/** `dock.improve`, over what it needs of the page (so that it is tested without one). */
+export const improveOf = (deps: { hello: () => Promise<DockHello | null>; inDock: () => boolean; post: (message: object) => void; state: () => ImproveState }) => async (): Promise<DockImproved> => {
+    const hello = await deps.hello().catch(() => null);
+    // (Not in the dock, or a dock that says no level and so is from before this call: nobody to ask, and nothing waits.)
+    if (!hello || !deps.inDock() || hello.level === undefined) return { shown: false, why: "no-dock" };
+    const state = deps.state();
+    const id = state.next++;
+    return new Promise<DockImproved>((resolve) => {
+        state.waiting.set(id, resolve);
+        deps.post({ type: "improve", id });
+    });
+};
+
 export const dock = {
     /** The dock's account name. */
     app: DOCK_APP,
@@ -1350,6 +1419,29 @@ export const dock = {
     peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState(), ice: nodeIce }),
     /** A HOST OUTSIDE THE NETWORK: the person's approval for this app, asked by the dock. Only in the dock. */
     hosts: hostsOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => hostsState() }),
+    /**
+     * HOW THE DOCK'S WINDOW RUNS, as it last said (`DockLevel`): readable once the dock has greeted this page (the
+     * hello `dock.ready` resolves with holds the same word, `level`). Undefined: not greeted yet, not in the dock, or
+     * a dock from before the word; nothing is guessed then.
+     */
+    get level(): DockLevel | undefined {
+        return typeof window === "undefined" ? undefined : known().hello?.level;
+    },
+    /** Tells `handler` when the dock runs another way (the person installed it while this page was open). Returns how to stop hearing. */
+    onLevel(handler: (level: DockLevel) => void): () => void {
+        if (typeof window === "undefined") return () => undefined;
+        void start();
+        const handlers = (known().levelHandlers ??= new Set());
+        handlers.add(handler);
+        return () => void handlers.delete(handler);
+    },
+    /**
+     * THE DOCK'S SHEET "IMPROVE YOUR EXPERIENCE", OVER THIS PAGE: the ways out of a browser tab, which are the dock's
+     * to show and no app's. CALL IT INSIDE THE PERSON'S PRESS: the dock opens the sheet only for the app in front,
+     * and only where the browser says the person has just pressed in it. Resolves with what came of it
+     * (`DockImproved`): when the person has closed the sheet, or at once where the dock did not open it. Never rejects.
+     */
+    improve: improveOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => improveState() }),
     /**
      * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for
      * one round per app ("Open <App> as <you>") when that was not its account. The dock's account now serves every

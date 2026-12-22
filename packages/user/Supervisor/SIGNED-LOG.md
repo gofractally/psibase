@@ -14,9 +14,85 @@ the transaction, checked on the device, is a later stage; a row has room for it.
 | a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
 | a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
+| what is remembered | store `remembered`, at `[chain, account, the first 16 bytes of the id]`: `{ at, rows }`, the date the transaction was first sent and how many rows hold it now. The key's last part is bytes, not text |
+| the count and the settings | store `accounts`, at `[chain, account]`: `{ whole, pruned, remembered, lines, bytes, keep? }` (`bytes`: the rows'; `lines`: how many remembered lines there are, held by a row or not). Written in the same database transaction as every write and removal of a row, so it is never counted again from the rows |
+| the whole rows that have a large part | store `large`, at a row's own key, no value: the oldest row there is to prune is found without reading every row. A key there with no row under it (it should not be) is removed where it is met and ends no run |
 
-The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
-browser kept" removes it; clearing one app's host state removes that app's line.
+The database is at version 2 (`HOST_SIGNED_VERSION`). One of an earlier form is made anew when
+it is opened, not read: its rows and its leave are gone (`makeSignedStores` in
+`storage-keys.ts`). There is no second way of reading a row.
+
+### How much of a transaction a row keeps
+
+| | What the row holds | When |
+|---|---|---|
+| whole | the bytes that were sent | the transaction is at most 1 MiB (`KEPT_BYTES`); whatever its size where everything is kept (below) |
+| pruned | what is read from the bytes, as in any row, and each named action's arguments where they are at most 16 KiB (`SMALL_ARGUMENT`); arguments of more as their size and their SHA-256. The row says `pruned` | the transaction is larger; or the person's quota was reached (below) |
+| remembered | no row: the first 16 bytes of the id and the date it was first sent | always, of every transaction that had an id, from its first writing; all that is left when the row has gone for its age or for the quota |
+
+A pruned row still has the transaction's id, which is the SHA-256 of the whole packed
+transaction, so bytes shown later can be checked against it, and a large argument against
+its own hash. In the database a hash is its 32 bytes (the id, a large argument's SHA-256);
+it is hex only where it is handed to a page to be shown.
+
+What is remembered is what tells a transaction this browser sent from one it did not, after
+the row is gone: half of the id is enough for that. It is never removed for age or quota.
+
+A row names at most 64 actions (`MOST_ACTIONS`) and says how many there were. Bytes that
+are not a transaction are kept up to the same bound; above it the row says their size and
+why they could not be read.
+
+EVERYTHING IS KEPT (`keptHere`) where the browser says it keeps this origin's storage
+(`navigator.storage.persisted()` answered yes) OR Home told this window it is more than a
+browser tab (the installed app, or a node of the person's own). Either is enough, and a tab's
+word takes nothing back: a visit in a plain tab does not put a tab's limits on what the
+installed app kept under a browser that keeps the storage. What Home told is held in the
+window's memory only (`tellLevel`): a level is a window's, and the installed app's window and
+a plain tab of the same browser share this origin's storage. Left over: where the browser
+does NOT say it keeps the storage, the installed window is told "installed" and a plain tab
+of the same browser shares its storage, a fold in the tab applies the tab's limits to both.
+
+### How long, and how much: the person's two settings
+
+Two settings, the account's own on this network in this browser (`SignedKeep`): `keepDays`
+(a row sent more than that many days ago goes) and `quota` (bytes the account's rows may
+use). 0 is no limit. Until the person sets them: no limit of age, and 256 MiB (`TAB_QUOTA`)
+where not everything is kept, no limit of space where it is. The store takes only whole
+numbers, 0 or more, for both (and for the time they are applied at), whatever a request
+checked before it.
+
+They are applied after every fold, to each account the fold wrote to (`settle`), in this
+order:
+
+1. THE AGE. Every row sent before the day the person set becomes its remembered line.
+2. THE QUOTA, FIRST. While the count is over: the oldest whole row that has a large part (an
+   argument above 16 KiB, actions past those the row names, or bytes that are no
+   transaction) keeps its pruned form. No row goes for this. A whole row with no large part
+   is not pruned: its pruned form would lose the bytes and save next to nothing.
+3. THE QUOTA, THEN. While the count is still over: the oldest row becomes its remembered
+   line.
+
+Never a newer row before an older one of its kind, and never more than brings the count
+under.
+
+THE QUOTA BOUNDS THE ROWS, NOT WHAT IS REMEMBERED. The lines are counted apart and held
+against no limit, because nothing removes them: were they held against the quota, then once
+the lines alone passed it (43,690 transactions at 1 MiB) every new row would go at once and
+the log would keep nothing from then on. With every row gone the count is under, always.
+
+A row is counted as what it keeps of the transaction and 256 bytes for the rest
+(`ROW_BYTES`): a whole row its bytes; a pruned one its small arguments and 32 for each hash.
+A remembered line is 24 (`LINE_BYTES`). `space` says `bytes` (all of it), `rowBytes` (the
+rows': what the quota is held against) and `lines`. These are figures to set a quota
+against, not what the browser's own accounting would say.
+
+`settle(..., dry)` works out the same figures and writes nothing (it opens the database for
+reading only): `{ toPruned, toRemembered, bytes }`. It is what Home shows the person before
+a limit is lowered (below, "For a page: the space, and the two settings").
+
+The log outlives a sign-out. "Erase what this browser kept" removes all of it: the rows, the
+leave, what is remembered, the count and the settings. Clearing one app's host state removes
+that app's line and nothing else.
 
 A row's `state` is one word for what the node said: `sent` (no answer recorded), `unknown`
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
@@ -53,8 +129,18 @@ page's memory and folded from there, so it is lost only if the page ends first.
 
 ```ts
 const { rows, more } = await clientPlugin().signedLog(account, { limit, before, ask, onAsking });
-const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });   // one row, with its bytes (hex)
+const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });   // one row, with each action's arguments
+const { rows: [all] } = await clientPlugin().signedLog(account, { at, name, whole: true });   // and the bytes that were sent
 ```
+
+A row says how much of the transaction this device holds: `holds` is `"whole"`, `"pruned"`
+or `"names"` (what it names and no arguments: a row from before the pruned form, or one
+whose bytes were not kept or could not be read). A list hands no bytes, no arguments and no
+hash. The one row asked for by `at` and `name` hands, for each action it names, `data` (hex)
+where the arguments are at most 16 KiB, and `hash` (hex, their SHA-256) where they are
+larger or were pruned. With `whole: true` it also hands `bytes`, the whole signed
+transaction as hex, and nothing else: a large argument is in those bytes. That can be two
+megabytes of text, so a page asks for it only to show it.
 
 Rows come newest first, at most `limit` (and 200). To read on, ask from the last row's `at`
 + 1 and leave out the rows you have: two rows can be of one millisecond.
@@ -76,6 +162,54 @@ channel for.
   minute is what bounds an app that says it every time.
 - A page at its own address is never asked for and is answered `no-leave`.
 
+## For a page: the space, and the two settings
+
+```ts
+const space = await clientPlugin().signedSpace(account);
+const then = await clientPlugin().signedKeep(account, { keepDays, quota }, { onAsking });
+```
+
+Both are the same `signed` request as a reading (`space: true`; `keep: { keepDays, quota }`),
+from the same page, under THE SAME LEAVE, and refused in a reading's own words. The count is
+of the person's whole record (how many transactions of every app, how old, how much), so an
+app with no leave learns nothing from the first and changes nothing with the second. On a
+page in Home an app that never asked is put to the person for the leave first, as for a
+reading.
+
+What comes back (`SignedLogSpace`):
+
+| | |
+|---|---|
+| `bytes`, `rowBytes` | all that is counted, and of it the rows' (what the quota is held against) |
+| `whole`, `pruned`, `remembered` | how many transactions are held whole, as less than whole, and only as their remembered line |
+| `lines` | how many remembered lines there are (24 bytes each; no setting removes them) |
+| `oldest` | when the oldest row was sent (ms); 0: there is no row |
+| `keepDays`, `quota` | THE SETTINGS THAT HOLD: the person's, or those that hold where they set none. 0: no limit |
+| `ceiling` | the most the space may be set to here: 1 GiB (`TAB_CEILING`) where not everything is kept, and "no limit" is above it. 0 where everything is kept: there is no such bound |
+| `kept` | `true`: everything is kept here. `false`: the browser said it may clear this storage, or Home said this window is a browser tab. ABSENT: nobody said, which is not "no", and a page does not show "may be cleared" for it |
+
+`signedKeep` resolves with the space as it then is. WHEN A CHANGE IS TAKEN AT ONCE AND WHEN
+THE PERSON IS ASKED (`host/signed-keep.ts`):
+
+- NEITHER LIMIT IS LOWERED (0, no limit, counts as the highest) and the space is within
+  `ceiling`: taken at once, nobody is asked, and nothing is removed at that moment. Nothing
+  goes for it, then or later, that the settings before it would not have removed.
+- A LIMIT IS LOWERED: Home puts it to the person, ALWAYS, with what it removes today, which
+  may be nothing (seven days set today removes tomorrow what is six days old now). The call
+  WAITS, however long (`onAsking` is called when it starts to wait). On their yes the
+  settings are written and applied.
+- It rejects `refused`, with a sentence for the app to show, and nothing changed, where: the
+  person said no; the question was up five minutes with no answer (`KEEP_UP_MS`) or its page
+  closed; they said no within the last minute (`KEEP_AGAIN_MS`: nobody is asked); a question
+  from that app about that account's settings is already up; the page is not in Home, so
+  there is nobody to ask (a page at its own address raises a limit and lowers none); the
+  space is above `ceiling`; the two numbers are not whole numbers, 0 or more. Otherwise as a
+  reading: `no-leave`, `another-account`, `unavailable`.
+
+**A page calls `signedKeep` only from the person's own choice, on a screen that shows the
+settings.** The supervisor cannot see that. What bounds an app that does not is the list
+above.
+
 ## For Home
 
 Home's top page talks to the `/host.html` frame it holds, in the envelope of its `call`, as
@@ -84,7 +218,14 @@ ONLY the dock's top page, and tells only it).
 
 **Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
 `CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
-such call and asks nothing.
+such call and asks nothing. Of a page's `signed` Home passes on the account and `before`,
+`limit`, `at`, `name`, `ask`, `whole`, `space` and `keep` (of `keep` its two numbers, and
+nothing else a page wrote beside them). The request is held to the page library's own shape
+first (`isClientPluginRequest`, the checker this frame's entry uses): one with a mark of the
+wrong shape is NOT CARRIED AT ALL, as Home's other malformed requests are not. It is never
+sent on without the mark, which the frame would answer as a plain reading of rows. What the
+frame answers goes back to the page as it came, the same object: a whole row's actions, the
+bytes of each and the bytes that were sent are not read or made anew on the way.
 
 **The question.** When a page Home carries reads and the app has no line, the frame sends on
 THAT PAGE's channel:
@@ -105,6 +246,23 @@ Home answers by writing the line, with the first two actions below, on the same 
 line and Settings lists it. A question with no answer is over after five minutes, and no line
 is written.
 
+**An answer, and a load of Home's page before the line is written.** The frame writes the
+line only after steps of its own that each wait (who is signed in, its store, the write), and
+it goes with Home's page. Where the tab is sent to another address, or loaded again, between
+the press and the write, no line is written; the app's page reads again when it is next
+open, the frame asks again, and the person would be asked what they have just answered. So
+HOME KEEPS EACH ANSWER FROM THE PRESS UNTIL THE FRAME'S WORD ON IT
+(`Home/ui/src/signed-kept.ts`, put between the hooks and the sheet in `signed.tsx`): in the
+tab's session storage (a load leaves it; no other tab reads it), written in the press's own
+task before anything is sent, for the account and the app, and for 30 seconds at most, which
+is less than the minute this frame waits after a no. A `dock-signed-ask` about that app, for
+that account, within that time IS ANSWERED AT ONCE with the answer that was pressed and the
+`shown_ms` it was pressed at, on the new question's channel, and no sheet is drawn. The
+frame's word on an answer ends what is kept of it, whatever the word; where the frame does
+not take a kept answer, or says nothing, the question is put after all. NOTHING NEW IS ASKED
+OF THIS FRAME: it sees its question answered, with a time in view that was true when the
+person pressed (it holds that time to its least, 1200 ms, and to nothing of its own clock).
+
 | action | Home sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
 |---|---|---|
 | `signed-allow` | `{ id, app, asked: { app, shown_ms } }` | `{ id, ok: true }` |
@@ -112,6 +270,8 @@ is written.
 | `signed-leave` | on `dock/<app>`: `{ id }` | `{ id, ok: true, allowed, at? }`: that app's line (`at` absent: it never asked) |
 | `signed-list` | on `dock`: `{ id, live? }` | `{ id, ok: true, apps: [{ app, allowed, at }] }`: every app with a line, of who is signed in, by name. With `live: true` the same message with the same `id` comes again after every change, until `signed-unwatch` or another live list |
 | `signed-unwatch` | on `dock`: `{ id }` (the live list's `id`) | `{ id, ok: true }` |
+| `signed-keep-yes` | on the channel of the page the question was put for: `{ id, ask, shown_ms }` | `{ id, ok: true }` |
+| `signed-keep-no` | on that channel: `{ id, ask }` | `{ id, ok: true }` |
 
 `signed-allow` and `signed-deny` are taken on one of three channels:
 
@@ -125,13 +285,96 @@ A refusal is `{ id, ok: false, why }` and nothing changed:
 
 | `why` | the check |
 |---|---|
-| `not-the-dock` | the message's origin is `home.<network>` in this frame's scheme and port, AND its window is this frame's parent, AND that parent is the top window; and the channel is one the action is taken on |
+| `not-the-dock` | the message's origin is `home.<network>` in this frame's scheme and port, AND its window is this frame's parent, AND that parent is the top window; and the channel is one the action is taken on (for `signed-keep-yes` and `signed-keep-no`: the channel of a page Home carries, and no other) |
 | `not-signed-in` | who Home is entered as, read by the frame at each message and at each change it tells; never from a message |
 | `not-this-app` | the line's `app` is not the channel's app; or leave was asked on `dock/<app>` with no page of the app carried |
-| `not-a-line` | `app` is not an account's name; in an allow, `asked` does not name the same app with a number |
-| `too-soon` | an allow with `shown_ms` under 1200 |
-| `not-asked` | on `dock`: the app has no line. Settings turns the switch of an app that asked, and of no other |
+| `not-a-line` | `app` is not an account's name; in an allow, `asked` does not name the same app with a number; in a `signed-keep-yes` or `signed-keep-no`, `ask` is not a number, or a yes says no `shown_ms` |
+| `too-soon` | an allow, or a `signed-keep-yes`, with `shown_ms` under 1200 |
+| `not-asked` | on `dock`: the app has no line. Settings turns the switch of an app that asked, and of no other. For `signed-keep-yes` and `signed-keep-no`: no question of that number is up on that channel for who is signed in |
 | `unavailable` | the browser refused the storage |
+
+**The question before a limit is lowered** (`host/signed-keep.ts`). When a page Home carries
+asks for a change of the two settings that lowers a limit, the frame sends on THAT PAGE's
+channel:
+
+```ts
+{ kind: "dock-signed-keep", session, ask, app, account, was, asked, removes }   // draw the question
+{ kind: "dock-signed-keep-over", session, ask }   // nobody answered in five minutes: take it down
+```
+
+`was` and `asked` are `{ keepDays, quota }` (0: no limit): the settings that hold, and those
+asked for. `removes` is `{ toPruned, toRemembered, bytes }`, what `asked` would remove today:
+how many whole transactions would keep only their pruned form, how many records would be left
+as their remembered line, and the bytes that frees. All three can be 0, and the question is
+put all the same. `ask` is the question's number, counted apart from `dock-signed-ask`'s.
+The words are Home's, and so is the app's name (from Home's own list): of what an app wrote,
+the message holds only the two numbers of `asked`, which the frame checked are whole.
+
+Home answers on the same channel with `signed-keep-yes` or `signed-keep-no` (the table
+above). A sheet closed with nothing pressed is a `signed-keep-no`. AT A YES the frame works
+the figures out again. If more would go than Home showed, nothing is written and a NEW
+`dock-signed-keep` comes, with a new `ask` and the new figures: the person is asked again.
+Otherwise the settings are written and applied, and the page's call is answered. After a no,
+a change from that app for that account is refused for a minute, and nobody is asked. One
+question at a time for an account and an app. `dock-signed-keep-over` comes only for a
+question that timed out: not after Home's own answer, and not where the page's channel
+closed (Home closed it).
+
+What Home does with it (`Home/ui/src/carry.ts` `signedKeepHeard` and `signedKeepAnswer`, the
+sheet `signed-keep.tsx`, its words and its line of questions `signed-keep-core.ts`):
+
+- The question is taken only on the channel of a page of that same app. One that names
+  another app, or comes on the terminal page's channel or on no page's, is dropped and said
+  in Home's log.
+- ONE SHEET AT A TIME. Another app's question waits its turn, first asked first, as Home's
+  question about reading the log does; all of Home's sheets share one line of turns.
+- Both answers take no press for 1.2 seconds from when the sheet is in view; the × and
+  Escape close it at once. `shown_ms` is Home's own count from when the sheet was really in
+  view (not covered by another of Home's windows, the document in front), started anew when
+  it comes back into view.
+- "Not now", the ×, Escape and a sheet closed with nothing chosen send `signed-keep-no`.
+- A new `dock-signed-keep` on that channel for that account takes the place of the one that
+  is up, with its figures. Where the person had said yes to that very change and the frame
+  had taken the yes and not yet answered the page, the sheet says that the figures changed
+  and that nothing has been removed.
+- A YES THE FRAME TOOK LEAVES THE SHEET WHERE IT IS until the frame's next word on that
+  channel: the question once more (the same sheet stays, only what it says changes, and both
+  answers have their 1.2 seconds anew), or its answer to the page (the settings are written:
+  the sheet goes then). Meanwhile the sheet takes no answer; the × and Escape take it down
+  and send nothing, for the yes is given.
+- A question of a frame that was replaced (another `session`) is over when the next frame
+  asks. `dock-signed-keep-over`, a closed channel and a page that is gone take the sheet down.
+- A REFUSED YES LEAVES A TRUE PICTURE. `too-soon`: the question stays, to be answered again.
+  `not-asked`: the sheet says the history is kept as it was and that the question is no
+  longer open, with one press, "Close", which sends nothing. `not-the-dock`,
+  `not-signed-in`, `not-a-line`, `unavailable`, and no word from the frame in time: the sheet
+  says the history is kept as it was and why, in Home's words, with "Close", which sends
+  `signed-keep-no` (the app's page is still waiting for its answer).
+
+**How Home's window runs.** Home's top page says it on `dock`, when the frame is up and again
+at every change of it:
+
+```ts
+{ type: "CLIENT_PLUGIN_REQUEST", channel: "dock", action: "level", level }   // no id, and nobody answers
+```
+
+`level` is `"web"` (a tab of a browser), `"installed"` (the installed app), `"light"` or
+`"full"` (a node of the person's own). Any of the last three makes this window keep
+everything (above, "EVERYTHING IS KEPT"), and a page that asks for the space is told
+`kept: true`. `"web"` is told as `kept: false`. A word that is none of the four leaves the
+level untold, whatever was told before. The frame takes the word only from Home's top page
+(the three checks of `not-the-dock`: the origin, this frame's parent, and that parent the
+top window) and drops it from anybody else; it holds it in the window's memory
+(`tellLevel`) and writes it nowhere, so Home says it in every new window. Home's side:
+`Home/ui/src/carry.ts` `levelIs` (sent when the frame is up and at a change, not where the
+level is what the frame was told) and `pwa-core.ts` `levelTold`.
+
+THE SAME WORD GOES TO EVERY PAGE HOME CARRIES, in the dock's hello and at a change
+(`{ dock: 1, type: "level", level }`), so that an app can say in a line of its own that what
+it keeps here may be lost in a browser tab; and ONE CALL of the page library, `dock.improve()`,
+asks Home to open its sheet "Improve your experience" over the app in front, where the ways
+out are shown once for every app. The contract, with when the sheet is opened and what the
+call resolves with: `DOCK-APPS.md`, section 15. This frame has no part in either.
 
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
@@ -163,7 +406,18 @@ No page of an app and no plugin can reach that object.
 - With leave it reads everything of that account on that network in this browser: each app
   the person used, each action, the bytes.
 - It cannot keep its own push out of the log or write a row.
-- It can crowd the log: older rows go past 5,000. It cannot pick which.
+- Without leave it learns nothing of the space the records use and changes no setting.
+- With leave it can RAISE the two limits with nobody asked, in a tab up to `ceiling`: the
+  records may then use more of the device, and nothing is removed by it. It cannot lower one
+  without the person's yes on Home's own sheet, which shows what would go. It can have Home
+  put that sheet up: one at a time for an account, and none for a minute after a no.
+- It can crowd the log. With a quota, older rows are pruned and then go as it sends more,
+  oldest first; it cannot pick which. What is remembered of each transaction stays: a line
+  of 24 bytes for each one sent, which no setting bounds and which cannot crowd the rows
+  out (the quota is held against the rows alone). What bounds how fast lines are made: a
+  line is made only for a transaction this origin pushed, which takes the person's own
+  action or the app's leave to send in the background (off until the person gives it, and
+  limited in rate), and fuel under that app's budget.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
 
 ## Not built
@@ -193,15 +447,41 @@ No page of an app and no plugin can reach that object.
   same number. Leave to read is kept the same way. Another long-named sender, a service or a
   method with no spelling stays number text.
 - Fuel per transaction in a row (a row is additive: it has room).
+- HOME'S SHEET FOR A LOWERED LIMIT, AND ITS CARRY OF `whole`, `space` AND `keep`, HAVE NOT
+  BEEN SEEN ON A RUNNING NODE. They are built ("For Home") and tested without a browser, the
+  frame's messages played to Home's real carry; the sheet has been seen in Chromium and in
+  Playwright's WebKit on made-up questions only. No test runs Home's carry against this
+  frame's real code. Activity's screen for the space and the two settings is built
+  (`packages/user/Activity/README.md`) and has been seen only on made-up rows.
+- HOME'S WORD ON HOW ITS WINDOW RUNS ("For Home") HAS NOT BEEN SEEN ON A RUNNING NODE: each
+  side is tested by itself, with the other's message played by the test. The frame's entry
+  (`host-entry.ts`), which lets the word in to the frame, is under no test. The frame does
+  not ask the browser to keep its storage (`persist()`): that is Home's to ask.
 
 ## Tests
 
-`src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
-(every place that pushes), `signed-reader.test.ts` (whose log, the leave, the dock's five
-actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
-`frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),
-`page-signed.test.ts` (the page library's side). `src/plugin/signed-push.test.ts` (a
+`src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-depths.test.ts`
+(whole and pruned, and what a page is handed of each), `signed-space.test.ts` (the count,
+the two settings and what they remove, what is remembered, the database's form),
+`signed-erase.test.ts` (what a sign-out, one app's clearing and the erase each leave),
+`signed-long-names.test.ts`, `signed-sites.test.ts`
+(every place that pushes), `signed-reader.test.ts` (whose log, the leave, the space, the
+dock's seven actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
+`signed-keep.test.ts` (when a change of the settings is taken at once and when the person is
+asked; the questions that are up), `frame-signed.test.ts`, `frame-signed-ask.test.ts` and
+`frame-signed-keep.test.ts` (through the real frame), `frame-signed-level.test.ts` (Home's
+word on how its window runs, through the real frame), `page-signed.test.ts` (the page
+library's side; what its calls post is also in common-lib's
+`test/client-plugin-frame.test.mjs`). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+Home's side, in `packages/user/Home/ui/src/`: `carry-signed.test.ts` and
+`carry-signed-keep.test.ts` (what is carried, the two questions and Home's answers, with the
+frame's messages played by the test), `signed-keep-core.test.ts`, `signed-keep-view.test.ts`,
+`signed-keep-wire.test.ts`, `carry-level.test.ts` (the word on how the window runs),
+`signed-kept.test.ts` (an answer and a load of Home's page before the line is written, played
+with a tab's storage and a frame for each load); each
+with planted faults (`*.faults.mjs` beside them; `level.faults.mjs` plants this frame's half
+of that word too).
 
 ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):

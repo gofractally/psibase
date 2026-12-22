@@ -8,8 +8,8 @@ import { CLIENT_PLUGIN_MESSAGE, CLIENT_PLUGIN_REQUEST, isClientPluginRequest } f
 
 import { type DockSignedAnswer, type DockSignedDeps, SHOWN_AT_LEAST_MS, dockSignedMessage, dockSigneds, isDockSignedRequest } from "./signed-dock";
 import { answerOf } from "./signed-log";
-import { NO_LEAVE, type SignedRequest, readSigned, signedWhose, wireOf } from "./signed-reader";
-import { type SignedRow, memorySigned } from "./signed-rows";
+import { NO_LEAVE, type SignedRequest, readSigned, signedWhose, spaceSigned, spaceWire, wireOf } from "./signed-reader";
+import { LINE_BYTES, type SignedRow, TAB_CEILING, TAB_QUOTA, memorySigned, weightOf } from "./signed-rows";
 
 const MINE = "https://supervisor.net.example";
 const DOCK = "https://home.net.example";
@@ -74,7 +74,8 @@ describe("reading", () => {
         const read = (request: Partial<SignedRequest> = {}, app = "activity", user = "alice") => {
             const whose = signedWhose(app, { app }, user, ask({ as: user, ...request }));
             if (!whose.ok) throw new Error(whose.message);
-            return readSigned(whose, deps);
+            if (!("rows" in whose.query)) throw new Error("not a reading of rows");
+            return readSigned({ ...whose, query: whose.query }, deps);
         };
         return { store, read, folded: () => folded };
     };
@@ -118,26 +119,34 @@ describe("reading", () => {
         const passed = await read({ limit: 3, before: 10 });
         expect(passed.ok && passed.rows).toEqual([]);
     });
-    it("one row by its time and name comes with its bytes; one that is not there is no row", async () => {
+    it("one row by its time and name comes WITHOUT the bytes that were sent, and with them where the request says `whole`; one that is not there is no row", async () => {
         const { store, read } = await made();
         await store.setReader(CHAIN, "alice", "activity", true);
         const one = await read({ at: 20, name: "aa00000020" });
         expect(one.ok && one.rows).toHaveLength(1);
-        expect(one.ok && one.rows[0].bytes).toBe("0102ff");
+        expect(one.ok && "bytes" in one.rows[0]).toBe(false);
+        const whole = await read({ at: 20, name: "aa00000020", whole: true });
+        expect(whole.ok && whole.rows[0].bytes).toBe("0102ff");
         expect(await read({ at: 25, name: "aa00000025" })).toEqual({ ok: true, rows: [], more: false });
+        // (`whole` is of one row: a list has no such word, and the word is `true` or nothing.)
+        expect(signedWhose("activity", own, "alice", ask({ at: 20, name: "aa00000020", whole: 1 }))).toMatchObject({ ok: false, code: "refused" });
+        expect(signedWhose("activity", own, "alice", ask({ at: 20, name: "aa00000020", whole: false }))).toMatchObject({ ok: false, code: "refused" });
+        const listed = signedWhose("activity", own, "alice", ask({ whole: true }));
+        expect(listed.ok && listed.query).toEqual({ rows: true });
     });
     it("a row says what the node's answer comes to, and whether the node named another transaction", () => {
-        const inBlock = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), false);
+        const inBlock = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), "list");
         expect(inBlock).toMatchObject({ state: "in-block", differs: false });
-        const other = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ef".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), false);
+        const other = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ef".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), "list");
         expect(other.differs).toBe(true);
-        expect(wireOf(row(1), false).state).toBe("sent");
+        expect(wireOf(row(1), "list").state).toBe("sent");
     });
     it("a store that cannot be read is `unavailable`; a fold that fails does not stop the reading", async () => {
         const { store, read } = await made();
         await store.setReader(CHAIN, "alice", "activity", true);
-        const whose = signedWhose("activity", own, "alice", ask());
-        if (!whose.ok) throw new Error("refused");
+        const passed = signedWhose("activity", own, "alice", ask());
+        if (!passed.ok || !("rows" in passed.query)) throw new Error("refused");
+        const whose = { ...passed, query: passed.query };
         const failing = await readSigned(whose, {
             chain: async () => CHAIN,
             store: async () => {
@@ -166,6 +175,7 @@ describe("the dock gives and takes back the leave", () => {
             shows: (app) => app === "activity",
             // (One page of Activity is carried, on the channel PAGE, opened by the dock's top window.)
             pageApp: (origin, source, channel) => (origin === DOCK && source === top && channel === PAGE ? "activity" : undefined),
+            keepAnswer: () => false,
             ...over,
         };
         const dock = dockSigneds(deps);
@@ -340,5 +350,154 @@ describe("the dock gives and takes back the leave", () => {
         });
         expect(await allow()).toMatchObject({ ok: false, why: "unavailable" });
         expect(await send("signed-list", {}, { channel: "dock" })).toMatchObject({ ok: false, why: "unavailable" });
+    });
+});
+
+describe("the space the records use, and the two settings", () => {
+    it("are asked for with the same request, by the same page as a reading: `space: true`, or `keep` with how many days and how many bytes", () => {
+        expect(signedWhose("activity", own, "alice", ask({ space: true }))).toEqual({ ok: true, account: "alice", app: "activity", query: { space: true } });
+        expect(signedWhose("activity", own, "alice", ask({ keep: { keepDays: 30, quota: 0 } }))).toEqual({ ok: true, account: "alice", app: "activity", query: { keep: { keepDays: 30, quota: 0 } } });
+        // (Nothing but the two numbers is taken from what the page sent.)
+        expect(signedWhose("activity", own, "alice", ask({ keep: { keepDays: 1, quota: 2, account: "bob", app: "wallet" } }))).toEqual({ ok: true, account: "alice", app: "activity", query: { keep: { keepDays: 1, quota: 2 } } });
+        for (const bad of [{ space: false }, { space: 1 }, { space: "yes" }, { keep: null }, { keep: 5 }, { keep: {} }, { keep: { keepDays: 1 } }, { keep: { quota: 1 } }, { keep: { keepDays: -1, quota: 0 } }, { keep: { keepDays: 0, quota: 1.5 } }, { keep: { keepDays: "7", quota: 0 } }, { keep: { keepDays: 0, quota: NaN } }])
+            expect(signedWhose("activity", own, "alice", ask(bad as Partial<SignedRequest>)), JSON.stringify(bad)).toMatchObject({ ok: false, code: "refused" });
+        // Whose it is, is decided as for a reading: not another account's, not in a role, not the terminal's, not another app's channel.
+        for (const more of [{ space: true }, { keep: { keepDays: 1, quota: 1 } }] as Partial<SignedRequest>[]) {
+            expect(signedWhose("activity", own, "alice", ask({ as: "bob", ...more }))).toMatchObject({ ok: false, code: "another-account" });
+            expect(signedWhose("activity", own, "alice", ask(more), "team")).toMatchObject({ ok: false, code: "refused" });
+            expect(signedWhose("shell", { app: "activity", shell: "shell" }, "alice", ask(more))).toMatchObject({ ok: false, code: "refused" });
+            expect(signedWhose("wallet", { app: "activity" }, "alice", ask(more))).toMatchObject({ ok: false, code: "refused" });
+        }
+    });
+    it("`space` and `keep` are marks of the page library's request: true or absent; two numbers or absent", () => {
+        const sent = (more: object) => isClientPluginRequest({ type: CLIENT_PLUGIN_REQUEST, channel: "c", action: "signed", id: 1, as: "alice", ...more });
+        expect([sent({ space: true }), sent({ keep: { keepDays: 30, quota: 0 } })]).toEqual([true, true]);
+        for (const bad of [{ space: false }, { space: 1 }, { keep: null }, { keep: 5 }, { keep: { keepDays: 1 } }, { keep: { quota: 1 } }, { keep: { keepDays: "1", quota: 1 } }]) expect(sent(bad), JSON.stringify(bad)).toBe(false);
+    });
+
+    const made = async (kept: boolean | undefined | (() => Promise<boolean | undefined>)) => {
+        const store = memorySigned();
+        for (const at of [10, 20]) await store.put(CHAIN, row(at));
+        await store.put(CHAIN, row(30, "bob"));
+        let folded = 0;
+        const space = (app = "activity", user = "alice") => spaceSigned({ account: user, app }, { chain: async () => CHAIN, store: async () => store, fold: async () => void ++folded, kept: typeof kept === "function" ? kept : async () => kept });
+        return { store, space, folded: () => folded };
+    };
+    it("AN APP WITH NO LEAVE LEARNS NOTHING FROM IT, in a reading's own words: one that never asked, and one the person said no to; and nothing is folded for it", async () => {
+        const { store, space, folded } = await made(false);
+        await store.setReader(CHAIN, "alice", "wallet", false);
+        for (const app of ["activity", "wallet"]) expect(await space(app), app).toEqual({ ok: false, code: "no-leave", message: NO_LEAVE });
+        expect(folded()).toBe(0);
+    });
+    it("with leave: that account's count on this network, after what was noted is folded; the settings that hold where the person set none; the most the space may be set to; and what is said of the storage", async () => {
+        const { store, space, folded } = await made(false);
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const rows = 2 * weightOf(row(10));
+        // (Both rows are of one transaction: one line.)
+        expect(await space()).toEqual({ ok: true, space: { bytes: rows + LINE_BYTES, rowBytes: rows, whole: 2, pruned: 0, remembered: 0, lines: 1, oldest: 10, keepDays: 0, quota: TAB_QUOTA, ceiling: TAB_CEILING, kept: false } });
+        expect(folded()).toBe(1);
+        // The person's own settings, once set, are the ones said.
+        await store.setKeep(CHAIN, "alice", { keepDays: 90, quota: 4096 });
+        expect(await space()).toMatchObject({ ok: true, space: { keepDays: 90, quota: 4096, ceiling: TAB_CEILING } });
+        // The leave is that app's and that account's.
+        expect(await space("activity", "bob")).toMatchObject({ ok: false, code: "no-leave" });
+    });
+    it("WHERE EVERYTHING IS KEPT no limit of space holds and there is no most; where NOBODY SAID whether the storage is kept, the tab's limits hold and nothing is said of it: not that it may be cleared", async () => {
+        const count = { bytes: 0, rowBytes: 0, whole: 0, pruned: 0, remembered: 0, lines: 0, oldest: 0 };
+        expect(spaceWire(count, true)).toEqual({ ...count, keepDays: 0, quota: 0, ceiling: 0, kept: true });
+        expect(spaceWire(count, false)).toEqual({ ...count, keepDays: 0, quota: TAB_QUOTA, ceiling: TAB_CEILING, kept: false });
+        const unsaid = spaceWire(count, undefined);
+        expect(unsaid).toEqual({ ...count, keepDays: 0, quota: TAB_QUOTA, ceiling: TAB_CEILING });
+        expect("kept" in unsaid).toBe(false);
+        // (The person's settings are theirs wherever they are; the most is still the place's.)
+        expect(spaceWire({ ...count, keep: { keepDays: 7, quota: 9 } }, true)).toEqual({ ...count, keepDays: 7, quota: 9, ceiling: 0, kept: true });
+        // Asking whether it is kept fails: as nobody having said.
+        const { store, space } = await made(() => Promise.reject(new Error("no")));
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const said = await space();
+        expect(said).toMatchObject({ ok: true, space: { quota: TAB_QUOTA, ceiling: TAB_CEILING } });
+        expect(said.ok && "kept" in said.space).toBe(false);
+    });
+    it("a store that cannot be read is `unavailable`; a fold that fails does not stop it", async () => {
+        const store = memorySigned();
+        await store.setReader(CHAIN, "alice", "activity", true);
+        const deps = { chain: async () => CHAIN, store: async () => store, fold: () => Promise.reject(new Error("no")), kept: async () => true };
+        expect(await spaceSigned({ account: "alice", app: "activity" }, deps)).toMatchObject({ ok: true, space: { whole: 0, kept: true } });
+        const failing = await spaceSigned(
+            { account: "alice", app: "activity" },
+            {
+                ...deps,
+                store: async () => {
+                    throw new Error("blocked");
+                },
+            },
+        );
+        expect(failing).toMatchObject({ ok: false, code: "unavailable" });
+    });
+});
+
+describe("the dock answers a question about the settings", () => {
+    const PAGE = "activity:1:main";
+    const made = (over: Partial<DockSignedDeps> = {}) => {
+        const top = { name: "top" };
+        const answered: unknown[][] = [];
+        const dock = dockSigneds({
+            mine: MINE,
+            frame: { parent: top, top },
+            user: async () => "alice",
+            chain: async () => CHAIN,
+            store: async () => memorySigned(),
+            shows: () => true,
+            pageApp: (origin, source, channel) => (origin === DOCK && source === top && channel === PAGE ? "activity" : undefined),
+            // (Question 7 is up on that page's channel, for alice.)
+            keepAnswer: (...said) => (answered.push(said), said[2] === 7 && said[3] === "alice"),
+            ...over,
+        });
+        let last = 0;
+        const send = (action: string, rest: object = {}, from: { origin?: string; source?: unknown; channel?: string } = {}) =>
+            dock.answer({ origin: from.origin ?? DOCK, source: "source" in from ? from.source : top, data: { type: CLIENT_PLUGIN_REQUEST, channel: from.channel ?? PAGE, action, id: ++last, ...rest } as never }, () => undefined);
+        return { send, answered };
+    };
+
+    it("the two are the dock's own messages, and neither is a request of the page library's", () => {
+        for (const action of ["signed-keep-yes", "signed-keep-no"]) {
+            const m = { type: CLIENT_PLUGIN_REQUEST, channel: PAGE, action, id: 1, ask: 7 };
+            expect([isDockSignedRequest(m), isClientPluginRequest(m)], action).toEqual([true, false]);
+        }
+    });
+    it("YES, where the question was on the screen long enough, and NO, are handed on with the question's number, the channel and who is signed in; `not-asked` where no such question is up", async () => {
+        const { send, answered } = made();
+        expect(await send("signed-keep-yes", { ask: 7, shown_ms: SHOWN_AT_LEAST_MS })).toMatchObject({ ok: true });
+        expect(await send("signed-keep-no", { ask: 7 })).toMatchObject({ ok: true });
+        expect(await send("signed-keep-yes", { ask: 8, shown_ms: 5000 })).toMatchObject({ ok: false, why: "not-asked" });
+        expect(answered).toEqual([
+            [DOCK, PAGE, 7, "alice", true],
+            [DOCK, PAGE, 7, "alice", false],
+            [DOCK, PAGE, 8, "alice", true],
+        ]);
+    });
+    it("a yes the person could not have read is `too-soon`; one that names no question, or no time, is `not-a-line`; and none of them is handed on", async () => {
+        const { send, answered } = made();
+        expect(await send("signed-keep-yes", { ask: 7, shown_ms: SHOWN_AT_LEAST_MS - 1 })).toMatchObject({ ok: false, why: "too-soon" });
+        for (const bad of [{ ask: 7 }, { ask: 7, shown_ms: "5000" }, { ask: 7, shown_ms: NaN }, { shown_ms: 5000 }, { ask: "7", shown_ms: 5000 }]) expect(await send("signed-keep-yes", bad), JSON.stringify(bad)).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(await send("signed-keep-no", {})).toMatchObject({ ok: false, why: "not-a-line" });
+        expect(answered).toEqual([]);
+    });
+    it("ONLY FROM THE DOCK'S TOP PAGE, ON THE CHANNEL OF A PAGE IT CARRIES, WITH SOMEBODY SIGNED IN: any other is refused and nothing is handed on", async () => {
+        const { send, answered } = made();
+        const yes = { ask: 7, shown_ms: 5000 };
+        expect(await send("signed-keep-yes", yes, { origin: "https://wallet.net.example" })).toMatchObject({ ok: false, why: "not-the-dock" });
+        expect(await send("signed-keep-yes", yes, { source: { name: "a frame" } })).toMatchObject({ ok: false, why: "not-the-dock" });
+        // (Not on the dock's own channels: the question was put on a page's.)
+        for (const channel of ["dock", "dock/activity", "wallet:1:main"]) {
+            expect(await send("signed-keep-yes", yes, { channel }), channel).toMatchObject({ ok: false, why: "not-the-dock" });
+            expect(await send("signed-keep-no", { ask: 7 }, { channel }), channel).toMatchObject({ ok: false, why: "not-the-dock" });
+        }
+        expect(answered).toEqual([]);
+        const nobody = made({ user: async () => "" });
+        expect(await nobody.send("signed-keep-yes", yes)).toMatchObject({ ok: false, why: "not-signed-in" });
+        expect(nobody.answered).toEqual([]);
+        const failing = made({ user: () => Promise.reject(new Error("no")) });
+        expect(await failing.send("signed-keep-no", { ask: 7 })).toMatchObject({ ok: false, why: "unavailable" });
     });
 });

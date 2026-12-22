@@ -247,6 +247,86 @@ a.li:hover {
     white-space: nowrap;
     max-width: 100%;
 }
+/* An action's large part: read whole, with its hash under it. */
+.li .what .s.large {
+    overflow: visible;
+    white-space: normal;
+}
+/* In a browser tab: history may be lost. A mark and words, never the colour alone. */
+.warn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 10px 0 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--crit);
+    border-radius: 12px;
+    background: var(--critbg);
+}
+.warn p {
+    flex: 1 1 220px;
+    margin: 0;
+    font-size: 14px;
+}
+.warn .mark {
+    flex: none;
+}
+/* What this device holds: one line under the list, and a screen of its own with the two settings. */
+.kept {
+    margin-top: 10px;
+}
+.kept .hasi {
+    margin-left: 6px;
+}
+.used {
+    font-size: 22px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    margin: 6px 0 8px;
+}
+.bar {
+    display: block;
+    width: 100%;
+    height: 6px;
+    margin-bottom: 14px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--soft);
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+}
+.bar::-webkit-meter-bar {
+    height: 6px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--soft);
+}
+.bar::-webkit-meter-optimum-value,
+.bar::-webkit-meter-suboptimum-value,
+.bar::-webkit-meter-even-less-good-value {
+    border-radius: 3px;
+    background: var(--primary);
+}
+.bar::-moz-meter-bar {
+    border-radius: 3px;
+    background: var(--primary);
+}
+.pick {
+    font: inherit;
+    font-size: 14px;
+    min-height: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    max-width: 100%;
+}
+.one .foot {
+    margin-top: 10px;
+}
 .st {
     display: inline-flex;
     align-items: center;

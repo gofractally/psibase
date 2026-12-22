@@ -24,6 +24,14 @@
 // strip has no press for it. What Home asked was missed, and what it said the person has seen, are noted on the page
 // (`data-missed`, `data-told`).
 //
+// THE ONE OFFER OF A BETTER WAY is here as Home's page has it (pwa.ts): in a tab of a browser, "Improve your
+// experience" in the bar (a wide window) or as the first row of the network's panel (a narrow one), and the sheet it
+// opens, drawn by the same view (improve-view.ts), with THE WARNING OF A BROWSER TAB in it. How this device reaches the
+// network is the address's own state here: a tab of a browser in the states `#improve`, `#improve-sheet` and
+// `#improve-asked`, and the installed app in every other (no offer, so nothing else of the mock is changed by it). Of the sheet, two things
+// are the mock's stand-ins: how to install (the same heading and steps, without the drawn example and the browser's
+// own question) and the desktop app's download.
+//
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   (none)                 the sample: a folder, two pages, and three apps open behind Home
 //   #plain                 the launcher as a new person meets it: nothing kept, no app open
@@ -56,6 +64,9 @@
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
 //                          at a time, the first that came first
 //   #signed-ask-refused    the answer cannot be kept (this browser keeps nothing): the sheet says so
+//   #signed-ask-lost       the page is left before the supervisor has written the answer: the first time a tab is in
+//                          this state no word comes to an answer; load the page again, and the app's page asks again
+//                          of a supervisor that is whole (Home gives it the answer that was pressed, and asks nobody)
 //   #signed-ask-settings   an app's page reads the record while the person is in Settings: the sheet over that page
 //   #signed-elsewhere      a transaction was applied as the account that this browser did not send; two apps may
 //                          read the record
@@ -66,6 +77,26 @@
 //   #signed-missed-many    three were; and two are told of now, one of them one of the three
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
+//   #signed-keep           an app asks to keep less history on this device, fewer days and less space: Home asks, with
+//                          what would go today
+//   #signed-keep-days      fewer days only
+//   #signed-keep-space     less space only
+//   #signed-keep-nothing   fewer days, and nothing would go today
+//   #signed-keep-long      an app with the longest account there is and a long name, and large figures
+//   #signed-keep-again     the question as it comes again after a yes: more would go than was shown
+//   #signed-keep-twice     the question whose yes makes it come again so (press "Keep less")
+//   #signed-keep-refused   the yes cannot be taken (this browser keeps nothing): the sheet says so
+//   #signed-keep-silent    no answer comes to the yes: the sheet says so, and what its one press is for
+//   #signed-keep-after     an app's page reads the record, then another asks to keep less: one sheet at a time
+//   #signed-keep-two       two apps ask to keep less, one after the other
+//   #improve               Home in a tab of a browser: the offer "Improve your experience", in the bar on a wide
+//                          window, the first row of the network's panel on a narrow one
+//   #improve-sheet         its sheet, open: the history kept on this device may be lost in a tab, and the two ways out
+//   #improve-asked         in a tab of a browser an app asks to keep less history: Home's question; while the sheet
+//                          "Improve your experience" is opened over it, the question waits, and is asked again after
+//   #improve-installed     Home as the installed app: no offer, and so no warning
+//   #improve-node          Home in the desktop app, on a node of the person's own: none either
+//   #improve-sheet-installed  the sheet as it reads once the app was installed while it was open: no warning
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";
@@ -75,22 +106,27 @@ import { BACKGROUND_SECTION, type BackgroundSwitches, backgroundSwitches } from 
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { widthClass } from "./desk";
 import "./dock.css";
-import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedLine } from "./hooks";
+import type { BackgroundHooks, BackgroundRow, SignedHooks, SignedKeep, SignedKeepHooks, SignedLine, SignedRemoves } from "./hooks";
 import { dummy } from "./hooks-dummy";
+import "./how.css";
+import { IMPROVE_CLOSES, IMPROVE_OPENS, fitImprove, improveRow, improveSheet, triangle } from "./improve-view";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
+import { type Level, IMPROVE, exampleOf, improveAt, onComputer, wayOf } from "./pwa-core";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
+import { mountSignedKeep } from "./signed-keep";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
+import { networkOf } from "./ways-core";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
@@ -162,6 +198,21 @@ const READERS = (): SignedLine[] => [
 ];
 /** An account with the longest name the chain takes (24 characters). */
 const LONG_PERSON = "maria-fernanda-castillo9";
+// (How much history this device keeps. The settings that hold, those an app asks for, and what the supervisor says
+// they would take away today, in each state the address names; and a second app that asks.)
+const MB = 1024 * 1024;
+const NO_LIMITS: SignedKeep = { keepDays: 0, quota: 0 };
+const KEEP_LESS: { was: SignedKeep; asked: SignedKeep; removes: SignedRemoves } = { was: NO_LIMITS, asked: { keepDays: 90, quota: 50 * MB }, removes: { toPruned: 12, toRemembered: 3, bytes: 4_404_019 } };
+/** What the supervisor finds would go when it works the figures out again at the yes: more. */
+const KEEP_MORE: SignedRemoves = { toPruned: 14, toRemembered: 5, bytes: 7_130_317 };
+const KEEPS: Record<string, { was: SignedKeep; asked: SignedKeep; removes: SignedRemoves }> = {
+    "-days": { was: NO_LIMITS, asked: { keepDays: 30, quota: 0 }, removes: { toPruned: 0, toRemembered: 7, bytes: 1_153_434 } },
+    "-space": { was: { keepDays: 0, quota: 256 * MB }, asked: { keepDays: 0, quota: 100 * MB }, removes: { toPruned: 5, toRemembered: 0, bytes: 40_475_034 } },
+    "-nothing": { was: NO_LIMITS, asked: { keepDays: 7, quota: 0 }, removes: { toPruned: 0, toRemembered: 0, bytes: 0 } },
+    "-long": { was: { keepDays: 3650, quota: 1024 * MB }, asked: { keepDays: 1, quota: MB }, removes: { toPruned: 12_480, toRemembered: 1_204_377, bytes: 1_035_417_190 } },
+};
+const KEEPS_TOO = "mail";
+const KEEP_TOO: { asked: SignedKeep; removes: SignedRemoves } = { asked: { keepDays: 30, quota: 0 }, removes: { toPruned: 0, toRemembered: 1, bytes: 164_782 } };
 /** The id of the sample's `n`th transaction that this browser did not send (64 hex digits). */
 const SENT_ELSEWHERE = (n: number) => String(n).repeat(64);
 /** And of the `n`th that was applied while Home was closed; when the newest of those was heard of (three days before now); and how many the sample's supervisor has where it has more than it lists. */
@@ -234,16 +285,26 @@ const front = () => (OWN.includes(view) ? undefined : view);
 /** The section of Settings the address or the person chose ("": none yet). */
 let section = "";
 /** A sheet of the dock's own is up (which of the two): what is under it takes no press and no key. */
-const sheetUp = { background: false, signed: false };
+const sheetUp = { background: false, signed: false, keep: false };
 let asking = false;
 /** The stage's children the sheets are drawn in: never inert themselves. */
-const SHEET_ROOTS = ["bg-root", "signed-root"];
+const SHEET_ROOTS = ["bg-root", "signed-root", "signed-keep-root"];
 /** The network can be asked (the mock's own switch). */
 let net = true;
 /** How long the sample's store takes to answer "Remove". */
 const STORE_TAKES_MS = 1000;
 /** A launcher is one account's; "Reset" makes it another. */
 let turn = 0;
+/** The state "#signed-ask-lost" was in this tab before this load of the page (the tab's own storage; none: never). */
+const LOST_KEY = "home-mock-signed-lost";
+const tabKeeps = (() => {
+    try {
+        return window.sessionStorage;
+    } catch {
+        return undefined;
+    }
+})();
+const lostBefore = !!tabKeeps && tabKeeps.getItem(LOST_KEY) !== null;
 
 const launcher = mountLauncher($("launcher-root"));
 const nameOf = (app: string) => apps.find((one) => one.app === app)?.name ?? listed.find((c) => c.account === app)?.name ?? OTHER_NAMES[app] ?? app;
@@ -317,7 +378,8 @@ const fillPanel = () => {
         {},
         ...netPanel(el, mark, {
             narrow: document.body.dataset.width === "narrow",
-            first: [],
+            // (In a tab of a browser, on a narrow window: the offer of a better way, the first row.)
+            first: offerNow() === "row" ? [improveRow(el, triangle)] : [],
             open: open.list().map((app) => ({ app, name: nameOf(app), about: lineOf(app) })),
             front: front(),
             website: websiteRow(NETWORK, SITE),
@@ -353,11 +415,92 @@ const closePanel = () => {
 const named = (app: string) => namedApp(app, nameOf(app));
 
 // ---------------------------------------------------------------------------------------------------------
+// THE ONE OFFER OF A BETTER WAY AND ITS SHEET (improve-view.ts), put in the page as Home's page puts them (pwa.ts):
+// the bar's item where it touches nothing the bar holds, the panel's first row on a narrow window, and the sheet in a
+// dialog of the page's own that drops from under the bar. How this device reaches the network is the state's.
+// WHILE THE SHEET IS OPEN A QUESTION OF HOME'S WAITS (each sheet's `covered`): the sheet is a dialog over everything,
+// and a question under it could be neither read nor answered. The question is drawn when the sheet is closed, and its
+// moment of taking no answer starts then.
+let levelNow: Level = "installed";
+const widthNow = () => (document.body.dataset.width === "narrow" ? "narrow" : "wide");
+const offerNow = () => improveAt({ level: levelNow, width: widthNow(), who: dummy.data.account });
+const deviceNow = () => ({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
+const fitUp = () => {
+    const up = document.getElementById("up");
+    if (up) fitImprove(el, triangle, up, $("top"), offerNow() === "bar");
+};
+/** A box of the mock's own where Home shows something that is not in the mock. */
+const standIn = (words: string) => el("div", { class: "mock-standin" }, words);
+/**
+ * HOW TO INSTALL, THE MOCK'S STAND-IN. Home shows it for this browser and device (how.ts): the steps drawn as an
+ * example that moves, the browser's own question on a button where it has one, and why the browser has not offered
+ * (which asks the network). Here: the same heading and the same steps for this browser (pwa-core.ts `exampleOf`), and
+ * a box where the drawn example is.
+ */
+const howStandIn = () => {
+    const device = { ...deviceNow(), standalone: levelNow === "installed", canPrompt: false };
+    const example = exampleOf(wayOf(device), NETWORK, device);
+    if (example.kind === "done") return el("div", { class: "x" }, el("div", { class: "x-done" }, el("b", {}, "✓"), el("div", {}, el("h4", { class: "x-head" }, example.title), el("p", { class: "x-plain" }, example.text ?? ""))));
+    if (example.kind !== "steps") return el("div", { class: "x" }, el("h4", { class: "x-head" }, example.title), el("p", { class: "x-plain" }, example.text ?? ""));
+    return el("div", { class: "x" }, el("h4", { class: "x-head" }, `How to install: ${example.title}`), standIn("Mock: Home draws these steps here."), el("ol", { class: "x-steps" }, ...example.steps.map((step) => el("li", {}, step))));
+};
+let improve: HTMLDialogElement | undefined;
+/** What opened the sheet: the keyboard goes back there. */
+let improveFrom: HTMLElement | undefined;
+const drawImprove = () => {
+    if (!improve?.open) return;
+    improve.querySelector(".up")?.replaceChildren(
+        ...improveSheet(el, triangle, {
+            level: levelNow,
+            device: deviceNow(),
+            network: NETWORK,
+            host: networkOf(SITE.host),
+            // (As on a network whose worker holds Home's shell: what only that gives is said.)
+            shellKept: true,
+            how: howStandIn(),
+            // (On a computer Home has the desktop app's download here, from the network's Files: downloads.ts.)
+            ...(onComputer({ width: widthNow(), ...deviceNow() }) ? { download: el("div", { class: "d" }, standIn("Mock: Home has the download for this computer here.")) } : {}),
+        }),
+    );
+};
+const openImprove = (from: HTMLElement | undefined) => {
+    if (improve?.open) return;
+    if (!improve) {
+        const made = el("dialog", { id: "improve", "aria-labelledby": "improve-head" }, el("div", { class: "up-room" }, el("div", { class: "up" })));
+        improve = made;
+        document.body.append(made);
+        // (A press beside the sheet closes it, as beside a panel of the bar's.)
+        made.addEventListener("click", (event) => {
+            if (event.target === made || (event.target as Element).classList.contains("up-room")) made.close();
+        });
+        made.addEventListener("close", () => {
+            made.querySelector(".up")?.replaceChildren();
+            const back = improveFrom?.isConnected && improveFrom.offsetParent !== null ? improveFrom : $("net");
+            improveFrom = undefined;
+            back.focus({ preventScroll: true });
+            // (A question of Home's that waited while the sheet was open is asked now.)
+            draw();
+        });
+    }
+    // (Opened from the row of the network's panel: the panel goes, the sheet takes its place.)
+    const inPanel = !!from?.closest(".panel");
+    if (inPanel) closePanel();
+    improveFrom = inPanel ? undefined : from;
+    improve.showModal();
+    // (A question of Home's that is up waits from now on: drawn again when the sheet is closed.)
+    draw();
+    improve.querySelector<HTMLElement>(".up-done")?.focus({ preventScroll: true });
+};
+
+// ---------------------------------------------------------------------------------------------------------
 // ACTING IN THE BACKGROUND. What the views ask goes to the dummy, and is noted on the page for whoever reads it.
 const noteSent = () => {
     document.documentElement.dataset.sent = JSON.stringify(dummy.done.filter((one) => one.did === "backgroundAnswer" || one.did === "backgroundSet").map((one) => one.with));
     // (And what was asked about the record of what this browser sent: the answers to its question, and its switches.)
     document.documentElement.dataset.reads = JSON.stringify(dummy.done.filter((one) => one.did === "signedAnswer" || one.did === "signedSet").map((one) => one.with));
+    // (And the answers to its question before a limit is lowered; with the settings the supervisor holds now.)
+    document.documentElement.dataset.keepSaid = JSON.stringify(dummy.done.filter((one) => one.did === "signedKeepAnswer").map((one) => one.with));
+    document.documentElement.dataset.keepHolds = JSON.stringify(dummy.data.keep);
 };
 const background: BackgroundHooks = {
     backgroundAsks: hooks.backgroundAsks,
@@ -408,10 +551,22 @@ const reading: SignedHooks = {
         return hooks.signedTold(ids);
     },
 };
-// (The dock's two sheets take turns: one question at a time, the first that came first.)
+// HOW MUCH OF THAT RECORD THIS DEVICE KEEPS, the same way: the answer to the question before a limit is lowered.
+const keeping: SignedKeepHooks = {
+    signedKeepAsks: dummy.hooks.signedKeepAsks,
+    signedKeepAnswer: (of, yes, shown_ms) => {
+        const said = dummy.hooks.signedKeepAnswer(of, yes, shown_ms);
+        noteSent();
+        // (What the supervisor holds once it has answered: noted again then.)
+        void said.then(noteSent);
+        return said;
+    },
+};
+// (The dock's sheets take turns: one question at a time, the first that came first.)
 const sheets = sheetTurns();
 const sheet = mountBackground($("bg-root"), sheets);
 const readSheet = mountSigned($("signed-root"), sheets);
+const keepSheet = mountSignedKeep($("signed-keep-root"), sheets);
 const notice = mountNotices($("bg-notice-root"));
 /** Who the sample is signed in as where no state says another. */
 const PERSON = dummy.data.account;
@@ -468,6 +623,8 @@ const fillTop = () => {
         el("div", { class: "l" }, el("button", { id: "net", class: "btn", type: "button", "aria-label": `${NETWORK}: your apps`, "aria-haspopup": "true", "aria-expanded": String(panelUp), "aria-controls": "panel-net" }, el("span", { class: "mark plain", "aria-hidden": "true" }, "⌂"), el("b", {}, NETWORK), el("span", { class: "caret", "aria-hidden": "true" }, "▾"))),
         el("span", { class: "slash", "aria-hidden": "true" }, "/"),
         el("div", { id: "here" }),
+        // (The one offer of a better way: put where it touches nothing, in a tab of a browser only. `fitUp`.)
+        el("button", { id: "up", class: "btn", type: "button", "data-pwa": IMPROVE_OPENS, "aria-haspopup": "dialog", "aria-label": IMPROVE, title: IMPROVE, hidden: "" }),
         el("span", { class: "grow" }),
         el(
             "div",
@@ -502,7 +659,7 @@ const HERE_SETTINGS = () => [el("span", { class: "mark plain", "aria-hidden": "t
 /** A sheet is up, or is no more: what is under the sheets takes no press and no key while either is. */
 const under = (which: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[which] = up;
-    asking = sheetUp.background || sheetUp.signed;
+    asking = sheetUp.background || sheetUp.signed || sheetUp.keep;
     for (const kid of $("stage").children) if (!SHEET_ROOTS.includes(kid.id)) kid.toggleAttribute("inert", asking);
     draw();
 };
@@ -530,10 +687,13 @@ const draw = () => {
         slots: [...books.slots.keys()],
     });
     drawPanel();
+    // (The bar's parts are as wide as they now are: the offer's item is fitted between them again.)
+    fitUp();
+    drawImprove();
     $("mock-net").setAttribute("aria-pressed", String(net));
     $("mock-settings").setAttribute("aria-pressed", String(view === "settings"));
     $<HTMLButtonElement>("mock-ask").disabled = !nextAsker();
-    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length;
+    $<HTMLButtonElement>("mock-over").disabled = !dummy.backgroundAsking.length && !dummy.signedAsking.length && !dummy.signedKeepAsking.length;
     $<HTMLButtonElement>("mock-acts").disabled = !actors().length;
     document.documentElement.dataset.acted = JSON.stringify(acted);
     document.documentElement.dataset.keeps = String(keeps);
@@ -541,8 +701,11 @@ const draw = () => {
     drawStore();
     readsSeen();
     settingsUi.draw();
-    sheet.draw(`${dummy.data.account} ${turn}`, background, { app: (app) => ({ name: nameOf(app) }), under: under("background") });
-    readSheet.draw(`${dummy.data.account} ${turn}`, reading, { app: (app) => ({ name: named(app), label: nameOf(app) }), under: under("signed") });
+    // (One thing is asked at a time: while the sheet "Improve your experience" is open, a question waits.)
+    const waits = <P extends object>(page: P) => ({ ...page, covered: !!improve?.open });
+    sheet.draw(`${dummy.data.account} ${turn}`, background, waits({ app: (app) => ({ name: nameOf(app) }), under: under("background") }));
+    readSheet.draw(`${dummy.data.account} ${turn}`, reading, waits({ app: (app) => ({ name: named(app), label: nameOf(app) }), under: under("signed") }));
+    keepSheet.draw(`${dummy.data.account} ${turn}`, keeping, waits({ under: under("keep"), app: (app) => ({ name: named(app), label: nameOf(app) }) }));
     notice.draw(
         `${dummy.data.account} ${turn} ${noticesFrom}`,
         dummy.data.account,
@@ -588,6 +751,10 @@ const home = () => {
 };
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
+    // (The offer of a better way, in the bar or in the panel, opens its sheet; "Done" closes it.)
+    const offered = target.closest<HTMLElement>("[data-pwa]");
+    if (offered?.dataset.pwa === IMPROVE_OPENS) return openImprove(offered);
+    if (offered?.dataset.pwa === IMPROVE_CLOSES) return improve?.close();
     // THE NETWORK'S BUTTON AND ITS PANEL. A close takes the app's frame away and the panel stays; a row brings its app
     // to the front; a press anywhere else than in the panel closes it.
     if (target.closest("#net")) return panelUp ? closePanel() : openPanel();
@@ -654,6 +821,12 @@ document.addEventListener("click", (event) => {
         return draw();
     }
     if (target.closest("#mock-over")) {
+        // (Nobody answered the question before a limit is lowered, where that is the sheet that is drawn: it is over.)
+        const keepUp = document.querySelector('#signed-ask[data-asks="keep"]') ? dummy.signedKeepAsking[0] : undefined;
+        if (keepUp) {
+            dummy.signedKeepOver(keepUp.ask);
+            return draw();
+        }
         // (The page whose question is up gives up: the call it asked in has ended. Of the two sheets, the one that is drawn.)
         const reader = document.getElementById("signed-ask") ? dummy.signedAsking[0] : undefined;
         const up = dummy.backgroundAsking[0];
@@ -697,23 +870,36 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("resize", () => {
     document.body.dataset.width = widthClass(window.innerWidth);
-    // (The panel is a list or a grid by the width.)
+    // (The panel is a list or a grid by the width; and the offer is in the bar or in the panel by it.)
     drawPanel();
+    fitUp();
+    drawImprove();
 });
 
 /** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
-    if (!word) return;
+    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed|signed-keep|improve)(.*)$/.exec(location.hash) ?? [];
+    // (How this device reaches the network: a tab of a browser where the address says the offer, a node of the person's
+    // own where it says that, and the installed app in every other state. The offer's sheet is closed, however the page
+    // was left.)
+    levelNow = word !== "improve" ? "installed" : rest.endsWith("-installed") ? "installed" : rest === "-node" ? "full" : "web";
+    improve?.close();
+    if (!word) {
+        fitUp();
+        return drawPanel();
+    }
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
     for (const one of dummy.signedAsking) dummy.signedOver(one.ask);
+    for (const one of dummy.signedKeepAsking) dummy.signedKeepOver(one.ask);
     dummy.data.background = rest === "/apps/none" ? [] : ASKED();
     // (Who has a line about the record of what was sent: nobody, but where Settings is opened to show those switches, and
     // where a notice is to have an app to open. No app may read it: the one line there is says no.)
-    const lined = (word === "settings" && (rest === "/apps" || rest.startsWith("/apps/activity"))) || word === "signed-elsewhere" || word === "signed-missed";
+    // (In a tab of a browser, an app asks to keep less history: the state of the offer in which Home's question is up.)
+    const askedInTab = word === "improve" && rest === "-asked";
+    const lined = (word === "settings" && (rest === "/apps" || rest.startsWith("/apps/activity"))) || word === "signed-elsewhere" || word === "signed-missed" || word === "signed-keep" || askedInTab;
     dummy.data.signed = !lined ? [] : rest === "-none" ? [{ app: READER, allowed: false, at: 2 }] : READERS();
     // (What the supervisor's frame says it has: all of it, but where Settings is opened under one that has no leave to give.)
     dummy.names(rest === "/apps/activity-absent" ? ["signed-elsewhere"] : ["signed", "signed-elsewhere"]);
@@ -727,6 +913,15 @@ const toState = () => {
     dummy.data.elsewhere = [];
     if (word === "signed-missed") for (let n = 1; n <= (rest === "-more" ? MISSED_MANY : rest === "-many" ? 3 : 1); ++n) dummy.signedFound(SENT_MISSED(n), { at: CLOSED_AT() - n * 60_000 });
     dummy.refuse("signedAnswer", word === "signed-ask" && rest === "-refused" ? "unavailable" : undefined);
+    // (THE PAGE IS LEFT BEFORE THE SUPERVISOR HAS WRITTEN THE ANSWER: the first time a tab is in that state, no word comes
+    // to an answer. Once the page was loaded again the supervisor is whole, and the app's page asks again.)
+    const leaves = word === "signed-ask" && rest === "-lost";
+    if (leaves) tabKeeps?.setItem(LOST_KEY, "1");
+    dummy.lose("signedAnswer", leaves && !lostBefore);
+    // (How much history this device keeps: the settings that hold in the state, and whether a yes can be kept.)
+    const keepState = word === "signed-keep" ? (KEEPS[rest] ?? KEEP_LESS) : askedInTab ? KEEP_LESS : undefined;
+    dummy.data.keep = { ...(keepState?.was ?? NO_LIMITS) };
+    dummy.refuse("signedKeepAnswer", word === "signed-keep" && rest === "-refused" ? "unavailable" : word === "signed-keep" && rest === "-silent" ? "no-answer" : undefined);
     dummy.refuse("signedSet", rest === "/apps/activity-refused" ? "unavailable" : rest === "/apps/activity-soon" ? "too-soon" : undefined);
     dummy.put("signedList", rest === "/apps/activity-failed" ? { error: "unavailable" } : "answered");
     dummy.said("signedList");
@@ -754,6 +949,14 @@ const toState = () => {
             if (rest === "-settings") [view, section] = ["settings", BACKGROUND_SECTION];
             if (rest === "-after") ask(...ASKERS[0]);
             dummy.signedAsk(rest === "-long" ? LONG_READER : READER);
+        }
+        // (An app that may read the record asks to keep less of it: Home's question, with the supervisor's own figures. In
+        // one state another app's page read the record first; in one a second app asks after it; in one the question is as
+        // it comes again after a yes, and in one its yes makes it come again.)
+        if (keepState) {
+            if (rest === "-after") dummy.signedAsk(ASKS_LATER);
+            dummy.signedKeepAsk(rest === "-long" ? LONG_READER : READER, keepState.asked, rest === "-again" ? KEEP_MORE : keepState.removes, { again: rest === "-again", ...(rest === "-twice" ? { then: KEEP_MORE } : {}) });
+            if (rest === "-two") dummy.signedKeepAsk(KEEPS_TOO, KEEP_TOO.asked, KEEP_TOO.removes);
         }
         // (And where Home is opened to what was applied while it was closed: the page of an app that has no line yet.)
         if (word === "signed-missed" && rest === "-asked") dummy.signedAsk(ASKS_LATER);
@@ -783,6 +986,8 @@ const toState = () => {
         }
         draw();
     }
+    // (The offer's sheet, opened as its item in the bar opens it; on a narrow window, as the panel's row does.)
+    if (word === "improve" && rest.startsWith("-sheet")) openImprove(document.getElementById("up") ?? undefined);
     // (And of others as they are applied, once Home is open: in the one state one of the three it listed, and one more; in
     // the other twenty more.)
     if (word === "signed-missed" && rest === "-many") for (const n of [2, 4]) dummy.signedSeen(SENT_MISSED(n));

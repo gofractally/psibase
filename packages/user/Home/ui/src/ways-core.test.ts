@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { installedGains, levelName } from "./pwa-core";
 import * as words from "./ways-core";
-import { APP, COLUMNS, COMPARE, COMPARE_NOTE, HERE_WEB, INSTALLED_NOTE, MODES, NOT_BUILT, PROVIDER, UNCHECKED_NOTE, WAYS, columnName, hereOf, installedTitle, mode, networkOf, providerOf, say, titleOf, titleOfWay, uncheckedHere, way } from "./ways-core";
+import { APP, COLUMNS, COMPARE, COMPARE_NOTE, HERE_WEB, HISTORY_WARNING, INSTALLED_NOTE, MODES, NOT_BUILT, PROVIDER, UNCHECKED_NOTE, WAYS, columnName, hereOf, installedTitle, mode, networkOf, providerOf, say, titleOf, titleOfWay, uncheckedHere, way } from "./ways-core";
 
 const IPHONE = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", maxTouchPoints: 5 };
 const MAC_SAFARI = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15", maxTouchPoints: 0 };
@@ -70,9 +70,10 @@ describe("ways to use the network", () => {
         expect(all("web")).toMatch(/may be lost when the browser clears its cache/);
         expect(all("web")).toMatch(/Nothing to install/);
         expect(way("web").goodFor).toMatch(/Demos and short/);
-        // The sheet's line for somebody on the web says the same two things.
+        // The sheet says the same two things to somebody on the web: whose word they take (the line that says where
+        // they are), and what may be lost (the warning under it: improve-view.test.ts holds its words).
         expect(HERE_WEB).toMatch(/^You are here: Web, a browser tab\./);
-        expect(HERE_WEB).toMatch(/may be cleared/);
+        expect(HISTORY_WARNING).toMatch(/may be lost in a browser tab/);
         expect(HERE_WEB).toMatch(/the word of the \{provider\} for everything/);
         expect(hereOf("web", IPHONE)).toBe(HERE_WEB);
         expect(hereOf("installed", IPHONE)).toBe("You are here: Installed to Home Screen.");

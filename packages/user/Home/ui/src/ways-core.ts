@@ -82,10 +82,23 @@ export const INSTALLED_NOTE = PWA_NOTE;
 /** A card's title: the installed card's is the device's. */
 export const titleOfWay = (id: WayId, device: Device) => (id === "installed" ? installedTitle(device) : WAYS[id].title);
 
-/** Where the person is in a browser tab: the sheet's first line. (The installed card's gains are the same in the sheet and on the page: the lead of `keepsOf`, then `INSTALLED_GAINS`, both in pwa-core.ts.) */
-export const HERE_WEB = "You are here: Web, a browser tab. It works, but what the browser keeps for you may be cleared, and you take the word of the {provider} for everything.";
+/**
+ * Where the person is in a browser tab: the sheet's first line. Whose word they take there; what may be LOST there is
+ * the line after it (`HISTORY_WARNING`), and is not said here a second time. (The installed card's gains are the same
+ * in the sheet and on the page: the lead of `keepsOf`, then `INSTALLED_GAINS`, both in pwa-core.ts.)
+ */
+export const HERE_WEB = "You are here: Web, a browser tab. It works, but you take the word of the {provider} for everything.";
 /** Where the person is, at a level: the sheet's first line. */
 export const hereOf = (level: Level, device: Device) => (level === "web" ? HERE_WEB : `You are here: ${levelName(level, device)}.`);
+/**
+ * THE WARNING OF A BROWSER TAB, said by the dock ONCE, FOR EVERY APP (the sheet's second line; no app has to say it
+ * for itself): what each app keeps on this device of what the person did may be cleared by the browser, and the two
+ * ways out, which are the sheet's two cards under it, EACH BY THE NAME ITS CARD HAS (the second is "the desktop app",
+ * `APP.title`, in every mode: no other name for it stands on the sheet). Plain words, and no more than is true: "may".
+ */
+export const HISTORY_WARNING = "Your history on this device may be lost in a browser tab. Install the app or use the desktop app to keep it.";
+/** The warning at a level: in a browser tab only. In the installed app and on a node of the person's own there is none. */
+export const warningOf = (level: Level): string | undefined => (level === "web" ? HISTORY_WARNING : undefined);
 
 /** A mode of the desktop app. */
 export interface Mode {
