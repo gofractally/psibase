@@ -270,9 +270,9 @@ pub struct SignIn {
     /// made, and who wrote that passphrase down.
     wrote: Option<Wrote>,
     pub attempt: Option<Attempt>,
-    /// Shown because the signed-in account's key was replaced: the screen
-    /// says so, and signing in again as the SAME account is what it is for.
-    again: bool,
+    /// Shown for signing in AGAIN as the SAME account, and why: the
+    /// screen says so.
+    again: Option<Again>,
     /// The network as the frame names it, and its id.
     network: String,
     /// The root the sign-in page's link names: the network's host, with
@@ -292,6 +292,15 @@ pub struct SignIn {
     hand: Option<Hand>,
 }
 
+/// Why the sign-in screen is shown for signing in again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// The signed-in account's key was replaced.
+    KeyReplaced,
+    /// The network no longer takes the sign-in (the session's token).
+    NotTaken,
+}
+
 /// What a key came to.
 pub enum Step {
     Stay,
@@ -303,9 +312,9 @@ const BROWSER: &str = "Sign in with your browser   (accounts made with a passkey
 const KEY_FILE: &str = "I have a key file";
 
 impl SignIn {
-    /// The screen as it is shown when the account's key was replaced.
-    pub fn again(mut self) -> SignIn {
-        self.again = true;
+    /// The screen as it is shown for signing in again, because of `why`.
+    pub fn again(mut self, why: Again) -> SignIn {
+        self.again = Some(why);
         self
     }
 
@@ -321,7 +330,7 @@ impl SignIn {
             kept: Kept::Nothing,
             wrote: None,
             attempt: None,
-            again: false,
+            again: None,
             network: String::new(),
             root: String::new(),
             chain: String::new(),
@@ -1014,7 +1023,7 @@ impl SignIn {
                             // Which account, first: the code that binds the browser's approval to this
                             // terminal is of the account too. (Signing in again after a replaced key: the same one.)
                             self.stage = Stage::Account {
-                                typed: if self.again {
+                                typed: if self.again.is_some() {
                                     self.user.clone()
                                 } else {
                                     String::new()
@@ -1155,13 +1164,17 @@ impl SignIn {
             };
         }
         line(1, "Sign in".to_string(), 15, term::style::BOLD);
-        let who = match self.user.is_empty() {
-            true => "Nobody is signed in at this terminal.".to_string(),
-            false if self.again => format!(
+        let who = match (self.user.is_empty(), self.again) {
+            (true, _) => "Nobody is signed in at this terminal.".to_string(),
+            (false, Some(Again::KeyReplaced)) => format!(
                 "{}'s key was replaced, so this terminal can no longer act as {}. Sign in again (as {}, or another account).",
                 self.user, self.user, self.user
             ),
-            false => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
+            (false, Some(Again::NotTaken)) => format!(
+                "The network no longer takes {}'s sign-in. Sign in again (as {}, or another account).",
+                self.user, self.user
+            ),
+            (false, None) => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
         };
         let mut y = 2;
         para!(y, who, 9, 0);
