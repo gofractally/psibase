@@ -736,12 +736,33 @@ committee's gets as far as the chain: the validator refuses the
 transaction's evidence before any action runs, nothing is published, and
 the row says so.
 
+**Another account signs in while a call waits.** One client serves
+whoever is signed in, and each of these calls waits several times: for
+the device's tables, the bridge, the relay's plugin, an outside node, the
+vault, the chain. After every one of those waits, and before its answer
+is looked at, the call holds the account to the one it began for. Where
+somebody else is signed in by then the call ends there ("another account
+signed in meanwhile"): nobody is asked anything more, nothing more is
+handed to this network or to an Ethereum node, and nothing is written or
+shown under the other account. That holds inside one asking too: the
+next node is not tried where the first gave no answer, and the second
+request of a read that takes two is not sent (the wallet's own reads
+among them). A proof of two transactions whose first
+was published before that publishes no second: it would be the other
+account's transaction, at its cost. One thing may run to its end: the
+reading of what the device keeps, which is read for whoever is signed in
+when it begins and is dropped where that changed. The tests hold each
+call's exact list of waits and sign another account in at each
+(`tests/own.rs`, `another_account_signs_in_while_...`), so a wait added
+later is a failing test until it is listed.
+
 **What is kept, and where.** The list is ON THIS DEVICE ONLY, for the
 account, in one more persistent table of the plugin (`OwnDeposit`: the
 transaction's hash, its coin, amount and account as last read, its state,
-its block; at most 20 a network, and one that is over makes way first:
-where all twenty are still on their way, one more is refused, at a move
-in before the vault is asked to sign).
+its block; at most 20 a network, and one that is over makes way first,
+taken off in the same write as the new row is written: where all twenty
+are still on their way, one more is refused, at a move in before the
+vault is asked to sign).
 `moves.kept` says so in words, and a view shows them. A proof is not
 kept: a read makes it again. On another device the person names the
 deposit by its hash.

@@ -335,7 +335,7 @@ struct Tip {
 }
 
 fn gone() -> String {
-    "another account signed in meanwhile".to_string()
+    wallet::GONE.to_string()
 }
 
 impl Asking {

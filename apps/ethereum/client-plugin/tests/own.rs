@@ -2936,8 +2936,9 @@ fn every_deposit_of_a_read_is_asked_about_and_a_transaction_of_too_many_is_said(
 /// the place of the one that was named first, and the other stays.
 ///
 /// The fault this catches: a list with no bound (every read asks her
-/// node about every one of them), or a deposit on its way pushed off the
-/// list to make room.
+/// node about every one of them), a deposit on its way pushed off the
+/// list to make room, or a row that made way still kept on the device
+/// (the list would be longer than twenty when the page is loaded again).
 #[test]
 fn the_list_holds_twenty_and_one_that_is_over_makes_way() {
     let mut rig = Rig::start(&[1]);
@@ -2999,6 +3000,15 @@ fn the_list_holds_twenty_and_one_that_is_over_makes_way() {
     assert!(!now.contains(first), "{now:?}");
     assert!(now.contains(second), "{now:?}");
     assert!((0..18).all(|n| now.contains(&unknown(n))), "{now:?}");
+
+    // THE DEVICE HOLDS WHAT THE LIST SHOWS: the row that made way went in
+    // the same write as the one that took its place. The page loaded
+    // again (the plugin starts anew, with the device) lists the same
+    // twenty, and the one that made way is not back.
+    rig.host.again(USER);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let kept: BTreeSet<String> = listed(&mut shown, &mut rig.host).into_iter().collect();
+    assert_eq!(kept, now.into_iter().collect::<BTreeSet<String>>());
 }
 
 /// A HEADER THE RELAY WILL LET GO OF IS NOT WALKED BACK FROM. The relay
@@ -3377,6 +3387,46 @@ fn another_account_signs_in_while_a_credited_deposit_is_named() {
         &|| named(true),
         &OF_NAMING,
         true,
+    );
+}
+
+/// ON A NETWORK THE APP NAMES NODES FOR (Ethereum itself), where she set
+/// none of her own: a deposit named is asked of the built-in nodes, and
+/// here she has allowed none of them. Whoever signs in meanwhile has the
+/// same built-in nodes: a read that went on would ask them about HER
+/// transaction in his session. (On the test network, which has no
+/// built-in node, such a read ends by itself for want of a node.)
+#[test]
+fn another_account_signs_in_while_a_deposit_is_named_on_ethereum_itself() {
+    let on_ethereum = || {
+        let mut rig = Rig::start(&[3, 1]);
+        let deposit = rig.eth_deposit();
+        rig.model.borrow_mut().chain = 1;
+        rig.host.again(USER);
+        (rig, "deposit_add", psio::to_pssz(&(deposit.hash,)))
+    };
+    // (What is kept on the device; the row; the bridge, twice; and the
+    // app's three nodes for Ethereum, each of which the client refuses.)
+    another_account_at_each_wait(
+        "a deposit named on Ethereum itself",
+        &on_ethereum,
+        &[
+            "read",
+            "table_range",
+            "table_get",
+            "table_range",
+            "table_range",
+            "table_range",
+            "table_range",
+            "table_range",
+            "table_apply",
+            "read",
+            "read",
+            "outside",
+            "outside",
+            "outside",
+        ],
+        false,
     );
 }
 

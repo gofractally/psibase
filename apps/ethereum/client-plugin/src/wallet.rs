@@ -282,13 +282,16 @@ pub(crate) fn signed_in() -> Result<String> {
     crate::signed_in()
 }
 
+/// What a call ends with where somebody else signed in while it waited.
+pub(crate) const GONE: &str = "another account signed in meanwhile";
+
 /// What happens after a wait is still for `user`: another account that
 /// signed in meanwhile gets nothing of it, in memory or on the device.
 pub(crate) fn still(user: &str) -> Result<()> {
     if host::user() == user {
         Ok(())
     } else {
-        Err(Error::new("another account signed in meanwhile"))
+        Err(Error::new(GONE))
     }
 }
 
@@ -760,10 +763,17 @@ pub(crate) async fn ask_one(
     chain_id: u64,
     requests: &[Value],
 ) -> std::result::Result<Answers, Failure> {
+    let user = host::user();
     let mut all = Answers::new();
     let bodies = evm::batches(requests, MAX_BATCH_BYTES, MAX_BATCH_CALLS);
     for (n, body) in bodies.into_iter().enumerate() {
-        all.extend(post(node, body).await?);
+        let answered = post(node, body).await;
+        // (ANOTHER ACCOUNT SIGNED IN MEANWHILE: the requests that are left
+        // are not sent in its session.)
+        if host::user() != user {
+            return Err(Failure::Silent(GONE.to_string()));
+        }
+        all.extend(answered?);
         if n > 0 {
             continue;
         }
@@ -802,9 +812,16 @@ pub(crate) async fn ask<T>(
             "No Ethereum node is set for this network. Give your own in Settings.".to_string(),
         );
     }
+    let user = host::user();
     let mut notes: Vec<String> = Vec::new();
     for node in nodes {
-        let outcome = match ask_one(&node, chain_id, requests).await {
+        let asked = ask_one(&node, chain_id, requests).await;
+        // (ANOTHER ACCOUNT SIGNED IN MEANWHILE: the next node is not asked
+        // in its session, and nothing is kept of this one for it.)
+        if host::user() != user {
+            return Err(GONE.to_string());
+        }
+        let outcome = match asked {
             Ok(answers) => read(&answers).map_err(Failure::Failing),
             Err(failure) => Err(failure),
         };
