@@ -360,8 +360,8 @@ pub mod service {
     use crate::tables::*;
     use psi_core::ui::PsiUi;
     use psi_core::{
-        bond_name, coins, due, is_term, rolled, share, Calendar, DAY_POOL, HELD, HELD_TERMS,
-        MAX_LINES, MIN_PERIOD, TERMS,
+        bond_description, bond_name, bond_rim, coins, due, is_term, rolled, share, words, Calendar,
+        DAY_POOL, HELD, HELD_TERMS, MAX_LINES, MIN_PERIOD, TERMS,
     };
     use psibase::services::ipfs::Wrapper as Files;
     use psibase::services::r_ipfs::Wrapper as FilesQuery;
@@ -602,27 +602,48 @@ pub mod service {
         if FilesQuery::call().fileSize(coins::BOND).is_some() {
             Tokens::call().setIcon(token, coins::BOND);
         }
+        describe_bond(c, maturity, token);
         table.put(&Bond { maturity, token }).unwrap();
         PsiUi::Bond { maturity, token }.emit_public();
         token
     }
 
-    /// PSI'S TWO PICTURES ARE IN THIS ACCOUNT'S FILES, AND PSI'S TOKEN HAS
-    /// ITS OWN (`psi_core::coins`, gofractally/psibase#2848). The files are
-    /// put where they are already (the store keeps a chunk it has), and a
-    /// token that has the picture is left as it is.
-    fn put_pictures(c: &Config) {
-        Files::call().put(
-            coins::path(&coins::PSI),
-            coins::PSI_SVG.to_vec(),
-            coins::TIER,
+    /// WHAT PSI SAYS OF THE BOND THAT MATURES AT `maturity` IS REGISTERED
+    /// WITH THE TOKEN SERVICE (`describe`): what it is worth and from
+    /// when, and the date for its coin's rim
+    /// (`psi_core::bond_description`, `bond_rim`). It has no display
+    /// name: its unique name is its name. The token service leaves a
+    /// token that has these words as it is.
+    fn describe_bond(c: &Config, maturity: u32, token: u32) {
+        let time = calendar(c).time_of(maturity);
+        Tokens::call().describe(
+            token,
+            String::new(),
+            bond_description(time, c.period),
+            bond_rim(time, c.period),
         );
-        Files::call().put(
-            coins::path(&coins::BOND),
-            coins::BOND_SVG.to_vec(),
-            coins::TIER,
-        );
+    }
+
+    /// WHAT THIS CODE HOLDS OF PSI'S TOKENS IS REGISTERED
+    /// (gofractally/psibase#2848, #2987). psi's three pictures are in
+    /// this account's files (`psi_core::coins`); psi's token has its own
+    /// and its description; this account has its mark, the back of the
+    /// coin of every token it issues; and the account it keeps for a
+    /// person has its name (`psi_core::words`). The files are put where
+    /// they are already (the store keeps a chunk it has), and the token
+    /// service leaves what it has already as it is.
+    fn register(c: &Config) {
+        for (id, svg) in [
+            (coins::PSI, coins::PSI_SVG),
+            (coins::BOND, coins::BOND_SVG),
+            (coins::MARK, coins::MARK_SVG),
+        ] {
+            Files::call().put(coins::path(&id), svg.to_vec(), coins::TIER);
+        }
         Tokens::call().setIcon(c.token, coins::PSI);
+        Tokens::call().describe(c.token, String::new(), words::PSI.into(), String::new());
+        Tokens::call().setMark(coins::MARK);
+        Tokens::call().nameKind(HELD, words::HELD.into());
     }
 
     /// The sender's payment into a pool, and that pool.
@@ -667,8 +688,9 @@ pub mod service {
     /// is paid there is added to the reserves by `count`), and offers the
     /// row an account holds at it. Every term's bonds are for sale from
     /// the coming closing on. Emits `Config`, then `Carry` for each term
-    /// (public). psi's two pictures are in this account's files, and the
-    /// token has its own (`setIcons`; the token service says `IconSet`).
+    /// (public). What this code holds of psi's tokens is registered
+    /// (`setIcons` says what; the token service says `IconSet`,
+    /// `Described`, `MarkSet` and `KindNamed`).
     ///
     /// Refused: "psi has been started"; "only psi itself may do this";
     /// "no such token"; "psi is not that token's issuer"; "not a
@@ -700,28 +722,34 @@ pub mod service {
         for term in TERMS {
             put_carry(term, first);
         }
-        put_pictures(&c);
+        register(&c);
     }
 
-    /// REGISTERS THE PICTURES THIS CODE HOLDS (gofractally/psibase#2848),
-    /// FOR WHEN A LATER VERSION OF IT CHANGES ONE. The pictures of psi's
-    /// tokens are constants of this code and `start` runs once: after an
-    /// upgrade that changes a picture, the new file is in nobody's files
-    /// and psi's token still names the old one. This stores psi's coin
-    /// and the face of its bonds in this account's files (each under a
+    /// REGISTERS THE PICTURES AND THE WORDS THIS CODE HOLDS
+    /// (gofractally/psibase#2848, #2987), FOR WHEN A LATER VERSION OF IT
+    /// CHANGES ONE. What psi says of its tokens is constants of this code
+    /// and `start` runs once: after an upgrade that changes a picture or
+    /// a word, the new file is in nobody's files and the token service
+    /// still has what the old code said. This stores psi's coin, the face
+    /// of its bonds and psi's mark in this account's files (each under a
     /// name of its own content, `psi_core::coins::path`, so a picture
-    /// that was replaced stays for the tokens that still name it),
-    /// registers the first with the token service as the picture of
-    /// psi's token, and the second as the picture of each bond named.
+    /// that was replaced stays for the tokens that still name it) and
+    /// registers with the token service: the first as the picture of
+    /// psi's token, with psi's description; the mark as this account's,
+    /// the back of the coin of every token it issues; the name of the
+    /// account it keeps for a person ("Auction account"); and for each
+    /// bond named, the bonds' face and the bond's words (what it is
+    /// worth and from when, the date on its rim).
     ///
-    /// - `bonds`: the closings whose bonds are given the face this code
-    ///   holds; at most 16. A bond that is not named keeps the face it
-    ///   was made with; a bond made from now on has this one.
+    /// - `bonds`: the closings whose bonds are given the face and the
+    ///   words this code holds; at most 16. A bond that is not named
+    ///   keeps what it was made with; a bond made from now on has these.
     ///
-    /// Anybody: the pictures are this service's own, constants of its
-    /// code, and nothing is decided by who asks. Sent again it changes
-    /// nothing. Emits nothing of its own: the token service says
-    /// `IconSet` (public) where a token's picture changed.
+    /// Anybody: the pictures and the words are this service's own,
+    /// constants of its code, and nothing is decided by who asks. Sent
+    /// again it changes nothing. Emits nothing of its own: the token
+    /// service says `IconSet`, `Described`, `MarkSet` and `KindNamed`
+    /// (public) where what it has changed.
     ///
     /// Refused: "psi has not been started"; "at most 16 bonds at once";
     /// "no such bond".
@@ -729,11 +757,12 @@ pub mod service {
     fn setIcons(bonds: Vec<u32>) {
         let c = config();
         require(bonds.len() <= coins::MAX_AT_ONCE, TOO_MANY_BONDS);
-        put_pictures(&c);
+        register(&c);
         let table = BondTable::read();
         for maturity in bonds {
             let bond = some(table.get_index_pk().get(&maturity), NO_BOND);
             Tokens::call().setIcon(bond.token, coins::BOND);
+            describe_bond(&c, maturity, bond.token);
         }
     }
 
