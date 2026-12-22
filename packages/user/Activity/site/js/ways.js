@@ -280,7 +280,6 @@
      *               points; the first half of the id and the date, which neither age nor the quota removes
      *   oldest      when the oldest record that is more than remembered was sent (ms); 0: none
      *   keepDays, quota   the person's two settings (0: no limit)
-     *   web         Home's word that this is a page in a browser tab (not the installed app, not a full node)
      *   kept        what the browser said of this storage: true (it keeps it), false (it may clear it); anything
      *               else: it was not asked, has no such call, or the call failed, which is NOT "may clear"
      * Answers the one line under the list, the bar's share (0 to 1; null with no quota) and the screen's lines.
@@ -302,12 +301,17 @@
         };
     };
 
+    /** How the dock says it runs, from its hello: "web" (a browser tab), "installed", "light", "full" (Home's own levels). Anything else, or a dock that does not say: undefined, and nothing is guessed. */
+    const LEVELS = ["web", "installed", "light", "full"];
+    const levelOf = (hello) => (hello && LEVELS.includes(hello.level) ? hello.level : undefined);
+
     /**
      * IN A BROWSER TAB, HISTORY MAY BE LOST (the owner's rule, issue 3069): the installed app and a full node are
-     * what this is made for. `space.web`: Home's word that this is a page in a browser tab; ONLY `true` warns (not
-     * what the browser said of its storage, which has a line of its own). Answers the warning, or null.
+     * what this is made for. Home says so once, for every app; this page says it of its own records, on the screen
+     * of what it keeps. ONLY the dock's word "web" warns: not what the browser said of its storage (which has a
+     * line of its own), and not a dock that does not say how it runs. Answers the warning, or null.
      */
-    const warningOf = (space) => (space && space.web === true ? { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" } : null);
+    const warningOf = (level) => (level === "web" ? { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" } : null);
 
     /**
      * A CHANGE OF THE TWO SETTINGS, before it is asked for. `removes`: it can take something away (a shorter time, a
@@ -335,7 +339,7 @@
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, keptOf, billOf, sizeOf, keepChoices, quotaChoices, spaceOf, warningOf, changeOf, KEEP_CHOICES, QUOTA_CHOICES, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, keptOf, billOf, sizeOf, keepChoices, quotaChoices, spaceOf, levelOf, warningOf, changeOf, KEEP_CHOICES, QUOTA_CHOICES, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

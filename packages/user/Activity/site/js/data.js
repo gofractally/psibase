@@ -12,7 +12,8 @@ const ways = window.ActivityWays;
 const top = onlyInHome();
 // (In Home the account is Home's: the library's account part tells the dock this page's height, route and title.)
 if (!top) void account.ready;
-const started = top ? new Promise(() => {}) : dock.ready.then((hello) => ways.where(false, hello));
+const hello = top ? new Promise(() => {}) : dock.ready;
+const started = hello.then((said) => ways.where(false, said));
 const plugin = started.then((at) => (at.ask ? clientPlugin() : null));
 
 /**
@@ -41,5 +42,9 @@ window.ActivityData = {
     rows: (before, how) => read({ limit: 50, ...(before === undefined ? {} : { before }), ...(how && how.pressed === true ? { ask: true } : {}), ...(how && how.asking ? { onAsking: how.asking } : {}) }),
     /** One row with the bytes that were sent (hex), or null. */
     row: (at, name) => read({ at, name }).then((said) => said.rows[0] || null),
+    /** How the dock says it runs ("web": a browser tab); undefined where it does not say. */
+    level: () => hello.then(ways.levelOf),
+    /** Asks the dock for its own sheet of the ways to use the network. Not there on a dock that has no such call. */
+    ...(typeof dock.improve === "function" ? { improve: () => void dock.improve() } : {}),
 };
 window.dispatchEvent(new Event("activity-data"));

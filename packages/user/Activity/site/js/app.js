@@ -12,6 +12,7 @@
     let loading = false;
     let asking = false; // Home has its question up, and the reading waits on the person
     let space = null; // what this device holds and the person's two settings (js/data.js `space`); null: not read
+    let level; // how the dock says it runs (js/data.js `level`): "web" is a browser tab; undefined: it does not say
 
     const el = (tag, props, kids) => {
         const node = document.createElement(tag);
@@ -82,14 +83,17 @@
             said.detail ? el("details", {}, [el("summary", { text: "Details" }), el("p", { class: "mono", text: said.detail })]) : null,
         ]);
 
-    /** In a browser tab: history may be lost, and the way out (Home's page of the ways to use the network). Else nothing. */
+    /**
+     * In a browser tab: this device's records may be lost, and the way out (the dock's own sheet of the ways to use
+     * the network). Home says it once for every app; here it is said of what THIS page keeps, on that screen only.
+     */
     const warning = () => {
-        const said = ways.warningOf(space);
+        const said = ways.warningOf(level);
         if (!said) return null;
         return el("div", { class: "warn", role: "note" }, [
             mark("alert"),
             el("p", {}, [el("b", { text: said.sentence }), el("span", { text: ` ${said.more}` })]),
-            data && data.ways ? el("button", { class: "btn", type: "button", text: said.press, onclick: () => void data.ways() }) : null,
+            data && data.improve ? el("button", { class: "btn", type: "button", text: said.press, onclick: () => void data.improve() }) : null,
         ]);
     };
 
@@ -100,12 +104,11 @@
         if (!rows.length && loading) return el("section", { class: "say quiet" }, [el("p", { text: "Reading…" })]);
         const head = el("div", { class: "head" }, [el("div", { class: "hh" }, [el("h1", { text: "Sent from this browser" }), tip("head")]), who ? el("p", { class: "sub" }, [el("span", { text: "as " }), el("b", { text: who })]) : null]);
         if (!rows.length)
-            return el("section", {}, [head, warning(), el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
+            return el("section", {}, [head, el("div", { class: "empty" }, [el("p", { class: "w", text: "Nothing has been sent yet." }), el("p", { class: "s", text: "What you send from this browser will be listed here from now on." })])]);
         const t = ways.tally(rows, now);
         const of = more ? "of the latest" : "in all";
         return el("section", {}, [
             head,
-            warning(),
             el("div", { class: "tiles" }, [
                 tile("Sent", ways.count(t.sent), more ? "the latest" : "from this browser"),
                 tile("In a block", ways.count(t.in), "the network's word", "in"),
@@ -342,6 +345,11 @@
             who = account;
             draw();
         }, () => undefined);
+        if (data.level)
+            data.level().then((said) => {
+                level = said;
+                draw();
+            }, () => undefined);
         load(false);
     };
     window.addEventListener("activity-data", start);

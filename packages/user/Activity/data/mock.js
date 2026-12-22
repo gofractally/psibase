@@ -71,11 +71,12 @@
     };
     Object.assign(all[8], { size: 1340112, pruned: true, actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
     // What this device holds and the person's two settings, made up; a change that can remove waits on "Home".
-    let held = { bytes: 13002547, whole: 1180, pruned: 3, remembered: 9412, oldest: now - 61 * 24 * 60 * min, keepDays: 0, quota: 256 * 1024 * 1024, kept: false, web: true };
-    // (`?state=installed`: the installed app, whose storage the browser keeps; `?state=empty` still reads the space.)
-    if (state === "installed") Object.assign(held, { web: false, kept: true, quota: 0 });
-    let waysAsked = 0;
-    const waysOpened = () => void (document.title = `Activity (Home was asked for its ways page ${++waysAsked}x)`);
+    let held = { bytes: 13002547, whole: 1180, pruned: 3, remembered: 9412, oldest: now - 61 * 24 * 60 * min, keepDays: 0, quota: 256 * 1024 * 1024, kept: false };
+    // (`?state=installed`: the installed app, whose storage the browser keeps. `?state=nolevel`: a dock that does not say how it runs.)
+    if (state === "installed") Object.assign(held, { kept: true, quota: 0 });
+    const level = () => Promise.resolve(state === "installed" ? "installed" : state === "nolevel" ? undefined : "web");
+    let improveAsked = 0;
+    const improve = () => void (document.title = `Activity (the dock was asked for its sheet ${++improveAsked}x)`);
     const space = () => new Promise((resolve) => setTimeout(() => resolve(Object.assign({}, held)), 150));
     const keep = (next, how) =>
         new Promise((resolve, reject) => {
@@ -111,7 +112,8 @@
         read,
         space,
         keep,
-        ways: waysOpened,
+        level,
+        improve,
     };
     window.dispatchEvent(new Event("activity-data"));
 })();

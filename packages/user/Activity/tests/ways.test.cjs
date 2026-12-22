@@ -280,14 +280,17 @@ test("what this device holds: the space against the quota, how many at each dept
     assert.notEqual(ways.spaceOf(Object.assign({}, SPACE, { whole: 0 }), NOW).lines[3][1], "none");
 });
 
-test("in a browser tab the page warns that history may be lost and names the way out; nowhere else", () => {
-    assert.deepEqual(ways.warningOf(Object.assign({}, SPACE, { web: true })), { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" });
-    // Only Home's plain word warns: not what the browser said of its storage, and not a figure that is missing.
-    for (const web of [false, undefined, null, "true", 1]) assert.equal(ways.warningOf(Object.assign({}, SPACE, { web })), null, String(web));
-    assert.equal(ways.warningOf(Object.assign({}, SPACE, { web: false, kept: false })), null);
-    assert.notEqual(ways.warningOf(Object.assign({}, SPACE, { web: true, kept: true })), null);
-    assert.equal(ways.warningOf(null), null);
-    assert.equal(ways.warningOf(undefined), null);
+test("in a browser tab the page warns that its records may be lost and names the way out; on the dock's word alone", () => {
+    assert.deepEqual(ways.warningOf("web"), { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" });
+    // The installed app, the desktop app's two levels, and a dock that does not say: nothing.
+    for (const level of ["installed", "light", "full", undefined, null, "", "Web", true]) assert.equal(ways.warningOf(level), null, String(level));
+    // The dock's hello: one of Home's four words, or nothing; never a guess from anything else in it.
+    for (const level of ["web", "installed", "light", "full"]) assert.equal(ways.levelOf({ account: "alice", supervisor: true, level }), level);
+    for (const hello of [null, undefined, {}, { level: "tab" }, { level: "" }, { level: true }, { level: ["web"] }, { standalone: false }, { kept: false }]) assert.equal(ways.levelOf(hello), undefined, JSON.stringify(hello));
+    // Said on the screen of what this page keeps, and on no other (Home says it once for every app).
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    assert.equal((page.match(/warning\(\),/g) || []).length, 1);
+    assert.match(page, /el\("h1", \{ text: "Kept on this device" \}\), tip\("space"\)\]\),\n\s+warning\(\),/);
 });
 
 test("the choices: the list, and a setting that is not on it is shown as itself", () => {
@@ -340,7 +343,7 @@ test("every i links to a part of the write-up that is there, and the write-up's 
 
 // THE DATA LAYER, run as the page runs it, with a library that records what was asked.
 const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
-const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer } = {}) => {
+const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, improve } = {}) => {
     const asked = [];
     const made = { plugin: 0, ready: 0 };
     const window = { ActivityWays: ways, dispatchEvent: (event) => made.events.push(event.type) };
@@ -353,7 +356,7 @@ const run = async ({ top = false, hello = { account: "alice", supervisor: true }
                 return Promise.resolve();
             },
         },
-        dock: { ready: Promise.resolve(hello) },
+        dock: Object.assign({ ready: Promise.resolve(hello) }, improve ? { improve } : {}),
         clientPlugin: () => {
             ++made.plugin;
             return {
@@ -407,6 +410,25 @@ test("ONLY THE PERSON'S PRESS is said to Home as a press; a reading that waits o
     assert.match(page, /text: loading \? "Asking…" : "Ask me again", disabled: loading, onclick: \(\) => load\(false, true\)/);
     // And one row is never asked for with a press.
     assert.ok(!/row: \(at, name\) => read\(\{[^}]*ask/.test(layer));
+});
+
+test("how the dock runs is its hello's word, and the way out is the dock's own call where it has one", async () => {
+    const tab = await run({ hello: { account: "alice", supervisor: true, level: "web" } });
+    assert.equal(await tab.data.level(), "web");
+    assert.equal(tab.data.improve, undefined, "a dock with no such call offers no press");
+    assert.equal(await (await run({ hello: { account: "alice", supervisor: true, level: "installed" } })).data.level(), "installed");
+    // A dock that does not say, or says another word: undefined, never a guess.
+    assert.equal(await (await run()).data.level(), undefined);
+    assert.equal(await (await run({ hello: { account: "alice", supervisor: true, level: "tab" } })).data.level(), undefined);
+    // Not signed in: the level is still the dock's to say (the warning is of this device, not of an account).
+    assert.equal(await (await run({ hello: { account: null, supervisor: true, level: "web" } })).data.level(), "web");
+    // The dock's call, asked once per press and with nothing of this page's.
+    const calls = [];
+    const withCall = await run({ hello: { account: "alice", supervisor: true, level: "web" }, improve: (...args) => calls.push(args) });
+    assert.equal(typeof withCall.data.improve, "function");
+    assert.equal(withCall.data.improve(), undefined);
+    assert.deepEqual(plain(calls), [[]]);
+    assert.deepEqual(withCall.asked, [], "nothing is read for it");
 });
 
 test("one row that is not there is null, not a fault", async () => {
