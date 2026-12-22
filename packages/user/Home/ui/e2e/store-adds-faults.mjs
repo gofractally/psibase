@@ -5,7 +5,8 @@
 //   node e2e/store-adds-faults.mjs <chromium|webkit> [a word of a fault's name, or several: "a|b"] [--jobs=N] [--stop] [--json=<file>]
 //
 // THE FIRST TWO FAULTS ARE THE DOCK AS IT WAS: one add under way holds every other row's "Add", and the row of an add
-// under way has no line.
+// under way has no line. The two after them are the rows as they first were: a press as wide as its own word, and
+// "Not added" beside the press, each of which moved the rows.
 import { faultRun } from "./mock-faults.mjs";
 
 /** The adds' state and the row's parts, Home's own style sheet, and the dummy-hooks page's own. */
@@ -26,12 +27,26 @@ const BAR = ".add-bar { position: absolute; left: 0; right: 0; bottom: 0; height
 const FILL = ".add-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--ok); animation: add-bar 1400ms linear infinite; }";
 const STRIPES = "background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px);";
 const STILL = `@media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; ${STRIPES} } }\n`;
+/** The width kept for the widest word of a row's press, and what is said of an add that was refused. */
+const KEPT = `.store-row .app-open::after { content: "Adding…"; display: block; height: 0; overflow: hidden; visibility: hidden; }\n`;
+const MARK = `[el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)]`;
+const SAID = `said: not ? ${MARK} : [],\n        parts: [\n`;
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
     // ---- the dock as it was ----
     { name: `ONE ADD UNDER WAY HOLDS EVERY OTHER ROW'S "Add" (the dock as it was)`, file: ADDS, find: PRESSED, put: "if (!mine() || under.length) return false;" },
     { name: "THE ROW OF AN ADD UNDER WAY HAS NO LINE (the dock as it was)", file: ADDS, find: LINE, put: "" },
+    // ---- the rows as they first were: an add moved them ----
+    { name: "THE ROW'S PRESS IS AS WIDE AS ITS OWN WORD (as it was: the width kept for the widest is removed)", file: CSS, find: KEPT, put: "" },
+    { name: `"Not added" STANDS BESIDE THE PRESS, at the row's end (as it was)`, file: ADDS, find: SAID, put: `said: [],\n        parts: [\n            ...(not ? ${MARK} : []),\n` },
+    // ---- no row moves for an add ----
+    { name: `the width is kept for "Add" and "Adding…" only: "Open" and "View" are as wide as their own word`, file: CSS, find: KEPT, put: KEPT.replace(".store-row .app-open::after", ".store-row .app-add::after") },
+    { name: "the word laid in the press to keep its width is not the widest", file: CSS, find: KEPT, put: KEPT.replace(`content: "Adding…"`, `content: "Open"`) },
+    { name: "the word laid in the press has its height: the press's own word stands above its middle", file: CSS, find: KEPT, put: KEPT.replace("height: 0; ", "") },
+    { name: "on a phone the word of a press stands above its middle", file: CSS, find: `body[data-width="narrow"] .store-row .app-open { align-content: center; }\n`, put: "" },
+    { name: `the word of a press that is a link ("View") stands at its left`, file: CSS, find: ".store-row .app-open { text-align: center; }\n", put: "" },
+    { name: `"Not added" stands under the app's name, on a line of its own`, file: CSS, find: ".app-named { display: flex; align-items: baseline; gap: 8px; min-width: 0; }", put: ".app-named { display: grid; min-width: 0; }" },
     // ---- what a row says ----
     { name: `every "Add" is drawn off, before anything is pressed`, file: ADDS, find: OFF, put: OFF.replace("adding ?", "true ?") },
     { name: `the press of an add under way still reads "Add"`, file: ADDS, find: "adding ? ADD_WORDS.adding : ADD_WORDS.add", put: "ADD_WORDS.add" },
@@ -55,7 +70,7 @@ const FAULTS = [
     { name: "the line moves where movement is not wanted", file: CSS, find: STILL, put: "" },
     { name: "where movement is not wanted the line is not striped", file: CSS, find: STRIPES, put: "background: var(--ok);" },
     { name: "where movement is not wanted the still line is short", file: CSS, find: STILL, put: STILL.replace("width: 100%; ", "") },
-    { name: `"Not added" is not shown`, file: CSS, find: ".add-not { flex: none; color: var(--warn); font-size: 12.5px; }", put: ".add-not { display: none; }" },
+    { name: `"Not added" is not shown`, file: CSS, find: ".add-not { flex: none; color: var(--warn); font-size: 12.5px; white-space: nowrap; }", put: ".add-not { display: none; }" },
     // ---- the lines in step ----
     { name: "a line made again starts from the left", file: ADDS, find: INTO, put: `    const into = "0ms";\n    void now;\n` },
     { name: "only the first line is told where the clock is", file: ADDS, find: `Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>)`, put: `Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>).slice(0, 1)` },

@@ -7,7 +7,7 @@ import { ASK_WAIT_MS, MESSAGE, REQUEST, carrier } from "./carry";
 import type { Receipt } from "./hooks";
 import { hooksDummy } from "./hooks-dummy";
 import { HELD_CONFIRMING, sendHold } from "./roles-core";
-import { ADD_BAR_MS, ADD_WORDS, type AddsDeps, ROLE_IN_USE, ROLE_IS_ANOTHER, STORE_ROW, addParts, addingLabel, barsInStep, focusAt, focusBack, notAddedId, storeAdds } from "./store-adds";
+import { ADD_BAR_MS, ADD_WORDS, type AddsDeps, ROLE_IN_USE, ROLE_IS_ANOTHER, STORE_ROW, addParts, addingLabel, barsInStep, focusAt, focusBack, nameLine, notAddedId, storeAdds } from "./store-adds";
 
 /** The moments that follow an answer, all of them. */
 const settled = async () => {
@@ -568,7 +568,8 @@ describe("why the dock sends them one at a time: its way to a plugin gives each 
 // THE ROW'S PARTS.
 type Made = { tag: string; attrs: Record<string, string>; kids: (Made | string)[] };
 const el = ((tag: string, attrs: Record<string, string> = {}, ...kids: (Made | string)[]) => ({ tag, attrs, kids })) as unknown as Parameters<typeof addParts>[0];
-const parts = (state: Parameters<typeof addParts>[3]) => addParts(el, "forum-hub2", "Meeting Hall", state) as unknown as { row: Record<string, string>; parts: Made[] };
+type Parts = { row: Record<string, string>; said: Made[]; parts: Made[] };
+const parts = (state: Parameters<typeof addParts>[3]) => addParts(el, "forum-hub2", "Meeting Hall", state) as unknown as Parts;
 const text = (node: Made | string): string => (typeof node === "string" ? node : node.kids.map(text).join(""));
 const BAR_SAYS_AN_AMOUNT = ["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext", "value", "max"];
 
@@ -599,17 +600,19 @@ describe("the end of the row of an app the account does not have", () => {
     it("an add under way: the row says it is busy", () => {
         expect(parts("adding").row).toEqual({ "aria-busy": "true", "data-adding": "" });
     });
-    it("refused: \"Not added\" before the press, which is \"Add\" again, a press that is on, described by those words; no line, and the row is not busy", () => {
-        const { row, parts: made } = parts("not-added");
+    it("refused: the press is \"Add\" again, a press that is on, described by the words \"Not added\", which are said after the app's name; no line, and the row is not busy", () => {
+        const { row, said: after, parts: made } = parts("not-added");
         expect(row).toEqual({});
-        expect(made.map((node) => [node.tag, text(node)])).toEqual([["span", "Not added"], ["button", "Add"]]);
-        const [said, press] = made;
+        expect(after.map((node) => [node.tag, text(node)])).toEqual([["span", "Not added"]]);
+        expect(made.map((node) => [node.tag, text(node)])).toEqual([["button", "Add"]]);
+        const [said] = after;
+        const [press] = made;
         expect(said.attrs).toEqual({ class: "add-not", id: "not-added-forum-hub2" });
         expect(notAddedId("forum-hub2")).toBe(said.attrs.id);
         expect(press.attrs).toEqual({ class: "app-open app-add", type: "button", "data-add": "forum-hub2", "aria-label": "Add Meeting Hall to your apps", "aria-describedby": said.attrs.id });
     });
     const PAGE = { href: "https://appstore.example.test/app/forum-hub2", app: "appstore", path: "/app/forum-hub2" };
-    const viewed = (state: Parameters<typeof addParts>[3]) => addParts(el, "forum-hub2", "Meeting Hall", state, PAGE) as unknown as { row: Record<string, string>; parts: Made[] };
+    const viewed = (state: Parameters<typeof addParts>[3]) => addParts(el, "forum-hub2", "Meeting Hall", state, PAGE) as unknown as Parts;
     it("WHILE A ROLE IS IN USE (the list cannot add itself): where \"Add\" would stand, \"View\" does, a link to the app's page in the store; NO \"Add\" IS DRAWN", () => {
         const { row, parts: made } = viewed(undefined);
         expect(row).toEqual({});
@@ -619,17 +622,44 @@ describe("the end of the row of an app the account does not have", () => {
     it("while a role is in use, an add that is still under way is said as ever: \"Adding…\", off, and its line", () => {
         expect(viewed("adding")).toEqual(parts("adding"));
     });
-    it("while a role is in use, a row whose add was not sent: \"Not added\", and \"View\", described by those words; no \"Add\"", () => {
-        const made = viewed("not-added").parts;
-        expect(made.map((node) => [node.tag, text(node)])).toEqual([["span", "Not added"], ["a", "View"]]);
-        expect(made[1].attrs["aria-describedby"]).toBe(made[0].attrs.id);
-        expect(made[1].attrs["data-path"]).toBe("/app/forum-hub2");
+    it("while a role is in use, a row whose add was not sent: \"Not added\" after the app's name, and \"View\", described by those words; no \"Add\"", () => {
+        const { said: after, parts: made } = viewed("not-added");
+        expect(after.map((node) => [node.tag, text(node)])).toEqual([["span", "Not added"]]);
+        expect(made.map((node) => [node.tag, text(node)])).toEqual([["a", "View"]]);
+        expect(made[0].attrs["aria-describedby"]).toBe(after[0].attrs.id);
+        expect(made[0].attrs["data-path"]).toBe("/app/forum-hub2");
+    });
+    it("NO ROW CHANGES ITS PLACE FOR AN ADD: whatever is said, the row ends with ONE press (and the line, which lies along its edge); nothing stands beside the press to take the room of the row's words", () => {
+        for (const made of [parts, viewed].flatMap((of) => ([undefined, "adding", "not-added"] as const).map((state) => of(state).parts))) {
+            expect(made.filter((node) => node.attrs.role !== "progressbar").map((node) => node.tag === "button" || node.tag === "a")).toEqual([true]);
+            expect(made.some((node) => text(node) === "Not added")).toBe(false);
+        }
+    });
+    it("nothing is said after the app's name unless its add was refused", () => {
+        for (const of of [parts, viewed]) for (const state of [undefined, "adding"] as const) expect(of(state).said).toEqual([]);
     });
     it("only a row whose add is under way has a line or says \"Adding…\"", () => {
         for (const state of [undefined, "not-added"] as const) {
             const made = parts(state).parts;
             expect(made.some((node) => node.attrs.role === "progressbar" || text(node) === "Adding…" || node.attrs["aria-disabled"] !== undefined)).toBe(false);
         }
+    });
+});
+
+describe("the line of the app's name in a row of the store's list", () => {
+    const line = (said?: Made[]) => (said ? nameLine(el, "Meeting Hall", said as unknown as Node[]) : nameLine(el, "Meeting Hall")) as unknown as Made;
+    const NAME = { tag: "b", attrs: {}, kids: ["Meeting Hall"] };
+    it("the name, on a line of its own kind (it is one line whatever stands on it)", () => {
+        expect(line()).toEqual({ tag: "span", attrs: { class: "app-named" }, kids: [NAME] });
+    });
+    it("what is said of an add that was refused stands AFTER the name, on the same line", () => {
+        const { said } = parts("not-added");
+        expect(line(said)).toEqual({ tag: "span", attrs: { class: "app-named" }, kids: [NAME, ...said] });
+        expect(line(said).kids.map(text)).toEqual(["Meeting Hall", "Not added"]);
+    });
+    it("nothing said: the line is the same line, with the name alone", () => {
+        expect(line(parts(undefined).said)).toEqual(line());
+        expect(line(parts("adding").said)).toEqual(line());
     });
 });
 

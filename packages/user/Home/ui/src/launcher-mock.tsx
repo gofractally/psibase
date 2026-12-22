@@ -100,7 +100,7 @@ import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
-import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, storeAdds } from "./store-adds";
+import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, nameLine, storeAdds } from "./store-adds";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
@@ -561,7 +561,7 @@ const drawStore = () => {
                 return el(
                     "div",
                     { class: "app-row store-row", [STORE_ROW]: c.account, ...add?.row },
-                    el("span", { class: "store-about" }, mark(c.account, c.name), el("span", { class: "app-words" }, el("b", {}, c.name), el("small", {}, c.line))),
+                    el("span", { class: "store-about" }, mark(c.account, c.name), el("span", { class: "app-words" }, nameLine(el, c.name, add?.said), el("small", {}, c.line))),
                     ...(mine.has(c.account) ? [el("button", { class: "app-open", type: "button", "data-open": c.account, "aria-label": `Open ${c.name}` }, "Open")] : (add?.parts ?? [])),
                 );
             }),

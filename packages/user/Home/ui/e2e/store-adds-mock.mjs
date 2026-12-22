@@ -1,6 +1,8 @@
 // Walks THE ADDS UNDER WAY IN THE STORE'S LIST on the dummy hooks (mock-dist/index.html, built by `yarn mock`),
 // headless, as a person would: "Add" beside three apps in a row, the line on each of their rows, the other rows'
-// "Add" still a press, one add refused; at a wide window and a phone's width, dark and light.
+// "Add" still a press, one add refused; at a wide window and a phone's width, dark and light. And NO ROW MOVES OR
+// GROWS BECAUSE OF AN ADD: each row's top, its height and the room of its words are the same before the press, while
+// its press reads "Adding…", and after ("Open", or "Not added").
 //
 //   node e2e/store-adds-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -10,9 +12,10 @@
 //
 // NOTHING WAITS ON A CLOCK. In most parts the sample's store answers an add when the mock's own "Ends" is pressed
 // (`#adds-held`), so every state is looked at for as long as it takes; where the store answers by itself (`#adds-slow`,
-// `#adds-refused`, with one second an add) the walk waits for what the page then shows. The one thing timed is WHEN a
-// press is made, where a line is to be seen to go on from where the clock is: the press waits for the middle of a
-// crossing.
+// `#adds-refused`, with one or two seconds an add) the walk waits for what the page then shows, and what it reads of
+// three adds under way at once it reads in one look, which says whether they all still were. The one thing timed is
+// WHEN a press is made, where a line is to be seen to go on from where the clock is: the press waits for the middle
+// of a crossing.
 //
 // A check that fails is counted and the walk GOES ON: every check that a fault turns red is said (the planted-fault
 // runs, store-adds-faults.mjs, read them all; "== part n" is said where a part begins). WALK_STOP=1: each part ends at
@@ -59,6 +62,8 @@ let bad = 0;
 let where = "";
 /** A check of the part that is walked has failed. */
 let red = false;
+/** How long the part's store takes to answer an add by itself, in milliseconds (0: it answers at a press of the walk's, or at once). */
+let takes = 0;
 class Stopped extends Error {}
 const check = (ok, what) => {
     if (!ok) bad++;
@@ -70,11 +75,12 @@ const check = (ok, what) => {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /**
  * What the page comes to show is waited for: five seconds, as the other walks of this page wait. AFTER A PART'S FIRST
- * RED, two: what follows a red may only follow from it, and the planted-fault runs, which read every red, would
- * spend most of their time waiting for what a fault has made impossible. A walk with no red never waits the less.
+ * RED, two (and as long again as the part's store takes to answer an add, where it answers by itself): what follows a
+ * red may only follow from it, and the planted-fault runs, which read every red, would spend most of their time
+ * waiting for what a fault has made impossible. A walk with no red never waits the less.
  */
 const until = (page, test, arg) =>
-    page.waitForFunction(test, arg, { timeout: red ? 2000 : 5000 }).then(
+    page.waitForFunction(test, arg, { timeout: red ? 2000 + takes : 5000 }).then(
         () => true,
         () => false,
     );
@@ -111,6 +117,53 @@ const read = (page, as) =>
             }),
         as,
     );
+/**
+ * WHERE EACH ROW OF THE LIST IS, AND THE ROOM ITS WORDS HAVE: its top (from the list's own, so that scrolling the list
+ * says nothing), its height, and the width of its words, to a tenth of a pixel. `under`: the apps whose press is to
+ * read "Adding…" in the same look (`all`: they all did).
+ */
+const places = (page, under = []) =>
+    page.evaluate((under) => {
+        const list = document.getElementById("store-list");
+        const from = list.getBoundingClientRect().top;
+        const tenth = (n) => Math.round(n * 10) / 10;
+        return {
+            all: under.every((app) => list.querySelector(`[data-store-app="${app}"] .app-open`)?.textContent === "Adding…"),
+            rows: [...list.querySelectorAll("[data-store-app]")].map((row) => {
+                const box = row.getBoundingClientRect();
+                const words = row.querySelector(".store-about")?.getBoundingClientRect();
+                return { app: row.dataset.storeApp, top: tenth(box.top - from), tall: tenth(box.height), words: words ? tenth(words.width) : null };
+            }),
+        };
+    }, under);
+/** The rows that are not where they were, not as tall, or whose words have another room: each said, for a check's brackets ("none": every row is as it was). */
+const movedSince = (before, now) =>
+    now.rows.length !== before.rows.length
+        ? `${now.rows.length} rows, ${before.rows.length} before`
+        : now.rows
+              .map((row, n) => [before.rows[n], row])
+              .filter(([was, is]) => !same(was, is))
+              .map(([was, is]) => `${is.app}: ${["top", "tall", "words"].filter((key) => was[key] !== is[key]).map((key) => `${key} ${was[key]} -> ${is[key]}`).join(", ") || `was ${was.app}`}`)
+              .join("; ") || "none";
+/**
+ * How far the word of each press of the list stands from the middle of its press, across and down, in pixels: the
+ * presses that read one of `words`, and of each word the one that is furthest out.
+ */
+const offMiddle = (page, words) =>
+    page.evaluate((words) => {
+        const worst = {};
+        for (const press of document.querySelectorAll("#store-list .app-open")) {
+            const reads = press.textContent;
+            if (!words.includes(reads)) continue;
+            const range = document.createRange();
+            range.selectNodeContents(press);
+            const [word, box] = [range.getBoundingClientRect(), press.getBoundingClientRect()];
+            const off = [(word.left + word.right - box.left - box.right) / 2, (word.top + word.bottom - box.top - box.bottom) / 2].map((n) => Math.round(Math.abs(n) * 10) / 10);
+            if (!worst[reads] || Math.max(...off) > Math.max(...worst[reads])) worst[reads] = off;
+        }
+        return worst;
+    }, words);
+const inMiddle = (off, words) => words.every((reads) => off[reads] && Math.max(...off[reads]) <= 1);
 /** What the mock notes of its store: the adds it was handed, in order; those it refused; those under way. */
 const noted = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.adds ?? "{}"));
 const storeShown = (page) => until(page, () => !document.getElementById("store-screen").hidden && document.getElementById("mock-app").hidden && !!document.querySelector("#store-list .store-row"));
@@ -154,6 +207,7 @@ const open = async (browser, { width, height, scheme = "light", reduced = false,
 const part = (name, options, steps) => async (browser) => {
     where = `${engine} ${name}`;
     red = false;
+    takes = Number(/^#adds-(?:slow|refused)-(\d+(?:\.\d+)?)$/.exec(options.hash)?.[1] ?? 0) * 1000;
     const { context, page, t } = await open(browser, options);
     try {
         await steps(t, page);
@@ -173,6 +227,7 @@ const lineSeen = (t, app) => seen(t, `${row(app)} .add-bar`, `the line on the ro
 const threeAdds = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
     check(same(await rows(page, ADDABLE), Object.fromEntries(ADDABLE.map((app) => [app, ADD]))), `every app the person does not have has "Add", a press that is on, and no line`);
+    const before = await places(page);
 
     // ---- the first: its row says so at once ----
     await t.add("names");
@@ -238,6 +293,8 @@ const threeAdds = async (t, page) => {
     check(lines.every((line) => line?.inSight), `the lines of all three rows are in sight at once (${JSON.stringify(lines)})`);
     check(lines.every((line) => line && Math.abs(line.at - lines[0].at) <= 2), `the three lines move in step (${lines.map((line) => line?.at).join(", ")})`);
     check(lines.every((line) => line && line.behind < 200), `drawn again at the third press, the lines go on from where the clock is: none starts over (${lines.map((line) => line?.behind).join(", ")} ms off)`);
+    const under = await places(page, ["names", "hosts", "explorer"]);
+    check(under.all && movedSince(before, under) === "none", `with three adds under way no row of the list has moved or grown: each row's top, its height and the room of its words are as before the press (${movedSince(before, under)})`);
     await t.picture("three-under-way");
 
     // ---- and a fourth; the rows not pressed are as they were ----
@@ -252,15 +309,26 @@ const threeAdds = async (t, page) => {
     check(await read(page, { names: OPEN }), `the store answers the first: the row of Names reads "Open", and has no line`);
     check((await read(page, { hosts: ADDING, explorer: ADDING, polls: ADDING })) && same((await noted(page)).sent, ["names", "hosts"]), "the others' adds go on, each row with its line, and the next is handed to the store");
     await t.answer();
-    check(await read(page, { hosts: NOT_ADDED }), `the store refuses Hosts while others are under way: its row reads "Not added" beside "Add", a press that is on, and has no line`);
-    check(Boolean(await seen(t, `${row(REFUSED)} .add-not`, `"Not added" on the row of Hosts`, false)) && Boolean(await seen(t, `${row(REFUSED)} .app-add`, `"Add" beside Hosts`)), `"Not added" and the "Add" beside it are in sight`);
+    check(await read(page, { hosts: NOT_ADDED }), `the store refuses Hosts while others are under way: its row reads "Not added", its press is "Add" again, on, and it has no line`);
+    check(Boolean(await seen(t, `${row(REFUSED)} .add-not`, `"Not added" on the row of Hosts`, false)) && Boolean(await seen(t, `${row(REFUSED)} .app-add`, `"Add" beside Hosts`)), `"Not added" and the row's "Add" are in sight`);
+    const said = await page.evaluate((selector) => {
+        const [not, name, words] = [".add-not", ".app-words b", ".store-about"].map((part) => document.querySelector(`${selector} ${part}`)?.getBoundingClientRect());
+        return not && name && words ? { after: Math.round(not.left - name.right), level: Math.round(Math.abs((not.top + not.bottom) / 2 - (name.top + name.bottom) / 2)), inside: not.left >= words.left && not.right <= words.right + 0.5 } : null;
+    }, row(REFUSED));
+    check(!!said && said.after >= 0 && said.level <= 3 && said.inside, `"Not added" stands after the app's name, on its line, within the room of the row's words (${JSON.stringify(said)})`);
     check((await storeShown(page)) && (await read(page, { explorer: ADDING, polls: ADDING })), "nothing is put in front of the person: the store's list stays, and the adds after it go on");
+    const refused = await places(page, ["explorer", "polls"]);
+    check(refused.all && movedSince(before, refused) === "none", `"Open" on the row of Names, "Not added" on that of Hosts, two adds under way: no row has moved or grown, and each row's words have the room they had (${movedSince(before, refused)})`);
+    const off = await offMiddle(page, ["Open", "Add", "Adding…"]);
+    check(inMiddle(off, ["Open", "Add", "Adding…"]), `each press has its word in its middle, whichever it reads: "Open", "Add", "Adding…" (${JSON.stringify(off)})`);
     await t.picture("one-refused");
     await t.answer();
     await read(page, { explorer: OPEN });
     await t.answer();
     check((await read(page, { names: OPEN, explorer: OPEN, polls: OPEN, hosts: NOT_ADDED })) && (await page.evaluate(() => !document.querySelector("#store-list .add-bar, #store-list [aria-busy]"))), `each add ends by itself: Explorer and Polls read "Open", and no row has a line or says it is busy`);
     check(same((await noted(page)).sent, ["names", "hosts", "explorer", "polls"]) && same((await noted(page)).refused, [REFUSED]), `the store was handed each add once, in the order pressed, and refused one (${JSON.stringify(await noted(page))})`);
+    const ended = await places(page);
+    check(movedSince(before, ended) === "none", `every add has ended: each row's top, its height and the room of its words are as before the first press (${movedSince(before, ended)})`);
 
     // ---- the home screen has them; and "Not added", seen and left, is said no longer ----
     await t.home();
@@ -273,6 +341,7 @@ const threeAdds = async (t, page) => {
 /** AN ADD THAT IS REFUSED ALONE: the app's page in the store where the person still looks at the list; a word on the row where they do not. */
 const refusedAlone = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
+    const before = await places(page);
     await t.add(REFUSED);
     await read(page, { [REFUSED]: ADDING });
     await t.answer();
@@ -288,7 +357,9 @@ const refusedAlone = async (t, page) => {
     await t.answer();
     check((await until(page, () => JSON.parse(document.documentElement.dataset.adds).refused.length === 2)) && (await homeShown(page)), "refused while the person is on the home screen: no page is put in front of them");
     await t.toStore();
-    check(same(await rows(page, [REFUSED]), { [REFUSED]: NOT_ADDED }), `back in the store's list its row reads "Not added", beside "Add"`);
+    check(same(await rows(page, [REFUSED]), { [REFUSED]: NOT_ADDED }), `back in the store's list its row reads "Not added", and its press is "Add"`);
+    const refused = await places(page);
+    check(movedSince(before, refused) === "none", `no row has moved or grown for it: each row's top, its height and the room of its words are as before the first press (${movedSince(before, refused)})`);
     const described = await page.evaluate((selector) => {
         const press = document.querySelector(`${selector} .app-add`);
         const by = press?.getAttribute("aria-describedby");
@@ -368,17 +439,34 @@ const inRole = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
     const ends = await rows(page, ADDABLE);
     check(ADDABLE.every((app) => same(ends[app], { ...ADD, press: "View", kind: "a" })) && (await page.evaluate(() => !document.querySelector("#store-list [data-add]"))), `acting as another account, no row has "Add": "View" stands there, a link (${JSON.stringify(ends.names)})`);
+    const wide = await page.evaluate(() => {
+        const of = (reads) => [...new Set([...document.querySelectorAll("#store-list .app-open")].filter((press) => press.textContent === reads).map((press) => Math.round(press.getBoundingClientRect().width * 10) / 10))];
+        return { view: of("View"), open: of("Open") };
+    });
+    check(wide.view.length === 1 && same(wide.view, wide.open), `"View" is as wide as the "Open" of the rows of the person's own apps: the rows' presses have one width (${JSON.stringify(wide)})`);
+    const off = await offMiddle(page, ["View", "Open"]);
+    check(inMiddle(off, ["View", "Open"]), `and each has its word in its middle (${JSON.stringify(off)})`);
     await intoSight(t, `${row("names")} .app-open`);
     await pressOn(t, `${row("names")} .app-open`, `"View" beside Names`);
     check(await pageShown(page, "names"), `"View" beside Names opens Names' page in the store`);
 };
 
-/** BY THE CLOCK, as the mock is shown to a person: the store answers by itself, a second an add, and refuses Hosts. */
-const byClock = async (t, page) => {
+/**
+ * BY THE CLOCK, as the mock is shown to a person: the store answers by itself, two seconds an add (`#adds-slow-2`), and
+ * where `refuses` it refuses Hosts (`#adds-refused-2`). Three rows under way, and no row moves or grows for it.
+ */
+const byClock = (refuses) => async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
+    const before = await places(page);
     for (const app of ["names", "hosts", "explorer"]) await t.add(app);
-    check((await read(page, { names: OPEN })) && (await read(page, { hosts: NOT_ADDED })) && (await read(page, { explorer: OPEN })), `three adds pressed in a row end by themselves, one after another: Names "Open", Hosts "Not added", Explorer "Open"`);
+    // (Read in one look: the three presses read "Adding…", and where the rows are.)
+    const under = await places(page, ["names", "hosts", "explorer"]);
+    check(under.all && movedSince(before, under) === "none", `three adds pressed in a row are under way at once, and no row has moved or grown: each row's top, its height and the room of its words are as before the press (${under.all ? movedSince(before, under) : "not all three were under way"})`);
+    const hosts = refuses ? NOT_ADDED : OPEN;
+    check((await read(page, { names: OPEN })) && (await read(page, { hosts })) && (await read(page, { explorer: OPEN })), `they end by themselves, one after another: Names "Open", Hosts "${refuses ? "Not added" : "Open"}", Explorer "Open"`);
     check(same((await noted(page)).sent, ["names", "hosts", "explorer"]), `the store was handed them one at a time, in the order pressed (${JSON.stringify((await noted(page)).sent)})`);
+    const ended = await places(page);
+    check(movedSince(before, ended) === "none", `and when they have ended each row's top, its height and the room of its words are as before the press (${movedSince(before, ended)})`);
 };
 
 /** The parts of the walk: each a person's browser of its own. */
@@ -392,7 +480,9 @@ const parts = [
     part("1280 dark, no movement wanted", { width: 1280, height: 800, scheme: "dark", reduced: true, hash: "#adds-held", tag: "still" }, still),
     part("1280 light, no network, then another account", { width: 1280, height: 800, hash: "#adds-held", tag: "another" }, darkThenAnother),
     part("390 light, acting as another account", { width: 390, height: 844, hash: "#adds-role", tag: "role" }, inRole),
-    part("390 dark, by the clock", { width: 390, height: 844, scheme: "dark", hash: "#adds-refused-1", tag: "clock" }, byClock),
+    part("1280 dark, acting as another account", { width: 1280, height: 800, scheme: "dark", hash: "#adds-role", tag: "role-1280" }, inRole),
+    part("1280 light, by the clock", { width: 1280, height: 800, hash: "#adds-slow-2", tag: "clock-1280" }, byClock(false)),
+    part("390 dark, by the clock, one refused", { width: 390, height: 844, scheme: "dark", hash: "#adds-refused-2", tag: "clock-390" }, byClock(true)),
 ];
 
 let browser;

@@ -261,8 +261,17 @@ body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 .add-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--ok); animation: add-bar 1400ms linear infinite; }
 @keyframes add-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px); } }
-/* An add that was refused, where the person was not shown the app's page. */
-.add-not { flex: none; color: var(--warn); font-size: 12.5px; }
+/* NO ROW CHANGES ITS HEIGHT OR ITS PLACE BECAUSE OF AN ADD. The row's press keeps ONE WIDTH through "Add", "Adding…",
+   "Open" and "View" (store-adds.ts `ADD_WORDS`): the widest of them is laid in it, unseen and with no height, so the
+   row's words keep their room and wrap as they did. */
+.store-row .app-open { text-align: center; }
+.store-row .app-open::after { content: "Adding…"; display: block; height: 0; overflow: hidden; visibility: hidden; }
+body[data-width="narrow"] .store-row .app-open { align-content: center; }
+/* An add that was refused, where the person was not shown the app's page: said after the app's name, on its line
+   (store-adds.ts `nameLine`), which is one line whatever stands on it. */
+.app-named { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.app-named b { min-width: 0; }
+.add-not { flex: none; color: var(--warn); font-size: 12.5px; white-space: nowrap; }
 body[data-width="narrow"] .add-not { font-size: 14px; }
 #store-said { color: var(--dim); margin: 4px 2px 14px; }
 body[data-width="narrow"] .list-head, body[data-width="narrow"] .list-sub { font-size: 13px; }

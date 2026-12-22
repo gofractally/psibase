@@ -24,7 +24,9 @@ const VIEW = "view && !adding";
 const OFF = 'adding ? { "aria-disabled": "true" } : {';
 const LINE = '...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),';
 const BUSY = 'row: adding ? { "aria-busy": "true", "data-adding": "" } : {},';
-const SAID = '...(not ? [el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)] : []),';
+const MARK = '[el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)]';
+const SAID = `said: not ? ${MARK} : [],`;
+const NAMED = 'el("span", { class: "app-named" }, el("b", {}, name), ...said)';
 const LINES = 'for (const line of Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>)) line.style.animationDelay = into;';
 const INTO = "const into = `-${Math.round(now % ADD_BAR_MS)}ms`;";
 const BACK_TO = "(row?.querySelector(at.press ? PRESS : WORDS) ?? row?.querySelector(WORDS))";
@@ -129,13 +131,20 @@ const FAULTS = [
     ["the line has no name", LINE, LINE.replace(', "aria-label": addingLabel(name)', "")],
     ["the line is named without its app", "`Adding ${name}`", '"Adding"'],
     ["the line has no part that moves", LINE, LINE.replace(', el("i"))]', ")]")],
-    ["the row's parts stand the other way round (the line before the press, \"Not added\" after it)", "        ],\n    };\n};", "        ].reverse(),\n    };\n};"],
+    ["the row's parts stand the other way round (the line before the press)", "        ],\n    };\n};", "        ].reverse(),\n    };\n};"],
     ["a row whose add was refused has a line", LINE, LINE.replace("...(adding ?", "...(adding || not ?")],
     ["the row of an add under way does not say it is busy", BUSY, "row: {},"],
     ["every row says it is busy", BUSY, 'row: { "aria-busy": "true", "data-adding": "" },'],
     ["the row of an add that was refused says it is busy", BUSY, BUSY.replace("row: adding ?", "row: adding || not ?")],
-    ["a row whose add was refused does not say so", SAID, ""],
-    ["every row says \"Not added\"", SAID, SAID.replace("...(not ?", "...(not || !adding ?")],
+    ["a row whose add was refused does not say so", SAID, "said: [],"],
+    ["every row says \"Not added\"", SAID, SAID.replace("said: not ?", "said: not || !adding ?")],
+    ["the row of an add under way says \"Not added\" after the name", SAID, SAID.replace("said: not ?", "said: not || adding ?")],
+    // ---- no row changes its place for an add ----
+    ["\"Not added\" STANDS BESIDE THE PRESS, at the row's end (as it was: it takes the room of the row's words)", `${SAID}\n        parts: [\n`, `said: [],\n        parts: [\n            ...(not ? ${MARK} : []),\n`],
+    ["\"Not added\" is said after the name AND beside the press", `${SAID}\n        parts: [\n`, `${SAID}\n        parts: [\n            ...(not ? ${MARK} : []),\n`],
+    ["the line of the name leaves out what is said of the add", NAMED, NAMED.replace(", ...said", "")],
+    ["what is said of the add stands before the name", NAMED, 'el("span", { class: "app-named" }, ...said, el("b", {}, name))'],
+    ["the name's line is not of its own kind: nothing keeps it one line", NAMED, NAMED.replace('{ class: "app-named" }', "{}")],
     ["\"Add\" beside \"Not added\" is not described by it", "...described }, adding ? ADD_WORDS.adding", "}, adding ? ADD_WORDS.adding"],
     ["\"Not added\" has another id than the one the press is described by", 'id: notAddedId(app) }, ADD_WORDS.notAdded)', 'id: `not-${app}` }, ADD_WORDS.notAdded)'],
     ["the words of an add under way are others", 'adding: "Adding…"', 'adding: "Working"'],
