@@ -77,7 +77,7 @@ const words = async (locator) => (await locator.innerText()).replace(/\s+/g, " "
 const a = await person({ width: 1200, height: 900 });
 
 if (PHASE === "gone") {
-    await step(a, `a visitor's account opens the store: ${BARE}, whose site was removed, is not there; its page says so`, async () => {
+    await step(a, `a visitor's account opens the store: ${BARE}, whose site was removed, is not there; asked for by its address, the front page says so`, async () => {
         await signUpAtWww(a, alice);
         await openStore(a, alice);
         await until("the cards", async () => (await cardOf(a.store, APP).count()) === 1);
@@ -85,6 +85,9 @@ if (PHASE === "gone") {
         await shot(a, "20-front-after-site-removed");
         await openStore(a, alice, `/app/${BARE}`);
         await a.store.waitForSelector('[data-testid="not-in-store"]', { timeout: T });
+        // (No page of its own, #3172: the front page, with the one line that names it.)
+        check((await words(a.store.locator('[data-testid="not-in-store"]'))) === `${BARE} is not in the store.`, `the line does not name ${BARE}`);
+        await until("the cards under the line", async () => (await cardOf(a.store, APP).count()) === 1);
         await shot(a, "21-page-of-app-without-site");
         const icon = await a.store.evaluate((app) => fetch(`/listing/${app}/icon`).then((r) => r.status), BARE);
         check(icon === 404, `the picture door still answers ${icon} for ${BARE}`);
