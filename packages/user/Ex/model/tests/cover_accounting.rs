@@ -2369,9 +2369,11 @@ fn a_deposit_after_covers(f: Faults) -> Play {
     check("the play", least[0] == LEAST_AFTER_TWO, || {
         format!("the least that reaches the next step in each state: {least:?}")
     })?;
-    // (c) AFTER SUCH A DEPOSIT: what he put in taken out again, one atom of it, and a new
-    // loan, each as the rule before files it: at the raised line, and with the line back
-    // where it was (the three are then accepted, and filed by the ladder).
+    // (c) AFTER SUCH A DEPOSIT: one atom more taken out than his row holds uncounted, and a
+    // new loan, each as the rule before files it: at the raised line, and with the line
+    // back where it was (the two are then accepted, and filed by the ladder). (What his row
+    // holds uncounted, what he put in with it, goes back to his wallet since 11:30:
+    // `what_no_group_counts`.)
     let put = a_deposit_stays(&pin.m, pin.now, Faults::NONE, "m1", 10_000)?;
     let mut params = put.s2.markets[&MK].params;
     params.pos.maint_margin_ppm = 55_000;
@@ -2386,8 +2388,10 @@ fn a_deposit_after_covers(f: Faults) -> Play {
     let mut said = vec![];
     for (line, m) in [("the line raised", &put), ("the line back", &eased)] {
         for (what, a) in [
-            ("takes out what he put in", to_spot(10_000)),
-            ("takes out one atom", to_spot(1)),
+            (
+                "takes out one atom more than his row holds uncounted",
+                to_spot(not_counted(m, "m1") + 1),
+            ),
             ("borrows more", take(1, SELL, 100_000)),
         ] {
             let (here, there, same) = as_before(m, pin.now, f, "m1", &a);
@@ -2405,20 +2409,23 @@ fn a_deposit_after_covers(f: Faults) -> Play {
 }
 
 /// What `m1` is answered after his deposit of 10,000 atoms in the play of the pin: taking
-/// them out again, taking one atom out, borrowing 100,000 base more; at the raised line,
-/// and with the line back where it was. AS IT IS TODAY, and as the rule before the
-/// deposit's own answered. (WHAT HE PUT IN UNDER A STEP CANNOT LEAVE AGAIN WHILE HE STANDS
-/// AT THE LINE: a withdrawal files him by the ladder, under the figure the cover wrote.
-/// The tested design has no margin row: there what a deposit would be never left his
-/// wallet.)
-const AFTER_A_DEPOSIT: [&str; 6] = [
-    "collateral in use",
+/// out one atom more than his row holds uncounted, borrowing 100,000 base more; at the
+/// raised line, and with the line back where it was. As the rule before the deposit's own
+/// answered each. (Until 22 Dec, 11:30 what he had put in could not leave again while he
+/// stood at the raised line; it can since: `what_no_group_counts`.)
+const AFTER_A_DEPOSIT: [&str; 4] = [
     "collateral in use",
     "under the opening margin",
     "accepted",
     "accepted",
-    "accepted",
 ];
+
+/// What `who`'s margin row holds of his collateral (the quote: the plays owe base) beyond
+/// what his position counts, in `m`.
+fn not_counted(m: &Model, who: &str) -> u64 {
+    let p = &m.s2.margin.positions[&(who.to_string(), MK)];
+    m.ledger.balance(&Address::margin(who, MK), QUOTE) - p.held
+}
 
 fn to_spot(amount: u64) -> Action {
     Action::ToSpot {
@@ -3161,9 +3168,23 @@ fn walked_whole(
     set: &[(&'static str, u64)],
     held: &mut dyn FnMut(&per_borrower::Walked) -> Play,
 ) -> Result<(Seen, Ahead, u64), String> {
+    walked_on(world, stream, f, set, held, &mut |_, _, _| Ok(()))
+}
+
+/// The same; `on` goes on from what the stream's own steps left (the state, the second,
+/// the reference), before the end's pokes, and may fail the walk.
+fn walked_on(
+    world: &StreamWorld,
+    stream: &[StreamOp],
+    f: Faults,
+    set: &[(&'static str, u64)],
+    held: &mut dyn FnMut(&per_borrower::Walked) -> Play,
+    on: &mut dyn FnMut(&mut Model, &mut u32, &mut Reference) -> Play,
+) -> Result<(Seen, Ahead, u64), String> {
     let done = per_borrower::walk_held(world, stream, f, set, MK)?;
     held(&done)?;
-    let (mut m, now, mut r) = (done.m, done.now, done.reference);
+    let (mut m, mut now, mut r) = (done.m, done.now, done.reference);
+    on(&mut m, &mut now, &mut r)?;
     // Everybody is handed over for at the end. (With `sweep` 0 nobody collects: it is set.)
     if m.s2.markets[&MK].params.cover.sweep == 0 {
         let mut params = m.s2.markets[&MK].params;
@@ -3855,9 +3876,9 @@ fn three_with_orders() -> Result<(World, u64, u64), String> {
 /// THE STATES: the pin's play after two covers in part (as it stood, two of the three
 /// behind; everybody handed over for; the last of his group), and the three with `m1`'s
 /// two small margin asks. Then:
-/// - (d) WHAT MAKES HIM WEAKER IS JUDGED AS BEFORE: after such a payment, collateral
-///   taken out, a loan, and a margin order that needs a loan, each against the rule of
-///   08:30, action for action;
+/// - (d) WHAT MAKES HIM WEAKER IS JUDGED AS BEFORE: after such a payment, one atom more
+///   taken out than his row holds uncounted, a loan, and a margin order that needs a
+///   loan, each against the rule of 08:30, action for action;
 /// - AFTER ONE COVER IN PART, with nothing in his row that his step did not count, the
 ///   same (there the rule before left him on his group too: the figure was still under
 ///   the ladder's next step);
@@ -3946,7 +3967,10 @@ fn his_other_actions_after_covers(f: Faults) -> Play {
     )?;
     let mut said = vec![];
     for (what, a) in [
-        ("takes out one atom of collateral", to_spot(1)),
+        (
+            "takes out one atom more than his row holds uncounted",
+            to_spot(not_counted(&paid, "m1") + 1),
+        ),
         ("borrows more", take(1, SELL, 100_000)),
         ("places a margin ask", order(SELL, 100_000, 640)),
     ] {
@@ -4071,8 +4095,8 @@ fn nothing_spare(bare: &[&str], covers: u32) -> Result<World, String> {
 const LEAST_PAID_BACK: u64 = 3_844;
 
 /// What `m1` is answered after paying back 100 base in the pin's play, at the raised
-/// line: taking out one atom of collateral, borrowing 100,000 base more, placing a margin
-/// ask of 100,000 base. As the rule of 08:30 answered each.
+/// line: taking out one atom more than his row then holds uncounted, borrowing 100,000
+/// base more, placing a margin ask of 100,000 base. As the rule of 08:30 answered each.
 const AFTER_A_PAYMENT: [&str; 3] = [
     "collateral in use",
     "under the opening margin",
@@ -4157,6 +4181,9 @@ fn what_each_fault_of_his_other_actions_says() {
 /// USD. What the buy-backs sell, atoms of BTC (his collateral), by a margin take.
 const PAID_BACK: [u64; 5] = [1, 1_000, 100_000, 5_000_000, 20_000_000];
 const SOLD_BACK: [u64; 3] = [1_000, 50_000, 1_000_000];
+/// What the moves out take, atoms of BTC (his collateral): where his row holds that much
+/// uncounted (what his payments freed) it goes; where it does not, the ladder answers.
+const TAKEN_OUT: [u64; 4] = [1, 300, 20_000, 7];
 
 /// AN HOURLY PLAY WITH HIS OTHER ACTIONS MIXED IN: after the clock step of every `every`th
 /// of its twenty-five hours one of the three borrowers, in turn, pays back a little by a
@@ -4164,6 +4191,29 @@ const SOLD_BACK: [u64; 3] = [1_000, 50_000, 1_000_000];
 /// (`SOLD_BACK`), or puts in a little collateral (`PUT_IN`): three of each kind, then the
 /// next kind, so that each of the three does each.
 fn with_his_actions(ops: &[StreamOp], every: usize) -> Vec<StreamOp> {
+    with_actions_of(ops, every, &[Mixed::Pays, Mixed::Buys, Mixed::Puts])
+}
+
+/// What one of the three does after an hour's clock step in a mixed play.
+#[derive(Clone, Copy)]
+enum Mixed {
+    /// Pays back by a move of the token owed (`PAID_BACK`).
+    Pays,
+    /// Buys a little of it back by a margin take (`SOLD_BACK`).
+    Buys,
+    /// Puts in a little collateral (`PUT_IN`).
+    Puts,
+    /// Takes out again what he put in three actions before (the same atoms of `PUT_IN`).
+    TakesBack,
+    /// Takes out a little collateral (`TAKEN_OUT`): what his payments freed, where it is
+    /// that much.
+    Takes,
+}
+
+/// The play with one action of `kinds` after the clock step of every `every`th of its
+/// twenty-five hours: three of each kind, one by each of the three borrowers in turn, then
+/// the next kind.
+fn with_actions_of(ops: &[StreamOp], every: usize, kinds: &[Mixed]) -> Vec<StreamOp> {
     let hours = 25;
     let (head, tail) = ops.split_at(ops.len() - 2 * hours);
     let hour = [StreamOp::Wait(3_600), StreamOp::Poke(4)];
@@ -4179,10 +4229,12 @@ fn with_his_actions(ops: &[StreamOp], every: usize) -> Vec<StreamOp> {
         if h % every == 0 {
             // (maker, taker, lender: 1, 2, 3; base is token 0 of a stream, quote 1.)
             let who = 1 + n % 3;
-            all.push(match (n / 3) % 3 {
-                0 => StreamOp::Put(who, 1, PAID_BACK[n % PAID_BACK.len()]),
-                1 => StreamOp::Sell(who, SOLD_BACK[n % SOLD_BACK.len()]),
-                _ => StreamOp::Put(who, 0, PUT_IN[n % PUT_IN.len()]),
+            all.push(match kinds[(n / 3) % kinds.len()] {
+                Mixed::Pays => StreamOp::Put(who, 1, PAID_BACK[n % PAID_BACK.len()]),
+                Mixed::Buys => StreamOp::Sell(who, SOLD_BACK[n % SOLD_BACK.len()]),
+                Mixed::Puts => StreamOp::Put(who, 0, PUT_IN[n % PUT_IN.len()]),
+                Mixed::TakesBack => StreamOp::Out(who, 0, PUT_IN[(n - 3) % PUT_IN.len()]),
+                Mixed::Takes => StreamOp::Out(who, 0, TAKEN_OUT[n % TAKEN_OUT.len()]),
             });
             n += 1;
         }
@@ -4332,5 +4384,846 @@ fn the_table_with_his_other_actions_mixed_into_the_hourly_plays() {
             "{f:?}, the walks with his actions: {}",
             said.unwrap_or("green".into())
         );
+    }
+}
+
+// ----- what no group counts goes back to his wallet ------------------------------------------
+
+/// `m` after pokes alone have handed over for everybody a cover has touched.
+fn all_collected(m: &Model, now: u32) -> Result<Model, String> {
+    let mut m = m.clone();
+    for _ in 0..10_000 {
+        if m.s2.margin.late(MK, Faults::NONE).is_none() {
+            return Ok(m);
+        }
+        m = m
+            .step(now, "lp", &Action::Two(Action2::Poke { market: MK }))
+            .map_err(|t| format!("[the play] a poke: {t}"))?
+            .0;
+    }
+    Err("[the play] ten thousand pokes and somebody is behind".into())
+}
+
+/// `m` after pokes that hand over for the people the action of `out` handed over for (one
+/// poke where it handed over for nobody).
+fn the_same_hand_overs(m: &Model, now: u32, out: &Outcome) -> Result<Model, String> {
+    let handed =
+        |out: &Outcome| -> Vec<String> { out.more.handed.iter().map(|h| h.1.clone()).collect() };
+    let (mut poked, mut collected) = (m.clone(), vec![]);
+    for _ in 0..handed(out).len().max(1) {
+        let (next, out) = poked
+            .step(now, "lp", &Action::Two(Action2::Poke { market: MK }))
+            .map_err(|t| format!("[the play] a poke: {t}"))?;
+        collected.extend(handed(&out));
+        poked = next;
+    }
+    check("the play", handed(out) == collected, || {
+        format!(
+            "the action handed over for {:?}, the pokes for {collected:?}",
+            handed(out)
+        )
+    })?;
+    Ok(poked)
+}
+
+/// Every row of the ledger that holds something: its address, the token, the atoms.
+fn rows_held(m: &Model) -> std::collections::BTreeMap<(Address, u32), u64> {
+    let held = m.ledger.rows.iter().filter(|(_, r)| r.amount != 0);
+    held.map(|(k, r)| (k.clone(), r.amount)).collect()
+}
+
+/// `x` atoms of his collateral out of his margin row: to his spot row, or (`wallet`) to
+/// his own balance.
+fn out_of_margin(x: u64, wallet: bool) -> Action {
+    if wallet {
+        Action::WithdrawMargin {
+            market: MK,
+            token: QUOTE,
+            amount: x,
+        }
+    } else {
+        to_spot(x)
+    }
+}
+
+/// The margin book in short: `who`'s row (step, units, counted, covers seen), and every
+/// group (step, units, count, kept for roundings, members).
+type Short = (
+    Option<(i32, u128, u64, u32)>,
+    Vec<(i32, u128, u64, u64, u32)>,
+);
+
+fn in_short(m: &Model, who: &str) -> Short {
+    let p = m.s2.margin.positions.get(&(who.to_string(), MK));
+    let groups = m.s2.margin.steps.iter();
+    (
+        p.map(|p| (p.step, p.units, p.held, p.seen)),
+        groups
+            .map(|(k, s)| (k.2, s.units, s.locked, s.slack, s.members))
+            .collect(),
+    )
+}
+
+/// A MOVE OUT OF WHAT NO GROUP COUNTS (the owner, 18 Dec: "margin to wallet is also allowed
+/// on same invariants"; the ruling of 22 Dec by the coordinator: in the tested design those
+/// atoms never left his wallet). `who` moves `x` atoms of his collateral out of his margin
+/// row, in `m` with `f` planted. Held, against the same state after pokes that hand over
+/// for the same people:
+/// - it is ACCEPTED;
+/// - `label`, what the state is there to show: AFTER THE MOVE HE STANDS AS HE STOOD, AND
+///   SO DOES EVERYBODY ELSE: the whole margin book is the pokes' (what is counted for him,
+///   his step and units; his group's figure, units and the atoms it keeps for roundings;
+///   every other position, group and debt row);
+/// - WHAT LEFT IS IN HIS OWN ROW, AND NO OTHER ROW MOVED: the ledger is the pokes' but for
+///   the `x` atoms.
+fn out_stays(
+    m: &Model,
+    now: u32,
+    f: Faults,
+    who: &str,
+    (x, wallet): (u64, bool),
+    label: &str,
+) -> Play {
+    let m = planted(m, f);
+    let (put, done) = m.step(now, who, &out_of_margin(x, wallet)).map_err(|t| {
+        format!("[what no group counts goes back to his wallet] {who} takes out {x}: {t}")
+    })?;
+    let poked = the_same_hand_overs(&m, now, &done)?;
+    check(label, put.s2.margin == poked.s2.margin, || {
+        format!(
+            "{who} takes out {x}: his row (step, units, counted, covers seen) and the groups \
+             (step, units, count, kept for roundings, members) are {:?}; after the pokes alone, \
+             {:?}",
+            in_short(&put, who),
+            in_short(&poked, who)
+        )
+    })?;
+    let to = if wallet {
+        Address::wallet(who)
+    } else {
+        Address::spot(who)
+    };
+    let mut expected = rows_held(&poked);
+    *expected
+        .entry((Address::margin(who, MK), QUOTE))
+        .or_default() -= x;
+    *expected.entry((to, QUOTE)).or_default() += x;
+    expected.retain(|_, a| *a != 0);
+    check(
+        "what left is in his own row, and no other row moved",
+        rows_held(&put) == expected,
+        || {
+            let differ: Vec<_> = rows_held(&put)
+                .into_iter()
+                .filter(|(k, a)| expected.get(k) != Some(a))
+                .collect();
+            format!(
+                "{who} takes out {x}: these rows are not the pokes' with his {x} atoms moved: \
+                 {differ:?}"
+            )
+        },
+    )
+}
+
+/// WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO WHILE HE STANDS AT THE RAISED LINE
+/// (the ruling of 22 Dec, 11:30). The play of the pin after two covers in part:
+/// - EVERYBODY HANDED OVER FOR: one atom, half and all of what `m1`'s row holds beyond what
+///   his position counts, to his spot row, and all of it to his own balance: `out_stays`.
+///   ONE ATOM MORE is judged as before: `collateral in use`, as the rule before answers.
+/// - WHAT HE PUT IN UNDER A STEP (10,000 atoms, and with them all his row held), and WHAT
+///   A PAYMENT FREED (after paying back 100 base): the same.
+/// - THE LAST OF HIS GROUP: the same (the group's row and the units nobody answers for are
+///   back as they were).
+/// - A HAND-OVER HE OWES IS SETTLED FIRST: as the pin stood `m1` is behind; he takes out
+///   all his row holds uncounted ONCE HE IS HANDED OVER FOR, and is left as the collection
+///   alone leaves him, with those atoms out. The others of his group are still behind
+///   then, and the group keeps atoms for their roundings: `out_stays` there too.
+/// - WITH THE LINE BACK WHERE IT WAS (the ladder's own step for what his row holds is then
+///   not past the line): he is filed on no other step.
+/// - WHERE WHAT HIS ROW HOLDS REACHES A HIGHER STEP (after one cover in part, as the pin
+///   leaves him): one atom, half and all of what is not counted leave, and he is filed on
+///   no other step either. (Any other action of his files him higher there, as before.)
+fn what_no_group_counts(f: Faults) -> Play {
+    const STANDS: &str = "after the move he stands as he stood, and so does everybody else";
+    const MORE: &str = "one atom more than what no group counts is refused as before";
+    let named = |name: &'static str| move |t: String| t.replacen("] ", &format!("] {name}: "), 1);
+    let pin = three_covered_in_part(2, false)?;
+    let settled = three_covered_in_part(2, true)?;
+    let (m, now) = (&settled.m, settled.now);
+    let free = not_counted(m, "m1");
+    check("the play", free > 2, || {
+        format!("m1's row holds {free} atoms that his position does not count")
+    })?;
+    for out in [(1, false), (free / 2, false), (free, false), (free, true)] {
+        out_stays(m, now, f, "m1", out, STANDS).map_err(named("everybody handed over for"))?;
+    }
+    let (here, there, same) = as_under(m, now, f, Fault::OutOff, "m1", &to_spot(free + 1));
+    check(MORE, same && here == "collateral in use", || {
+        format!(
+            "m1 takes out {} where {free} are not counted: {here}; by the rule before: {there}",
+            free + 1
+        )
+    })?;
+    let put = a_deposit_stays(m, now, Faults::NONE, "m1", 10_000)?;
+    for x in [10_000, free + 10_000] {
+        out_stays(&put, now, f, "m1", (x, false), STANDS).map_err(named("what he put in"))?;
+    }
+    let pays = to_margin(BASE, 100);
+    let paid = he_stays(m, now, Faults::NONE, "m1", "pays back 100 base", &pays)?;
+    let freed = not_counted(&paid, "m1");
+    check("the play", freed > free, || {
+        format!("after the payment m1's row holds {freed} atoms not counted; before, {free}")
+    })?;
+    out_stays(&paid, now, f, "m1", (freed, false), STANDS)
+        .map_err(named("what a payment freed"))?;
+    let (here, there, same) = as_under(&paid, now, f, Fault::OutOff, "m1", &to_spot(freed + 1));
+    check(MORE, same && here == "collateral in use", || {
+        format!(
+            "after a payment, m1 takes out {} where {freed} are not counted: {here}; by the \
+             rule before: {there}",
+            freed + 1
+        )
+    })?;
+    // THE LAST OF HIS GROUP.
+    let mut last = three_covered_in_part(2, true)?;
+    for (who, size) in [("m2", 2_500_001u64), ("m3", 777_777)] {
+        last.ok("more collateral", who, to_margin(QUOTE, 90 * size))?;
+    }
+    let alone = not_counted(&last.m, "m1");
+    out_stays(&last.m, last.now, f, "m1", (alone, false), STANDS)
+        .map_err(named("the last of his group"))?;
+    // A HAND-OVER HE OWES IS SETTLED FIRST.
+    let after = all_collected(&pin.m, pin.now)?;
+    let his = |m: &Model| {
+        let p = m.s2.margin.positions.get(&("m1".to_string(), MK));
+        (
+            p.map(|p| (p.step, p.units, p.held, p.seen)),
+            m.ledger.balance(&Address::margin("m1", MK), QUOTE),
+        )
+    };
+    check("the play", his(&pin.m) != his(&after), || {
+        "as the pin stood m1 is not behind".into()
+    })?;
+    let free = not_counted(&after, "m1");
+    let sent = planted(&pin.m, f).step(pin.now, "m1", &to_spot(free));
+    let left = sent.as_ref().map(|(m, _)| his(m));
+    check(
+        "a hand-over he owes is settled first, and what is left uncounted after it may leave",
+        left == Ok((his(&after).0, his(&after).1 - free)),
+        || {
+            format!(
+                "as the pin stood, m1 takes out the {free} atoms his row holds uncounted once he \
+                 is handed over for: his row (step, units, counted, covers seen) and what his \
+                 margin row holds are {left:?}; handed over for, {:?}",
+                his(&after)
+            )
+        },
+    )?;
+    // ... and with the others of his group still behind (the group keeps atoms for their
+    // roundings): he stands as his hand-over leaves him, and so does the group.
+    out_stays(&pin.m, pin.now, f, "m1", (free, false), STANDS)
+        .map_err(named("as the pin stood"))?;
+    // WITH THE LINE BACK WHERE IT WAS.
+    let mut params = m.s2.markets[&MK].params;
+    params.pos.maint_margin_ppm = 55_000;
+    let eased = m
+        .step(
+            now,
+            "ex",
+            &Action::Two(Action2::SetParams { market: MK, params }),
+        )
+        .map_err(|t| format!("[the play] the line goes back: {t}"))?
+        .0;
+    let free = not_counted(&eased, "m1");
+    out_stays(
+        &eased,
+        now,
+        f,
+        "m1",
+        (free, false),
+        "with the line back he is filed on no other step",
+    )?;
+    // WHERE WHAT HIS ROW HOLDS REACHES A HIGHER STEP: after one cover in part the pin
+    // leaves `m1`'s row holding what the ladder's next step counts (a deposit of one atom
+    // files him there).
+    let once = three_covered_in_part(1, true)?;
+    let step_of = |m: &Model| m.s2.margin.positions[&("m1".to_string(), MK)].step;
+    let up = once
+        .m
+        .step(once.now, "m1", &to_margin(QUOTE, 1))
+        .map_err(|t| format!("[the play] a deposit after one cover: {t}"))?
+        .0;
+    check("the play", step_of(&up) > step_of(&once.m), || {
+        format!(
+            "after one cover a deposit of one atom leaves m1 on step {}",
+            step_of(&up)
+        )
+    })?;
+    let free = not_counted(&once.m, "m1");
+    for x in [1, free / 2, free] {
+        out_stays(
+            &once.m,
+            once.now,
+            f,
+            "m1",
+            (x, false),
+            "where his row reaches a higher step he is filed on no other step either",
+        )
+        .map_err(named("after one cover"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn what_no_group_counts_goes_back_to_his_wallet_at_the_raised_line() {
+    red(
+        "what no group counts goes back to his wallet",
+        what_no_group_counts,
+        &[
+            (
+                Fault::OutOff,
+                "what no group counts goes back to his wallet",
+            ),
+            (
+                Fault::OutSlackDropped,
+                "after the move he stands as he stood, and so does everybody else",
+            ),
+            (
+                Fault::DpAtomGained,
+                "what left is in his own row, and no other row moved",
+            ),
+            (
+                Fault::OutCountedAtom,
+                "one atom more than what no group counts is refused as before",
+            ),
+            (
+                Fault::CaOutUnhanded,
+                "a hand-over he owes is settled first, and what is left uncounted after it may leave",
+            ),
+            (
+                Fault::OutLadderFirst,
+                "with the line back he is filed on no other step",
+            ),
+            (
+                Fault::OutUp,
+                "where his row reaches a higher step he is filed on no other step either",
+            ),
+        ],
+    );
+}
+
+/// THE RED LINES (printed; `--ignored --nocapture`; it holds nothing): what the play says
+/// with each fault planted, and what `m1`'s row holds uncounted in each state.
+#[test]
+#[ignore = "prints the measurement"]
+fn what_each_fault_of_a_move_out_says() {
+    for f in [
+        Fault::OutOff,
+        Fault::OutSlackDropped,
+        Fault::DpAtomGained,
+        Fault::OutCountedAtom,
+        Fault::CaOutUnhanded,
+        Fault::OutLadderFirst,
+        Fault::OutUp,
+    ] {
+        let said = what_no_group_counts(Faults::one(f)).err();
+        println!("{f:?}, a move out: {}", said.unwrap_or("green".into()));
+    }
+    println!("clean: {:?}", what_no_group_counts(Faults::NONE));
+    let settled = three_covered_in_part(2, true).expect("the play");
+    let pin = three_covered_in_part(2, false).expect("the play");
+    let after = all_collected(&pin.m, pin.now).expect("the collection");
+    println!(
+        "not counted in m1's row: everybody handed over for {}; as the pin stood, once he is \
+         handed over for {}; his position counts {:?}",
+        not_counted(&settled.m, "m1"),
+        not_counted(&after, "m1"),
+        in_short(&settled.m, "m1").0
+    );
+}
+
+// ----- moves out mixed into the hourly plays --------------------------------------------------
+
+/// One hourly play with moves out mixed in beside his other actions (a deposit, the same
+/// atoms taken out again, a payment back, a little collateral taken out, a buy-back: three
+/// of each in turn), walked as every stream is. No action of it that makes him no weaker
+/// is refused `under the maintenance margin`. What the reference saw, how far ahead of the
+/// members' sum the covers came, and the moves out: how many were sent, how many refused.
+/// THEN THE END (`with_the_end`; `all_out_then_the_line_raised`): everything that no group
+/// counts leaves, and the line is raised, three times; and what that saw.
+fn mixed_out(
+    name: &str,
+    every: usize,
+    f: Faults,
+    set: &[(&'static str, u64)],
+    with_the_end: Option<(bool, bool)>,
+) -> Result<(Seen, Ahead, (usize, usize), AllOut), String> {
+    let (_, world, ops) = the_streams()
+        .into_iter()
+        .find(|s| s.0 == name)
+        .expect("the play");
+    let kinds = [
+        Mixed::Puts,
+        Mixed::TakesBack,
+        Mixed::Pays,
+        Mixed::Takes,
+        Mixed::Buys,
+    ];
+    let ops = with_actions_of(&ops, every, &kinds);
+    let sent = ops
+        .iter()
+        .filter(|op| matches!(op, StreamOp::Out(..)))
+        .count();
+    let mut refused_out = 0;
+    let mut accepted = |done: &per_borrower::Walked| {
+        let out = |a: &Action| matches!(a, Action::ToSpot { .. });
+        refused_out = done.refused.iter().filter(|(_, a, _)| out(a)).count();
+        let refused = done
+            .refused
+            .iter()
+            .find(|(_, a, said)| !out(a) && said == "under the maintenance margin");
+        check(
+            "every action of his own that makes him no weaker is accepted",
+            refused.is_none(),
+            || {
+                let (who, a, said) = refused.expect("one");
+                format!("{who} {a:?}: {said}")
+            },
+        )
+    };
+    let mut end = AllOut::default();
+    let mut on = |m: &mut Model, now: &mut u32, r: &mut Reference| {
+        let Some(moves) = with_the_end else {
+            return Ok(());
+        };
+        all_out_then_the_line_raised(m, now, r, moves).map(|out| end = out)
+    };
+    let (seen, ahead, _) = walked_on(&world, &ops, f, set, &mut accepted, &mut on)?;
+    Ok((seen, ahead, (sent, refused_out), end))
+}
+
+/// What the end of a walk with moves out saw: the atoms that left, the covers in part and
+/// whole that the raises of the line made, and of the covers in part those made while one
+/// of the group was behind.
+#[derive(Clone, Copy, Debug, Default)]
+struct AllOut {
+    left: u64,
+    parts: u64,
+    wholes: u64,
+    again: u64,
+}
+
+/// THE END OF A WALK WITH MOVES OUT, from what the play's own steps left. Each of the three
+/// borrowers in turn: he moves one atom of his collateral out of his margin row (his own
+/// action hands over for him first), then ALL THE REST THAT HIS ROW HOLDS AND HIS POSITION
+/// DOES NOT COUNT: each is ACCEPTED (held here). Then one atom more, an atom his position
+/// counts: judged as before whatever it is answered (refused at a figure a cover wrote; a
+/// step down the ladder where the opening margin allows it). Ten minutes on the line is
+/// raised by a twentieth: the groups that stand at it are covered again, with nothing left
+/// in his row that no group counts. After every action the reference (every cover member
+/// by member, every hand-over) and every invariant of the model, as in the walk.
+fn all_out_then_the_line_raised(
+    m: &mut Model,
+    now: &mut u32,
+    r: &mut Reference,
+    (moves, more): (bool, bool),
+) -> Result<AllOut, String> {
+    const LEAVES: &str = "what no group counts goes back to his wallet";
+    // The action through the model, the reference and the invariants: what it was refused
+    // with, where it was.
+    fn go(
+        m: &mut Model,
+        now: u32,
+        r: &mut Reference,
+        who: &str,
+        a: &Action,
+    ) -> Result<Option<String>, String> {
+        match m.step(now, who, a) {
+            Ok((next, out)) => {
+                r.follow(m, &next, who, &out)
+                    .and_then(|_| {
+                        check_invariants(m, who, a, &next, &out)
+                            .map_err(|t| format!("[invariants] {t}"))
+                    })
+                    .map_err(|t| format!("{t} (at the end, {now}: {who} {a:?})"))?;
+                *m = next;
+                Ok(None)
+            }
+            Err(t) if t.starts_with("fault:") => {
+                Err(format!("[an alarm] {t} (at the end, {now}: {who} {a:?})"))
+            }
+            Err(t) => Ok(Some(t)),
+        }
+    }
+    // His collateral, and what his margin row holds of it beyond what his position counts.
+    let free = |m: &Model, who: &str| -> Option<(u32, u64)> {
+        let p = m.s2.margin.positions.get(&(who.to_string(), MK))?;
+        let market = &m.markets[&MK];
+        let c = if p.token == market.base {
+            market.quote
+        } else {
+            market.base
+        };
+        let row = m.ledger.balance(&Address::margin(who, MK), c);
+        Some((c, row.saturating_sub(p.held)))
+    };
+    let out = |token: u32, amount: u64| Action::ToSpot {
+        market: MK,
+        token,
+        amount,
+    };
+    let before = r.seen;
+    let mut left = 0;
+    for who in ["maker", "taker", "lender"] {
+        for all in [false, true] {
+            let Some((c, n)) = free(m, who).filter(|(_, n)| moves && *n > 0) else {
+                continue;
+            };
+            let amount = if all { n } else { 1 };
+            let said = go(m, *now, r, who, &out(c, amount))?;
+            check(LEAVES, said.is_none(), || {
+                format!(
+                    "at the end {who} takes out {amount} of the {n} atoms his row holds \
+                     uncounted: {}",
+                    said.clone().unwrap_or_default()
+                )
+            })?;
+            left += amount;
+        }
+        if let (true, Some((c, _))) = (more, free(m, who)) {
+            go(m, *now, r, who, &out(c, 1))?;
+        }
+        *now += 600;
+        let mut params = m.s2.markets[&MK].params;
+        params.pos.maint_margin_ppm += params.pos.maint_margin_ppm / 20;
+        let a = Action::Two(Action2::SetParams { market: MK, params });
+        let said = go(m, *now, r, "ex", &a)?;
+        check("the play", said.is_none(), || {
+            format!("at the end the line is not raised: {said:?}")
+        })?;
+    }
+    Ok(AllOut {
+        left,
+        parts: r.seen.parts - before.parts,
+        wholes: r.seen.wholes - before.wholes,
+        again: r.seen.again - before.again,
+    })
+}
+
+/// KNOWN, NOT MENDED, AND NOT OF THE MOVES OUT (found by the ends of these walks, 22 Dec;
+/// told to the coordinator; no bound is widened and nothing of the model is changed for
+/// it). In the first hourly play with an action every third hour and nobody collecting,
+/// the three borrowers stand on one group, all three behind, and the group keeps two atoms
+/// for their roundings (one a member but one). At the play's last hour one of them pays
+/// back 5,000,000 atoms: his hand-over is made first, the payment reaches a higher step,
+/// and he is filed there (such a payment was always accepted). The group is left with two
+/// members, both behind, and the two atoms. The end's first raise of the line covers it:
+/// the cover starts ONE ATOM FURTHER UNDER the members' sum than the bound of the finding
+/// of 05:50 (one atom a member but one, and what the members behind stand under already),
+/// which counts the members as they are now, not as the cover before left them. Never
+/// over it. What the reference says of that cover, up to the members' count (which the
+/// end's own moves change by an atom or two).
+const A_MEMBER_GONE: &str = "[a cover starts from the members' sum, or under it by the atoms \
+                             kept for roundings] the cover of step -138 starts from \
+                             828307364; its 2 members count ";
+
+/// THE BOUNDS OF THE EARLIER FINDINGS HOLD WITH MOVES OUT MIXED INTO THE PLAYS. Every walk
+/// of `the_mixed` with deposits, the same atoms taken out again, payments back, a little
+/// collateral taken out and buy-backs in turn, and then THE END (each borrower takes out
+/// everything his row holds that no group counts, and the line is raised) is green: every
+/// move out of what no group counts is accepted; no cover starts over its members' sum,
+/// and none more than one atom a member but one under it (and what the members behind
+/// stand under already); a member is left never more than the tested design's member; his
+/// own action leaves his row counting never more than his units at his group's figure; no
+/// cover of the play comes later or is smaller than from the members' sum; every
+/// invariant of the model holds after every action (his margin row holds what his
+/// position counts).
+///
+/// BUT FOR TWO WALKS, PINNED AS THEY ARE (`A_MEMBER_GONE`: the first hourly play, an action
+/// every third hour, nobody collecting, at either allowance): the end's first raise covers
+/// a group that a member left while the others were behind, one atom further under the
+/// members' sum than the bound. Held of them: the walk is red by exactly that line; it is
+/// red by the same line with the rule before planted and no move out at its end (it is
+/// not of the moves out); and without the end it is green.
+#[test]
+fn moves_out_mixed_into_the_hourly_plays_keep_the_bounds_of_the_findings() {
+    let (mut all, mut went, mut end) = (Seen::default(), 0, AllOut::default());
+    for (name, every, set) in the_mixed() {
+        let walked = mixed_out(name, every, Faults::NONE, &set, Some((true, true)));
+        if name == HOURLY[0] && every == 3 && set.contains(&("sweep", 0)) {
+            let said = walked.err().unwrap_or_else(|| {
+                panic!(
+                    "{name}, an action every {every} hours, {set:?}: the walk is green: the \
+                     pin of the member gone is to be taken out"
+                )
+            });
+            assert!(
+                said.starts_with(A_MEMBER_GONE),
+                "{name}, an action every {every} hours, {set:?}: another check is red: {said}"
+            );
+            let before = Faults::one(Fault::OutOff);
+            let said = mixed_out(name, every, before, &set, Some((false, false))).err();
+            assert!(
+                said.as_ref().is_some_and(|t| t.starts_with(A_MEMBER_GONE)),
+                "{name}, an action every {every} hours, {set:?}: with the rule before and no \
+                 move out at the end the walk says {said:?}"
+            );
+            let (seen, _, (sent, refused), _) = mixed_out(name, every, Faults::NONE, &set, None)
+                .unwrap_or_else(|t| panic!("{name}, every {every} hours, {set:?}, no end: {t}"));
+            all.add(&seen);
+            went += sent - refused;
+            continue;
+        }
+        let (seen, _, (sent, refused), out) = walked
+            .unwrap_or_else(|t| panic!("{name}, an action every {every} hours, {set:?}: {t}"));
+        all.add(&seen);
+        went += sent - refused;
+        end.left += out.left;
+        end.parts += out.parts;
+        end.wholes += out.wholes;
+        end.again += out.again;
+    }
+    // What the walks are there to reach: covers of a group of several with somebody
+    // behind, started under the members' sum, with moves out that were accepted between;
+    // and at the end atoms that left, and covers in part after they had left, some of
+    // them with one of the group behind.
+    assert!(
+        all.again > 0 && all.start_under > 0 && all.under_most > 0 && went > 0,
+        "the walks do not reach the finding: {all:?}; moves out accepted: {went}"
+    );
+    assert!(
+        end.left > 0 && end.parts > 0 && end.again > 0,
+        "the ends of the walks do not reach a cover after everything uncounted left: {end:?}"
+    );
+    // No vanity: with its fault planted, red by name in the walks of one play.
+    for (fault, label) in [
+        (
+            Fault::OutOff,
+            "[what no group counts goes back to his wallet]",
+        ),
+        (
+            Fault::OutSlackDropped,
+            "[a cover never starts over the members' sum]",
+        ),
+        (Fault::OutCountedAtom, "[invariants] margin: custody:"),
+    ] {
+        let said: Vec<String> = the_mixed()
+            .into_iter()
+            .filter(|(name, _, _)| *name == HOURLY[1])
+            .filter_map(|(name, every, set)| {
+                mixed_out(name, every, Faults::one(fault), &set, Some((true, true))).err()
+            })
+            .collect();
+        assert!(
+            !said.is_empty(),
+            "{fault:?} is planted and every walk is green"
+        );
+        assert!(
+            said.iter().all(|t| t.starts_with(label)),
+            "{fault:?} is planted and another check is red: {said:?}"
+        );
+    }
+}
+
+/// THE ENDS APART (printed; `--ignored --nocapture`; it holds nothing): every walk of
+/// `the_mixed` with each end: the raises of the line alone; the moves out of what no group
+/// counts and the raises; those and the one atom more; and with the rule before planted,
+/// the raises alone.
+#[test]
+#[ignore = "prints the measurement"]
+fn the_ends_of_the_walks_with_moves_out_apart() {
+    for (what, f, end) in [
+        ("the raises alone", Faults::NONE, (false, false)),
+        (
+            "all that is not counted out, then the raise",
+            Faults::NONE,
+            (true, false),
+        ),
+        ("one atom more, then the raise", Faults::NONE, (false, true)),
+        (
+            "all out, one atom more, then the raise",
+            Faults::NONE,
+            (true, true),
+        ),
+        (
+            "the rule before, the raises alone",
+            Faults::one(Fault::OutOff),
+            (false, false),
+        ),
+        (
+            "the rule before, one atom more, then the raise",
+            Faults::one(Fault::OutOff),
+            (false, true),
+        ),
+    ] {
+        let (mut green, mut sum) = (0, AllOut::default());
+        for (name, every, set) in the_mixed() {
+            match mixed_out(name, every, f, &set, Some(end)) {
+                Ok((_, _, _, out)) => {
+                    green += 1;
+                    sum.left += out.left;
+                    sum.parts += out.parts;
+                    sum.wholes += out.wholes;
+                    sum.again += out.again;
+                }
+                Err(said) => println!(
+                    "THE END, {what}: {name}, an action every {every} hours, {set:?}: {}",
+                    said.chars().take(330).collect::<String>()
+                ),
+            }
+        }
+        println!("THE END, {what}: {green} walks green; {sum:?}");
+    }
+}
+
+/// HOW THE GROUP OF THE TWO RED WALKS CAME TO TWO MEMBERS (printed; `--ignored
+/// --nocapture`; it holds nothing): the play of the first hourly sale with an action every
+/// third hour and nobody collecting; every action after which a group has other members
+/// than before, with each group's members, the atoms it keeps for roundings, how many of
+/// its members are behind, its count and the sum of its members' counts.
+#[test]
+#[ignore = "prints the measurement"]
+fn how_the_group_of_the_red_walks_came_to_two_members() {
+    type Group = (i32, u32, u32, u64, u32, u64, u64);
+    let groups = |m: &Model| -> Vec<Group> {
+        let steps = m.s2.margin.steps.iter();
+        steps
+            .map(|(k, s)| (k.2, s.round, s.members, s.slack, s.behind, s.locked, s.held))
+            .collect()
+    };
+    let members =
+        |g: &[Group]| -> Vec<(i32, u32, u32)> { g.iter().map(|g| (g.0, g.1, g.2)).collect() };
+    for (what, f) in [
+        ("as built", Faults::NONE),
+        ("the rule before 11:30", Faults::one(Fault::OutOff)),
+        ("the rule before 10:00", Faults::one(Fault::RpOff)),
+        ("the rule before 08:30", Faults::one(Fault::DpOff)),
+    ] {
+        let set = [("roundingAtoms", 0), ("roundingDebt", 0), ("sweep", 0)];
+        let (_, world, ops) = the_streams()
+            .into_iter()
+            .find(|s| s.0 == HOURLY[0])
+            .expect("the play");
+        let kinds = [
+            Mixed::Puts,
+            Mixed::TakesBack,
+            Mixed::Pays,
+            Mixed::Takes,
+            Mixed::Buys,
+        ];
+        let ops = with_actions_of(&ops, 3, &kinds);
+        let (m, now) = scenarios2::walk(&world, &ops, f, &set, &mut |m, time, who, a, done| {
+            let Ok((next, out)) = done else {
+                return;
+            };
+            let (was, is) = (groups(m), groups(next));
+            if members(&was) != members(&is) {
+                let a: String = format!("{a:?}").chars().take(70).collect();
+                println!(
+                    "{what}, {time}: {who} {a} ({} covers): the groups (step, round, members, \
+                     kept for roundings, behind, count, members' sum) were {was:?} and are {is:?}",
+                    out.more.cover_steps.len()
+                );
+            }
+        });
+        println!(
+            "{what}: the play ends at {now} with the groups {:?}",
+            groups(&m)
+        );
+        let said = mixed_out(HOURLY[0], 3, f, &set, Some((false, false))).err();
+        println!(
+            "{what}: with the raises alone at the end: {}",
+            said.map_or("green".into(), |t| t.chars().take(260).collect::<String>())
+        );
+    }
+}
+
+/// THE TABLE WITH MOVES OUT MIXED IN (printed; `--ignored --nocapture`; it holds nothing):
+/// the four hourly plays together, for every setting of `the_mixed` and with two collected
+/// an action: what the reference saw, the moves out sent and refused (and refused by the
+/// rule before); and what each planted fault says in the walks.
+#[test]
+#[ignore = "prints the measurement"]
+fn the_table_with_moves_out_mixed_into_the_hourly_plays() {
+    for (what, allowance) in [
+        (
+            "the allowance at nothing",
+            &[("roundingAtoms", 0), ("roundingDebt", 0)][..],
+        ),
+        ("the allowance at its defaults", &[][..]),
+    ] {
+        for sweep in [1u64, 2, 0] {
+            let mut set = allowance.to_vec();
+            set.push(("sweep", sweep));
+            for every in [1usize, 3] {
+                let (mut s, mut far) = (Seen::default(), Ahead::default());
+                let (mut sent, mut refused, mut before) = (0, 0, 0);
+                let mut end = AllOut::default();
+                let mut failed = vec![];
+                for name in HOURLY {
+                    match mixed_out(name, every, Faults::NONE, &set, Some((true, true))) {
+                        Ok((seen, ahead, out, at_the_end)) => {
+                            s.add(&seen);
+                            far.add(&ahead);
+                            sent += out.0;
+                            refused += out.1;
+                            end.left += at_the_end.left;
+                            end.parts += at_the_end.parts;
+                            end.wholes += at_the_end.wholes;
+                            end.again += at_the_end.again;
+                        }
+                        Err(t) => failed.push(format!(
+                            "{name}: {}",
+                            t.chars().take(230).collect::<String>()
+                        )),
+                    }
+                    match mixed_out(name, every, Faults::one(Fault::OutOff), &set, None) {
+                        Ok((_, _, out, _)) => before += out.1,
+                        Err(t) => failed.push(format!("{name}, the rule before: {t}")),
+                    }
+                }
+                println!(
+                    "MOVES OUT, {what}, sweep {sweep}, an action every {every} hours: covers in \
+                     part {}, of them {} before all had handed over; start at most {} under \
+                     the members' sum ({} times over it); a member at most {} under the tested \
+                     design's line, a group {}; hand-overs {}; covers earlier {}, larger {} \
+                     (at most {} parts of 2^20, {} atoms more), only here {}; moves out {sent}, \
+                     refused {refused} (by the rule before {before}); at the end {end:?}; \
+                     failed {failed:?}",
+                    s.parts,
+                    s.again,
+                    s.start_under,
+                    s.start_over_times,
+                    s.under_most,
+                    s.under_group,
+                    s.hand_overs,
+                    far.earlier,
+                    far.larger,
+                    far.parts_most,
+                    far.bought_most,
+                    far.only
+                );
+            }
+        }
+    }
+    for f in [
+        Fault::OutOff,
+        Fault::OutSlackDropped,
+        Fault::OutCountedAtom,
+        Fault::OutLadderFirst,
+        Fault::OutUp,
+        Fault::DpAtomGained,
+    ] {
+        let mut green = 0;
+        for (name, every, set) in the_mixed() {
+            match mixed_out(name, every, Faults::one(f), &set, Some((true, true))) {
+                Ok(_) => green += 1,
+                Err(said) => println!(
+                    "{f:?}, the walk of {name} with an action every {every} hours, {set:?}: {}",
+                    said.chars().take(330).collect::<String>()
+                ),
+            }
+        }
+        println!("{f:?}, the walks with moves out: {green} green");
     }
 }

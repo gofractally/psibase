@@ -369,7 +369,7 @@ faults! {
     DpSlackDropped = "", "a deposit that leaves him on the group he stood on drops the atoms the group keeps for its members' roundings";
     DpSpareNotBack = "", "a deposit by the last member of a covered group puts him back on it, and not the units of the group that nobody answers for";
     DpNeverUp = "cover-deposit", "an action that makes him no weaker leaves him on the group he stood on though it reaches a higher step";
-    DpAnyAction = "", "whatever his own action is, it leaves him on the group he stood on where it would file him no higher (a withdrawal and a loan too)";
+    DpAnyAction = "", "whatever his own action is, it leaves him on the group he stood on where it would file him no higher and his row holds what the group counts for him (a loan and a margin order that rests his own too)";
     DpAtomGained = "", "an action that leaves him on the group he stood on pays an atom of the pool's row into his margin row";
     RpOff = "cover-payment", "only a deposit of collateral leaves him on the group he stood on; a payment back, a buy-back, a cancel and a claim of his own are filed by the ladder, under the figure a cover wrote (the rule of 22 Dec, 08:30)";
     RpAtomKept = "", "back on the group he stood on after a payment, he is counted an atom more than his units at its figure";
@@ -377,6 +377,11 @@ faults! {
     RpSpareNotBack = "", "the last member of a covered group joins it again after a payment, and the units of the group that nobody answers for stay out of the token's units";
     RpShortStays = "", "after a payment he joins the group he stood on again though his margin row does not hold what it counts for the units he has left";
     RpShortStands = "", "with nothing paid back he is left on the group he stood on though his margin row holds less than it counts for him";
+    OutOff = "cover-withdrawal", "a move out of the margin row is filed by the ladder whatever leaves: what no group counts cannot go back to his wallet while he stands at the figure a cover wrote (the rule before 22 Dec, 11:30)";
+    OutCountedAtom = "cover-withdrawal", "a move out of the margin row may take one atom that his position counts and leave him on the group he stood on";
+    OutSlackDropped = "", "a move out that leaves him on the group he stood on drops the atoms the group keeps for its members' roundings";
+    OutLadderFirst = "", "a move out of what no group counts files him on the ladder's own step, under the figure a cover wrote, wherever that step is not past the line";
+    OutUp = "", "a move out of what no group counts files him on a higher step where what his row still holds reaches one";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

@@ -12262,3 +12262,212 @@ one atom is refused).
 judge whole, printers too: 57 green. `ex-vec gen`: the one new file, no other moved.
 `check`: 205 vectors, none failed. `coverage`: 36 rules and 28 refusals looked for, none
 not covered. `faults`: its result is in the next section.
+
+## 22 Dec, 11:30: WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO WHILE HE STANDS AT THE RAISED LINE (the owner, 18 Dec: "margin to wallet is also allowed on same invariants"; and a finding the walks made on the way)
+
+(What the section of 10:00 left open: its `ex-vec faults` run ended with every fault that
+has a family caught, 195 of them, and none uncaught; `RpOff` by
+`cover-payment-after-covers`.)
+
+The ruling, 22 Dec, as the coordinator gave it. The proviso of 10:00 (d) was not met: in
+the tested design (T) the atoms a payment frees, and the atoms of a deposit that reaches no
+level, are simply his wallet's. So:
+- atoms in his margin row that no group counts and that no hand-over of his is owed from
+  may go back to his wallet, in any amount up to all of them, also while he stands at the
+  raised line;
+- a hand-over he owes is settled first, as at any act of his; what may leave is what is
+  left uncounted after it;
+- after the move, what is counted for him, his step and units, and everything of his group
+  (figure, units, the atoms kept for roundings) are exactly as before the move; nobody
+  else moves;
+- one atom more than the uncounted is refused as before (`collateral in use`);
+- no new row, no index, nothing linear in members.
+
+**WHAT HE IS ANSWERED NOW.** A `toSpot` or a `withdrawMargin`, in an action that borrows
+nothing and pays nothing back, by a borrower whose group stands at a figure a cover wrote:
+where his margin row still holds what his position counts once the atoms are out, the move
+is accepted and HE STANDS AS HE STOOD, exactly as his hand-over left him. One atom, half
+or all of what is not counted; in one move or in several; to his spot row or to his own
+balance; what he put in under a step, what a payment freed, what a claim brought. Also
+where what his row still holds reaches a higher step of the ladder: a move out brings him
+nothing, so it files him on no other step (any other action of his files him there, as
+before; were a move out to file him higher, atoms he could take out in one move would be
+counted for him after the first of two). ONE ATOM MORE, an atom his position counts, is
+judged by the ladder as before: at the raised line `collateral in use`. A group whose
+figure is the ladder's own is filed as it was: there the ladder already let what the step
+does not count leave.
+
+**AS BUILT** (`margin_move`, `margin_end`, `stands_on`, src/margin.rs). One more flag of
+the action's notes (`moved_out`: a `toSpot` or `withdrawMargin`). In `margin_end` the rule
+of 10:00 has one more case: a move out alone (nothing borrowed, nothing paid back), where
+`margin_enter` kept the group he stood on (a figure a cover wrote) and his row holds at
+least what his position counts, is left by `stands_on` as the deposit is: the group's row
+as it was before he was taken off it, his own row as his hand-over wrote it. Whether the
+ladder would file what his row holds on a higher figure is not asked for a move out. No
+row, no index, no walk of members; a cover reads the group as before; loans, orders and
+every other action file as before.
+
+**WHAT IS HELD** (tests/cover_accounting.rs; every line has a planted fault that turns it
+red, by name).
+`what_no_group_counts_goes_back_to_his_wallet_at_the_raised_line`. THE STATES, in the play
+of the pin: after two covers in part with everybody handed over for (`m1`'s row holds
+1,420,370 atoms that his position does not count; he stands on (514; 52,197,269,231 units;
+135,838,080 counted)); the same after he put in 10,000 atoms, and after he paid back 100
+base; `m1` the last of his group; as the pin stood (`m1` and the others behind); with the
+line back at 55,000; and the three after ONE cover, where `m1`'s row holds what the next
+step counts (a deposit of one atom files him on 516). In each a move out is compared with
+the same state after pokes that hand over for the same people: the whole margin book the
+same, and the ledger the same but for his atoms, which are in his own row.
+| held | planted | its red line |
+|---|---|---|
+| what no group counts goes back: 1 atom, half, all to his spot row, all to his own balance; what he put in, and with it all his row held; what a payment freed | `OutOff` (the rule before: a move out filed by the ladder whatever leaves) | `[what no group counts goes back to his wallet] everybody handed over for: m1 takes out 1: collateral in use` |
+| after the move he stands as he stood, and so does everybody else: what is counted for him, his step, units and covers seen; his group's figure, units, count and the atoms it keeps for roundings; every other position, group and debt row (also as the last of his group; also with the others of his group behind) | `OutSlackDropped` (the group's kept atoms are dropped) | `[after the move he stands as he stood, and so does everybody else] as the pin stood: m1 takes out 1420370: ... the groups (step, units, count, kept for roundings, members) are ... [(514, 223287695540, 581083279, 0, 3)]; after the pokes alone, ... [(514, 223287695540, 581083279, 2, 3)]` |
+| what left is in his own row, and no other row moved | `DpAtomGained` (an atom of the pool's row comes with it) | `[what left is in his own row, and no other row moved] everybody handed over for: m1 takes out 1: these rows are not the pokes' with his 1 atoms moved: [((Address { trustee: "ex", beneficiary: "ex", kind: 18, tag: 1 }, 2), 149999489842262), ((Address { trustee: "ex", beneficiary: "m1", kind: 17, tag: 1 }, 2), 137258450)]` |
+| one atom more than what no group counts is refused as before (books and words as the rule before leaves them) | `OutCountedAtom` (one counted atom may leave) | `[one atom more than what no group counts is refused as before] m1 takes out 1420371 where 1420370 are not counted: accepted; by the rule before: collateral in use` |
+| a hand-over he owes is settled first, and what is left uncounted after it may leave | `CaOutUnhanded` (the move does not hand over for him first) | `[a hand-over he owes is settled first, and what is left uncounted after it may leave] as the pin stood, m1 takes out the 1420370 atoms ...: his row (step, units, counted, covers seen) and what his margin row holds are Ok((Some((514, 58721017873, 150799559, 1)), 150799559)); handed over for, (Some((514, 52197269231, 135838080, 2)), 137258450)` |
+| with the line back he is filed on no other step | `OutLadderFirst` (where the ladder's own step is not past the line he is filed there) | `[with the line back he is filed on no other step] m1 takes out 1420370: his row ... (Some((516, 52197269231, 135206410, 0)), [(514, 171090426309, 445245198, 0, 2), (516, 52197269231, 135206410, 0, 1)]); after the pokes alone, (Some((514, 52197269231, 135838080, 2)), [(514, 223287695540, 581083278, 0, 3)])` |
+| where his row reaches a higher step he is filed on no other step either | `OutUp` (he is filed higher, as his other actions file him) | `[where his row reaches a higher step he is filed on no other step either] after one cover: m1 takes out 1: his row ... (Some((516, 58721017873, 152104832, 0)), ...); after the pokes alone, (Some((514, 58721017873, 150799559, 1)), [(514, 251194764662, 645084982, 0, 3)])` |
+
+THE PLAYS OF 08:30 (c) AND 10:00 (d) took out one atom of what he had put in, or of what
+his payment had freed, and held `collateral in use`: that atom now leaves. They take out
+one atom more than his row holds uncounted instead, which is `collateral in use` as it
+was; the loan and the margin ask are answered as they were. `AFTER_A_DEPOSIT` has four
+answers now (the withdrawal and the loan, at the raised line and with the line back),
+`AFTER_A_PAYMENT` the three it had. Two faults read differently by it: `DpAnyAction` is red
+there by the loan (`m1 borrows more: accepted; by the rule before: under the opening
+margin`), and `RpShortStands` is planted for actions that move nothing out.
+
+`moves_out_mixed_into_the_hourly_plays_keep_the_bounds_of_the_findings`. The four hourly
+plays, with every hour and with every third hour an action of one of the three borrowers
+in turn: a deposit, the same atoms taken out again, a payment back, a little collateral
+taken out (1 to 20,000 atoms), a buy-back. THEN THE END, new with these walks: each of the
+three in turn takes out one atom (his hand-over first), then ALL THE REST that his row
+holds uncounted (each accepted: held), then one atom more (judged as before, whatever it
+is answered); ten minutes on the line is raised by a twentieth, which covers again the
+groups that stand at it. After every action the reference and every invariant, as in the
+walk. 30 of the 32 walks are green: no cover starts over its members' sum, and every
+bound of the findings of 05:50 holds cover for cover. Planted, red by name in the walks of
+one play: `OutOff` (`[what no group counts goes back to his wallet] at the end maker takes
+out 1 of the 169008 atoms his row holds uncounted: collateral in use`), `OutSlackDropped`
+(`[a cover never starts over the members' sum] the cover of step -134 starts from
+3109638169; its 3 members count 3109638168 (any of them behind: true)`), `OutCountedAtom`
+(`[invariants] margin: custody: maker in market 1 is counted 1025937097 and its own row
+holds 1025937096`).
+THE TABLE (`the_table_with_moves_out_mixed_into_the_hourly_plays`, `--ignored`; the four
+plays together, the end's covers with them; the columns as in the table of 10:00, then the
+moves out of the plays' own hours: sent, refused, refused by the rule before; then the end:
+atoms that left, covers in part, of them with one of the group behind):
+| the allowance, collected an action | an action every hour | every third hour |
+|---|---|---|
+| nothing, 1 | 83 covers, 21 before all; 3, 2, 3; 159; out 40, 0, 31; end 1,943,621,151, 21, 6 | 120, 72; 5, 4, 6; 171; out 12, 0, 10; end 1,929,800,942, 20, 6 |
+| nothing, 2 | 83, 4; 2, 1, 1; 180; out 40, 0, 31; end 1,943,621,135, 21, 4 | 120, 52; 3, 2, 3; 243; out 12, 0, 10; end 1,929,800,943, 20, 4 |
+| nothing, nobody collecting | 83, 47; 7, 3, 8; 68; out 40, 0, 31; end 1,943,621,157, 21, 13 | three plays (the fourth is pinned, below): 90, 58; 13, 5, 14; 35; out 9, 0, 10; end 1,929,521,583, 15, 10 |
+| defaults, 1 | 83, 21; 3, 2, 3; 159; out 40, 0, 31; end 1,943,621,110, 21, 6 | 120, 72; 5, 4, 6; 171; out 12, 0, 10; end 1,929,800,902, 20, 6 |
+| defaults, 2 | 83, 4; 2, 1, 2; 180; out 40, 0, 31; end 1,943,621,096, 21, 4 | 120, 52; 3, 2, 3; 243; out 12, 0, 10; end 1,929,800,903, 20, 4 |
+| defaults, nobody collecting | 83, 47; 7, 4, 8; 68; out 40, 0, 31; end 1,943,621,117, 21, 13 | three plays: 90, 58; 14, 6, 15; 35; out 9, 0, 10; end 1,929,521,551, 15, 10 |
+In every line: no cover started over the members' sum; none came earlier than from the
+members' sum and none was made only here; at most one was one part of 2^20 larger (at
+most 11,300 atoms more bought), as without the moves. No move out of the plays' own hours is refused;
+by the rule before 31 of the 40 (10 of the 12) were.
+
+**A FINDING THE END OF THESE WALKS MADE: AFTER A MEMBER HAS LEFT A GROUP WHOSE OTHERS ARE
+BEHIND, ITS NEXT COVER CAN START ONE ATOM FURTHER UNDER THE MEMBERS' SUM THAN THE BOUND OF
+05:50. KNOWN, NOT MENDED, PINNED AS IT IS; NOT OF THE MOVES OUT.** Told to the coordinator
+at once; by his word no bound is widened and nothing of the model is changed for it, and it
+goes to the owner with his open question on roundings.
+- THE PLAY: the hourly play of the 1.5% sale, an action every third hour, nobody
+  collecting (the figures here with the allowance at nothing; at its defaults the two
+  members count 828,307,373, the bound is 8 and it is 9). The
+  three borrowers stand on one group (step -138), all three behind after the hourly covers
+  in part, and the group keeps 2 atoms for their roundings (one a member but one). At the
+  play's last hour lender pays back 5,000,000 atoms of what he owes: his hand-over is made
+  first, the payment reaches a higher step (-126) and he is filed there. The group: 2
+  members, both behind, 2 atoms kept still (count 828,307,366; before he left 3 members, 2
+  kept, 846,205,058). Ten minutes on the line is raised by a twentieth (57,750; here with
+  no move out at the end: with the end's moves out the two members count 828,307,372, the
+  bound is 7 and it is 8): the cover
+  of the group starts from 828,307,364, the count less the 2 kept. By T's figures the two
+  members count 828,307,374, and they stand 8 under already: the bound is one atom a
+  member but one and what the members behind stand under already, 1 + 8 = 9. It is 10.
+  The reference: `[a cover starts from the members' sum, or under it by the atoms kept for
+  roundings] the cover of step -138 starts from 828307364; its 2 members count 828307374
+  (under it by at most 9; any of them behind: true)`.
+- NOT OF THE MOVES OUT, AND NOT OF THIS DAY'S RULES
+  (`the_ends_of_the_walks_with_moves_out_apart`,
+  `how_the_group_of_the_red_walks_came_to_two_members`, `--ignored`): red the same way
+  with the raises alone at the end and no move out; red the same way with the rule before
+  11:30 planted (`count 828307375 (under it by at most 10`); and with the rules before
+  10:00 and before 08:30 planted the group goes from (3 members, 2 kept, 3 behind) to (2
+  members, 2 kept, 2 behind) at the same payment. A payment that reaches a higher step was
+  always accepted, and always filed him there. No walk before these had a cover of a group
+  right after a member left it with the others behind.
+- WHY, as measured and not ruled: the atoms kept for roundings are as many as the last
+  cover's members but one. When one leaves, the two left may still need both (the gap
+  between the group's count and the members' own counts was made by three), so the group
+  keeping 2 looks right; the bound's sentence counts the members as they are now. THE
+  SENTENCE THAT WOULD HOLD HERE, a proposal only: "one atom a member the cover before left
+  in the group but one, and what the members behind stand under already". After several
+  have left between two covers that is one atom more for each of them (not measured beyond
+  one of three). The direction: the cover starts from less than the members hold, never
+  from more.
+- PINNED (`A_MEMBER_GONE`, in the walks' test): those two walks are red by exactly that
+  line; red by the same line with the rule before planted and no move out at the end; and
+  green without the end. The 30 others are held green. Mended, the pin fails and says to
+  take it out.
+
+**THE JUDGE** (`what_he_put_in_under_a_step_and_took_out_again_never_left_his_wallet`,
+judge/judge.rs; the world of the judge's deposit plays). T's side of both moves is no
+action: there the atoms never left his wallet (the judge counts his spot row and his
+margin row together against it). THE PLAY: the pin's play with everybody handed over for;
+taker puts X atoms of quote into his margin row; (in half the plays) the line is raised
+once more and everybody is handed over for, a cover of his group between the two moves;
+he takes the X atoms out; the line is raised once more and everybody is handed over for.
+For the three after two covers and for one alone after two; X of 1, 10,000 and one atom
+less than reaches the next step (665,674; alone 681,847). In all twelve the two are the
+same step for step, and THE PLAY ENDS IN THE STATE OF THE PLAY IN WHICH THE ATOMS NEVER
+LEFT HIS WALLET, TO THE ATOM (a poke of his in the place of each move): this model's
+whole margin book and ledger, and T's whole state. Taker ends on (514; 47,084,205,816;
+124,155,873), with a cover between on (514; 42,838,268,151; 114,426,336); alone on (514;
+47,001,953,942; 123,933,127) and (514; 42,736,762,937; 114,153,201).
+Planted, the judge's own lines (the three after two covers). `OutOff`, the 10,000 taken
+out at once: `the play: step 1 (Out(2, 1, 10000)): we refuse the move: collateral in use`.
+`DpAtomGained`, one atom taken out: `the play: step 1 (Out(2, 1, 1)): taker's quote: ours
+moved by 119351707, tested by 119351706`. And the play's end: with `OutOff` planted and a
+cover between, the ladder's own step for what his row holds is not past the line after
+the third cover, the rule before files him there as he takes the atoms out (518;
+42,838,223,248; 114,683,687), the two agree step for step (T is moved to the level this
+model filed him on), and the play does NOT end where the atoms never left his wallet:
+that is what the comparison of the ends is red by.
+
+**WHERE THE MODEL AND T STILL PART AFTER SUCH A MOVE** (neither was bent).
+1. Point 1 of 10:00 is closed: what a payment frees, and what he put in under a step,
+   leaves again.
+2. WHERE HIS ROW HOLDS WHAT A HIGHER STEP COUNTS, any other action of his files him there
+   (10:00, point 2); a move out does not. T's member stays on its level until it moves
+   itself, so here the two are the same.
+3. ONE ATOM MORE THAN THE UNCOUNTED is this model's own refusal at the raised line
+   (`collateral in use`); T's level down is refused there too (`withdraw: below the
+   creation bound`).
+4. The points 3 to 6 of 10:00 stand as they were.
+5. THE FINDING ABOVE (a member gone from a group whose others are behind) is with somebody
+   behind, where T has nobody: the judge cannot reach it; the model's walks pin it.
+
+**THE VECTORS.** One new file, `cover-withdrawal-after-covers` (stage 2, 13 steps; rules
+CV2, MG4); no other file moved. Bob and carol sell 1,000,000 base borrowed on one step,
+each with the least quote of his own that files him there (11,983,535 and 12,213,561);
+the line is raised to 0.12 and to 0.15, a cover in part each. Then bob, in one block: puts
+10,000 atoms of quote into his margin row (his hand-over first: 17,905,520 of his row to
+the pool's; his row holds 89,258,618); moves 4,000 back to his spot row (the action hands
+over for carol, the collection); moves the other 6,000, all that his row holds uncounted
+(89,248,618 left, all of it counted). Each is accepted; his event 10 says step 474,
+50,744,704,122 units and the same `ratio` each time. One atom more: `collateral in use`.
+The line to 0.16 covers the group of two in part again. Planted, of the family
+`cover-withdrawal`: `OutOff` (the move of 4,000 is refused), `OutCountedAtom` (the one
+atom more is accepted).
+
+**WHAT RAN.** The model's suite whole: 183 green (16 more are printers, `--ignored`). The
+judge whole, printers too: 59 green. `ex-vec gen`: the one new file, no other moved.
+`check`: 206 vectors, none failed. `coverage`: 36 rules and 28 refusals looked for, none
+not covered. `faults`: 197 caught, none uncaught; `OutOff` and `OutCountedAtom` each by
+`cover-withdrawal-after-covers` alone; `DpOff` now fails three vectors (the three of this
+day), one of its family.

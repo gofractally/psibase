@@ -1357,6 +1357,9 @@ pub struct Notes {
     pub(crate) rested: Option<(u32, u64)>,
     /// `toMargin`: the token and the atoms the action put into the margin row.
     pub(crate) put_in: Option<(u32, u64)>,
+    /// `toSpot`, `withdrawMargin`: the action moved funds of the margin row out to the
+    /// sender's own (not to rest in an order).
+    pub(crate) moved_out: bool,
     /// The group the sender stood on, as it was before its position left it, where a
     /// cover had written the group's figure (`margin_enter`): what a deposit that reaches
     /// no higher figure leaves as it was (`margin_end`). Of this action alone; no row.
@@ -1855,17 +1858,49 @@ impl Run {
         // payment, though his row does not hold what the group counts for the units he has
         // left. (RpShortStands): with nothing paid back, though his row holds less than the
         // group counts for him.
+        //
+        // WHAT NO GROUP COUNTS MAY GO BACK TO HIS WALLET (the owner, 18 Dec: "margin to
+        // wallet is also allowed on same invariants"; the ruling of 22 Dec by the
+        // coordinator: in the tested design those atoms never left his wallet). A MOVE OUT
+        // of the margin row (`toSpot`, `withdrawMargin`), in an action that borrows nothing
+        // and pays nothing back, LEAVES HIM ON THE GROUP HE STOOD ON AS HE STOOD wherever
+        // his row still holds what his position counts: what left is then nothing that any
+        // group counts, and nothing a hand-over of his is owed from (his hand-over was made
+        // first, `margin_enter`). AS HE STOOD ALSO WHERE WHAT HIS ROW STILL HOLDS REACHES A
+        // HIGHER FIGURE: the move brought him nothing, and what is counted for him, his step
+        // and his group are exactly as before it; so the atoms may leave in any amounts up
+        // to all of them, in one move or in several. One atom more is judged by the ladder,
+        // as before.
+        // PLANTED (OutOff): a move out is filed by the ladder whatever leaves (the rule
+        // before). (OutCountedAtom): one atom that his position counts may leave too.
+        // (OutLadderFirst): where the ladder's own step for what his row then holds is not
+        // past the line, he is filed there. (OutUp): where his row still reaches a higher
+        // figure he is filed there, as his other actions file him.
         let no_weaker = !(loaned || took_out);
         let deposit = self.x2.mg.put_in.is_some_and(|(token, _)| token == c) && !repaid;
-        let left_so = if f.has(Fault::RpOff) {
+        let out_alone = self.x2.mg.moved_out && !loaned && !repaid && !f.has(Fault::OutOff);
+        let no_weaker_so = if f.has(Fault::RpOff) {
             no_weaker && deposit
         } else {
             no_weaker
         };
+        let left_so = no_weaker_so || out_alone;
+        let stood_ratio = self.x2.mg.stood.as_ref().map(|s| s.step.ratio);
+        let ladder_first = out_alone
+            && f.has(Fault::OutLadderFirst)
+            && match &target {
+                Ok((_, r)) if stood_ratio.is_some_and(|s| *r <= s) => {
+                    let debt = &self.m.s2.margin.debts[&(mk, d)];
+                    let slow = self.m.s2.markets[&mk].slow;
+                    let ref_d = line_reserve(&m, slow, d == m.quote, f);
+                    line_ok(debt.shares, debt.sd, *r, ref_d, m.k, m.fee_ppm, &pp)
+                }
+                _ => false,
+            };
         let stood = self.x2.mg.stood.take();
         let (mut target, mut rejoined) = (target, false);
         if let (true, Some(stood)) = (
-            (left_so || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff),
+            (left_so || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff) && !ladder_first,
             stood,
         ) {
             let higher = matches!(&target, Ok((_, r)) if *r > stood.step.ratio);
@@ -1873,9 +1908,12 @@ impl Run {
                 let needs = counted(answers, stood.step.ratio);
                 counts.is_some_and(|c| needs.is_some_and(|n| n <= c)) || f.has(Fault::RpShortStays)
             } else {
-                collateral >= p.held || f.has(Fault::RpShortStands)
+                collateral >= p.held
+                    || (!self.x2.mg.moved_out && f.has(Fault::RpShortStands))
+                    || (out_alone && f.has(Fault::OutCountedAtom) && collateral + 1 >= p.held)
             };
-            if (!higher || f.has(Fault::DpNeverUp)) && holds {
+            let as_stood = out_alone && !f.has(Fault::OutUp);
+            if (!higher || as_stood || f.has(Fault::DpNeverUp)) && holds {
                 // PLANTED (DpAtomGained): an atom of the pool's row is paid into his row.
                 if f.has(Fault::DpAtomGained) {
                     self.send(
@@ -2021,13 +2059,15 @@ impl Run {
         Ok(())
     }
 
-    /// THE SENDER IS LEFT ON THE GROUP IT STOOD ON, AS IT STOOD (a deposit that reaches no
-    /// higher figure, `margin_end`): what `margin_enter` took away is put back to the atom.
+    /// THE SENDER IS LEFT ON THE GROUP IT STOOD ON, AS IT STOOD (an action that pays nothing
+    /// back and reaches no higher figure: a deposit, a claim, a move out of what no group
+    /// counts; `margin_end`): what `margin_enter` took away is put back to the atom.
     /// The group's row as it was; the position's second key; and, where it was the group's
     /// last member and the row had gone, the units of the group nobody answers for back
     /// in the token's units. The position's own row was not written since its hand-over.
     fn stands_on(&mut self, mk: u32, token: u32, who: &str, stood: Stood) -> R<()> {
         let f = self.f();
+        let out = self.x2.mg.moved_out;
         let book = &mut self.m.s2.margin;
         let key = (who.to_string(), mk);
         let p = book.positions.get_mut(&key).ok_or("fault: margin books")?;
@@ -2039,7 +2079,8 @@ impl Run {
             st.held += 1;
         }
         // PLANTED (DpSlackDropped): the atoms the group keeps for roundings are dropped.
-        if f.has(Fault::DpSlackDropped) {
+        // (OutSlackDropped): by a move out of the margin row.
+        if f.has(Fault::DpSlackDropped) || (out && f.has(Fault::OutSlackDropped)) {
             st.slack = 0;
         }
         book.filed
@@ -2214,6 +2255,7 @@ impl Run {
                 };
                 self.send(token, row, to, amount, data)?;
                 self.x2.mg.took_out = true;
+                self.x2.mg.moved_out = true;
             }
         }
         self.margin_end(mk)

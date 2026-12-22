@@ -4713,6 +4713,201 @@ fn what_a_payment_back_after_covers_in_part_leaves_in_both() {
     }
 }
 
+// ----- what no group counts goes back to his wallet ------------------------------------------
+
+/// ONE PLAY OF "PUT IN UNDER A STEP, LATER TAKEN OUT" THROUGH BOTH, step for step:
+/// `pin_stream` with everybody handed over for; taker puts `x` atoms of quote into his
+/// margin row (0: he pokes instead); `between`: the line is raised once more and everybody
+/// is handed over for, a cover of his group between the two moves; taker moves `out` atoms
+/// of quote back to his spot row (0: he pokes instead); the line is raised once more and
+/// everybody is handed over for. After every step all that the judge compares everywhere.
+/// THE TESTED MODEL'S SIDE of both moves is no action: there the atoms never left his
+/// wallet (the judge counts his spot row and his margin row together against it).
+fn put_then_out(
+    faults: Faults,
+    members: usize,
+    covers: u32,
+    x: u64,
+    between: bool,
+    out: u64,
+) -> Result<Both, String> {
+    let b = Both::covers_at(faults, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, true))
+        .map_err(|e| format!("before the moves: {e}"))?;
+    // (Where he does not move, a poke of his stands in its place: the same actions go by
+    // in the play that the moves are compared with.)
+    let (mut stream, mut raises) = (vec![], covers);
+    stream.push(match x {
+        0 => MOp::Poke(TAKER),
+        x => MOp::Put(TAKER, 1, x),
+    });
+    if between {
+        stream.extend(raised(members, raises, true));
+        raises += 1;
+    }
+    stream.push(match out {
+        0 => MOp::Poke(TAKER),
+        out => MOp::Out(TAKER, 1, out),
+    });
+    stream.extend(raised(members, raises, true));
+    let (_, b) = run_stream_from(b, &stream).map_err(|e| format!("the play: {e}"))?;
+    Ok(b)
+}
+
+/// Where two plays ended differently: the margin book, the ledger's rows, the tested
+/// model's state (empty: the same in all three).
+fn ended_apart(a: &Both, b: &Both) -> Vec<String> {
+    let mut apart = vec![];
+    if a.ours.s2.margin != b.ours.s2.margin {
+        apart.push(format!(
+            "the margin book (taker {:?} and {:?})",
+            taker_stands(a),
+            taker_stands(b)
+        ));
+    }
+    if a.ours.ledger != b.ours.ledger {
+        let rows = |m: &Model| -> Vec<String> {
+            let held = m.ledger.rows.iter();
+            held.map(|(k, r)| format!("{k:?}: {}", r.amount)).collect()
+        };
+        let (here, there) = (rows(&a.ours), rows(&b.ours));
+        let differ: Vec<&String> = here.iter().filter(|r| !there.contains(r)).collect();
+        apart.push(format!("the ledger ({differ:?})"));
+    }
+    if a.t != b.t {
+        apart.push("the tested model's state".into());
+    }
+    apart
+}
+
+/// WHAT HE PUT IN UNDER A STEP AND TOOK OUT AGAIN NEVER LEFT HIS WALLET (the owner, 18 Dec:
+/// "margin to wallet is also allowed on same invariants"; the ruling of 22 Dec by the
+/// coordinator). In the tested model a deposit that reaches no step is no action, and so
+/// is taking it out again: those atoms are his wallet's throughout.
+///
+/// THE STATES, each with everybody handed over for after every cover: the three of the pin
+/// after two covers in part; taker alone after two. IN EACH, for 1 and 10,000 atoms and
+/// for one atom less than reaches the next step, taken out again at once and taken out
+/// after a later cover of his group: the whole play is the same in both, step for step,
+/// and it ENDS IN THE STATE OF THE PLAY IN WHICH THE ATOMS NEVER LEFT HIS WALLET, to the
+/// atom: this model's whole margin book and ledger, and the tested model's whole state.
+#[test]
+fn what_he_put_in_under_a_step_and_took_out_again_never_left_his_wallet() {
+    for (state, members, covers) in [
+        ("three after two covers", 3usize, 2u32),
+        ("one alone after two covers", 1, 2),
+    ] {
+        let least = least_after(members, covers);
+        assert!(least > 10_001, "{state}: {least} atoms reach the next step");
+        for between in [false, true] {
+            let never = put_then_out(Faults::NONE, members, covers, 0, between, 0)
+                .unwrap_or_else(|e| panic!("{state}, nothing put in: the two differ: {e}"));
+            for x in [1, 10_000, least - 1] {
+                let b = put_then_out(Faults::NONE, members, covers, x, between, x).unwrap_or_else(
+                    |e| {
+                        panic!("{state}, {x} atoms, a cover between {between}: the two differ: {e}")
+                    },
+                );
+                let apart = ended_apart(&b, &never);
+                assert!(
+                    apart.is_empty(),
+                    "{state}, {x} atoms put in and taken out, a cover between {between}: the \
+                     play does not end where the atoms never left his wallet: {apart:?}"
+                );
+            }
+        }
+    }
+    // No vanity. The rule before (a move out filed by the ladder): this model refuses what
+    // the tested model has no refusal for. An atom of the pool's row paid into his margin
+    // row as he moves an atom out: an atom more than its wallet and level say.
+    let said = |fault: Fault, x: u64, out: u64| {
+        put_then_out(Faults::one(fault), 3, 2, x, false, out)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the two agree"))
+    };
+    assert_eq!(
+        said(Fault::OutOff, 10_000, 10_000),
+        "the play: step 1 (Out(2, 1, 10000)): we refuse the move: collateral in use"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained, 0, 1),
+        "the play: step 1 (Out(2, 1, 1)): taker's quote: ours moved by 119351707, tested by \
+         119351706; held back for the cancel that follows: 0"
+    );
+    // ... and the end of the play: after a third cover the ladder's own step for what his
+    // row holds is not past the line, and the rule before files him there as he takes the
+    // atoms out. The two agree step for step (the tested model is moved to the level this
+    // model filed him on), and the play does not end where the atoms never left his wallet.
+    let never = put_then_out(Faults::NONE, 3, 2, 0, true, 0).expect("the play");
+    let before = put_then_out(Faults::one(Fault::OutOff), 3, 2, 10_000, true, 10_000)
+        .unwrap_or_else(|e| panic!("the rule before, a cover between: the two differ: {e}"));
+    let apart = ended_apart(&before, &never);
+    assert!(
+        apart.iter().any(|t| t.starts_with("the margin book")),
+        "the rule before is planted and the play ends where the atoms never left his wallet: \
+         {apart:?}"
+    );
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): each play of the
+/// two moves against the play without them, and what each planted fault says.
+#[test]
+#[ignore]
+fn what_a_move_out_after_covers_in_part_leaves_in_both() {
+    for (state, members, covers) in [
+        ("three after two covers", 3usize, 2u32),
+        ("one alone after two covers", 1, 2),
+    ] {
+        let least = least_after(members, covers);
+        println!("{state}: the least deposit that reaches the next step is {least}");
+        for between in [false, true] {
+            let never = put_then_out(Faults::NONE, members, covers, 0, between, 0);
+            for x in [1, 10_000, least - 1] {
+                let b = put_then_out(Faults::NONE, members, covers, x, between, x);
+                match (&b, &never) {
+                    (Ok(b), Ok(never)) => println!(
+                        "{state}, {x} atoms put in and taken out, a cover between {between}: \
+                         ended apart in {:?}; taker {:?}; the judge saw {:?}",
+                        ended_apart(b, never),
+                        taker_stands(b),
+                        b.seen
+                    ),
+                    _ => println!(
+                        "{state}, {x} atoms, a cover between {between}: {:?}; nothing put in: {:?}",
+                        b.as_ref().err(),
+                        never.as_ref().err()
+                    ),
+                }
+            }
+        }
+    }
+    for fault in [
+        Fault::OutOff,
+        Fault::DpAtomGained,
+        Fault::OutSlackDropped,
+        Fault::OutCountedAtom,
+        Fault::OutLadderFirst,
+        Fault::OutUp,
+    ] {
+        for (x, out) in [(10_000u64, 10_000u64), (0, 1)] {
+            for between in [false, true] {
+                let never = put_then_out(Faults::NONE, 3, 2, 0, between, 0).expect("the play");
+                let said = match put_then_out(Faults::one(fault), 3, 2, x, between, out) {
+                    Ok(b) => format!(
+                        "the two agree; ended apart from the play without the moves in {:?}",
+                        ended_apart(&b, &never)
+                    ),
+                    Err(said) => said,
+                };
+                println!(
+                    "{fault:?}, three after two covers, {x} put in, {out} taken out, a cover \
+                     between {between}: {said}"
+                );
+            }
+        }
+    }
+}
+
 // ----- the plays of the finding, from the finding on ---------------------------------------
 
 /// THE PLAYS OF `BEHIND` FROM THE STEP OF THE FINDING ON. Step for step against the

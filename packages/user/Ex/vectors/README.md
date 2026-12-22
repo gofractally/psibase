@@ -6,6 +6,29 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22 (fourth): WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO AT THE FIGURE A COVER
+  WROTE (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 11:30; the owner, 18 Dec: "margin
+  to wallet is also allowed on same invariants"; in the tested design atoms that reach no
+  level never left his wallet). A `toSpot` or `withdrawMargin`, in an action that borrows
+  nothing and pays nothing back, of atoms that his margin row holds and his position does not
+  count (what he put in under a step; what a payment back freed; what a claim brought): IT IS
+  ACCEPTED in any amount up to all of them, in one move or in several, and HE STANDS AS HE
+  STOOD. His hand-over is made first, as at every action of his; his event 10 says the same
+  step, the same units and the same `ratio`, and less in his margin row; what is counted for
+  him, his group's figure, its units and the atoms it keeps for roundings, and every other
+  position are as before the move. Also where what his row still holds reaches a higher step:
+  a move out files him on no other step (his other actions file him there, as before). ONE
+  ATOM MORE, an atom his position counts, is judged as before (`collateral in use` at a
+  figure a cover wrote). Before, every move out was `collateral in use` while he stood at a
+  figure that covers had carried past the ladder's next step. A group whose figure is the
+  ladder's own is filed as it was. ONE NEW FILE in `stage2/`, `cover-withdrawal-after-covers`
+  (rules CV2, MG4); no other file moved. Two borrow on one step, two raises of the line cover
+  the group in part; one of them puts 10,000 atoms into his margin row, moves 4,000 of them
+  back out and then the other 6,000, all that his row holds uncounted (each accepted: the same
+  step, units and `ratio`), then one atom more (refused `collateral in use`); a third raise
+  covers the group, both of them still, in part again. Planted faults of the family
+  `cover-withdrawal`: `OutOff` (a move out filed by the ladder whatever leaves: the first move
+  out is refused), `OutCountedAtom` (one counted atom may leave: the last move is accepted).
 - 2026-12-22 (third): A PAYMENT BACK IS ALWAYS ACCEPTED, AND SO ARE A CANCEL AND A CLAIM OF HIS
   OWN (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 10:00; the model is brought to the
   tested design, which accepts every payment back and leaves its member on his level with

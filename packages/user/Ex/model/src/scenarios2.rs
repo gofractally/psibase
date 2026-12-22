@@ -1499,6 +1499,105 @@ fn payment_after_covers() -> (String, Value) {
     v.done()
 }
 
+/// `cover-withdrawal-after-covers`: what no group counts goes back to his wallet, also
+/// while he stands at the figure a cover wrote (the owner, 18 Dec: "margin to wallet is also
+/// allowed on same invariants"; the ruling of 22 Dec by the coordinator: in the tested
+/// design those atoms never left his wallet).
+fn withdrawal_after_covers() -> (String, Value) {
+    use crate::fault::{Fault, Faults};
+    use crate::margin::text::IN_USE;
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let position =
+        |m: &crate::Model, who: &str| m.s2.margin.positions.get(&(who.to_string(), 1)).cloned();
+    let step_of = move |m: &crate::Model, who: &str| position(m, who).map(|p| (p.step, p.round));
+    let note = "WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO WHILE HE STANDS AT THE FIGURE A FORCED COVER WROTE (the owner, 18 Dec: margin to wallet is also allowed on the same invariants; the ruling of 22 Dec: in the tested design atoms that reach no level never left his wallet; before it, every move out of his margin row was refused `collateral in use` there). The opening margin is set to the line's own figure. (1) Bob sells 1,000,000 base he borrows with the least quote of his own that files him on the step 12,000,000 would (his row then holds next to nothing his step does not count); carol the same, on bob's step: one group of two. (2) Ten minutes later the maintenance margin is raised to 0.12, and ten minutes after that to 0.15: each raise covers the group in part (events 13, 11, the pool's, 8), and the action hands over for one of the two. The figure a cover writes for the group is the raised line's own, between two steps of the ladder; after the second it is past the group's own step, and the ladder's step under it would stand under the line. (3) Bob puts 10,000 atoms of quote into his margin row (his own action hands over for him first: event 15 and its transfer): he stands on his group as his hand-over left him, and the atoms lie in his margin row, his own, counted for nothing. (4) He moves 4,000 atoms of quote back to his spot row, and then ALL THE REST THAT HIS MARGIN ROW HOLDS AND HIS POSITION DOES NOT COUNT: each move is ACCEPTED AND LEAVES HIM AS HE STOOD: his event 10 says the same step, the same units and the same `ratio`, and less in his margin row; what is counted for him, his group's figure, its units and the atoms it keeps for roundings are as before the move, and nobody else is moved by it (an action of his may hand over for carol, the collection, as any action does). (5) One atom more is an atom that his position counts: refused `collateral in use`, as before. (6) Ten minutes later the line is raised to 0.16: the group, both of them still, is covered in part again. (Planted: by the rule before, the first move at (4) is refused `collateral in use`; with one counted atom let out, the move at (5) is accepted.)";
+    let line = |ppm: u64| set_params(1, &[("openMarginPpm", 1_000_000), ("maintMarginPpm", ppm)]);
+    let out = |amount: u64| mv("toSpot", 2, amount);
+    let mut v = s2("cover-withdrawal-after-covers", &["CV2", "MG4"], note, M)
+        .usual()
+        .step("ex", set_params(1, &[("openMarginPpm", 1_000_000)]))
+        .then(|v| own_and_sale(v, "bob", None))
+        .same()
+        .then(|v| own_and_sale(v, "carol", step_of(&v.model(), "bob")));
+    for ppm in [120_000, 150_000] {
+        v = v.wait(600).then(|v| {
+            let (m, now) = (v.model(), v.clock);
+            let (_, out) = m.step(now, "ex", &act(&line(ppm))).expect("the line");
+            let parts = out.more.cover_steps.iter().filter(|c| c.num > 0);
+            assert_eq!(
+                parts.count(),
+                1,
+                "the raise to {ppm} covers the group in part"
+            );
+            vec![("ex", line(ppm))]
+        });
+    }
+    v = v.same().then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let stood = step_of(&m, "bob").expect("bob owes");
+        assert_eq!(step_of(&m, "carol"), Some(stood), "one group of two");
+        // How he stands (step, group, units, what is counted for him), and what his margin
+        // row holds of his collateral beyond that.
+        let stands = |m: &crate::Model| {
+            let p = position(m, "bob").expect("bob owes");
+            (p.step, p.round, p.units, p.held)
+        };
+        let free =
+            |m: &crate::Model| m.ledger.balance(&crate::Address::margin("bob", 1), 2) - stands(m).3;
+        let put = mv("toMargin", 2, 10_000);
+        let had = m.step(now, "bob", &act(&put)).expect("the deposit").0;
+        let as_stood = stands(&had);
+        assert_eq!(
+            (as_stood.0, as_stood.1),
+            stood,
+            "the deposit leaves him there"
+        );
+        // By the rule before, nothing of it leaves again.
+        let mut before = had.clone();
+        before.faults = Faults::one(Fault::OutOff);
+        assert_eq!(
+            before.step(now, "bob", &act(&out(4_000))).err().as_deref(),
+            Some(IN_USE),
+            "by the rule before"
+        );
+        let part = had.step(now, "bob", &act(&out(4_000))).expect("a part").0;
+        let rest = free(&part);
+        assert!(rest >= 6_000, "{rest} atoms are not counted");
+        let all = part.step(now, "bob", &act(&out(rest))).expect("the rest").0;
+        assert_eq!(
+            (stands(&part), stands(&all), free(&all)),
+            (as_stood, as_stood, 0),
+            "he stands as he stood"
+        );
+        // One atom more is one his position counts.
+        assert_eq!(
+            all.step(now, "bob", &act(&out(1))).err().as_deref(),
+            Some(IN_USE),
+            "one atom more"
+        );
+        let mut wrong = all.clone();
+        wrong.faults = Faults::one(Fault::OutCountedAtom);
+        let leaves = wrong.step(now, "bob", &act(&out(1)));
+        assert!(
+            leaves.is_ok(),
+            "a counted atom, planted: {:?}",
+            leaves.err()
+        );
+        [put, out(4_000), out(rest), out(1)]
+            .into_iter()
+            .map(|a| ("bob", a))
+            .collect()
+    });
+    v = v.wait(600).then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let (_, out) = m.step(now, "ex", &act(&line(160_000))).expect("the line");
+        let covered: Vec<u32> = out.more.cover_steps.iter().map(|c| c.members).collect();
+        assert_eq!(covered, [2], "the group of two is covered again");
+        vec![("ex", line(160_000))]
+    });
+    v.done()
+}
+
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much
 /// (the least part, and the exact collateral a unit written on the step), CV3 the charge,
 /// CV4 the whole cover and the crossing, CV5 filing meets a written ratio.
@@ -1564,6 +1663,7 @@ fn covers() -> Vec<(String, Value)> {
     );
     out.push(deposit_after_covers());
     out.push(payment_after_covers());
+    out.push(withdrawal_after_covers());
     for (name, note, stream) in cover_streams() {
         out.push(stream_vector(name, note, &stream));
     }
