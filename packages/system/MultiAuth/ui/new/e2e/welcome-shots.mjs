@@ -20,6 +20,9 @@
 // PASSWORD MANAGER DRAWS IS NOT SOMETHING A HEADLESS ENGINE HAS (Playwright's WebKit is not Safari, and has no
 // password manager): what is held is what a manager reads.
 //
+// AND AT EACH PICTURE: that nothing in sight, the mock's own strip and notes too, is said in the words the people
+// who build this use among themselves (src/plain-words.ts, the one list).
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
 // It ends "all held" or "<n> failed".
@@ -38,6 +41,8 @@ if (!shots || !fs.existsSync(mock)) {
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const engine = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 fs.mkdirSync(shots, { recursive: true });
+// The words a person does not have (how the people who build this talk among themselves): the one list.
+const { notAPersonsWord, wordsDrawn } = await import("../src/plain-words.ts");
 // What a field that is nobody's sign-in says, and the words a password manager reads: the library's own source.
 const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import("../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 
@@ -94,9 +99,12 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
         const primary = await page.locator("#page .primary").count();
         const read = await loud();
-        const ok = !small.length && !wide && primary <= 1 && !read.faults.length;
+        // Nothing drawn, the mock's own strip and notes too and what an "i" would open, is said in words a person does not
+        // have (piece by piece: `wordsDrawn`, the same reading as the unit tests').
+        const jargon = notAPersonsWord(await page.evaluate(wordsDrawn, await page.locator("body").elementHandle()));
+        const ok = !small.length && !wide && primary <= 1 && !read.faults.length && !jargon;
         if (!ok) failed++;
-        console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", wide ? "wider than the window" : "", primary > 1 ? `${primary} primary actions` : "", read.faults.length ? `a field a password manager would read as a sign-in's: ${read.faults.join("; ")}` : "");
+        console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", wide ? "wider than the window" : "", primary > 1 ? `${primary} primary actions` : "", read.faults.length ? `a field a password manager would read as a sign-in's: ${read.faults.join("; ")}` : "", jargon ? `a word a person does not have: "${jargon}"` : "");
         return read.fields;
     };
     const open = async (show, rest = "") => {
@@ -309,9 +317,13 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator("#welcome.welcome, #accounts, #unread").count()) === 0, "loading is not drawn as none, as a list, or as unread");
     await shot("loading");
 
-    // The write-up, and its way back.
+    // Every "i" of the welcome read, one after another, as somebody who wants to know does. Then the write-up, and
+    // its way back.
     await open("none");
     await page.waitForSelector("#welcome.welcome");
+    for (const point of ["own", "others", "act", "fuel"]) await pressBelow(`#info-${point}`, `the "i" of the point "${point}"`);
+    held((await page.locator("#welcome .more").count()) === 4, 'each "i" that was opened stays open: all four are read at once');
+    await shot("none-info-all");
     await pressBelow("#guide-link", "the write-up's link");
     await page.waitForSelector("#guide");
     held((await page.locator("#guide h2").first().textContent()) === "An account of your own", "the write-up starts with an account of the person's own");

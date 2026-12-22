@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Group, Live } from "./hooks";
 import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { makingsOf } from "./making";
-import { type Ways, type WelcomeHooks, mount } from "./welcome";
+import { notAPersonsWord, wordsDrawn } from "./plain-words";
+import { type Ways, type WelcomeHooks, guide, mount } from "./welcome";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -196,6 +197,47 @@ describe("where the list could not be read", () => {
         expect.soft(page.root.dataset.at).toBe("unread");
         expect.soft(page.rows()).toEqual(["trip-fund8 making"]);
         expect.soft(page.q("#unread")).not.toBeNull();
+    });
+});
+
+describe("the words", () => {
+    /** Every "i" in sight opened, one after another (each redraws the page). */
+    const openAll = (root: HTMLElement) => {
+        for (let closed; (closed = root.querySelector<HTMLElement>('.info[aria-expanded="false"]')); ) closed.click();
+    };
+
+    it("that a person does not have are found however they are written, and a person's own words are let through", () => {
+        const found = ["sent at your own press", "One press is enough", "what you do as it is sent", "whose one member alone satisfies it", "the form underneath", "the turn between the two forms", "a stand-in for the rule", "1 of 1", "the plugin", "on any chain"].map(notAPersonsWord);
+        expect.soft(found).toEqual(["sent", "press", "sent", "member", "form", "forms", "stand-in", "1 of 1", "plugin", "chain"]);
+        expect.soft(["1 to send", "It sends what it must", "Only you", "express", "Approvals needed", "2 of 3", "You act for it by yourself; nobody else has to approve."].map(notAPersonsWord)).toEqual(["", "", "", "", "", "", ""]);
+    });
+
+    it("are read piece by piece, with what a control is called and the example a field shows: two pieces never read as one word", () => {
+        const drawn = document.createElement("div");
+        drawn.innerHTML = '<p><span>Not sent</span><span>The name</span> <b> 1 </b>of<b>1</b></p><button aria-label="Press here" title="A tip"><svg><title>x</title></svg></button><input placeholder="the form"><style>.sent {}</style><script>press()</script>';
+        expect.soft(wordsDrawn(drawn)).toBe("Not sent\nThe name\n1\nof\n1\nPress here\nA tip\nx\nthe form");
+        expect.soft(notAPersonsWord(wordsDrawn(drawn))).toBe("sent");
+        expect.soft(notAPersonsWord("1\nof\n1")).toBe("1\nof\n1");
+    });
+
+    it("are a person's own on every view: none of the words the people who build it use among themselves", async () => {
+        const none = await open();
+        openAll(none.root);
+        expect.soft(none.root.querySelectorAll(".more").length).toBe(4);
+        expect.soft(notAPersonsWord(wordsDrawn(none.root))).toBe("");
+        // The list, with an invitation, something waiting, one being made and one refused, and the strip's points open.
+        const some = await open({ hold: true, groups: [alone("savings2"), TEAM, { account: "bakery5", people: ["bob2", "carol3"], invited: [ME], needed: 2, approvers: 2 }] });
+        some.makings.start({ name: "cafe-club6", people: [ME], needed: 1 });
+        some.makings.start({ name: "trip-fund8", people: [ME, "bob2"], needed: 2 });
+        some.hooks.refuse("chain: The name cafe-club6 is already taken. Choose another.");
+        await settle();
+        openAll(some.root);
+        expect.soft(some.rows()).toEqual(["cafe-club6 refused", "trip-fund8 making", "savings2 made", "team7 made"]);
+        expect.soft(notAPersonsWord(wordsDrawn(some.root))).toBe("");
+        // The write-up.
+        const written = guide({ back: "#", making: "#new" });
+        expect.soft(written.querySelectorAll("h2").length).toBeGreaterThan(3);
+        expect.soft(notAPersonsWord(wordsDrawn(written))).toBe("");
     });
 });
 

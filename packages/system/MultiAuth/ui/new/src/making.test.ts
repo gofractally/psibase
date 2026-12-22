@@ -8,6 +8,7 @@ import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/Com
 import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { type MakingHooks, type Makings, figure, lacks, makingsOf, mountMaking, said } from "./making";
+import { notAPersonsWord, wordsDrawn } from "./plain-words";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -408,6 +409,29 @@ describe("where names are bought by their length: a rule with no shortest length
         expect.soft(page.create().disabled).toBe(false);
         const floor = await open();
         expect.soft(needs(floor)[1]).toBe("length: 8–24 characters (false)");
+    });
+});
+
+describe("the form's words", () => {
+    it("are a person's own, whatever is said at the button: none of the words the people who build it use among themselves", async () => {
+        const page = await open({ quote: priced, funds: psi(5), groups: [SAVINGS] });
+        const drawn = () => wordsDrawn(page.root);
+        const said: string[] = [];
+        // Each line the button can have over it, in turn; then two owners, with the approvals needed.
+        for (const typed of ["team", "ourteam1", "savings22"]) {
+            page.type("#handle", typed);
+            said.push(page.q("#why-off")!.textContent ?? "");
+            expect.soft(notAPersonsWord(drawn())).toBe("");
+        }
+        page.type("#handle", "ourteam12");
+        await page.press("#more-owners");
+        page.type("#add-owner", "bob2");
+        said.push(page.q("#why-off")!.textContent ?? "");
+        expect.soft(notAPersonsWord(drawn())).toBe("");
+        await page.press("#add");
+        expect.soft(page.q("#needed")).not.toBeNull();
+        expect.soft(notAPersonsWord(drawn())).toBe("");
+        expect.soft(said).toEqual(["Name too short: 8 characters at least", "You have 5 psi", "You already have @savings22.", "@bob2 is not added yet."]);
     });
 });
 

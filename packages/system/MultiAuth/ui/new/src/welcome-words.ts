@@ -37,8 +37,9 @@
 //
 // WHAT A NAME COSTS is not a statement of this file: the making form shows the figure its hooks hand it.
 //
-// Words: a person reads "account", "only you", "people", "approve", "proposal", "fuel". What a thing is made of is
-// not said here.
+// Words: a person reads "account", "only you", "owners", "approve", "proposal", "fuel". What a thing is made of is
+// not said here, nor is anything said the way the people who build it say it among themselves: plain-words.ts has
+// the list, and the tests and the picture walk hold every drawn word against it.
 
 /** The welcome's title, and what these accounts are, in one line. */
 export const TITLE = "More accounts";
@@ -60,7 +61,7 @@ export const POINTS: Point[] = [
     { id: "own", drawing: PERSON, title: "An account of your own", more: "A second name with its own tokens and apps. Only you run it." },
     { id: "others", drawing: TWO_OF_THREE, title: "Or run it with others", more: "Add owners and set how many must approve, such as 2 of 3." },
     { id: "act", drawing: SWITCH, title: "Act as the account in any app", more: "Choose it in your account menu in Home. Every app then shows the account, not you." },
-    { id: "fuel", drawing: DROP, title: "It pays for what it sends", more: "A send uses the account's own fuel, not yours." },
+    { id: "fuel", drawing: DROP, title: "It pays its own way", more: "What the account does uses its own fuel, not yours." },
 ];
 
 /** A part of a section: a paragraph, or terms each with what it means. */
@@ -74,20 +75,20 @@ export const GUIDE: Section[] = [
         id: "own",
         title: "An account of your own",
         parts: [
-            "Besides the account you sign in with, you can make more. One you make without adding anybody is yours alone: what you do as it is sent at your own press, with nobody else to approve. Add owners later on the account's page.",
+            "Besides the account you sign in with, you can make more. One you make without adding anybody is yours alone. You act for it by yourself; nobody else has to approve. Add owners later on the account's page.",
         ],
     },
     {
         id: "what",
         title: "What a shared account is",
-        parts: ["A shared account is an account like any other: it has a name, and it can hold tokens and use apps. What is different is who decides. It is run by several people, and it acts only when enough of them approve."],
+        parts: ["A shared account is an account like any other: it has a name, and it can hold tokens and use apps. What is different is who decides. It has several owners, and it acts only when enough of them approve."],
     },
     {
         id: "making",
         title: "Making one",
         parts: [
-            "Choose a name, add the people, and set how many of them must approve, for example 2 of 3. You are in it at once. Everybody else is invited, and is in it once they accept.",
-            "While some have not accepted yet, the account needs no more approvals than the people in it can give. The number rises to what you chose as they accept.",
+            "Choose a name, add the owners, and set how many of them must approve, for example 2 of 3. You are an owner at once. Everybody else is invited, and is an owner once they accept.",
+            "While some have not accepted yet, the account needs no more approvals than the owners it has can give. The number rises to what you chose as they accept.",
         ],
     },
     {
@@ -104,19 +105,19 @@ export const GUIDE: Section[] = [
                 terms: [
                     ["View", "Sees what the account sees, in every app. Does nothing as the account."],
                     ["Propose", "Also proposes what the account should do."],
-                    ["Approve", "Also approves. Only these people count toward “2 of 3”."],
+                    ["Approve", "Also approves. These are its owners: only they count toward “2 of 3”."],
                 ],
             },
-            "The people you name when you make the account are invited at Approve. Levels are changed on the account's People page.",
+            "The owners you name when you make the account are invited at Approve. Levels are changed on the account's People page.",
         ],
     },
     {
         id: "proposals",
         title: "Proposals",
         parts: [
-            "When somebody acts as the account in an app, nothing is sent at once. It becomes a proposal, with their reason, and waits on the account's Waiting page. There it is shown in full, and the people who may approve can approve or reject it.",
-            "If the proposer may approve, their own approval is counted already. With enough approvals the proposal is sent: the press that gives the last approval sends it too.",
-            "The proposer can withdraw a proposal. One that too many people reject is closed. One that is not approved in time expires: after seven days, in a new shared account.",
+            "When somebody acts as the account in an app, nothing happens at once. It becomes a proposal, with their reason, and waits on the account's Waiting page. There it is shown in full, and the owners can approve or reject it.",
+            "If the proposer is an owner, their own approval is counted already. With enough approvals the proposal goes ahead: whoever gives the last approval sets it going.",
+            "The proposer can withdraw a proposal. One that too many owners reject is closed. One that is not approved in time expires: after seven days, in a new shared account.",
         ],
     },
     {
@@ -127,12 +128,12 @@ export const GUIDE: Section[] = [
     {
         id: "paying",
         title: "Who pays",
-        parts: ["Proposing and approving are your own, and use your fuel. What the account sends uses the account's fuel. If the account has none, the page offers that you pay for that send."],
+        parts: ["Proposing and approving are your own, and use your fuel. What the account does uses the account's fuel. If the account has none, the page offers that you pay that time."],
     },
     {
         id: "changes",
-        title: "Changing the people or the number",
-        parts: ["On the account's People page, a person who may approve can add or remove people, change a level, or change how many must approve. Such a change is a proposal too. Somebody who is added is invited first."],
+        title: "Changing the owners or the number",
+        parts: ["On the account's People page, an owner can add or remove people, change a level, or change how many must approve. Such a change is a proposal too. Somebody who is added is invited first."],
     },
     {
         id: "seen",
