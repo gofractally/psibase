@@ -222,6 +222,16 @@ pub fn query_refused_words(status: u16, body: &[u8]) -> String {
         .collect()
 }
 
+/// What a node said when it was asked how a service takes a query.
+pub enum DoorSaid {
+    /// Its schema, or that it has none and takes text. Kept: asked once.
+    Door(crate::pql::Door),
+    /// THE NODE REFUSES THIS CALLER THE QUESTION (401, 403): nothing was
+    /// said, and nothing is kept. The status, and the plain words of the
+    /// answer ([`query_refused_words`]).
+    Refused(u16, String),
+}
+
 /// What a refusal of `/login` says (gofractally/psibase#2441).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -453,7 +463,9 @@ impl Node {
     /// How `service` takes a query, asked of it once: its `/pql-schema` is
     /// a schema, or it has none (not found, or a file that is no schema)
     /// and takes text. Whether it was asked just now. A request that did
-    /// not reach the service decides nothing.
+    /// not reach the service decides nothing. FOR A READ a node that
+    /// refuses the question has not said: text this time, and asked again
+    /// the next (the read that follows is the node's to answer or refuse).
     pub async fn door(&self, service: &str) -> Result<(crate::pql::Door, bool)> {
         if let Some(door) = self.doors.known(service) {
             return Ok((door, false));
@@ -461,16 +473,32 @@ impl Node {
         Ok((self.ask_door(service).await?, true))
     }
 
+    /// The question put to the node FOR A READ, whatever is held: a
+    /// refusal is text this time.
     async fn ask_door(&self, service: &str) -> Result<crate::pql::Door> {
+        Ok(match self.door_said(service).await? {
+            DoorSaid::Door(door) => door,
+            DoorSaid::Refused(..) => crate::pql::Door::Text,
+        })
+    }
+
+    /// The question put to the node, whatever is held, and ALL IT SAID, a
+    /// refusal too: FOR A CALL THAT IS MADE WHEN ITS ANSWER IS THERE (a
+    /// subscription). The asker is given the answer, and does not look
+    /// for what is kept of it: of a refusal nothing is.
+    pub async fn door_said(&self, service: &str) -> Result<DoorSaid> {
         let reply = self
             .authorized(self.client.get(self.url(service, "/pql-schema")?))
             .send()
             .await?;
         // A node that refuses this caller the path (a guest, who may ask
-        // some services' `/graphql` and nothing else of them) has not
-        // said: text this time, and asked again the next.
-        if matches!(reply.status().as_u16(), 401 | 403) {
-            return Ok(crate::pql::Door::Text);
+        // some services' `/graphql` and nothing else of them; somebody
+        // whose token it no longer takes) has not said, and nothing is
+        // kept.
+        let status = reply.status().as_u16();
+        if matches!(status, 401 | 403) {
+            let words = query_refused_words(status, &reply.bytes().await?);
+            return Ok(DoorSaid::Refused(status, words));
         }
         let found = reply.status().is_success();
         let bytes = reply.bytes().await?;
@@ -479,7 +507,7 @@ impl Node {
             None => crate::pql::Door::Text,
         };
         self.doors.set(service, door.clone());
-        Ok(door)
+        Ok(DoorSaid::Door(door))
     }
 
     async fn read_text(

@@ -216,10 +216,15 @@ pub enum Msg {
     /// (`--at-least-block`) is asked for again now.
     Subscribe(events::Command),
     /// A plugin's call that waited to learn how its service takes a
-    /// query ([`crate::pql`]): that is known now.
-    DoorKnown(HostCall),
-    /// The same call when that could not be learned: its query could not
-    /// be made ready.
+    /// query ([`crate::pql`]): that is known now, AND THE ANSWER COMES
+    /// WITH THE CALL.
+    DoorKnown {
+        call: HostCall,
+        door: crate::pql::Door,
+    },
+    /// The same call when that could not be learned (its query could not
+    /// be made ready), or when the node refused this caller the question:
+    /// the words say which.
     NotReady {
         call: HostCall,
         error: anyhow::Error,
@@ -2706,7 +2711,11 @@ impl Driver {
                     self.module_changed(&app, &file);
                 }
             }
-            Msg::DoorKnown(call) => self.host_call(call),
+            // THE CALL IS MADE WITH THE ANSWER IT WAITED FOR: whatever is
+            // kept of the answer by now (an answer that could not be read
+            // forgets a schema), the call that asked does not look for
+            // it, and does not ask a second time.
+            Msg::DoorKnown { call, door } => self.host_call_with(call, Some(door)),
             // (A subscription is the only call that waits for this.) It
             // came to nothing, as one the node refused.
             Msg::NotReady { call, error } => {
@@ -2911,11 +2920,17 @@ impl Driver {
     // The host's services
 
     fn host_call(&mut self, call: HostCall) {
+        self.host_call_with(call, None)
+    }
+
+    /// The call, and HOW ITS SERVICE TAKES A QUERY where the call waited
+    /// to learn that and the answer came with it ([`Msg::DoorKnown`]).
+    fn host_call_with(&mut self, call: HostCall, door: Option<crate::pql::Door>) {
         if call.kind == Kind::View {
             return self.screen_call(call);
         }
         let id = call.id;
-        if let Err(error) = self.plugin_call(call) {
+        if let Err(error) = self.plugin_call(call, door) {
             self.broker.host_fail(id, &format!("{error:#}"));
         }
     }
@@ -3045,7 +3060,7 @@ impl Driver {
         Ok(vec![])
     }
 
-    fn plugin_call(&mut self, call: HostCall) -> Result<()> {
+    fn plugin_call(&mut self, call: HostCall, door: Option<crate::pql::Door>) -> Result<()> {
         let bad = |e: psio::pssz::PsszError| anyhow!("{}: bad arguments: {e}", call.method);
         let id = call.id;
         match call.method.as_str() {
@@ -3184,15 +3199,34 @@ impl Driver {
                         )
                     ));
                 }
-                if a.request.content_type == host::GRAPHQL
-                    && self.node.doors.known(&call.app).is_none()
-                {
+                // How the service takes a query: the answer this call
+                // waited for, or what is held.
+                let door = door.or_else(|| self.node.doors.known(&call.app));
+                if a.request.content_type == host::GRAPHQL && door.is_none() {
                     // How the service takes a query is not known yet: it
-                    // is asked (once a session), and the call made then.
+                    // is asked (once a session), and the call made then,
+                    // with the answer. A NODE THAT REFUSES THIS CALLER THE
+                    // QUESTION (somebody whose token it no longer takes)
+                    // HAS REFUSED THEM THE QUERY: the subscription came to
+                    // nothing, as one the node refused on the socket, in
+                    // the same words. Nothing is kept of a refusal, so the
+                    // call is not made again to look for it: it asked
+                    // again with every answer, without end.
                     let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
                     tokio::spawn(async move {
-                        let _ = match node.door(&call.app).await {
-                            Ok(_) => tx.send(Msg::DoorKnown(call)),
+                        use crate::node::DoorSaid;
+                        let _ = match node.door_said(&call.app).await {
+                            Ok(DoorSaid::Door(door)) => tx.send(Msg::DoorKnown { call, door }),
+                            Ok(DoorSaid::Refused(status, text)) => tx.send(Msg::NotReady {
+                                call,
+                                error: anyhow!(
+                                    "{}",
+                                    failure(
+                                        kind::REFUSED,
+                                        format!("the node refused the query ({status}): {text}"),
+                                    )
+                                ),
+                            }),
                             Err(error) => tx.send(Msg::NotReady { call, error }),
                         };
                     });
@@ -3202,7 +3236,7 @@ impl Driver {
                 let sub = self.next_sub;
                 // GraphQL text for a service that takes pql is compiled
                 // here, as for a read; the answer is read with it when it comes.
-                let (request, compiled) = match self.node.doors.known(&call.app) {
+                let (request, compiled) = match door {
                     Some(crate::pql::Door::Pql(schema))
                         if a.request.content_type == host::GRAPHQL =>
                     {
@@ -7568,7 +7602,7 @@ pub(crate) mod tests {
         );
         let said = |driver: &mut Driver, call: HostCall| {
             driver
-                .plugin_call(call)
+                .plugin_call(call, None)
                 .map_err(|error| format!("{error:#}"))
         };
         assert_eq!(
@@ -7803,7 +7837,7 @@ pub(crate) mod tests {
             // process has no record of its own to say otherwise.)
             assert_eq!(
                 driver
-                    .plugin_call(an_ask(0, Asker::OwnView))
+                    .plugin_call(an_ask(0, Asker::OwnView), None)
                     .map_err(|error| format!("{error:#}")),
                 Err(NOT_ITS_VIEW.to_string())
             );
@@ -11158,6 +11192,121 @@ pub(crate) mod tests {
         );
         // AND THE NODE WAS ASKED NOTHING.
         assert_eq!(*asked.lock().unwrap(), NOTHING);
+    }
+
+    const REFUSED_WORDS: &str =
+        "refused: the node refused the query (401): {\"error\":\"sign-in required\"}";
+
+    /// SOMEBODY IS SIGNED IN AND THE NODE NO LONGER TAKES THEIR TOKEN: it
+    /// refuses them the question how a service takes a query (401), as it
+    /// refuses them the query. A REFUSAL IS ASKED FOR ONCE, AND IT IS THE
+    /// SUBSCRIPTION'S ANSWER: the subscription fails in the words of a
+    /// query the node refused, it came to nothing, and the app's next one
+    /// is held. (Nothing is kept of a refusal. While the call was made
+    /// again to look for what was kept, it asked again, and again with
+    /// every answer, as fast as the node answered, and the plugin had no
+    /// answer: gofractally/psibase#3058.)
+    ///
+    /// FAULTS CAUGHT: the call made again from a refusal, as it was (one
+    /// request with every step of the driver); the question asked a second
+    /// time after a refusal; a refusal taken as "it takes text" (the
+    /// subscription then goes to the socket and does not fail); the
+    /// refusal said as the host's own failure; a refusal that fails the
+    /// call and is not counted (the plugin's next one is asked for at
+    /// once).
+    #[tokio::test]
+    async fn a_schema_the_node_refuses_is_asked_for_once_and_fails_the_subscription_as_a_query_the_node_refused(
+    ) {
+        // The node, played: it refuses whatever it is asked.
+        let (node, asked, _) = crate::node::tests::node_playing(|_, _| {
+            (
+                "401 Unauthorized",
+                String::new(),
+                br#"{"error":"sign-in required"}"#.to_vec(),
+            )
+        })
+        .await;
+        let mut m = Live::made("schema-refused");
+        m.driver.node = node;
+        m.driver.node.token = Some("a token the node no longer takes".to_string());
+        let first = m.subscribes_to(host::Query::graphql(LIST));
+        // The plugin keeps a subscription up: it asks again the moment one fails (in bytes this
+        // time, for which nothing is to be learned).
+        m.will_subscribe(WIDER);
+        // The driver's steps until the plugin has its answer: each ends with what the node said.
+        for _ in 0..300 {
+            if !m.plugin.replies(first).is_empty() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(100)).await;
+        }
+        m.driver.settle();
+        // ASKED FOR ONCE.
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        // THE SUBSCRIPTION FAILED, in the words of a query the node refused.
+        assert_eq!(refusal(&m.plugin, first), REFUSED_WORDS);
+        // IT CAME TO NOTHING: the one the plugin made on hearing that is held, not asked for.
+        assert_eq!(m.sent(), NOTHING);
+    }
+
+    /// THE ANSWER TO "HOW DOES THE SERVICE TAKE A QUERY" COMES WITH THE CALL
+    /// THAT WAITED FOR IT, AND THE CALL IS MADE WITH IT: it does not look
+    /// for what is kept of the answer, and so it never asks a second time,
+    /// whatever is kept by then. (Here nothing is: the schema was forgotten
+    /// between the answer and the call, as an answer that cannot be read
+    /// with the schema held forgets it.)
+    ///
+    /// FAULT CAUGHT: the call made again without its answer (it asks the
+    /// node again, and nothing is asked for on the socket).
+    #[tokio::test]
+    async fn the_call_that_waited_to_learn_how_its_service_takes_a_query_is_made_with_that_answer()
+    {
+        // The node, played: the market publishes no schema. It takes text.
+        let (node, _, _) = crate::node::tests::node_playing(|_, _| {
+            (
+                "404 Not Found",
+                String::new(),
+                b"The resource '/pql-schema' was not found".to_vec(),
+            )
+        })
+        .await;
+        let mut m = Live::made("schema-carried");
+        m.driver.node = node;
+        m.subscribes_to(host::Query::graphql(LIST));
+        assert_eq!(m.sent(), NOTHING);
+        // The answer is on its way to the driver. (A check of the test's own stage.)
+        let answer = m.driver.rx.recv().await.unwrap();
+        assert!(matches!(answer, Msg::DoorKnown { .. }));
+        // BY THE TIME IT IS LOOKED AT, NOTHING IS KEPT OF IT.
+        m.driver.node.doors.forget(MARKET);
+        m.driver.handle(answer);
+        m.driver.settle();
+        assert_eq!(m.sent(), ["ask 1 { markets }"]);
+    }
+
+    /// A CALL THAT DID NOT WAIT HAS NO ANSWER OF ITS OWN: it is made with
+    /// what is held. A service whose way of taking a query is held is not
+    /// asked about, and the subscription in text is asked for at once.
+    ///
+    /// FAULT CAUGHT: a call that takes only the answer that came with it
+    /// (the node is asked, and nothing is asked for on the socket).
+    #[tokio::test]
+    async fn a_subscription_in_text_is_made_at_once_where_the_way_its_service_takes_a_query_is_held(
+    ) {
+        // The node, played: it has nothing. (Nothing is asked of it here.)
+        let (node, _, _) = crate::node::tests::node_playing(|_, _| {
+            (
+                "404 Not Found",
+                String::new(),
+                b"The resource '/pql-schema' was not found".to_vec(),
+            )
+        })
+        .await;
+        let mut m = Live::made("schema-held");
+        m.driver.node = node;
+        m.driver.node.doors.set(MARKET, crate::pql::Door::Text);
+        m.subscribes_to(host::Query::graphql(LIST));
+        assert_eq!(m.sent(), ["ask 1 { markets }"]);
     }
 
     #[test]
