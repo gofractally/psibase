@@ -472,10 +472,47 @@ pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
             None => "0".to_string(),
         },
     };
+    let waiting = waits_for_user(token_id, info.precision).await?;
     Ok(Some(api::OneBalance {
         units: logic::parse_amount(&text, info.precision)?,
         text,
+        waiting_text: waiting.map(|units| tokens_core::decimal::format(units, info.precision)),
+        waiting,
     }))
+}
+
+/// WHAT WAITS FOR THE USER TO ACCEPT, OF ONE TOKEN (`OneBalance.waiting`):
+/// the sum of the transfers sent to the user that are theirs to take
+/// now, from the wallet's tables alone. Not summed: a transfer the issuer
+/// froze, one this plugin has already sent a transaction for, and what
+/// the user sent. `None`: the user has more rows of what is held for
+/// them than the tables hold, so a sum of these would say too little.
+async fn waits_for_user(token: u32, precision: u8) -> Result<Option<u64>> {
+    if state::more_of(logic::List::Mine) {
+        return Ok(None);
+    }
+    let user = host::user();
+    let mut sum = 0u64;
+    // (The table holds what was sent to the user and what the user sent,
+    // of every token: more rows than one page of it.)
+    let mut page = Page::first(crate::MAX_IDS as u32);
+    loop {
+        let rows = Table::<Waiting>::new().range(page).await?;
+        for row in rows.nodes() {
+            if row.token_id == token
+                && api::same_account(&row.debitor, &user)
+                && !row.frozen
+                && !state::is_settling(row)
+            {
+                // (No more of one token waits than was issued of it.)
+                sum += logic::parse_amount(&row.amount, precision)?;
+            }
+        }
+        if !rows.page_info.has_next_page {
+            return Ok(Some(sum));
+        }
+        page = Page::after(crate::MAX_IDS as u32, rows.page_info.end_cursor.clone());
+    }
 }
 
 /// THE SETTINGS OF A TOKEN CREATED TO LET ITS ISSUER SEE ALL: that (16),
@@ -2436,9 +2473,12 @@ pub(crate) async fn balance_of_user_as_of(token: u32, floor: u32) -> Result<AsOf
             }
         }
     };
+    let waiting = waits_for_user(token, info.precision).await?;
     Ok(AsOf::Taken(api::OneBalance {
         units: logic::parse_amount(&text, info.precision)?,
         text,
+        waiting_text: waiting.map(|units| tokens_core::decimal::format(units, info.precision)),
+        waiting,
     }))
 }
 
@@ -4859,7 +4899,7 @@ impl ApiHandler for Tokens {
         };
         Err(to_the_user(
             request,
-            "to read, on this device: your balances; which tokens you have accepted or rejected",
+            "to read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected",
         )
         .await)
     }

@@ -347,6 +347,325 @@ fn the_persons_balances_are_an_apps_only_under_the_read_grant_and_a_query_asks_n
     }
 }
 
+const WAITS: &str =
+    "query($tokens: [Int!]!) { userBalances(tokens: $tokens) { units text waiting waitingText } }";
+
+/// `from` sent `to` this much psi and it waits for `to` to accept it: the
+/// event, and the waiting transfer's tag.
+fn sent_and_waits(from: &str, to: &str, amount: u64) -> (Event, u64) {
+    let (from, to) = (account(from), account(to));
+    let seq = next_seq();
+    let event = Event::Transferred {
+        token: 1,
+        seq,
+        from: Addr::own(from),
+        from_terms: 0,
+        to: Addr::tagged(from, to, tokens_core::kind::WAITING, seq),
+        to_terms: terms::WAITING,
+        amount,
+        flags: 0,
+        memo: "rent".into(),
+        data: vec![],
+        by: from,
+    };
+    (event, seq)
+}
+
+/// The waiting transfer `tag` that `from` sent alice went into her own
+/// balance: she accepted it.
+fn taken(from: &str, tag: u64, amount: u64) -> Event {
+    let (from, alice) = (account(from), account("alice"));
+    Event::Transferred {
+        token: 1,
+        seq: next_seq(),
+        from: Addr::tagged(from, alice, tokens_core::kind::WAITING, tag),
+        from_terms: terms::WAITING,
+        to: Addr::own(alice),
+        to_terms: 0,
+        amount,
+        flags: 0,
+        memo: String::new(),
+        data: vec![],
+        by: alice,
+    }
+}
+
+/// psi's issuer froze the waiting transfer `tag` that `from` sent alice,
+/// or let it go again.
+fn frozen_is(from: &str, tag: u64, frozen: bool) -> Event {
+    Event::OrdersSet {
+        token: 1,
+        addr: Addr::tagged(
+            account(from),
+            account("alice"),
+            tokens_core::kind::WAITING,
+            tag,
+        ),
+        terms: terms::WAITING,
+        orders: if frozen {
+            tokens_core::orders::FROZEN
+        } else {
+            0
+        },
+    }
+}
+
+/// WHAT WAITS FOR THE PERSON TO ACCEPT (gofractally/psibase#3034) is told
+/// an app the person lets read, beside the balance: one sum for a token.
+///
+/// The faults this catches: the sum not answered again when a transfer
+/// arrives or is taken; what the person SENT counted as waiting for them;
+/// a transfer the issuer froze counted (it is not theirs to take); a
+/// transfer the person has already decided still said to wait; the sum
+/// added to the balance; who sent it, or its words, in the answer; the
+/// node asked to learn it.
+#[test]
+fn what_waits_for_the_person_to_accept_is_one_sum_beside_the_balance_and_follows_the_events() {
+    let subscription = start();
+    answer(subscription, 40);
+    grant_reads("shop");
+    let waits = Prepared::new(WAITS);
+    let page = open_as(7, "shop", "shop", waits.request(ONE));
+    let shown = |answer: &[u8]| waits.read(answer)["data"]["userBalances"][0].clone();
+    let says = |units: u64, text: &str, waiting: u64, waiting_text: &str| serde_json::json!({ "units": units, "text": text, "waiting": waiting, "waitingText": waiting_text });
+    // Nothing waits: 0, not null.
+    assert_eq!(
+        shown(&last(page).answer),
+        says(1_000_000, "100.0000", 0, "0.0000")
+    );
+
+    // bob sends alice 2.5 psi, which waits: the open query is answered
+    // again, by itself. Her balance is what it was.
+    let (from_bob, bobs) = sent_and_waits("bob", "alice", 25_000);
+    block(subscription, 41, vec![from_bob]);
+    assert_eq!(
+        shown(&item(page).answer),
+        says(1_000_000, "100.0000", 25_000, "2.5000")
+    );
+    // carol sends her 1 more: ONE sum, and nothing of whose it is.
+    let (from_carol, carols) = sent_and_waits("carol", "alice", 10_000);
+    block(subscription, 42, vec![from_carol]);
+    let answered = item(page).answer;
+    assert_eq!(
+        shown(&answered),
+        says(1_000_000, "100.0000", 35_000, "3.5000")
+    );
+    let whole = waits.read(&answered).to_string();
+    for word in ["bob", "carol", "rent"] {
+        assert!(!whole.contains(word), "{word}: {whole}");
+    }
+    // The wallet's own view is answered the same type: the same sum.
+    let own = Prepared::new(
+        "query($tokens: [Int!]!) { balancesOf(tokens: $tokens) { waiting waitingText } }",
+    );
+    let mine = open(8, own.request(ONE));
+    assert_eq!(
+        own.read(&last(mine).answer)["data"]["balancesOf"],
+        serde_json::json!([{ "waiting": 35_000, "waitingText": "3.5000" }])
+    );
+    withdraw(mine);
+    // The call says the same as the query.
+    let one: tokens_client_plugin::api::OneBalance = psio::from_pssz(
+        &call_as(
+            810,
+            "shop",
+            "shop",
+            "balance_of_user",
+            psio::to_pssz(&(1u32,)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (one.units, one.waiting, one.waiting_text.as_deref()),
+        (1_000_000, Some(35_000), Some("3.5000"))
+    );
+
+    // What alice SENT that waits on bob has left her balance and is not
+    // among what waits for her.
+    let (to_bob, _) = sent_and_waits("alice", "bob", 7);
+    block(subscription, 43, vec![to_bob]);
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 35_000, "3.5000")
+    );
+
+    // psi's issuer freezes what bob sent: not hers to take now; and lets
+    // it go again.
+    block(subscription, 44, vec![frozen_is("bob", bobs, true)]);
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 10_000, "1.0000")
+    );
+    block(subscription, 45, vec![frozen_is("bob", bobs, false)]);
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 35_000, "3.5000")
+    );
+
+    // alice accepts both in the wallet. From the moment her transaction is
+    // sent they are decided: the app is told so at once, before the chain
+    // has said anything (her balance has not grown yet).
+    request(900, "accept_all", psio::to_pssz(&(0u32,)));
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 0, "0.0000")
+    );
+    // The transaction is not applied: they wait as before.
+    reply(
+        submitted(),
+        psibase_client_plugin::envelope::ERROR,
+        psio::to_pssz(&"refused".to_string()),
+    );
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 35_000, "3.5000")
+    );
+    // Again, and applied: its events move the sum into her balance.
+    request(901, "accept_all", psio::to_pssz(&(0u32,)));
+    assert_eq!(
+        shown(&item(page).answer),
+        says(999_993, "99.9993", 0, "0.0000")
+    );
+    reply(submitted(), OK, applied_in(46));
+    block(
+        subscription,
+        46,
+        vec![taken("bob", bobs, 25_000), taken("carol", carols, 10_000)],
+    );
+    assert_eq!(
+        shown(&last(page).answer),
+        says(1_034_993, "103.4993", 0, "0.0000")
+    );
+    assert!(queries().is_empty(), "the node was asked nothing for it");
+}
+
+/// A waiting transfer as the node's snapshot has it: `amount` of `token`
+/// sent by `from` to `to`, numbered `tag`.
+fn waiting_edge(token: &str, id: u32, from: &str, to: &str, tag: u64, amount: u64) -> String {
+    format!(
+        r#"{{"node":{{"tokenId":{id},"trustee":"{from}","beneficiary":"{to}","kind":1,"tag":"{tag}","amount":"{amount}","terms":5,"orders":0,"token":{token}}}}}"#
+    )
+}
+
+/// alice's wallet as the node answers it: her 100.0000 psi and these
+/// further rows held for her (`more`: the node has more of them than it
+/// answered), and these rows she holds for others. The memos of the
+/// transfers that wait are asked for, and answered: none is in the log.
+fn answer_holding(subscription: u64, mine: &[String], more: bool, held_by_me: &[String]) {
+    let psi = token_json(1, "psi", "psi", 4);
+    let own = format!(
+        r#"{{"node":{{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,"token":{psi}}}}}"#
+    );
+    let mine: Vec<&str> = std::iter::once(own.as_str())
+        .chain(mine.iter().map(String::as_str))
+        .collect();
+    answer_with(
+        subscription,
+        40,
+        &format!(
+            r#"{{"data":{{"mine":{{"edges":[{}],"pageInfo":{{"hasNextPage":{more}}}}},"heldByMe":{{"edges":[{}],"pageInfo":{{"hasNextPage":false}}}},"tokens":[]}}}}"#,
+            mine.join(","),
+            held_by_me.join(",")
+        ),
+    );
+    for (asked, text) in queries() {
+        assert!(
+            text.contains("transfers(user: \"alice\", seqs: ["),
+            "{text}"
+        );
+        let nulls = vec!["null"; text.matches("\", \"").count() + 1];
+        reply(
+            asked,
+            OK,
+            token_answer(&format!(r#""transfers":[{}]"#, nulls.join(","))),
+        );
+    }
+    settle();
+}
+
+/// What an app with the read grant is told of alice's psi where 2.5 psi
+/// bob sent wait for her in the node's answer, and the node says it has
+/// `more` rows held for her than it answered, or not: her balance, what
+/// waits, and that as text.
+fn told_where_the_node_has(more: bool) -> serde_json::Value {
+    let psi = token_json(1, "psi", "psi", 4);
+    let subscription = start();
+    answer_holding(
+        subscription,
+        &[waiting_edge(&psi, 1, "bob", "alice", 77, 25_000)],
+        more,
+        &[],
+    );
+    grant_reads("shop");
+    let waits = Prepared::new(WAITS);
+    let page = open_as(7, "shop", "shop", waits.request(ONE));
+    let told = waits.read(&last(page).answer)["data"]["userBalances"][0].clone();
+    serde_json::json!([told["units"], told["waiting"], told["waitingText"]])
+}
+
+/// What waits in the wallet's first answer from the node (before any
+/// event) is said; and the other test's control.
+#[test]
+fn what_waited_before_the_wallet_was_opened_is_said() {
+    assert_eq!(
+        told_where_the_node_has(false),
+        serde_json::json!([1_000_000, 25_000, "2.5000"])
+    );
+}
+
+/// The fault this catches: a sum of the rows the wallet happens to hold
+/// said as what waits, where the person has more rows than those (it
+/// would say too little, and an app would tell the person nothing more
+/// waits). Her balance is her own row, which the wallet holds: said.
+#[test]
+fn what_waits_is_not_said_where_the_wallet_does_not_hold_all_that_is_held_for_the_person() {
+    assert_eq!(
+        told_where_the_node_has(true),
+        serde_json::json!([1_000_000, null, null])
+    );
+}
+
+/// The wallet's table of waiting transfers holds what the person sent
+/// beside what was sent to them, of every token.
+///
+/// The fault this catches: the sum made of the table's first hundred
+/// rows only.
+#[test]
+fn what_waits_is_summed_over_the_whole_table_not_its_first_page() {
+    let (psi, gold) = (
+        token_json(1, "psi", "psi", 4),
+        token_json(9, "carol", "gold", 2),
+    );
+    let subscription = start();
+    // A hundred transfers of psi alice sent wait on bob; one of gold
+    // waits for her: the table's last row (a row's key begins with its
+    // token's number).
+    let sent: Vec<String> = (1..=100)
+        .map(|tag| waiting_edge(&psi, 1, "alice", "bob", tag, 1))
+        .collect();
+    answer_holding(
+        subscription,
+        &[waiting_edge(&gold, 9, "bob", "alice", 500, 1_250)],
+        false,
+        &sent,
+    );
+    grant_reads("shop");
+    let waits = Prepared::new(WAITS);
+    let page = open_as(7, "shop", "shop", waits.request(r#"{"tokens":[9, 1]}"#));
+    // (She has not accepted gold and holds none: a token of which
+    // something only waits is in the wallet's tables all the same, so
+    // the node is asked nothing.)
+    assert!(queries().is_empty());
+    assert_eq!(
+        waits.read(&last(page).answer)["data"]["userBalances"],
+        serde_json::json!([
+            { "units": 0, "text": "0.00", "waiting": 1_250, "waitingText": "12.50" },
+            { "units": 1_000_000, "text": "100.0000", "waiting": 0, "waitingText": "0.0000" },
+        ])
+    );
+}
+
 /// alice pays 2.5 psi into what the shop holds for her.
 fn deposited() -> Event {
     let (alice, shop) = (account("alice"), account("shop"));
