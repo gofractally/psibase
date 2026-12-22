@@ -1,7 +1,7 @@
 // The times under the price chart never stand over one another.
 import { describe, expect, it } from "vitest";
 
-import { TIME_ROOM, timeAt, timeTicks } from "./axis";
+import { TIME_ROOM, priceWritten, timeAt, timeTicks } from "./axis";
 
 describe("the times under the price chart", () => {
     it("a chart of two or three candles has one time, its newest candle's, standing whole at the left edge", () => {
@@ -27,5 +27,25 @@ describe("the times under the price chart", () => {
         expect(timeTicks(40, 8, 4)).toEqual([5, 15, 25, 35]);
         // (twelve candles: a time is six slots wide, so two)
         expect(timeTicks(12, 11, 7)).toEqual([3, 9]);
+    });
+});
+
+// The axis price the last price's tag would cover gives way.
+describe("the prices at the right of the price chart, and the tag of the last price", () => {
+    it("a price the tag would cover or stand against is not written, over the tag as under it; one with two pixels of air is", () => {
+        // (the tag is 18 high and a price 13: with their middles 15.5 apart they touch)
+        const apart = (d: number) => [priceWritten(200 + d, 200), priceWritten(200 - d, 200)];
+        expect([0, 5, 9, 11, 15.5, 16.5, 17, 17.4].map(apart)).toEqual(Array(8).fill([false, false]));
+        expect([17.5, 18, 30, 45, 200].map(apart)).toEqual(Array(5).fill([true, true]));
+    });
+    it("of five grid lines the tag takes one price where it stands at a line or near one, and none where it stands between two", () => {
+        // (five lines 45 apart, as a chart in a 1280 by 800 window has them)
+        const lines = [151, 196, 241, 286, 331], written = (tag: number) => lines.map((y) => priceWritten(y, tag)); // prettier-ignore
+        expect(written(241)).toEqual([true, true, false, true, true]);
+        expect(written(230)).toEqual([true, true, false, true, true]);
+        expect(written(252)).toEqual([true, true, false, true, true]);
+        expect(written(218.5)).toEqual([true, true, true, true, true]);
+        expect(written(151)).toEqual([false, true, true, true, true]);
+        expect(written(331)).toEqual([true, true, true, true, false]);
     });
 });
