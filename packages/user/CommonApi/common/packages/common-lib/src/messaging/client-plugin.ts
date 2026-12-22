@@ -54,7 +54,13 @@ export type SignedLogRow = {
     to: string;
     /** The transaction's id: 64 hex digits, the SHA-256 of the packed transaction ("": the bytes could not be read, and `unread` says why). */
     id: string;
-    actions: { sender: string; service: string; method: string; size: number }[];
+    /**
+     * The actions it names (the first 64). `size`: the bytes of its arguments. ON THE ONE ROW ASKED FOR by `at` and
+     * `name`: `data`, the arguments as hex, where they are handed; `hash`, their SHA-256 as hex, where they are
+     * not: they are large (and `whole` hands them, where `holds` is "whole") or they were pruned (this device does
+     * not have them). Neither: the row holds no arguments.
+     */
+    actions: { sender: string; service: string; method: string; size: number; data?: string; hash?: string }[];
     actionCount: number;
     /** What it was signed with: the reference block and the expiration (seconds; a sequenced one's sequence). */
     tapos?: { expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
@@ -62,8 +68,14 @@ export type SignedLogRow = {
     proofs: number;
     /** The size of what was sent, in bytes. */
     size: number;
-    /** What was sent, as hex: only on the one row asked for by `at` and `name`, where the log kept it. */
+    /** What was sent, as hex: only on the one row asked for by `at` and `name` with `whole`, where the log holds it. */
     bytes?: string;
+    /**
+     * How much of it this device holds: "whole", the bytes that were sent; "pruned", what it names and its small
+     * arguments, a large one as its size and SHA-256; "names", what it names and no arguments. (Absent: a
+     * supervisor that does not say; then `bytes` on the one row is what it holds.)
+     */
+    holds?: "whole" | "pruned" | "names";
     unread?: string;
     background?: true;
     words?: string;
@@ -295,13 +307,14 @@ export type ClientPluginRequest = {
      * THE PERSON'S LOG OF WHAT THIS BROWSER SENT TO BE PUT IN A BLOCK, for the account `as` (the frame reads it only
      * if that is who its host runs as), and ONLY FOR AN APP THE PERSON GAVE LEAVE (the dock's settings; otherwise
      * "no-leave"). WHICH APP is the supervisor's word, from the origin of the page that asked. Rows newest first:
-     * those sent before `before` (ms), at most `limit` (and 200). With `at` and `name`: that one row, with its bytes.
+     * those sent before `before` (ms), at most `limit` (and 200). With `at` and `name`: that one row, with each
+     * action's arguments where they are small; and with `whole: true` the large ones and the bytes that were sent.
      * `ask: true`: this request FOLLOWS THE PERSON'S PRESS (a button of the page that says so): where the person
      * said no before, the dock may ask them again (the supervisor bounds how often). Without it an app is put to
      * the person once, the first time a page of it in the dock asks, and never again of the supervisor's own accord.
      * Sent only to a frame that said it answers `signed`.
      */
-    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; ask?: true }
+    | { action: "signed"; id: number; as: string; before?: number; limit?: number; at?: number; name?: string; whole?: true; ask?: true }
     /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
     | { action: "user-preferences"; id: number }
     /**
@@ -439,6 +452,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             (data.limit === undefined || typeof data.limit === "number") &&
             (data.at === undefined || typeof data.at === "number") &&
             (data.name === undefined || typeof data.name === "string") &&
+            (data.whole === undefined || data.whole === true) &&
             (data.ask === undefined || data.ask === true)) ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||

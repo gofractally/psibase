@@ -17,24 +17,50 @@
 //                  in the dock reads; this file never asks, and answers `no-leave` the same to all.
 //
 // WHAT IS HANDED OVER: rows of that one account on this network, newest first, at most 200 a request, WITHOUT their
-// bytes; or one row, by its time and name, with its bytes. Each row says what the node answered (its word) and what
-// that comes to in one word (`state`). No key and no token is in a row.
+// bytes and without any action's arguments; or ONE ROW, by its time and name, with each named action's arguments
+// (`data`) where they are small, and their SHA-256 (`hash`) where they are large or were pruned; and, only where the
+// request says `whole`, with large arguments too and the bytes that were sent. Each row says how much of it this
+// device holds (`holds`), what the node answered (its word) and what that comes to in one word (`state`). No key
+// and no token is in a row.
 //
 // `signedWhose` is pure. `readSigned` is given the store and the fold.
 import { keysRefusal } from "./acting";
 import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
+import { sha256 } from "@noble/hashes/sha256";
+
 import { type SignedState, idDiffers, stateOf } from "./signed-log";
-import type { SignedRow, SignedStore } from "./signed-rows";
+import { SMALL_ARGUMENT, type SignedRow, type SignedStore, argumentsOf } from "./signed-rows";
 
 export type SignedCode = "another-account" | "refused" | "no-leave" | "unavailable";
-export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
+export type SignedRequest = { action: "signed"; as: unknown; before?: unknown; limit?: unknown; at?: unknown; name?: unknown; whole?: unknown; ask?: unknown };
 export type SignedChannel = { app: string; shell?: string; terminal?: boolean };
-export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string };
+export type SignedQuery = { rows: true; before?: number; limit?: number } | { rows: false; at: number; name: string; whole: boolean };
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
 
-/** A row as a page is given it: the stored row without its bytes (`bytes`: hex, for the one row asked for by name), and what its answer comes to. */
-export type SignedWire = Omit<SignedRow, "bytes" | "v"> & { state: SignedState; /** The node named another transaction than the one sent. */ differs: boolean; bytes?: string };
+/**
+ * An action as a page is given it. On the one row asked for: `data` (hex), its arguments, where they are handed;
+ * `hash` (hex), their SHA-256, where they are not: they are large (a whole row has them, and `whole` hands them) or
+ * they were pruned (this device does not have them). Neither: the row holds no arguments.
+ */
+export type SignedWireAction = { sender: string; service: string; method: string; size: number; data?: string; hash?: string };
+/**
+ * How much of a transaction this device holds: "whole", the bytes that were sent; "pruned", what it names and its
+ * small arguments, large ones as their size and hash; "names", what it names and no arguments (a row written before
+ * the pruned form, or one whose bytes were not kept or could not be read).
+ */
+export type SignedHolds = "whole" | "pruned" | "names";
+/** How much of a row is handed: in a list; as the one row asked for; and that row where the request says `whole`. */
+export type SignedDepth = "list" | "row" | "whole";
+/** A row as a page is given it: the stored row without its bytes (`bytes`: hex, for the one row asked for `whole`), and what its answer comes to. */
+export type SignedWire = Omit<SignedRow, "bytes" | "v" | "actions" | "pruned"> & {
+    actions: SignedWireAction[];
+    holds: SignedHolds;
+    state: SignedState;
+    /** The node named another transaction than the one sent. */
+    differs: boolean;
+    bytes?: string;
+};
 export type SignedAnswer = { ok: true; rows: SignedWire[]; more: boolean } | { ok: false; code: SignedCode; message: string };
 
 const NAME = /^[0-9a-f]{8,64}$/;
@@ -57,7 +83,8 @@ export const signedWhose = (sessionApp: string, channel: SignedChannel, user: st
     if (typeof request.as !== "string" || request.as !== user) return no("another-account", "this page is not signed in as that account");
     if (request.at !== undefined || request.name !== undefined) {
         if (!time(request.at) || typeof request.name !== "string" || !NAME.test(request.name)) return no("refused", "a row is asked for by its time and its name");
-        return { ok: true, account: user, app, query: { rows: false, at: request.at, name: request.name } };
+        if (request.whole !== undefined && request.whole !== true) return no("refused", "`whole` is true or absent");
+        return { ok: true, account: user, app, query: { rows: false, at: request.at, name: request.name, whole: request.whole === true } };
     }
     if (request.before !== undefined && !time(request.before)) return no("refused", "`before` is a time in milliseconds");
     if (request.limit !== undefined && !(time(request.limit) && request.limit > 0)) return no("refused", "`limit` is a number of rows");
@@ -70,10 +97,26 @@ export const signedWhose = (sessionApp: string, channel: SignedChannel, user: st
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
 /** A stored row as it is handed to a page. */
-export const wireOf = (row: SignedRow, withBytes: boolean): SignedWire => {
-    const { bytes, v: _v, ...rest } = row;
-    const wire: SignedWire = { ...rest, state: stateOf(row), differs: idDiffers(row) };
-    if (withBytes && bytes) wire.bytes = hex(bytes);
+export const wireOf = (row: SignedRow, depth: SignedDepth): SignedWire => {
+    const { bytes, v: _v, actions, pruned, ...rest } = row;
+    // (Read once, and only for the one row: a list hands no arguments, and does not read 200 transactions to hand none.)
+    const held = depth === "list" ? undefined : argumentsOf(row);
+    const wire: SignedWire = {
+        ...rest,
+        actions: actions.map(({ sender, service, method, size, hash }, i) => {
+            const action: SignedWireAction = { sender, service, method, size };
+            if (!held) return action;
+            const data = held[i];
+            if (data && (data.length <= SMALL_ARGUMENT || depth === "whole")) action.data = hex(data);
+            else if (data) action.hash = hex(sha256(data));
+            else if (hash) action.hash = hex(hash);
+            return action;
+        }),
+        holds: bytes ? "whole" : pruned ? "pruned" : "names",
+        state: stateOf(row),
+        differs: idDiffers(row),
+    };
+    if (depth === "whole" && bytes) wire.bytes = hex(bytes);
     return wire;
 };
 
@@ -108,10 +151,10 @@ export const readSigned = async (whose: Extract<SignedWhose, { ok: true }>, deps
         await deps.fold().catch(() => undefined);
         if (!whose.query.rows) {
             const row = await store.get(chain, whose.account, whose.query.at, whose.query.name);
-            return { ok: true, rows: row ? [wireOf(row, true)] : [], more: false };
+            return { ok: true, rows: row ? [wireOf(row, whose.query.whole ? "whole" : "row")] : [], more: false };
         }
         const rows = await store.list(chain, whose.account, { before: whose.query.before, limit: whose.query.limit });
-        return { ok: true, rows: rows.map((row) => wireOf(row, false)), more: await earlierThan(store, chain, whose.account, rows) };
+        return { ok: true, rows: rows.map((row) => wireOf(row, "list")), more: await earlierThan(store, chain, whose.account, rows) };
     } catch (e) {
         return { ok: false, code: "unavailable", message: `the log could not be read: ${String((e as Error)?.message ?? e).slice(0, 160)}` };
     }

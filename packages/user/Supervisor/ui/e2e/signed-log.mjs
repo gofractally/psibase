@@ -375,7 +375,11 @@ await step("WITH LEAVE (written by this program in the supervisor's frame, stand
     check(said.rows.every((r, i) => i === 0 || r.at <= said.rows[i - 1].at), "the rows are not newest first");
     const one = await page.evaluate(([who, r]) => window.readLog(who, { at: r.at, name: r.name }), [A, mine]);
     check(one.ok === true && one.rows.length === 1 && one.rows[0].id === mine.id, `asked for the one row, the page was answered ${JSON.stringify(one).slice(0, 300)}`);
-    check(one.rows[0].bytes === hex(sent.body), "the one row's bytes are not what left the browser");
+    check(one.rows[0].bytes === undefined, "the one row carries the bytes that were sent, though the page did not ask for them whole");
+    check(one.rows[0].holds === "whole", `the one row says this device holds "${one.rows[0].holds}" of a small transaction`);
+    check(one.rows[0].actions.every((a) => typeof a.data === "string" && a.data.length === 2 * a.size && hex(sent.body).includes(a.data)), `the one row's actions do not each carry their arguments as they left the browser: ${JSON.stringify(one.rows[0].actions).slice(0, 300)}`);
+    const whole = await page.evaluate(([who, r]) => window.readLog(who, { at: r.at, name: r.name, whole: true }), [A, mine]);
+    check(whole.ok === true && whole.rows.length === 1 && whole.rows[0].bytes === hex(sent.body), "asked for whole, the one row's bytes are not what left the browser");
     const stillNot = await page.evaluate(() => window.readLog("prod"));
     check(stillNot.ok === false && stillNot.code === "another-account", `with leave for ${A}'s log, prod's was answered ${JSON.stringify(stillNot).slice(0, 200)}`);
     await leave(A, WALLET, false);

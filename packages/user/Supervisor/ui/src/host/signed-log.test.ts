@@ -6,7 +6,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANSWER_WORDS, MOST_NOTES, NOTED_BYTES, answerOf, heldNotes, dropHeld, noteAnswered, noteResponse, noteSending, notedNames, readNote, setFold } from "./signed-log";
-import { KEPT_BYTES, MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
+import { MOST_ACTIONS, foldNoted, idDiffers, memorySigned, merged, readSent, rowOf, stateOf } from "./signed-rows";
 import { HOST_SIGNED_PENDING_PREFIX, clearHostState } from "./storage-keys";
 import { packSignedTransaction, packTransaction } from "./transaction";
 
@@ -206,13 +206,7 @@ describe("the row says what the bytes say", () => {
         expect(row.unread).toMatch(/not a packed/);
         expect(row.bytes).toEqual(junk);
     });
-    it("the bytes are kept up to a bound; above it the row keeps what was read and the size", () => {
-        const { bytes, tx } = signed(1, new Uint8Array(KEPT_BYTES));
-        const row = rowOf("n", { v: 1, at: 1, to: "", size: bytes.length, path: "plugin" }, bytes);
-        expect(row.bytes).toBeUndefined();
-        expect(row.id).toBe(bytesToHex(sha256(tx)));
-        expect(row.size).toBe(bytes.length);
-    });
+    // (How much of a transaction a row keeps, by its size: signed-depths.test.ts.)
 });
 
 describe("what the node answered is its word", () => {

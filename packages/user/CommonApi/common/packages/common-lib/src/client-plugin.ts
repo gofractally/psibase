@@ -413,12 +413,15 @@ export interface ClientPlugin<
      * Rows come newest first, at most `limit` (and 200), those sent before `before` (ms); `more` says there are
      * rows after the last one. TO READ ON, ask from the last row's `at` + 1 and leave out the rows you have (a row
      * is itself by `at` and `name`): two rows can be of one millisecond, and `before` bounds the time, not the row.
-     * `{ at, name }`: that one row with its bytes (hex), or no row. Rejects "another-account" (this
-     * page's host does not run as `account`), "refused", "unavailable" (a supervisor that has no such call).
+     * `{ at, name }`: that one row, or no row, with each named action's arguments (`data`, hex) where they are
+     * small and their SHA-256 (`hash`) where they are large or were pruned; with `whole: true`, large arguments
+     * too and the bytes that were sent (`bytes`, hex), where this device holds them: up to a megabyte of hex twice
+     * over, so ask for it only when it is to be shown. Rejects "another-account" (this page's host does not run as
+     * `account`), "refused", "unavailable" (a supervisor that has no such call).
      */
     signedLog(
         account: string,
-        query?: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string },
+        query?: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string; whole?: boolean },
     ): Promise<{ rows: SignedLogRow[]; more: boolean }>;
 }
 
@@ -985,7 +988,7 @@ const connect = (): ClientPlugin => {
 
     /** How long the supervisor is waited for when it reads the log. Once it says the person is being asked, it is waited for without end: it answers when they do. */
     const SIGNED_WAIT_MS = 20_000;
-    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
+    const signedLog = (account: string, query: { before?: number; limit?: number; ask?: boolean; onAsking?: () => void } | { at: number; name: string; whole?: boolean } = {}): Promise<{ rows: SignedLogRow[]; more: boolean }> =>
         opened.then(
             () =>
                 new Promise<{ rows: SignedLogRow[]; more: boolean }>((resolve, reject) => {
@@ -1011,7 +1014,7 @@ const connect = (): ClientPlugin => {
                             else reject(new ClientPluginError("host", typeof payload?.message === "string" ? payload.message : "not read", payload?.code ?? "unavailable"));
                         },
                     });
-                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) });
+                    post("at" in query ? { action: "signed", id, as: account, at: query.at, name: query.name, ...(query.whole === true ? { whole: true as const } : {}) } : { action: "signed", id, as: account, ...(query.before === undefined ? {} : { before: query.before }), ...(query.limit === undefined ? {} : { limit: query.limit }), ...(query.ask === true ? { ask: true as const } : {}) });
                 }),
             (e) => {
                 throw new ClientPluginError("host", `the supervisor could not be reached: ${e?.message ?? e}`, "unavailable");

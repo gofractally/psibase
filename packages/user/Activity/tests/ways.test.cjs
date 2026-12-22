@@ -226,7 +226,7 @@ test("in Home and signed in: the log is asked of the supervisor for that account
     assert.deepEqual(plain(await data.rows()), { rows: [{ at: 9, name: "x" }], more: true });
     await data.rows(1234);
     assert.deepEqual(plain(await data.row(5, "ab")), { at: 5, name: "ab", bytes: "00" });
-    assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab" }]]);
+    assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab", whole: true }]]);
     assert.equal(made.plugin, 1);
 });
 

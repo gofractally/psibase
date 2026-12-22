@@ -7,8 +7,15 @@
 //     description of them: the transaction's id (the SHA-256 of the packed
 //     `Transaction`, what was signed), each action's sender, service and
 //     method, the reference block and the expiration it was signed with
-//     (`tapos`), how many claims and proofs; and the bytes, where they are
-//     no more than `KEPT_BYTES`;
+//     (`tapos`), how many claims and proofs; and HOW MUCH OF IT IS KEPT:
+//       WHOLE   the bytes that were sent, where they are no more than
+//               `KEPT_BYTES` (and whatever their size where the browser
+//               keeps this storage: `rowOf`);
+//       PRUNED  above it: what is said above, and each named action's
+//               arguments where they are no more than `SMALL_ARGUMENT`;
+//               arguments of more are kept as their size and their SHA-256,
+//               so that what was pruned can be checked against bytes shown
+//               later. The row says that it holds this form (`pruned`);
 //   - FOR WHOM: the app whose page it was sent for, the account it is filed
 //     under (the first action's sender, or who the sender of the push said);
 //   - WHAT THE NODE ANSWERED (`answer`): ITS WORD, not a proof. The block it
@@ -28,7 +35,7 @@
 // whatever it was. Bytes that cannot be read are a row all the same, with
 // why (`unread`), no id and no actions.
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex } from "@noble/hashes/utils";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
@@ -50,8 +57,10 @@ const SignedTransaction = record("SignedTransaction", {
     subjectiveData: optional(list(bytes)),
 });
 
-/** The most bytes of a transaction a row keeps; above it the row says the size and the actions, and not the bytes. */
-export const KEPT_BYTES = 16 * 1024;
+/** The most bytes of a transaction a row keeps WHOLE; a row of more keeps its pruned form. */
+export const KEPT_BYTES = 1024 * 1024;
+/** The most bytes of one action's arguments a pruned form keeps; arguments of more are kept as their size and their SHA-256. */
+export const SMALL_ARGUMENT = 16 * 1024;
 /** The most rows kept for one account on one network; the oldest go first. */
 export const MOST_ROWS = 5000;
 /** The most actions a row names (a transaction of more says how many it had). */
@@ -61,7 +70,17 @@ export const MOST_LISTED = 200;
 /** For how long a page keeps what it sent in memory while no answer has come: after it, a late answer is added to the row already written. */
 export const HELD_FOR_MS = 10 * 60 * 1000;
 
-export type SignedAction = { sender: string; service: string; method: string; /** The bytes of its arguments. */ size: number };
+export type SignedAction = {
+    sender: string;
+    service: string;
+    method: string;
+    /** The bytes of its arguments. */
+    size: number;
+    /** IN A PRUNED FORM ONLY (a whole row has them in its `bytes`): its arguments, where they are no more than `SMALL_ARGUMENT`. */
+    data?: Uint8Array;
+    /** IN A PRUNED FORM ONLY: the SHA-256 of its arguments, where they are more. */
+    hash?: Uint8Array;
+};
 export type SignedTapos = {
     /** Seconds since the epoch. Of a SEQUENCED transaction (`flags & 2`, common-lib tapos.ts) it is not a time: it is the sender's sequence number. */
     expiration: number;
@@ -97,8 +116,10 @@ export type SignedRow = {
     proofs: number;
     /** The size of what was sent. */
     size: number;
-    /** What was sent, where it is no more than `KEPT_BYTES`. */
+    /** What was sent, where the row is kept WHOLE. */
     bytes?: Uint8Array;
+    /** The row holds the PRUNED FORM: no `bytes`, and each action it names has its `data` or its `hash`. */
+    pruned?: true;
     /** Why the bytes could not be read as a signed transaction. */
     unread?: string;
     background?: true;
@@ -110,29 +131,59 @@ export { type SignedState, idDiffers, stateOf } from "./signed-log";
 
 type Read = Pick<SignedRow, "id" | "actions" | "actionCount" | "tapos" | "claims" | "proofs">;
 
-/** What the bytes are, read tolerantly. Throws, saying what is wrong, for bytes that are not a signed transaction. */
-export const readSent = (sent: Uint8Array): Read => {
+/** What the bytes are, and the arguments of each action that is named. Throws as `readSent`. */
+const unpacked = (sent: Uint8Array): { read: Read; data: Uint8Array[] } => {
     if (!SignedTransaction.validate(sent).ok) throw new Error("not a packed signed transaction");
     const signed = SignedTransaction.decode(sent);
     const inner = signed.transaction as Uint8Array;
     if (!Transaction.validate(inner).ok) throw new Error("not a packed transaction");
     const tx = Transaction.decode(inner);
-    const actions = tx.actions as { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }[];
+    const actions = (tx.actions as { sender: bigint; service: bigint; method: bigint; rawData: Uint8Array }[]).slice(0, MOST_ACTIONS);
     const tapos = tx.tapos as { expiration: bigint; refBlockSuffix: number; flags: number; refBlockIndex: number };
     return {
-        id: bytesToHex(sha256(inner)),
-        actions: actions.slice(0, MOST_ACTIONS).map((a) => ({
-            sender: accountName(a.sender),
-            service: accountName(a.service),
-            method: psio.numberToMethod(a.method),
-            size: a.rawData.length,
-        })),
-        actionCount: actions.length,
-        tapos: { expiration: Number(tapos.expiration), refBlockIndex: tapos.refBlockIndex, refBlockSuffix: tapos.refBlockSuffix, flags: tapos.flags },
-        claims: (tx.claims as unknown[]).length,
-        proofs: (signed.proofs as unknown[]).length,
+        read: {
+            id: bytesToHex(sha256(inner)),
+            actions: actions.map((a) => ({
+                sender: accountName(a.sender),
+                service: accountName(a.service),
+                method: psio.numberToMethod(a.method),
+                size: a.rawData.length,
+            })),
+            actionCount: (tx.actions as unknown[]).length,
+            tapos: { expiration: Number(tapos.expiration), refBlockIndex: tapos.refBlockIndex, refBlockSuffix: tapos.refBlockSuffix, flags: tapos.flags },
+            claims: (tx.claims as unknown[]).length,
+            proofs: (signed.proofs as unknown[]).length,
+        },
+        data: actions.map((a) => a.rawData),
     };
 };
+
+/** What the bytes are, read tolerantly. Throws, saying what is wrong, for bytes that are not a signed transaction. */
+export const readSent = (sent: Uint8Array): Read => unpacked(sent).read;
+
+/**
+ * THE ARGUMENTS OF EACH ACTION A ROW NAMES, as the row holds them: read again from a whole row's bytes; a pruned
+ * form's own (`undefined` for an action whose arguments it kept as their hash); none where the row holds neither
+ * (`[]`: a row written before the pruned form, or one whose bytes were not kept or cannot be read).
+ */
+export const argumentsOf = (row: Pick<SignedRow, "bytes" | "pruned" | "actions">): (Uint8Array | undefined)[] => {
+    if (row.bytes) {
+        try {
+            return unpacked(row.bytes).data;
+        } catch {
+            return [];
+        }
+    }
+    return row.pruned ? row.actions.map((action) => action.data) : [];
+};
+
+/**
+ * THE PRUNED FORM's actions: each with its arguments where they are small, and with their SHA-256 where they are
+ * not. (What was read of the bytes is its own copy, not a view of them: a pruned row does not hold on to the bytes
+ * it was pruned from. signed-depths.test.ts holds that.)
+ */
+const prunedActions = (actions: SignedAction[], data: Uint8Array[]): SignedAction[] =>
+    actions.map(({ sender, service, method, size }, i) => ({ sender, service, method, size, ...(data[i].length <= SMALL_ARGUMENT ? { data: data[i] } : { hash: sha256(data[i]) }) }));
 
 /**
  * THE KEY AN ACCOUNT'S ROWS ARE UNDER: the one text of its number. A row is filed for whom a page said, by name
@@ -158,8 +209,11 @@ const asked = (row: SignedRow, account: string): SignedRow => {
     return { ...row, account, ...(spell ? { actions: row.actions.map((action) => (action.sender === key ? { ...action, sender: account } : action)) } : {}) };
 };
 
-/** The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them). */
-export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): SignedRow => {
+/**
+ * The row of a note and the bytes it was written for (`sent`: absent where neither the note nor a page holds them).
+ * `everything`: the browser keeps this storage, and the bytes are kept whole whatever their size.
+ */
+export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined, everything = false): SignedRow => {
     const row: SignedRow = { v: 1, name, at: note.at, path: note.path, app: note.app ?? "", account: note.person ?? "", to: note.to ?? "", id: "", actions: [], actionCount: 0, claims: 0, proofs: 0, size: note.size };
     if (note.shell) row.shell = note.shell;
     if (note.as) row.as = note.as;
@@ -168,16 +222,32 @@ export const rowOf = (name: string, note: Note, sent: Uint8Array | undefined): S
     if (note.answer) row.answer = note.answer;
     if (!sent) row.unread = "the bytes were not kept (the page that sent it ended first)";
     else {
+        const whole = everything || sent.length <= KEPT_BYTES;
         try {
-            Object.assign(row, readSent(sent));
+            const { read, data } = unpacked(sent);
+            Object.assign(row, read);
             if (!row.account) row.account = row.actions[0]?.sender ?? "";
+            if (!whole) {
+                row.actions = prunedActions(row.actions, data);
+                row.pruned = true;
+            }
         } catch (e) {
+            // (Bytes that are no transaction have no material points to keep: above the bound the row says their size and why.)
             row.unread = String((e as Error)?.message ?? e).slice(0, 200);
         }
-        if (sent.length <= KEPT_BYTES) row.bytes = sent;
+        if (whole) row.bytes = sent;
     }
     return row;
 };
+
+/**
+ * A ROW AS IT IS KEPT: the transaction's id as its 32 bytes (none: the bytes could not be read), and every other
+ * hash as bytes too; hex is for where they are shown. A row kept before this form (`v: 1`, its id as text) is read
+ * as it is.
+ */
+type KeptRow = Omit<SignedRow, "v" | "id"> & { v: 2; id: Uint8Array };
+const toKept = (row: SignedRow): KeptRow => ({ ...row, v: 2, id: hexToBytes(row.id) });
+const fromKept = (kept: SignedRow | KeptRow): SignedRow => (kept.v === 2 ? { ...kept, v: 1, id: bytesToHex(kept.id) } : kept);
 
 /**
  * A row written again (its answer came after a first folding, or two pages folded the same note): what was READ of
@@ -321,7 +391,7 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             inStore<void>(HOST_SIGNED_STORE, "readwrite", (store) => {
                 const key = [chain, filedAs(row.account), row.at, row.name];
                 const there = store.get(key);
-                there.onsuccess = () => void store.put(merged(there.result as SignedRow | undefined, row), key);
+                there.onsuccess = () => void store.put(toKept(merged(there.result === undefined ? undefined : fromKept(there.result as KeptRow), row)), key);
             }),
         list: (chain, account, options = {}) =>
             inStore<SignedRow[]>(HOST_SIGNED_STORE, "readonly", (store, done) => {
@@ -332,14 +402,14 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
                 cursor.onsuccess = () => {
                     const at = cursor.result;
                     if (!at || rows.length >= most) return;
-                    rows.push(asked(at.value as SignedRow, account));
+                    rows.push(asked(fromKept(at.value as KeptRow), account));
                     at.continue();
                 };
             }),
         get: (chain, account, at, name) =>
             inStore<SignedRow | undefined>(HOST_SIGNED_STORE, "readonly", (store, done) => {
                 const got = store.get([chain, filedAs(account), at, name]);
-                got.onsuccess = () => done(got.result ? asked(got.result as SignedRow, account) : undefined);
+                got.onsuccess = () => done(got.result ? asked(fromKept(got.result as KeptRow), account) : undefined);
             }),
         trim: (chain, account, most) =>
             inStore<number>(HOST_SIGNED_STORE, "readwrite", (store, done) => {
@@ -475,7 +545,30 @@ const pageChain = (): Promise<string> =>
 let pageStore: SignedStore | undefined;
 export const browserSigned = (): SignedStore => (pageStore ??= globalThis.indexedDB ? idbSigned(globalThis.indexedDB) : memorySigned());
 
-export type FoldDeps = { chain(): Promise<string>; store: SignedStore; notes?: Storage; most?: number };
+/**
+ * WHETHER THE BROWSER KEEPS THIS ORIGIN'S STORAGE (`navigator.storage.persisted()`): true, false, or undefined where
+ * it has no such call or the call failed. NOT KNOWN IS NOT "NO": whoever is told must not say that the storage may
+ * be cleared when the browser did not say so. Asked each time: the answer can change while a page is open.
+ */
+export const browserKeeps = async (): Promise<boolean | undefined> => {
+    try {
+        const storage = globalThis.navigator?.storage;
+        if (typeof storage?.persisted !== "function") return undefined;
+        const kept: unknown = await storage.persisted();
+        return typeof kept === "boolean" ? kept : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+export type FoldDeps = {
+    chain(): Promise<string>;
+    store: SignedStore;
+    notes?: Storage;
+    most?: number;
+    /** Whether a transaction is kept whole whatever its size (`rowOf`). Absent: where the browser says it keeps this storage. */
+    everything?(): Promise<boolean>;
+};
 
 /**
  * EVERY NOTE BECOMES A ROW (or is written over its row, when its answer came after a first folding), and is then
@@ -489,6 +582,7 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
     const names = [...new Set([...notedNames(deps.notes), ...held.keys()])];
     if (names.length === 0) return 0;
     const chain = await deps.chain();
+    const everything = await (deps.everything?.() ?? browserKeeps().then((kept) => kept === true)).catch(() => false);
     const touched = new Set<string>();
     let written = 0;
     for (const name of names) {
@@ -508,7 +602,7 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
                 sent = undefined;
             }
         }
-        const row = rowOf(name, note, sent);
+        const row = rowOf(name, note, sent, everything);
         await deps.store.put(chain, row);
         ++written;
         touched.add(row.account);

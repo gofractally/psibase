@@ -264,3 +264,29 @@ timed("at its own address, a page that uses only its client plugin makes the hos
     await settle();
     assert.deepEqual([requests(p.made[0].posted), p.supervisor.preloads], [[["open", SUPERVISOR]], 0], "the channel is opened to it once it said it is ready, and the older supervisor is not asked for");
 });
+
+// ---------------------------------------------------------------------
+// THE LOG OF WHAT WAS SENT: what a reading asks of the supervisor.
+
+timed("one row of the log is asked for by its time and name; the bytes that were sent only where the page says `whole`", async () => {
+    const p = await page({ above: [DOCK] });
+    const plugin = p.clientPlugin();
+    await settle();
+    p.greet(CARRIES);
+    await settle();
+    const asked = () => p.told.filter(([m]) => m?.type === CLIENT_PLUGIN_REQUEST && m.action === "signed").map(([{ type: _type, channel: _channel, id: _id, ...said }]) => said);
+    plugin.signedLog("alice", { at: 5, name: "ab" }).catch(() => undefined);
+    plugin.signedLog("alice", { at: 5, name: "ab", whole: true }).catch(() => undefined);
+    // (Anything but the word `true` is not the word.)
+    plugin.signedLog("alice", { at: 5, name: "ab", whole: 1 }).catch(() => undefined);
+    plugin.signedLog("alice", { limit: 50, whole: true }).catch(() => undefined);
+    await settle();
+    // FAULT: every reading of one row asks for the whole bytes (up to two megabytes of hex for a page that shows a
+    // name). FAULT: `whole` is never passed on, and a page that asks for the bytes is handed none.
+    assert.deepEqual(asked(), [
+        { action: "signed", as: "alice", at: 5, name: "ab" },
+        { action: "signed", as: "alice", at: 5, name: "ab", whole: true },
+        { action: "signed", as: "alice", at: 5, name: "ab" },
+        { action: "signed", as: "alice", limit: 50 },
+    ]);
+});

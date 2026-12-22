@@ -15,6 +15,23 @@ the transaction, checked on the device, is a later stage; a row has room for it.
 | a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
 
+### How much of a transaction a row keeps
+
+| | What the row holds | When |
+|---|---|---|
+| whole | the bytes that were sent | the transaction is at most 1 MiB (`KEPT_BYTES`); whatever its size where the browser says it keeps this origin's storage (`navigator.storage.persisted()` answered yes) |
+| pruned | what is read from the bytes, as in any row, and each named action's arguments where they are at most 16 KiB (`SMALL_ARGUMENT`); arguments of more as their size and their SHA-256. The row says `pruned` | the transaction is larger |
+
+A pruned row still has the transaction's id, which is the SHA-256 of the whole packed
+transaction, so bytes shown later can be checked against it, and a large argument against
+its own hash. In the database a hash is its 32 bytes (the id, a large argument's SHA-256);
+it is hex only where it is handed to a page to be shown. A row written before this form
+(its id as text, no arguments) is read as it is.
+
+A row names at most 64 actions (`MOST_ACTIONS`) and says how many there were. Bytes that
+are not a transaction are kept up to the same bound; above it the row says their size and
+why they could not be read.
+
 The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
 browser kept" removes it; clearing one app's host state removes that app's line.
 
@@ -53,8 +70,18 @@ page's memory and folded from there, so it is lost only if the page ends first.
 
 ```ts
 const { rows, more } = await clientPlugin().signedLog(account, { limit, before, ask, onAsking });
-const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });   // one row, with its bytes (hex)
+const { rows: [row] } = await clientPlugin().signedLog(account, { at, name });   // one row, with each action's arguments
+const { rows: [all] } = await clientPlugin().signedLog(account, { at, name, whole: true });   // and the bytes that were sent
 ```
+
+A row says how much of the transaction this device holds: `holds` is `"whole"`, `"pruned"`
+or `"names"` (what it names and no arguments: a row from before the pruned form, or one
+whose bytes were not kept or could not be read). A list hands no bytes, no arguments and no
+hash. The one row asked for by `at` and `name` hands, for each action it names, `data` (hex)
+where the arguments are at most 16 KiB, and `hash` (hex, their SHA-256) where they are
+larger or were pruned. With `whole: true` it also hands large arguments that the device
+holds and `bytes`, the whole signed transaction as hex; that can be two megabytes of text,
+so a page asks for it only to show it.
 
 Rows come newest first, at most `limit` (and 200). To read on, ask from the last row's `at`
 + 1 and leave out the rows you have: two rows can be of one millisecond.

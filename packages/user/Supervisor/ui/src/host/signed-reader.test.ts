@@ -118,20 +118,27 @@ describe("reading", () => {
         const passed = await read({ limit: 3, before: 10 });
         expect(passed.ok && passed.rows).toEqual([]);
     });
-    it("one row by its time and name comes with its bytes; one that is not there is no row", async () => {
+    it("one row by its time and name comes WITHOUT the bytes that were sent, and with them where the request says `whole`; one that is not there is no row", async () => {
         const { store, read } = await made();
         await store.setReader(CHAIN, "alice", "activity", true);
         const one = await read({ at: 20, name: "aa00000020" });
         expect(one.ok && one.rows).toHaveLength(1);
-        expect(one.ok && one.rows[0].bytes).toBe("0102ff");
+        expect(one.ok && "bytes" in one.rows[0]).toBe(false);
+        const whole = await read({ at: 20, name: "aa00000020", whole: true });
+        expect(whole.ok && whole.rows[0].bytes).toBe("0102ff");
         expect(await read({ at: 25, name: "aa00000025" })).toEqual({ ok: true, rows: [], more: false });
+        // (`whole` is of one row: a list has no such word, and the word is `true` or nothing.)
+        expect(signedWhose("activity", own, "alice", ask({ at: 20, name: "aa00000020", whole: 1 }))).toMatchObject({ ok: false, code: "refused" });
+        expect(signedWhose("activity", own, "alice", ask({ at: 20, name: "aa00000020", whole: false }))).toMatchObject({ ok: false, code: "refused" });
+        const listed = signedWhose("activity", own, "alice", ask({ whole: true }));
+        expect(listed.ok && listed.query).toEqual({ rows: true });
     });
     it("a row says what the node's answer comes to, and whether the node named another transaction", () => {
-        const inBlock = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), false);
+        const inBlock = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ab".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), "list");
         expect(inBlock).toMatchObject({ state: "in-block", differs: false });
-        const other = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ef".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), false);
+        const other = wireOf(row(1, "alice", { answer: answerOf(200, JSON.stringify({ level: "block", outcome: "ok", id: "ef".repeat(32), block: { number: 7, id: "cd".repeat(32) } }), 2) }), "list");
         expect(other.differs).toBe(true);
-        expect(wireOf(row(1), false).state).toBe("sent");
+        expect(wireOf(row(1), "list").state).toBe("sent");
     });
     it("a store that cannot be read is `unavailable`; a fold that fails does not stop the reading", async () => {
         const { store, read } = await made();

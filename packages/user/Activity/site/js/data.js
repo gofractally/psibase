@@ -40,6 +40,6 @@ window.ActivityData = {
      */
     rows: (before, how) => read({ limit: 50, ...(before === undefined ? {} : { before }), ...(how && how.pressed === true ? { ask: true } : {}), ...(how && how.asking ? { onAsking: how.asking } : {}) }),
     /** One row with the bytes that were sent (hex), or null. */
-    row: (at, name) => read({ at, name }).then((said) => said.rows[0] || null),
+    row: (at, name) => read({ at, name, whole: true }).then((said) => said.rows[0] || null),
 };
 window.dispatchEvent(new Event("activity-data"));
