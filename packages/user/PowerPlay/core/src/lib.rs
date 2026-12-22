@@ -109,6 +109,8 @@ pub const MAX_STEP: u8 = 3;
 pub const WEIGHT_SCALE: u64 = 10_000;
 /// No win weighs more: a thousand times the line.
 pub const MAX_WEIGHT: u64 = 1_000 * WEIGHT_SCALE;
+/// The most rounds one `collect` credits an account, the oldest first.
+pub const MAX_COLLECT: usize = 8;
 /// The wins one action may carry. Each is a run of the round's program,
 /// paid for by the sender.
 pub const MAX_BATCH: usize = 16;

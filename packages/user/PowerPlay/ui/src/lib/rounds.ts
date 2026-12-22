@@ -1,6 +1,11 @@
 // What the page works out from the answers of its two live queries: which round a spin is made in, the
 // ticket and the first nonce of it, whether there is something to collect, and an amount in words.
 // Nothing here is the chain's rule: the service decides what a win is and what it is paid.
+//
+// THE DEVICE'S CLOCK is read for one thing only: WHEN a miner acts (which round a spin is made in, and
+// sending what it found before the round closes). A miner has to act before a deadline, and nothing on
+// the chain can tell it that time has passed. The chain judges every such action again at its own
+// block's time, and nothing the page shows as a fact comes from the device's clock.
 import type { MineData } from "@/generated/mine.pql";
 import type { PlayData } from "@/generated/play.pql";
 import { MIN_WINDOW_MS, SEND_EARLY_MS } from "@/miner/batch";
@@ -8,19 +13,14 @@ import { toHex } from "@/miner/bytes";
 import { SPIN_MS, ticketOf, type Work } from "@/miner/spin";
 
 export type State = NonNullable<PlayData["state"]>;
-export type Round = NonNullable<NonNullable<PlayData["rounds"]>[number]>;
+export type Round = NonNullable<NonNullable<PlayData["latest"]>[number]>;
 export type Me = NonNullable<MineData["me"]>;
 
 /** The seconds of a window, until the plugin's answer says them (`State.windowSeconds`). */
 export const WINDOW_SECONDS = 420;
-/** A round is counted closed this long after it is: this device's clock may be ahead of the chain's. */
-export const CLOSED_MARGIN_MS = 15_000;
-
 export const windowOf = (ms: number, seconds = WINDOW_SECONDS) => Math.floor(ms / 1000 / seconds);
-/** When the window after `window` begins, in milliseconds since 1970. */
-export const windowEnd = (window: number, seconds = WINDOW_SECONDS) => (window + 1) * seconds * 1000;
 
-const closes = (round: Round) => Number(round.closesAt) * 1000;
+const closesOf = (round: Round) => Number(round.closesAt) * 1000;
 
 /**
  * The round a spin is made in: the newest of the rounds shown that takes wins for long enough yet to
@@ -28,7 +28,7 @@ const closes = (round: Round) => Number(round.closesAt) * 1000;
  */
 export function roundToMine(rounds: readonly (Round | null)[] | null | undefined, now: number): Round | undefined {
     return (rounds ?? [])
-        .filter((round): round is Round => !!round && closes(round) - SEND_EARLY_MS - MIN_WINDOW_MS - SPIN_MS > now)
+        .filter((round): round is Round => !!round && closesOf(round) - SEND_EARLY_MS - MIN_WINDOW_MS - SPIN_MS > now)
         .sort((a, b) => b.window - a.window)[0];
 }
 
@@ -39,7 +39,7 @@ export const workOf = (round: Round, me: Pick<Me, "account" | "number">): Work =
     ticket: ticketOf(round.seed, round.difficulty, me.number),
     program: toHex(round.program),
     difficulty: round.difficulty,
-    closes: closes(round),
+    closes: closesOf(round),
 });
 
 /**
@@ -51,19 +51,36 @@ export const firstNonce = (round: Round, tried: bigint | undefined): bigint => {
     return tried !== undefined && tried > taken ? tried : taken;
 };
 
-/**
- * When the first of the rounds the person has a share in counts as closed, in milliseconds since 1970;
- * undefined where they have a share in none.
- */
-export const closedAt = (me: Me | undefined, seconds = WINDOW_SECONDS): number | undefined =>
-    me?.rounds.length ? Math.min(...me.rounds.map((held) => windowEnd(held.window + 1, seconds) + CLOSED_MARGIN_MS)) : undefined;
+/** The service's words where Collect is pressed before any round of the person's has closed. */
+export const NOT_CLOSED = "none of your rounds has closed yet";
 
-/** Whether a press of Collect would find something: an amount earned, or a share of a round that takes no more wins. */
-export const collectable = (me: Me | undefined, now: number, seconds = WINDOW_SECONDS): boolean =>
-    !!me && (me.earned > 0n || (closedAt(me, seconds) ?? Infinity) <= now);
+/**
+ * Whether Collect can be pressed: the person has earned something or holds a share in a round. Whether
+ * a round has closed is the chain's to judge, at its own block's time, when the press reaches it.
+ */
+export const collectable = (me: Me | undefined): boolean => !!me && (me.earned > 0n || me.rounds.length > 0);
+
+/** Whether the chain has said there is something to collect: an amount earned, or a round it has said closed. */
+export const ready = (me: Me | undefined): boolean => !!me && (me.earned > 0n || me.rounds.some((held) => held.closed));
+
+/**
+ * When the first round the person holds a share in, and the chain has not said closed, closes: the
+ * chain's own figure, in milliseconds since 1970, for a person to read. Undefined where there is none.
+ */
+export const closes = (me: Me | undefined): number | undefined => {
+    const open = (me?.rounds ?? []).filter((held) => !held.closed).map((held) => Number(held.closesAt) * 1000);
+    return open.length ? Math.min(...open) : undefined;
+};
 
 /** What the person's weight in rounds not yet credited is paid as the rounds stand, in the token `token`. */
 export const inRounds = (me: Me | undefined, token: number): bigint => (me?.rounds ?? []).reduce((sum, held) => (held.token === token ? sum + held.share : sum), 0n);
+
+/**
+ * Of that, what the chain has said can be collected now, in the token `token`: what is earned already,
+ * and the person's share of each round the chain has said closed.
+ */
+export const readyNow = (me: Me | undefined, token: number): bigint =>
+    (me && me.earned && me.token === token ? me.earned : 0n) + (me?.rounds ?? []).reduce((sum, held) => (held.closed && held.token === token ? sum + held.share : sum), 0n);
 
 /** An amount of a token in words: its units with the token's decimal places, and what the token is called. */
 export function amount(units: bigint, precision: number, label: string): string {
@@ -71,3 +88,7 @@ export function amount(units: bigint, precision: number, label: string): string 
     const fraction = precision ? (units % scale).toString().padStart(precision, "0").replace(/0+$/, "") : "";
     return `${(units / scale).toLocaleString("en-US")}${fraction ? `.${fraction}` : ""} ${label}`.trim();
 }
+
+/** A length of time in a few words: seconds, then minutes, then hours. */
+export const span = (seconds: number): string =>
+    seconds < 90 ? `${Math.max(1, Math.round(seconds))} s` : seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(seconds < 36000 ? 1 : 0)} h`;

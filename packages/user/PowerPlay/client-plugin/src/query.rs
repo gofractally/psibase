@@ -11,7 +11,7 @@
 
 use crate::api::live::{self, Mine, Round, Stake, State};
 use crate::picture::{self, Change, Part, Reads};
-use powerplay_core::{share, MAX_BATCH, TARGET_WINS, WINDOW_SECONDS};
+use powerplay_core::{closed, share, MAX_BATCH, TARGET_WINS, WINDOW_SECONDS};
 use std::cell::{Cell, RefCell};
 
 pub struct Root {
@@ -69,6 +69,43 @@ impl Root {
             token: held.token,
             share: share(held.pot, held.weight, held.total),
             sending,
+            closes_at: (u64::from(window) + 2) * u64::from(WINDOW_SECONDS),
+            // (What the chain has said of the time: the window of the
+            // newest round it opened. Whoever says a stake selects the
+            // head with it from the start, `round` and `me`, so that a
+            // stake that appears later has nothing read for it.)
+            closed: picture::head().is_some_and(|head| closed(window, head.newest)),
+        })
+    }
+
+    /// The round of a window as it is said, with what the person holds
+    /// in it. None: no such round is held.
+    fn round(&self, window: u32) -> Option<Round> {
+        self.note(Part::Head);
+        self.note(Part::Round(window));
+        // (Nobody signed in holds nothing: nothing of theirs is read.)
+        let held = (!self.user.is_empty())
+            .then(|| {
+                self.note(Part::Stake(window));
+                picture::stake(window)
+            })
+            .flatten();
+        let round = picture::round(window)?;
+        let seconds = u64::from(WINDOW_SECONDS);
+        Some(Round {
+            window,
+            seed: round.seed,
+            difficulty: round.difficulty,
+            program: round.program,
+            token: round.token,
+            pot: round.pot,
+            weight: round.weight,
+            wins: round.wins,
+            best: round.best,
+            finder: round.finder,
+            opens_at: u64::from(window) * seconds,
+            closes_at: (u64::from(window) + 2) * seconds,
+            mine: self.stake(window, held),
         })
     }
 }
@@ -108,34 +145,25 @@ impl Root {
         }
         Ok(windows
             .into_iter()
-            .map(|window| {
-                self.note(Part::Round(window));
-                // (Nobody signed in holds nothing: nothing of theirs is read.)
-                let held = (!self.user.is_empty())
-                    .then(|| {
-                        self.note(Part::Stake(window));
-                        picture::stake(window)
-                    })
-                    .flatten();
-                let round = picture::round(window)?;
-                let seconds = u64::from(WINDOW_SECONDS);
-                Some(Round {
-                    window,
-                    seed: round.seed,
-                    difficulty: round.difficulty,
-                    program: round.program,
-                    token: round.token,
-                    pot: round.pot,
-                    weight: round.weight,
-                    wins: round.wins,
-                    best: round.best,
-                    finder: round.finder,
-                    opens_at: u64::from(window) * seconds,
-                    closes_at: (u64::from(window) + 2) * seconds,
-                    mine: self.stake(window, held),
-                })
-            })
+            .map(|window| self.round(window))
             .collect())
+    }
+
+    /// The newest round the chain has opened and the round of the window
+    /// before it, newest first: null in its place where that window has
+    /// no round (none was opened, or it is paid and nothing is kept of
+    /// it). Empty: mining has not been started, or no round was opened
+    /// yet. It changes when the service says a round was opened: the
+    /// asker names no window and needs no clock.
+    fn latest(&self) -> Vec<Option<Round>> {
+        self.note(Part::Head);
+        match picture::head() {
+            Some(head) if head.newest != 0 => [head.newest, head.newest - 1]
+                .into_iter()
+                .map(|window| self.round(window))
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The signed-in person's own: what they have earned and is not yet
@@ -145,6 +173,7 @@ impl Root {
         if self.user.is_empty() {
             return Err(live::NOT_SIGNED_IN.to_string());
         }
+        self.note(Part::Head);
         self.note(Part::Mine);
         let mine = picture::mine()?;
         let changes = picture::unconfirmed();

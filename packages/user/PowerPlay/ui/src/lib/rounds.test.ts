@@ -4,7 +4,7 @@ import { SEND_EARLY_MS } from "@/miner/batch";
 import { fromHex } from "@/miner/bytes";
 import { SPIN_MS } from "@/miner/spin";
 
-import { amount, closedAt, collectable, firstNonce, inRounds, type Me, type Round, roundToMine, windowEnd, windowOf, workOf } from "./rounds";
+import { amount, closes, collectable, firstNonce, inRounds, type Me, ready, readyNow, type Round, roundToMine, span, windowOf, workOf } from "./rounds";
 
 const round = (window: number, mine: Round["mine"] = null): Round => ({
     window,
@@ -21,7 +21,7 @@ const round = (window: number, mine: Round["mine"] = null): Round => ({
     mine,
 });
 const me = (rounds: Me["rounds"] = [], earned = 0n): Me => ({ account: "alice", number: 0x0123_4567_89ab_cdefn, token: earned ? 3 : 0, earned, rounds, more: false, collecting: false });
-const held = (window: number, share: bigint, token = 3) => ({ window, weight: 10_000n, token, share, sending: 0 });
+const held = (window: number, share: bigint, token = 3, closed = false) => ({ window, weight: 10_000n, token, share, sending: 0, closesAt: BigInt((window + 2) * 420), closed });
 
 describe("the window of a time", () => {
     it("is its seconds over seven minutes, rounded down", () => {
@@ -29,7 +29,6 @@ describe("the window of a time", () => {
         expect(windowOf(419_999)).toBe(0);
         expect(windowOf(420_000)).toBe(1);
         expect(windowOf(1_766_000_000_000)).toBe(4_204_761);
-        expect(windowEnd(4_204_761)).toBe(4_204_762 * 420_000);
         expect(windowOf(600_000, 300)).toBe(2);
     });
 });
@@ -73,20 +72,29 @@ describe("a spin's work", () => {
 });
 
 describe("what is the person's", () => {
-    it("can be collected when something is earned or a round takes no more wins", () => {
-        const closed = windowEnd(1001) + 15_000;
-        expect(collectable(undefined, closed)).toBe(false);
-        expect(collectable(me(), closed)).toBe(false);
-        expect(collectable(me([], 5n), 0)).toBe(true);
-        expect(collectable(me([held(1000, 9n)]), closed - 1)).toBe(false);
-        expect(collectable(me([held(1000, 9n)]), closed)).toBe(true);
+    it("can be asked for whenever something is earned or a share is held: the chain judges what has closed", () => {
+        expect(collectable(undefined)).toBe(false);
+        expect(collectable(me())).toBe(false);
+        expect(collectable(me([], 5n))).toBe(true);
+        expect(collectable(me([held(1000, 9n)]))).toBe(true);
     });
-    it("says when the first of the rounds held closes", () => {
-        expect(closedAt(undefined)).toBeUndefined();
-        expect(closedAt(me([], 5n))).toBeUndefined();
-        expect(closedAt(me([held(1001, 4n), held(1000, 9n)]))).toBe(windowEnd(1001) + 15_000);
-        expect(closedAt(me([held(1000, 9n)]), 300)).toBe(1002 * 300_000 + 15_000);
-        expect(collectable(me([held(1001, 4n), held(1000, 9n)]), windowEnd(1001) + 15_000)).toBe(true);
+    it("is ready only where the chain has said so", () => {
+        expect(ready(undefined)).toBe(false);
+        expect(ready(me([held(1000, 9n)]))).toBe(false);
+        expect(ready(me([held(1000, 9n, 3, true), held(1001, 4n)]))).toBe(true);
+        expect(ready(me([], 5n))).toBe(true);
+    });
+    it("says when the first round not yet said closed closes, by the chain's figure", () => {
+        expect(closes(undefined)).toBeUndefined();
+        expect(closes(me([], 5n))).toBeUndefined();
+        expect(closes(me([held(1001, 4n), held(1000, 9n)]))).toBe(1002 * 420_000);
+        expect(closes(me([held(1000, 9n, 3, true), held(1001, 4n)]))).toBe(1003 * 420_000);
+        expect(closes(me([held(1000, 9n, 3, true)]))).toBeUndefined();
+    });
+    it("is ready as far as it is earned or of a round the chain has said closed", () => {
+        expect(readyNow(undefined, 3)).toBe(0n);
+        expect(readyNow(me([held(1000, 9n, 3, true), held(1001, 4n), held(999, 100n, 8, true)], 5n), 3)).toBe(14n);
+        expect(readyNow(me([held(1000, 9n)]), 3)).toBe(0n);
     });
     it("is summed in one token", () => {
         expect(inRounds(me([held(1000, 9n), held(1001, 4n), held(1002, 100n, 8)]), 3)).toBe(13n);
@@ -98,5 +106,17 @@ describe("what is the person's", () => {
         expect(amount(5n, 4, "PSI")).toBe("0.0005 PSI");
         expect(amount(12n, 0, "POINT")).toBe("12 POINT");
         expect(amount(0n, 4, "")).toBe("0");
+    });
+});
+
+describe("a length of time", () => {
+    it("is said in seconds, then minutes, then hours", () => {
+        expect(span(0.2)).toBe("1 s");
+        expect(span(9.13)).toBe("9 s");
+        expect(span(89)).toBe("89 s");
+        expect(span(90)).toBe("2 min");
+        expect(span(5399)).toBe("90 min");
+        expect(span(5400)).toBe("1.5 h");
+        expect(span(36000)).toBe("10 h");
     });
 });

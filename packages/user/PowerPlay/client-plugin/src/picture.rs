@@ -472,16 +472,36 @@ impl State {
                 pot,
             } => {
                 let mut changed = false;
+                let mut newest = false;
                 if self.open_to(Part::Head, block) {
                     if let Some(head) = &mut self.head {
                         if window > head.newest {
                             head.newest = window;
                             self.took(Part::Head, block);
                             changed = true;
+                            newest = true;
                         }
                     }
                 }
                 let part = Part::Round(window);
+                // The newest round is what `latest` selects from now on,
+                // and this event says all of it: it is held from here,
+                // with nothing read, where it was not held at all. Nobody
+                // holds anything in a round at the event that opens it.
+                let here = Meta {
+                    block,
+                    events_from: block,
+                    stale: false,
+                };
+                if newest && !self.meta.contains_key(&part) {
+                    self.meta.insert(part, here);
+                    self.rounds.insert(window, None);
+                    let stake = Part::Stake(window);
+                    if !self.user.is_empty() && !self.meta.contains_key(&stake) {
+                        self.meta.insert(stake, here);
+                        self.stakes.insert(window, None);
+                    }
+                }
                 if self.open_to(part, block) && self.rounds.get(&window) == Some(&None) {
                     self.rounds.insert(
                         window,

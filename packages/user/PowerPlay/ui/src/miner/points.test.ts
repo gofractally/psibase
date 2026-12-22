@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { payTable, rewardUnits, SLOT_COUNT, WEIGHT_SCALE } from "./payline";
-import { localPayline, PAYING, slotResult } from "./points";
+import { localPayline, matchName, PAYING, slotResult } from "./points";
 
 const space = 1n << 256n;
 const hex = (hash: bigint) => hash.toString(16).padStart(64, "0");
@@ -126,5 +126,15 @@ describe("a proof lands a match", () => {
         const atTheTarget = hex(target(14));
         expect(rewardUnits(atTheTarget, 14)).toBe(0);
         expect(localPayline(atTheTarget, 6_000, 14)).toEqual(localPayline(atTheTarget, 6_000));
+    });
+});
+
+describe("the name of a match", () => {
+    it("is the repeated symbol and how many of it, as the pay table writes it", () => {
+        expect(matchName([1, 1, 2])).toBe("2 × Cherries");
+        expect(matchName([2, 1, 1])).toBe("2 × Cherries");
+        expect(matchName([8, 7, 8])).toBe("2 × Bolt");
+        expect(matchName([0, 0, 0])).toBe("3 × Seven");
+        expect(matchName([0, 1, 2])).toBe("");
     });
 });

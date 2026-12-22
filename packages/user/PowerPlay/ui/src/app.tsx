@@ -12,13 +12,13 @@ import { Activity, CircleHelp, Cpu, Gem, ReceiptText, Target, Trophy, Volume2, V
 
 import { useMachine } from "@/hooks/use-machine";
 import type { PowerPlayPlugin } from "@/lib/plugin";
-import { amount, inRounds } from "@/lib/rounds";
+import { amount, inRounds, readyNow, span } from "@/lib/rounds";
 import { MachineAudio } from "@/machine/audio";
 import { Cabinet } from "@/machine/cabinet";
 import cube from "@/machine/cube.svg";
 import { dueAt, expiry } from "@/miner/batch";
 import { formatShares, formatStrength, proofChance, payTable, rewardUnits, SLOT_COUNT, symbols } from "@/miner/payline";
-import { PAYING } from "@/miner/points";
+import { matchName, PAYING } from "@/miner/points";
 import { MAX_BATCH } from "@/miner/spin";
 
 type Miner = ReturnType<typeof useMachine>;
@@ -87,16 +87,24 @@ function PayTable() {
     </section>;
 }
 
+/** A time the chain names, as this device's time of day. */
+const timeOfDay = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
 function Earnings({ m }: { m: Miner }) {
     const { me, state } = m;
     if (!state) return <p role="status">{m.started ? "Reading the network…" : "Mining has not been started on this network."}</p>;
     const round = m.rounds.find((r) => !!r);
-    const waiting = inRounds(me ?? undefined, state.token);
+    const total = (me && me.earned && me.token === state.token ? me.earned : 0n) + inRounds(me ?? undefined, state.token);
     return <>
         <dl className="proof">
-            <dt>Earned</dt><dd>{me ? paid(m, me.earned, me.token || state.token) : "…"}</dd>
-            <dt title="Your share of rounds still open, as they stand. It falls as others win.">In open rounds</dt>
-            <dd>{me ? "≈ " + paid(m, waiting, state.token) : "…"}{me?.more && " and more"}</dd>
+            <dt title="Your share of every round you found a proof in and have not collected yet, as the rounds stand. A round's pot is shared among its proofs by size.">Not yet collected</dt>
+            <dd>{me ? "≈ " + paid(m, total, state.token) : "…"}{me?.more && " and more"}</dd>
+            <dt title="The part of it in rounds the network has said are closed. Collect pays every round that has closed, also one it has not yet said.">Ready now</dt>
+            <dd>{me ? "≈ " + paid(m, readyNow(me, state.token), state.token) : "…"}</dd>
+            {me && m.closes !== undefined && <>
+                <dt title="A round takes proofs through the window after its own, and can be collected from then. The network decides when it has closed.">Next round closes</dt>
+                <dd>{timeOfDay(m.closes)}</dd>
+            </>}
             <dt>Each round</dt><dd>{paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</dd>
             {round && <>
                 <dt title={SHARES_ARE}>Your shares</dt>
@@ -109,7 +117,8 @@ function Earnings({ m }: { m: Miner }) {
             {m.collecting ? "Collecting…" : "Collect"}
         </button>
         <p>{SHARES_ARE}</p>
-        <p>A round pays once it has closed, {minutes(state.windowSeconds * 2)} after it opened. If the amount does not show in your balance, accept it in the Wallet.</p>
+        {m.tooEarly && <p role="status" className="early">Not yet: none of your rounds has closed{m.closes !== undefined && <>. The first closes at {timeOfDay(m.closes)}</>}. Nothing was taken.</p>}
+        <p>Collect asks the network, which pays every round of yours that has closed, {minutes(state.windowSeconds * 2)} after it opened. If the amount does not show in your balance, accept it in the Wallet.</p>
         {!m.followed && <p>This network is not sending changes right now: the figures are as of your last action.</p>}
     </>;
 }
@@ -160,7 +169,8 @@ function status(m: Miner) {
     if (m.phase === "mining") return m.localOnly ? "Mining locally…" : `Mining for points and ${coin(m)}…`;
     if (m.phase === "settling") return "Reels slowing…";
     if (!m.result) return m.auto ? "Spin to start auto pull" : m.attempts ? "Spin stopped" : "Pull the handle or press Spin";
-    const score = m.result.pointUnits ? "+" + formatShares(m.result.pointUnits) + " points" : "No match";
+    // (A paying spin says what it landed, as the pay table writes it: any pair pays, three of a kind more.)
+    const score = m.result.pointUnits ? matchName(m.result.reels) + "  ·  +" + formatShares(m.result.pointUnits) + " points" : "No match";
     if (m.result.shareUnits) {
         const found = m.result.winners.length;
         return (m.result.pointUnits ? score + "  ·  " : "") + (found === 1 ? "Proof of work" : found + " proofs of work") + "  ·  " + shares(m.result.shareUnits);
@@ -190,6 +200,33 @@ function Waiting({ m }: { m: Miner }) {
             <span>{m.sending ? "Sending…" : batch.retry ? `Round closes in ${seconds}s` : `Sends in ${seconds}s`}</span></div>
         <button disabled={m.sending || m.spinning} onClick={m.sendNow}>{batch.retry ? "Send again" : "Send now"}</button>
         <button disabled={m.sending || m.spinning} onClick={m.discard}>Discard</button>
+    </div>;
+}
+
+/**
+ * THE PERSON'S OWN FROM MINING, ON THE MACHINE'S FACE: what their proofs are worth as the rounds stand
+ * (it grows as rounds they found a proof in are added), when it can be collected, and Collect.
+ */
+function Purse({ m, more }: { m: Miner; more: () => void }) {
+    const { me, state } = m;
+    if (m.inPractice || !m.account || !me || !state) return null;
+    const mine = (me.earned && me.token !== state.token ? 0n : me.earned) + inRounds(me, state.token);
+    const now = readyNow(me, state.token);
+    // (How long a proof takes to find, on average: one try in 2^target is one, at the tries a second this
+    // device last made.)
+    const target = m.rounds.find((r) => !!r)?.difficulty;
+    const every = target !== undefined && m.rate > 0 ? 2 ** target / m.rate : undefined;
+    const note = m.tooEarly ? <span role="status" className="early">Not yet{m.closes !== undefined && <>: your round closes at {timeOfDay(m.closes)}</>}. Nothing was taken.</span> :
+        m.collected && !mine ? <span role="status">Paid to your Wallet. If it shows there as waiting, accept it.</span> :
+        !m.canCollect ? <span>Find a proof to share {paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</span> :
+        m.closes === undefined ? <span>ready to collect</span> :
+        <span>{now > 0n ? `≈ ${paid(m, now, state.token)} ready · next ` : ""}round closes {timeOfDay(m.closes)}</span>;
+    return <div className="batch-line purse">
+        <div><strong title="What your proofs are worth as the rounds stand, not yet collected. A round's pot is shared among its proofs by size: it falls as others find proofs, and grows by a round's share for each new round you find one in.">Not yet collected: ≈ {paid(m, mine, state.token)}</strong>
+            {every !== undefined && target !== undefined && <span className="pace" title={`At the round's target of ${target} bits one try in ${(2 ** target).toLocaleString("en-US")} is a proof. At ${Math.round(m.rate).toLocaleString("en-US")} tries a second that is one about every ${span(every)} of mining, on average.`}>next proof ≈ {span(every)}</span>}
+            {note}</div>
+        <button className="claim" disabled={!m.canCollect || m.collecting} onClick={() => void m.collect()}>{m.collecting ? "Collecting…" : "Collect"}</button>
+        <button className="more" aria-label="Rewards: the figures in full" title="The figures in full" onClick={more}>i</button>
     </div>;
 }
 
@@ -244,6 +281,7 @@ export function App({ plugin, signIn, accountMenu }: Props) {
             <Cabinet miner={m} audio={audio} paused={!!panel} />
 
             <footer>
+                <Purse m={m} more={() => open("Rewards")} />
                 {!m.inPractice && <Waiting m={m} />}
                 <div className="instruments">
                     <Readout icon={<Cpu />} label="Tries" value={m.attempts.toLocaleString()} />

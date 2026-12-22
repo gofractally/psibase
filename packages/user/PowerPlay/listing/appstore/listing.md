@@ -39,8 +39,9 @@ by running the round's program itself, and the round's pot is divided
 by shares.
 
 **Rewards** shows what you earned and what you hold in rounds still
-open. **Collect** pays it to your balance once a round has closed,
-fourteen minutes after it opened.
+open, and when each round closes. **Collect** asks the network, which
+pays every round of yours that has closed, fourteen minutes after it
+opened; pressed sooner, it says when and takes nothing.
 
 ## Good to know
 

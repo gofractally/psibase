@@ -23,7 +23,7 @@ pub mod query;
 
 use api::ApiHandler;
 use picture::{Change, Part};
-use powerplay_core::{closed, share, window_of, MAX_BATCH};
+use powerplay_core::MAX_BATCH;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, live::Live, Error, Result};
 
 struct PowerPlay;
@@ -106,49 +106,17 @@ impl ApiHandler for PowerPlay {
 
     async fn collect(&self) -> Result<String> {
         own_view_only()?;
-        let user = signed_in()?;
-        let account = picture::number_of(&user)
-            .map(psibase::AccountNumber::new)
-            .ok_or_else(|| Error::new("the account's name is no account's"))?;
+        signed_in()?;
         picture::ensure(&[Part::Mine].into_iter().collect()).await?;
         let mine = picture::mine().map_err(Error::new)?;
-        // The rounds that take no more wins, by this device's clock less
-        // a margin: a round the chain still reads as open would fail all.
-        let now =
-            window_of(((pcp::now_ms() / 1000) as u32).saturating_sub(api::CLOSED_MARGIN_SECONDS));
-        let credits: Vec<(u32, picture::Stake)> = mine
-            .held
-            .iter()
-            .filter(|(window, _)| closed(**window, now))
-            .take(api::MAX_CREDITS)
-            .map(|(window, stake)| (*window, *stake))
-            .collect();
-        let mut actions = Vec::new();
-        // What is earned in another token than a round to credit is paid
-        // first: the service keeps one amount an account, in one token.
-        let other = mine.earned != 0
-            && credits.iter().any(|(_, stake)| {
-                stake.token != mine.token && share(stake.pot, stake.weight, stake.total) != 0
-            });
-        if other {
-            actions.push(("claim", psio::to_pssz(&())));
-        }
-        // The service's `credit(window, account)`.
-        for (window, _) in &credits {
-            actions.push(("credit", psio::to_pssz(&(*window, account))));
-        }
-        let credited: u64 = credits
-            .iter()
-            .map(|(_, stake)| share(stake.pot, stake.weight, stake.total))
-            .sum();
-        // The service's `claim()`: it fails where nothing is earned.
-        if credited != 0 || (mine.earned != 0 && !other) {
-            actions.push(("claim", psio::to_pssz(&())));
-        }
-        if actions.is_empty() {
+        // No share in any round and nothing earned: nothing can come of
+        // it at any time, and nothing is sent.
+        if mine.earned == 0 && mine.held.is_empty() {
             return Err(Error::new(api::NOTHING));
         }
-        act(actions, Change::Collecting).await
+        // The service's `collect()`. Which rounds are closed is judged
+        // there, at the block's time: no clock is read here.
+        act(vec![("collect", psio::to_pssz(&()))], Change::Collecting).await
     }
 }
 
@@ -160,9 +128,10 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
     let user = host::user();
     picture::user_is(&user);
     let opened = reader.just_opened();
-    // (Each round reads what the round before noted; a query selects a
-    // fixed set of parts, so the second round has all of it. The bound is
-    // for a part that goes stale while another is read.)
+    // (Each round reads what the round before noted. `latest` selects
+    // the rounds the head names, so it has all of it in the third round;
+    // every other field in the second. The bound is for a part that goes
+    // stale while another is read.)
     for round in 0..4 {
         let root = query::Root::new(user.clone());
         let answer =

@@ -188,6 +188,20 @@ impl T<'_> {
             None => Ok(r.get().unwrap()),
         }
     }
+    /// The account asks for all that is its own by now: the amount paid, or the refusal.
+    fn collect(&self, account: AccountNumber) -> Result<u64, String> {
+        let r = Wrapper::push_from(self.chain, account).collect();
+        match r.trace.error_text() {
+            Some(error) => Err(error),
+            None => Ok(r.get().unwrap()),
+        }
+    }
+    /// `account` wins once in the round, alone or not: the win's weight.
+    fn win(&self, round: &Round, account: AccountNumber) -> u64 {
+        let (nonce, weight) = self.wins(round, account, 0, 1)[0];
+        assert_eq!(self.submit(account, round.window, &[nonce]), Ok(weight));
+        weight
+    }
     /// The service's UI events since they were last taken: who is sent each, and what it says.
     fn said(&self) -> Vec<Said> {
         self.chain
@@ -815,6 +829,154 @@ fn a_pot_is_shared_by_weight_and_nothing_is_kept_of_a_paid_round(
         .get()?;
     assert_eq!(t.claim(bob), Ok(shares[1]));
     assert_eq!((t.balance(bob) - before.0, t.owed()), (shares[1], 0));
+    Ok(())
+}
+
+const NOT_CLOSED: &str = "none of your rounds has closed yet";
+
+#[psibase::test_case(packages("Tokens", "PowerPlay"))]
+fn collect_pays_what_the_blocks_time_says_is_closed_and_nothing_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    let first = t.open(alice);
+    let w = first.window;
+    let (mine, his) = (t.win(&first, alice), t.win(&first, bob));
+    let share_first = share(POT, mine, mine + his);
+
+    // The round takes wins: nothing is collected, and the refusal leaves
+    // everything as it was (it costs the sender nothing of the pot or of
+    // what it holds).
+    let before = (t.balance(alice), t.balance(MINE), t.held(w, alice));
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    assert_eq!(
+        (t.balance(alice), t.balance(MINE), t.held(w, alice)),
+        before
+    );
+    // In the window after its own it still takes wins. Alice wins in
+    // that window's round too.
+    t.next_window();
+    let second = t.open(alice);
+    let alone = t.win(&second, alice);
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    assert_eq!(
+        (t.balance(alice), t.balance(MINE), t.earned(alice)),
+        (before.0, before.1, 0)
+    );
+
+    // The first block of the window two after its own: the first round
+    // is closed and paid, the second is left as it is.
+    t.next_window();
+    t.said();
+    assert_eq!(t.collect(alice), Ok(share_first));
+    assert_eq!(
+        (t.balance(alice), t.balance(MINE), t.earned(alice), t.owed()),
+        (before.0 + share_first, before.1 - share_first, 0, 0)
+    );
+    assert_eq!(t.held(w, alice), None);
+    assert_eq!(t.held(w + 1, alice).map(|held| held.weight), Some(alone));
+    // Alice is told what `credit` and `claim` tell; nobody else anything
+    // (bob still holds his share of the round, so it is not gone).
+    let gone = PowerPlayUi::Held {
+        window: w,
+        account: alice,
+        weight: 0,
+        next: 0,
+        token: 0,
+        pot: 0,
+        total: 0,
+    };
+    let earned = |amount| PowerPlayUi::Earned {
+        account: alice,
+        token: t.token,
+        amount,
+    };
+    assert_eq!(
+        t.said(),
+        vec![
+            (Some(vec![alice]), earned(share_first)),
+            (Some(vec![alice]), gone),
+            (Some(vec![alice]), earned(0)),
+        ]
+    );
+    // Asked again at once: the second round still takes wins.
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    t.next_window();
+    assert_eq!(t.collect(alice), Ok(POT));
+    assert_eq!(t.held(w + 1, alice), None);
+    // Bob, who never asked, is paid his share of the first round whenever he does.
+    assert_eq!(t.collect(bob), Ok(share(POT, his, mine + his)));
+    assert_eq!(t.collect(bob), Err(NOT_CLOSED.to_string()));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "PowerPlay"))]
+fn collect_takes_eight_rounds_at_a_time_and_one_token(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let t = setup(&chain, MIN_DIFFICULTY)?;
+    let (alice, issuer) = (account!("alice"), account!("mint"));
+    // Alice wins alone in nine rounds, one a window.
+    let mut windows = Vec::new();
+    for _ in 0..9 {
+        let round = t.open(alice);
+        t.win(&round, alice);
+        windows.push(round.window);
+        t.next_window();
+    }
+    // A tenth round is paid in another token.
+    let m = tokens::Wrapper::push_from(&chain, issuer);
+    let other = m
+        .create(Precision::new(4).unwrap(), (1_000 * POT).into())
+        .get()?;
+    m.mint(other, (10 * POT).into(), memo()).get()?;
+    for account in [MINE, alice] {
+        let a = tokens::Wrapper::push_from(&chain, account);
+        a.accept(other).get()?;
+        a.setState(other, 1).get()?;
+    }
+    m.transfer(
+        other,
+        Address::own(issuer),
+        Address::own(MINE),
+        (2 * POT).into(),
+        memo(),
+        vec![],
+        tokens::TransferFlags::NONE,
+        tokens::Terms::NONE,
+    )
+    .get()?;
+    Wrapper::push_from(&chain, MINE).setPot(other, POT).get()?;
+    let tenth = t.open(alice);
+    assert_eq!(tenth.token, other);
+    t.win(&tenth, alice);
+    t.next_window();
+    t.next_window();
+
+    // All ten are closed. The oldest eight are paid, in the first token.
+    let before = t.balance(alice);
+    assert_eq!(t.collect(alice), Ok(8 * POT));
+    assert_eq!(t.balance(alice) - before, 8 * POT);
+    assert!(windows[..8].iter().all(|w| t.held(*w, alice).is_none()));
+    assert!(t.held(windows[8], alice).is_some() && t.held(tenth.window, alice).is_some());
+    // Then the ninth: the tenth is in another token, and waits once more.
+    assert_eq!(t.collect(alice), Ok(POT));
+    assert!(t.held(tenth.window, alice).is_some());
+    let had = tokens::Wrapper::push_from(&chain, alice)
+        .getBalance(other, alice)
+        .get()?
+        .value;
+    assert_eq!(t.collect(alice), Ok(POT));
+    assert_eq!(
+        tokens::Wrapper::push_from(&chain, alice)
+            .getBalance(other, alice)
+            .get()?
+            .value
+            - had,
+        POT
+    );
+    assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
     Ok(())
 }
 

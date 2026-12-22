@@ -516,6 +516,8 @@
     white-space: nowrap;
 }
 .batch-line button:disabled { opacity: .55 }
+.purse strong { font-size: 15px }
+.purse .more { border-radius: 50%; padding: 2px 9px; font-style: italic; font-family: Georgia, serif }
 .batch-line button:enabled:hover { background: #755322 }
 .winners summary { color: var(--gold); cursor: pointer }
 .winners div { display: flex; justify-content: space-between; gap: 6px; padding-top: 5px; font-size: 14px }

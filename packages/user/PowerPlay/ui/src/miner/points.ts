@@ -23,6 +23,12 @@ for (let a = 0; a < symbols.length; ++a) {
     }
 }
 
+/** A picture's match as the pay table writes it ("2 × Cherries", "3 × Bell"); empty where no symbol repeats. */
+export function matchName([a, b, c]: Reels) {
+    const repeated = a === b || a === c ? a : b === c ? b : -1;
+    return repeated < 0 ? "" : `${a === b && b === c ? 3 : 2} × ${symbols[repeated]}`;
+}
+
 export function slotResult(slot: number, selector = 0n) {
     if (!Number.isInteger(slot) || slot < 0 || slot >= SLOT_COUNT) throw new Error("Invalid slot index.");
     let award = 0;

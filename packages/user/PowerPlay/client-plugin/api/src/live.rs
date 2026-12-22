@@ -11,11 +11,13 @@
 //! query service answers and its UI events keep current), or DERIVED
 //! (worked out by the plugin from what the service says).
 //!
-//! NO FIELD DEPENDS ON WHEN IT IS ASKED. The plugin reads no clock for a
-//! query, and reads nothing because time passed. Which window is "now" is
-//! the asker's to work out from its own clock (`State.windowSeconds`);
-//! it names the windows it means (`rounds(windows)`), and asks again
-//! with the next when its clock has passed `Round.closesAt`.
+//! NO FIELD DEPENDS ON WHEN IT IS ASKED, and none on any clock. The
+//! plugin reads no clock, and reads nothing because time passed. Which
+//! rounds are current is the chain's to say: `latest` is the newest round
+//! the chain has opened and the round of the window before it, and it
+//! changes when the service says a round was opened. Whether a round has
+//! closed is said only where the chain has said so (`Stake.closed`); a
+//! time (`closesAt`) is the chain's own figure for a person to read.
 //!
 //! All amounts are whole numbers of the token's smallest unit. A hash is
 //! bytes.
@@ -87,6 +89,15 @@ pub struct Stake {
     /// count. Their weight is not in `weight` or `share` until it has.
     /// Derived.
     pub sending: u32,
+    /// From when the round takes no more wins, in seconds since 1970:
+    /// the end of the window after its own. Derived.
+    pub closes_at: u64,
+    /// The chain has said the round takes no more wins: a round two or
+    /// more windows later was opened. False says only that the chain has
+    /// not said so yet (while nobody opens a round nothing says it); the
+    /// service judges a `collect` at its own block's time either way.
+    /// Derived.
+    pub closed: bool,
 }
 
 /// A round: the window it is of, what a try in it is made from, and how

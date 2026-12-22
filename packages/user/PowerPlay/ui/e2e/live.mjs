@@ -15,7 +15,7 @@
 //      round's target, and what they are worth as the round stands;
 //   5. a phone's width: nothing of the page is wider than the window.
 // WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
-//   6. the round closes: Collect can be pressed by itself, as it closes (nothing loaded again); pressed, what closed is
+//   6. the round closes (the chain's figure, which the page shows as a time): pressed then, what closed is
 //      paid, and again when a second round closes (the walk's proofs can be in two rounds); then nothing is
 //      left earned or in open rounds, and what the Wallet's own page then says of the account is printed.
 // WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
@@ -216,10 +216,10 @@ const closePanel = async () => { await view.locator("dialog[open] .close").click
 const figures = async () => Object.fromEntries(await view.locator("dialog[open] dl.proof").evaluate((list) => { const out = []; for (const dt of list.querySelectorAll("dt")) out.push([dt.textContent.trim(), dt.nextElementSibling?.textContent.trim() ?? ""]); return out; }).catch(() => []));
 const amountOf = (text) => Number((/([\d,]+(?:\.\d+)?)/.exec(text ?? "")?.[1] ?? "NaN").replaceAll(",", ""));
 await panel("Rewards");
-const first = await until("Rewards, with what a round shares", async () => { const f = await figures(); return f["Each round"] && f["Earned"] !== "…" ? f : undefined; }, 30000);
+const first = await until("Rewards, with what a round shares", async () => { const f = await figures(); return f["Each round"] && f["Ready now"] !== "…" ? f : undefined; }, 30000);
 const coin = (/[\d.,]+\s+(\S+)/.exec(first["Each round"]) ?? [])[1] ?? "";
 check("Rewards says what a round shares, how often, in the network's token", amountOf(first["Each round"]) > 0 && /every 7 minutes/.test(first["Each round"]) && coin !== "" && coin !== "tokens", first["Each round"]);
-check("nothing is earned yet", amountOf(first["Earned"]) === 0 && amountOf(first["In open rounds"]) === 0, `Earned ${first["Earned"]}; In open rounds ${first["In open rounds"]}`);
+check("nothing is earned yet", amountOf(first["Ready now"]) === 0 && amountOf(first["Not yet collected"]) === 0, `Ready now ${first["Ready now"]}; Not yet collected ${first["Not yet collected"]}`);
 if (shots) await home.screenshot({ path: path.join(shots, "rewards-before.png") });
 await closePanel();
 say(`3. THE PAGE under Home: ${await mode()}; a round shares ${first["Each round"]}`);
@@ -234,7 +234,7 @@ const answerHome = async () => {
     if (await yes.isVisible().catch(() => false)) { await yes.click().catch(() => {}); return true; }
     return false;
 };
-const line = async () => words(await view.locator(".batch-line").first().innerText().catch(() => ""));
+const line = async () => words(await view.locator(".batch-line:not(.purse)").first().innerText().catch(() => ""));
 // (A figure with at most four decimal places, as a whole number of ten-thousandths: points and shares are both.)
 const units = (text) => { const [whole, part = ""] = (text ?? "").replaceAll(",", "").split("."); return /^\d+$/.test(whole) && /^\d{0,4}$/.test(part) ? Number(whole) * 10000 + Number(part.padEnd(4, "0")) : NaN; };
 const figure = (n) => `${Math.floor(n / 10000).toLocaleString("en-US")}${n % 10000 ? "." + String(n % 10000).padStart(4, "0").replace(/0+$/, "") : ""}`;
@@ -242,7 +242,7 @@ const figure = (n) => `${Math.floor(n / 10000).toLocaleString("en-US")}${n % 100
 const meter = async () => units((/([\d,.]+)\s*$/.exec((await view.locator(".meter .counter").getAttribute("aria-label")) ?? "") ?? [])[1]);
 // (What a spin's line says it won.)
 const read = (message) => {
-    const points = /^\+([\d,.]+) points/.exec(message), proofs = /(?:(\d+) proofs of work|Proof of work)\s+·\s+([\d,.]+) shares?/.exec(message);
+    const points = /(?:^|· )\+([\d,.]+) points/.exec(message), proofs = /(?:(\d+) proofs of work|Proof of work)\s+·\s+([\d,.]+) shares?/.exec(message);
     return { message, points: points ? units(points[1]) : 0, proofs: proofs ? Number(proofs[1] ?? 1) : 0, shares: proofs ? units(proofs[2]) : 0 };
 };
 const began = Date.now();
@@ -281,6 +281,7 @@ const proven = spins.filter((spin) => spin.proofs), paying = spins.filter((spin)
 const found = proven.reduce((sum, spin) => sum + spin.proofs, 0), sharesFound = proven.reduce((sum, spin) => sum + spin.shares, 0), pointsWon = paying.reduce((sum, spin) => sum + spin.points, 0);
 say(`   ${spins.length} spins in ${((Date.now() - began) / 1000).toFixed(0)} s (last ${tries} tries at ${rate}): ${proven.length} with a proof, ${paying.length} paid points`);
 for (const spin of proven) say(`      "${spin.message}"`);
+check("a paying spin's line names what it landed", paying.every((spin) => /^[23] × \w+ · \+/.test(spin.message)), paying.map((spin) => /^[^+]*/.exec(spin.message)[0].trim()).join(" | "));
 check("a proof is an occasional find, not every spin's", proven.length >= 3 && proven.length < spins.length, `${proven.length} of ${spins.length} spins; the first at spin ${foundAfter}`);
 check("a proof says its size: how many times it beats the target", proven.every((spin) => spin.shares >= 10000 * spin.proofs) && /PROOF OF WORK [\d,.]+× \+[\d,.]+ pts/.test(overlay), `over the reels: "${overlay}"; sizes ${proven.map((spin) => figure(spin.shares)).join(", ")}`);
 // (The last spin found one. What it landed on the reels is in Spin details.)
@@ -312,20 +313,47 @@ const sent = Date.now();
 const taken = await until("the page to say the proofs are taken", async () => { if (await answerHome()) asked += 1; const said = await line(); if (/taken/.test(said) && !/waiting/.test(said)) return said; }, 60000, 200);
 const took = /([\d,.]+) shares? taken · ([\d,]+) proofs?/.exec(taken) ?? [];
 check("the network took them, at the sizes the spins said", units(took[1]) === sharesFound && Number(took[2]) === found, `"${taken}" ${pressed ? `${((Date.now() - sent) / 1000).toFixed(1)} s after the press` : "sent by the page itself, nothing pressed"}; the spins said ${found} proof(s), ${figure(sharesFound)} shares; Home asked ${asked} time(s)`);
+// (THE MACHINE'S FACE says what the person's proofs are worth and when the round closes, and has Collect:
+// nothing needs opening to see it or to collect.)
+const purse = await until("the machine's face to say the person's share", async () => { const said = words(await view.locator(".purse").innerText().catch(() => "")); return amountOf((/≈ ([\d,.]+)/.exec(said) ?? [])[1]) > 0 ? said : undefined; }, 30000, 250);
+// (How long to the next proof, from the tries a second the page shows and the round's target: 2^bits tries.)
+const pace = /next proof ≈ (\d+) (s|min)/.exec(purse) ?? [];
+const expected = 2 ** lastBits / amountOf(rate);
+check("the machine's face says how long a proof takes at this rate and target", pace[2] === "s" && Math.abs(Number(pace[1]) - Math.max(1, Math.round(expected))) <= 1, `"next proof ≈ ${pace[1] ?? "-"} ${pace[2] ?? ""}"; ${rate} at ${lastBits} bits is one every ${expected.toFixed(1)} s`);
+check("the machine's face says what is not yet collected and when the round closes, with Collect beside it", /Not yet collected: ≈/.test(purse) && purse.includes(coin) && /round closes \d{1,2}:\d{2}/.test(purse) && await view.locator(".purse .claim").isEnabled(), `"${purse}"`);
 await panel("Rewards");
-const after = await until("Rewards, with a share of the open round", async () => { const f = await figures(); return amountOf(f["In open rounds"]) > 0 ? f : undefined; }, 30000);
-check("Rewards says what they are worth as the round stands", amountOf(after["In open rounds"]) > 0 && after["In open rounds"].includes(coin), `In open rounds ${after["In open rounds"]}`);
+const after = await until("Rewards, with a share of the open round", async () => { const f = await figures(); return amountOf(f["Not yet collected"]) > 0 ? f : undefined; }, 30000);
+check("Rewards says what they are worth as the round stands", amountOf(after["Not yet collected"]) > 0 && after["Not yet collected"].includes(coin), `Not yet collected ${after["Not yet collected"]}`);
 // (The chain's own figure of the person's shares in the round shown. Where every proof of this walk is
 // in that round, it is the sum of the sizes the spins said: the chain weighs a find as the page does.)
 const [, mine, all] = /([\d,.]+) of ([\d,.]+) this round/.exec(after["Your shares"] ?? "") ?? [];
 const inRound = Number((/([\d,]+) proofs?/.exec(after["This round"] ?? "") ?? [])[1]);
 const bits = Number((/target (\d+) bits/.exec(after["This round"] ?? "") ?? [])[1]);
 check("Rewards says the person's shares of the round, and the round's target", units(mine) > 0 && units(mine) <= units(all) && bits >= 14 && (inRound !== found || units(mine) === sharesFound), `Your shares ${after["Your shares"] ?? "-"}; This round: ${after["This round"] ?? "-"}${inRound === found ? "; all of this walk's are in it, and the chain's figure is the spins' sum" : "; this walk's are in two rounds"}`);
-check("Collect waits for the round to close", await view.locator("dialog[open] .claim").isDisabled());
+// (WHEN A ROUND CLOSES IS THE CHAIN'S TO SAY. A round takes wins through the window after its own; the
+// page shows the chain's figure for it as a time of day and reads no clock of its own. The first of this
+// walk's rounds to close: the last find's round, or the one before where the finds are in two rounds.)
+const WINDOW = 420000;
+const hm = (text) => (/(\d{1,2}):(\d{2})/.exec(text ?? "") ?? []).slice(1, 3).map(Number).join(":");
+const clock = (ms) => { const d = new Date(ms); return `${d.getHours() % 12 || 12}:${d.getMinutes()}`; };
+const shownClose = [1, 2].map((k) => (lastRound + k) * WINDOW).find((ms) => clock(ms) === hm(after["Next round closes"]));
+check("Rewards says when the person's first round closes: the chain's figure", lastRound > 0 && shownClose > 0, `Next round closes ${after["Next round closes"] ?? "-"}; the last find was in round ${lastRound}, which closes at ${clock((lastRound + 2) * WINDOW)}`);
+const closesMs = shownClose ?? (lastRound + 2) * WINDOW, closesAt = new Date(closesMs);
+// (Collect can be pressed whenever a share is held: the chain judges. Pressed before the close it is
+// refused in words that say when, and nothing changes.)
+const claimNow = view.locator("dialog[open] .claim");
+check("Collect can be pressed while a share is held", await claimNow.isEnabled());
+let early = "";
+if (Date.now() < closesMs - 30000) {
+    await claimNow.click();
+    early = await until("the page to say it is too early", async () => { if (await answerHome()) asked += 1; return words(await view.locator("dialog[open] .early").innerText().catch(() => "")) || undefined; }, 60000, 250);
+    const still = await figures();
+    check("pressed before the round closed: refused in words that say when, and nothing is taken", /Not yet/.test(early) && hm(early) === hm(after["Next round closes"]) && still["Ready now"] === after["Ready now"] && still["Not yet collected"] === after["Not yet collected"], `"${early}"; Ready now ${still["Ready now"]}, Not yet collected ${still["Not yet collected"]}`);
+} else say("   (the round closes in under half a minute: the early press is not made in this walk)");
 if (shots) await home.screenshot({ path: path.join(shots, "rewards-after.png") });
 await storeShot(3);
 await closePanel();
-say(`4. MINING: ${taken}; in open rounds ${after["In open rounds"]}`);
+say(`4. MINING: ${taken}; not yet collected ${after["Not yet collected"]}`);
 
 // 5. a phone's width
 await home.setViewportSize({ width: 390, height: 844 });
@@ -337,42 +365,42 @@ await home.setViewportSize({ width: VW, height: VH });
 say(`5. a phone's width: the page is ${wide.width} wide`);
 
 // 6. the rounds close; Collect. (This walk's proofs can be in two rounds: the one it began in and the next.
-// Collect pays what has closed; what is in a round still open waits and is collected when that one closes.)
+// Collect pays what the chain says has closed; what is in a round still open is paid by a later press.
+// Nobody else mines on this chain, so nothing tells the page that a round closed: the person, here the
+// walk with its own watch, presses once the time the page showed has come, and the chain judges.)
 if (process.env.WALK_LATER === "1") {
     await panel("Rewards");
     const claim = view.locator("dialog[open] .claim");
-    const waitFrom = Date.now();
-    say("6. waiting for the round to close (up to fifteen minutes, and seven more for a second round; nothing is pressed or loaded again)...");
+    say(`6. waiting for the round to close at ${closesAt.toTimeString().slice(0, 8)}, and seven minutes more for a second round (nothing is loaded again)...`);
     const presses = [];
-    let left = NaN, lit = NaN;
+    let left = NaN, late = NaN;
     for (let press = 0; press < 3 && left !== 0; ++press) {
-        await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 1000);
-        if (press === 0) lit = Date.now();
-        const waited = ((Date.now() - waitFrom) / 60000).toFixed(1);
+        const closed = closesMs + press * WINDOW;
+        await home.waitForTimeout(Math.max(0, closed + 2000 - Date.now()));
         const before = await figures();
         await claim.click();
-        const paid = await until("what the closed round paid to be collected", async () => { if (await answerHome()) asked += 1; const f = await figures(); return amountOf(f["Earned"]) === 0 && amountOf(f["In open rounds"]) < amountOf(before["Earned"]) + amountOf(before["In open rounds"]) ? f : undefined; }, 60000, 250);
-        left = amountOf(paid["In open rounds"]);
-        presses.push(`after ${waited} min: Earned ${before["Earned"]}, In open rounds ${before["In open rounds"]}; pressed: Earned ${paid["Earned"]}, In open rounds ${paid["In open rounds"]}`);
+        const paid = await until("what the closed round paid to be collected", async () => { if (await answerHome()) asked += 1; const f = await figures(); return amountOf(f["Ready now"]) === 0 && amountOf(f["Not yet collected"]) < amountOf(before["Ready now"]) + amountOf(before["Not yet collected"]) ? f : undefined; }, 60000, 250);
+        if (press === 0) late = Date.now() - closed;
+        left = amountOf(paid["Not yet collected"]);
+        presses.push(`${((Date.now() - closed) / 1000).toFixed(1)} s after the close: Ready now ${before["Ready now"]}, Not yet collected ${before["Not yet collected"]}; pressed: Ready now ${paid["Ready now"]}, Not yet collected ${paid["Not yet collected"]}`);
     }
-    check("Collect could be pressed once a round closed, by itself", presses.length > 0, presses[0]);
-    // (A round takes no more wins from the start of the window two after its own, and the page allows a
-    // device's clock fifteen seconds. Nobody plays on this page meanwhile: it has to notice by itself.
-    // Where this walk's finds are in two rounds the first to close is not known here, and the measure is
-    // from the start of the window Collect lit up in.)
-    const WINDOW = 420000, ALLOWED = 15000, oneRound = inRound === found && lastRound > 0;
-    const late = lit - (oneRound ? (lastRound + 2) * WINDOW : Math.floor(lit / WINDOW) * WINDOW) - ALLOWED;
-    check("Collect lit up as the round closed, not a window later", late >= -1000 && late < 30000, `${((late + ALLOWED) / 1000).toFixed(1)} s after ${oneRound ? `round ${lastRound} closed` : "a round closed (a window began; this walk's finds are in two rounds)"}; the page allows a device's clock 15 s`);
+    check("pressed once the round had closed by the chain's figure, Collect paid", presses.length > 0 && late < 30000, presses[0]);
     check("collected: nothing is left earned or in open rounds", left === 0, `${presses.length} press(es): ${presses.join(" | ")}`);
     const alert = words(await view.locator("dialog[open] [role=alert]").innerText().catch(() => ""));
     check("no refusal is said", alert === "", alert);
     if (shots) await home.screenshot({ path: path.join(shots, "collected.png") });
     await closePanel();
+    const faceAfter = words(await view.locator(".purse").innerText().catch(() => ""));
+    check("the machine's face says where the amount went", /Paid to your Wallet/.test(faceAfter), `"${faceAfter}"`);
+    if (shots) await home.screenshot({ path: path.join(shots, "face-after.png") });
     // (What the Wallet's own page then says of the account: printed, for a person to read.)
     await home.goto(`${HOME}/@tokens/`);
     const wallet = await until("the Wallet's page in Home", async () => home.frames().find((f) => hostOf(f) === `tokens.${root}`), 30000);
     await home.waitForTimeout(4000);
-    say(`   the Wallet's page says: "${words(await wallet.locator("body").innerText().catch(() => "")).slice(0, 400)}"`);
+    const walletSays = words(await wallet.locator("body").innerText().catch(() => ""));
+    say(`   the Wallet's page says: "${walletSays.slice(0, 400)}"`);
+    // (A new account's balance is the 100 it was given: mining, the refused press and collecting took none of it.)
+    check("nothing was taken from the person's balance", /Yours 100\.0000/i.test(walletSays), (/Yours [\d,.]+/i.exec(walletSays) ?? ["-"])[0]);
     if (shots) await home.screenshot({ path: path.join(shots, "wallet.png") });
 }
 

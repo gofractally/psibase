@@ -20,6 +20,15 @@ type Query {
     windows: [Int!]!
   ): [Round]
   """
+  The newest round the chain has opened and the round of the window
+  before it, newest first: null in its place where that window has
+  no round (none was opened, or it is paid and nothing is kept of
+  it). Empty: mining has not been started, or no round was opened
+  yet. It changes when the service says a round was opened: the
+  asker names no window and needs no clock.
+  """
+  latest: [Round]!
+  """
   The signed-in person's own: what they have earned and is not yet
   paid, and what they hold in rounds not yet credited to them. It
   fails with `not-signed-in` if nobody is signed in.
@@ -122,6 +131,19 @@ type Stake {
   Derived.
   """
   sending: Int!
+  """
+  From when the round takes no more wins, in seconds since 1970:
+  the end of the window after its own. Derived.
+  """
+  closesAt: UInt64!
+  """
+  The chain has said the round takes no more wins: a round two or
+  more windows later was opened. False says only that the chain has
+  not said so yet (while nobody opens a round nothing says it); the
+  service judges a `collect` at its own block's time either way.
+  Derived.
+  """
+  closed: Boolean!
 }
 
 """

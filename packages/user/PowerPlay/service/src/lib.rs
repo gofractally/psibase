@@ -212,7 +212,7 @@ pub mod service {
     use powerplay_core::ui::PowerPlayUi;
     use powerplay_core::{
         adjust, closed, round_seed, share, takes, weight, window_of, Hash, Ticket, MAX_BATCH,
-        MAX_DIFFICULTY, MIN_DIFFICULTY,
+        MAX_COLLECT, MAX_DIFFICULTY, MIN_DIFFICULTY,
     };
     use powerplay_generator::{generate, INPUT_BYTES, OUTPUT_BYTES};
     use psibase::services::setcode::Wrapper as SetCode;
@@ -583,15 +583,22 @@ pub mod service {
     #[action]
     fn credit(window: u32, account: AccountNumber) {
         let state = state();
-        let rounds = RoundTable::new();
-        let Some(mut round) = rounds.get_index_pk().get(&window) else {
+        let Some(round) = RoundTable::new().get_index_pk().get(&window) else {
             abort_message("no such round");
         };
         require(closed(window, now().window), "the round still takes wins");
-        let table = HeldTable::new();
-        let Some(held) = table.get_index_pk().get(&(window, account)) else {
+        let Some(held) = HeldTable::new().get_index_pk().get(&(window, account)) else {
             abort_message("the account holds nothing in that round");
         };
+        credit_held(&state, round, held);
+    }
+
+    /// What `credit` does once it has the closed round and what the
+    /// account holds in it.
+    fn credit_held(state: &State, mut round: Round, held: Held) {
+        let (window, account) = (held.window, held.account);
+        let rounds = RoundTable::new();
+        let table = HeldTable::new();
         let amount = share(round.pot, held.weight, round.weight);
         if amount > 0 {
             let earned = EarnedTable::new();
@@ -659,11 +666,66 @@ pub mod service {
     /// Refused: "you have nothing earned to claim".
     #[action]
     fn claim() -> u64 {
+        match pay_earned(get_sender()) {
+            Some(amount) => amount,
+            None => abort_message("you have nothing earned to claim"),
+        }
+    }
+
+    /// PAYS THE SENDER WHAT IS THEIRS BY NOW, in one transfer: first it
+    /// is credited its share of every round it holds something in that
+    /// takes no more wins AT THE TIME OF THE BLOCK BEING MADE (the oldest
+    /// first, at most 8 of them, and only rounds paid in the token of
+    /// what it has earned already; the rest are for the next `collect`),
+    /// then it is paid all it has earned. Answers the amount paid.
+    ///
+    /// The sender needs no clock: the chain decides which of its rounds
+    /// are closed. A round that still takes wins is left as it is.
+    ///
+    /// Emits what `credit` does for each round, then `Earned` with no
+    /// amount (to the sender) where something was paid.
+    ///
+    /// Refused: "none of your rounds has closed yet" (nothing was
+    /// earned and no round of the sender's is closed); and `credit`'s
+    /// "the pot does not hold this share: it is credited once the pot is
+    /// filled".
+    #[action]
+    fn collect() -> u64 {
         let account = get_sender();
+        let state = state();
+        let window = now().window;
+        let mut token = EarnedTable::read()
+            .get_index_pk()
+            .get(&account)
+            .map(|row| row.token);
+        let mine: Vec<Held> = HeldTable::read()
+            .get_index_by_account()
+            .range((account, 0)..=(account, u32::MAX))
+            .take_while(|held| closed(held.window, window))
+            .take(MAX_COLLECT)
+            .collect();
+        let mut credited = false;
+        for held in mine {
+            let round = RoundTable::read().get_index_pk().get(&held.window).unwrap();
+            // The service keeps one amount an account, in one token.
+            if *token.get_or_insert(round.token) != round.token {
+                break;
+            }
+            credit_held(&state, round, held);
+            credited = true;
+        }
+        match pay_earned(account) {
+            Some(amount) => amount,
+            None if credited => 0,
+            None => abort_message("none of your rounds has closed yet"),
+        }
+    }
+
+    /// Pays `account` all it has earned, in one transfer, and says so to
+    /// it. None: it has nothing earned.
+    fn pay_earned(account: AccountNumber) -> Option<u64> {
         let earned = EarnedTable::new();
-        let Some(row) = earned.get_index_pk().get(&account) else {
-            abort_message("you have nothing earned to claim");
-        };
+        let row = earned.get_index_pk().get(&account)?;
         let owed = OwedTable::new();
         let mut total = owed.get_index_pk().get(&row.token).unwrap();
         total.amount -= row.amount;
@@ -689,6 +751,6 @@ pub mod service {
             amount: 0,
         }
         .emit(&[account]);
-        row.amount
+        Some(row.amount)
     }
 }

@@ -132,6 +132,54 @@ fn what_a_query_selects_is_read_once_and_parts_of_it_are_answered_from_memory() 
 }
 
 #[test]
+fn the_newest_rounds_and_what_is_closed_follow_the_chains_word_with_no_window_named() {
+    // Rounds 999 and 1,000 are open; alice holds something in 999.
+    let mut host = mined();
+    let query = Prepared::new(
+        "{ latest { window difficulty pot mine { weight } } me { rounds { window closesAt closed } } }",
+    );
+    let page = host.open(&query);
+    let (_, data) = shown(&mut host, &query, page);
+    let windows = |data: &Value| -> Vec<Value> {
+        data["latest"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|round| round["window"].clone())
+            .collect()
+    };
+    assert_eq!(windows(&data), vec![json!(1000), json!(999)]);
+    assert_eq!(data["latest"][1]["mine"]["weight"], 20_000);
+    // Round 999 takes wins through window 1,000, and the chain has said
+    // nothing later: it is not said closed, and its time is the chain's.
+    assert_eq!(
+        data["me"]["rounds"],
+        json!([{ "window": 999, "closesAt": 1001 * u64::from(WINDOW), "closed": false }])
+    );
+    let read = host.reads.len();
+
+    // Somebody opens the round of window 1,001. It is the newest now,
+    // said whole from the event; and a block of window 1,001 has been:
+    // round 999 takes no more wins. Nothing is read, and no clock.
+    host.next_block(vec![PowerPlayUi::Round {
+        window: 1001,
+        seed: [7; 32],
+        difficulty: 9,
+        program: [8; 32],
+        token: TOKEN,
+        pot: 3 * POT,
+    }]);
+    let (_, data) = shown(&mut host, &query, page);
+    assert_eq!(windows(&data), vec![json!(1001), json!(1000)]);
+    assert_eq!(
+        data["latest"][0],
+        json!({ "window": 1001, "difficulty": 9, "pot": 3 * POT, "mine": null })
+    );
+    assert_eq!(data["me"]["rounds"][0]["closed"], true);
+    assert_eq!(host.reads.len(), read);
+}
+
+#[test]
 fn everybodys_events_change_what_is_held_and_nothing_is_read() {
     let mut host = mined();
     let query = rounds();

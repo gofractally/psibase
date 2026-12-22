@@ -10,7 +10,7 @@ import { type MineData, mineQuery } from "@/generated/mine.pql";
 import { type PlayData, playQuery } from "@/generated/play.pql";
 import { type Answer, WAITING, watch } from "@/lib/live";
 import { type PowerPlayPlugin, u64, why } from "@/lib/plugin";
-import { closedAt, collectable, firstNonce, roundToMine, WINDOW_SECONDS, windowEnd, windowOf, workOf } from "@/lib/rounds";
+import { closes, collectable, firstNonce, NOT_CLOSED, ready, roundToMine, windowOf, workOf } from "@/lib/rounds";
 import { type Batch, combine, deadline, dueAt, expiry, MIN_WINDOW_MS, sendAt } from "@/miner/batch";
 import { localPayline } from "@/miner/points";
 import { MAX_BATCH, practiceWork, type Progress, SETTLE_MS, SPIN_MS, type SpinResult, type Work, type WorkerReply, type WorkerRequest } from "@/miner/spin";
@@ -62,7 +62,6 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
     const [work, setWork] = useState<Work | null>(null);
     const [play, setPlay] = useState<Answer<PlayData>>(WAITING);
     const [own, setOwn] = useState<Answer<MineData>>(WAITING);
-    const [windowNow, setWindowNow] = useState(() => windowOf(Date.now()));
     const [attempts, setAttempts] = useState(0);
     const [rate, setRate] = useState(0);
     const [strength, setStrength] = useState(0);
@@ -71,13 +70,14 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
     const [pending, setPending] = useState<Batch | null>(null);
     const [sending, setSending] = useState(false);
     const [collecting, setCollecting] = useState(false);
+    const [tooEarly, setTooEarly] = useState(false);
+    const [collected, setCollected] = useState(false);
     const [points, setPoints] = useState(0);
     const [localOnly, setLocalOnly] = useState(practice);
     const [networkIssue, setNetworkIssue] = useState("");
     const [result, setResult] = useState<SpinResult | null>(null);
     const [failure, setFailure] = useState("");
     const account = session?.status === "live" ? (session.user ?? "") : "";
-    const seconds = play.data?.state?.windowSeconds ?? WINDOW_SECONDS;
 
     const active = useRef<AbortController | null>(null);
     const worker = useRef<Worker | null>(null);
@@ -153,17 +153,6 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
         };
     }, [live, stop, retain]);
 
-    // THE WINDOW OF NOW MOVES ON: the page then means another question (the rounds of other windows).
-    useEffect(() => {
-        const now = windowOf(Date.now(), seconds);
-        if (now !== windowNow) {
-            setWindowNow(now);
-            return;
-        }
-        const timer = setTimeout(() => setWindowNow(windowOf(Date.now(), seconds)), Math.max(250, windowEnd(windowNow, seconds) - Date.now() + 250));
-        return () => clearTimeout(timer);
-    }, [windowNow, seconds]);
-
     const wake = () => {
         for (const waiter of waiters.current.splice(0)) waiter();
     };
@@ -176,8 +165,8 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
             wake();
         };
         if (!live) return tell(WAITING);
-        return watch(live, playQuery, { windows: [windowNow, windowNow - 1] }, tell);
-    }, [live, windowNow]);
+        return watch(live, playQuery, {}, tell);
+    }, [live]);
 
     // The person's own: asked while somebody is signed in.
     useEffect(() => {
@@ -227,7 +216,7 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
                 if (playNow.current.data && !playNow.current.data.state) throw new Error(NOT_STARTED);
                 return null;
             }
-            const pick = () => roundToMine(playNow.current.data?.rounds, Date.now());
+            const pick = () => roundToMine(playNow.current.data?.latest, Date.now());
             let round = pick();
             const now = windowOf(Date.now(), state.windowSeconds);
             if (round?.window !== now && opened.current !== now) {
@@ -449,31 +438,29 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
         [live, liveWork, stop, retain, sendNow],
     );
 
-    /** THE ONE PRESS: the person's shares of the rounds that take no more wins are credited, and what is earned is paid. */
+    /**
+     * THE ONE PRESS: the chain pays the person their share of every round of theirs that has closed by
+     * its own block's time, and what they had earned. Pressed before any has, it refuses and takes nothing.
+     */
     const collect = useCallback(async () => {
         if (!live) return;
         setCollecting(true);
+        setTooEarly(false);
+        setCollected(false);
         try {
             await live.call("collect", {});
             setNetworkIssue("");
+            setCollected(true);
         } catch (error) {
-            setNetworkIssue(why(error));
+            const said = why(error);
+            if (said.includes(NOT_CLOSED)) setTooEarly(true);
+            else setNetworkIssue(said);
         } finally {
             setCollecting(false);
         }
     }, [live]);
 
     const me = account ? (own.data?.me ?? null) : null;
-
-    // A ROUND THE PERSON HAS A SHARE IN CLOSES: Collect can be pressed from then. On a page nobody is
-    // playing nothing else draws it again before the next window, seven minutes on.
-    const closing = closedAt(me ?? undefined, seconds);
-    const [, setClosed] = useState(0);
-    useEffect(() => {
-        if (closing === undefined || closing <= Date.now()) return;
-        const timer = setTimeout(() => setClosed(closing), closing - Date.now() + 50);
-        return () => clearTimeout(timer);
-    }, [closing]);
 
     return {
         account,
@@ -509,8 +496,8 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
         /** What mining runs by; null: not started on this network, or not yet answered. */
         state: play.data?.state ?? null,
         started: !play.data || !!play.data.state,
-        /** The rounds of the window of now and the one before, newest first; null where there is none. */
-        rounds: play.data?.rounds ?? [],
+        /** The newest round the chain has opened and the round of the window before it; null where there is none. */
+        rounds: play.data?.latest ?? [],
         /** Changes made elsewhere arrive by themselves. */
         followed: play.followed,
         /** Why what is shown of the chain may be missing, in the plugin's words. */
@@ -519,6 +506,15 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
         me,
         collect,
         collecting: collecting || !!me?.collecting,
-        canCollect: collectable(me ?? undefined, Date.now(), seconds),
+        /** The last press of Collect came before any round of the person's had closed: the chain said so. */
+        tooEarly,
+        /** The last press of Collect was paid: the amount went to the person's Wallet. */
+        collected,
+        /** Collect can be pressed: the chain judges, at its block's time, which rounds have closed. */
+        canCollect: collectable(me ?? undefined),
+        /** The chain has said there is something to collect. */
+        ready: ready(me ?? undefined),
+        /** When the person's first round not yet said closed closes (the chain's figure), in milliseconds since 1970. */
+        closes: closes(me ?? undefined),
     };
 }

@@ -23,14 +23,6 @@ pub mod live;
 
 pub const SERVICE: &str = "pwp";
 
-/// The most rounds one `collect` credits: the oldest first.
-pub const MAX_CREDITS: usize = 8;
-
-/// A round is taken as closed this long after the chain could first say
-/// so, by the device's clock: a `collect` sent while the chain still
-/// reads the round as open would fail whole.
-pub const CLOSED_MARGIN_SECONDS: u32 = 15;
-
 /// Words of a refusal, said before anything is sent.
 pub const NOT_YOURS: &str = "this is for PoWer Play's own view";
 pub const NO_WINS: &str = "1 to 16 wins at a time";
@@ -58,13 +50,16 @@ interface! {
         /// nonces)`, which runs the round's program for each and refuses
         /// all of them if one is no win). The transaction's id.
         fn submit(window: u32, nonces: Vec<u64>) -> String;
-        /// WHAT THE PERSON HAS WON IS PAID TO THEM, in one transaction:
-        /// their share of each round that can take no more wins (the
-        /// service's `credit(window, account)`, the oldest
-        /// [`MAX_CREDITS`] of them), then all they have earned (the
-        /// service's `claim`). It fails with [`NOTHING`], and sends
-        /// nothing, where no round of theirs is closed and nothing is
-        /// earned. The transaction's id.
+        /// WHAT THE PERSON HAS WON IS PAID TO THEM (the service's
+        /// `collect()`): their share of each round of theirs that takes
+        /// no more wins, the oldest eight at a time, then all they have
+        /// earned. WHICH ROUNDS ARE CLOSED IS THE CHAIN'S TO SAY, at the
+        /// time of its block: the plugin reads no clock, and this can be
+        /// asked at any moment. Asked before a round of theirs has
+        /// closed, with nothing earned, the service refuses in its own
+        /// words and nothing is paid or lost. It fails with [`NOTHING`],
+        /// and sends nothing, where the person holds a share in no round
+        /// and has nothing earned. The transaction's id.
         fn collect() -> String;
     }
 }

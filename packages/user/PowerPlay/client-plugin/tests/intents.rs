@@ -191,32 +191,23 @@ fn holding(windows: std::ops::RangeInclusive<u32>) -> Host {
     host
 }
 
-fn credit(window: u32) -> Step {
-    step("credit", &(window, account("alice")))
-}
-
 #[test]
-fn collecting_credits_the_rounds_that_take_no_more_wins_and_pays_what_is_earned() {
-    // The clock is at the first second of window 1,000: a round takes
-    // wins through the window after its own, so 998 is the last closed.
+fn collecting_asks_the_chain_which_rounds_are_closed_and_reads_no_clock() {
+    // A share of alice's in each of rounds 996 to 1,000, and 500 earned.
+    // Which of the rounds take no more wins is the chain's to say.
     let mut host = holding(996..=1000);
     host.node.earned.insert("alice".into(), (TOKEN, 500));
     let query = Prepared::new(PAGE);
     let page = host.open_with(&query, r#"{"w":[]}"#);
     host.shown(page);
 
-    // By the device's clock less a margin: a round the chain may still
-    // read as open is left for the next time.
     host.hold_transactions = true;
     let sent = host.intent("collect", &());
-    assert_eq!(
-        host.submitted,
-        vec![vec![credit(996), credit(997), step("claim", &())]]
-    );
+    assert_eq!(host.submitted, vec![vec![step("collect", &())]]);
     let item = host.shown(page);
     assert!(item.pending);
     assert_eq!(query.data(&item)["me"]["collecting"], true);
-    // Applied, and the service's events say it: paid, and two rounds less.
+    // Applied, and the service's events say what it judged: paid, and two rounds less.
     let block = host.applied();
     assert!(host.reply(sent).unwrap().is_ok());
     for window in [996, 997] {
@@ -262,32 +253,21 @@ fn collecting_credits_the_rounds_that_take_no_more_wins_and_pays_what_is_earned(
     );
     assert_eq!(data["me"]["rounds"].as_array().unwrap().len(), 3);
 
-    // The margin over, 998 is closed too.
+    // Whatever the device's clock says, the same one action is sent.
     host.hold_transactions = false;
-    host.clock(1_000 * WINDOW + api::CLOSED_MARGIN_SECONDS - 1);
-    assert_eq!(host.does("collect", &()), Err(api::NOTHING.to_string()));
-    host.clock(1_000 * WINDOW + api::CLOSED_MARGIN_SECONDS);
-    assert!(host.does("collect", &()).is_ok());
-    assert_eq!(host.submitted[1], vec![credit(998), step("claim", &())]);
+    for time in [0, 1_000 * WINDOW, 2_000 * WINDOW] {
+        host.clock(time);
+        assert!(host.does("collect", &()).is_ok());
+    }
+    assert_eq!(host.submitted, vec![vec![step("collect", &())]; 4]);
 }
 
 #[test]
-fn collecting_takes_the_oldest_eight_rounds_at_a_time() {
-    let mut host = holding(950..=960);
-    host.hold_transactions = true;
-    host.intent("collect", &());
-    let mut wanted: Vec<Step> = (950..=957).map(credit).collect();
-    wanted.push(step("claim", &()));
-    assert_eq!(host.submitted, vec![wanted]);
-}
-
-#[test]
-fn collecting_claims_only_where_there_is_something_to_claim() {
-    // Nothing held that is closed, nothing earned: nothing is sent.
-    let mut host = holding(999..=1000);
+fn collecting_sends_nothing_where_no_share_is_held_and_nothing_is_earned() {
+    let mut host = Host::start();
     assert_eq!(host.does("collect", &()), Err(api::NOTHING.to_string()));
     assert!(host.submitted.is_empty());
-    // Something earned and no round to credit: the claim alone.
+    // Something earned and no round: asked.
     host.node.earned.insert("alice".into(), (TOKEN, 500));
     let query = Prepared::new("{ me { earned } }");
     let page = host.open(&query);
@@ -298,27 +278,13 @@ fn collecting_claims_only_where_there_is_something_to_claim() {
         amount: 500,
     }]);
     assert!(host.does("collect", &()).is_ok());
-    assert_eq!(host.submitted, vec![vec![step("claim", &())]]);
+    assert_eq!(host.submitted, vec![vec![step("collect", &())]]);
 
-    // A closed round whose share rounds down to nothing, and nothing
-    // earned: it is credited away, and no claim is sent with it (the
-    // service's claim fails where nothing is earned).
-    let mut host = Host::start();
-    host.node.rounds.insert(990, opened(990));
-    host.node.wins("alice", 990, 1, 3);
-    host.node.wins("bob", 990, 10_000_000, 3);
+    // A share in the newest round and nothing earned: asked all the
+    // same (the chain says whether the round is closed).
+    let mut host = holding(1000..=1000);
     assert!(host.does("collect", &()).is_ok());
-    assert_eq!(host.submitted, vec![vec![credit(990)]]);
-
-    // What is earned in another token than a round to credit is claimed
-    // first: the service keeps one amount an account, in one token.
-    let mut host = holding(990..=990);
-    host.node.earned.insert("alice".into(), (TOKEN + 1, 500));
-    assert!(host.does("collect", &()).is_ok());
-    assert_eq!(
-        host.submitted,
-        vec![vec![step("claim", &()), credit(990), step("claim", &())]]
-    );
+    assert_eq!(host.submitted, vec![vec![step("collect", &())]]);
 
     // Nobody signed in sends nothing.
     host.sign_in("");

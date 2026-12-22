@@ -77,9 +77,34 @@ quiet network sank to one try in 16, and every spin won a full batch.)
 A round's pot is fixed when it opens. When the round takes no more
 wins, `credit(window, account)` adds the account's share (the pot by its
 weight over all the weight) to the one amount kept for the account, and
-`claim` pays that amount in one transfer. The service pays from its own
-balance and mints nothing: whoever funds mining fills it. A share the
-balance does not cover waits until it does.
+`claim` pays that amount in one transfer. `collect()` does both for its
+sender: it credits every round of theirs that is closed at the time of
+the block (eight at a time) and pays what is earned. The service pays
+from its own balance and mints nothing: whoever funds mining fills it. A
+share the balance does not cover waits until it does.
+
+## Time
+
+When a round closes is the chain's to judge, at a block's time. Nothing
+runs on the chain at that moment, so no event says it, and a plugin is
+not told a block's time (issue #3158 asks the host for that). So:
+
+- **Collect asks the chain.** It can be pressed whenever a share is
+  held; `collect()` pays what has closed by the block's time. Pressed too
+  early it is refused in words and nothing is taken. The page shows the
+  chain's own figure for when each round closes, as a time of day.
+- **The chain's own word, where there is one.** When anybody opens a
+  later round, the `Round` event means a block of that window has been,
+  and the plugin marks the person's rounds two or more windows older as
+  closed (`Stake.closed`). No clock is read for it.
+- **The newest rounds come from the chain too**: the plugin's `latest`
+  follows the `Round` events. The page names no window.
+- **The device's clock is read for one thing: when a miner acts.** Which
+  round a spin is made in, and sending what it found before the round
+  closes. A miner has to act before a deadline and nothing can tell it
+  that time has passed. The chain judges every `open` and `submit` again
+  at its own block's time; nothing the page shows as fact comes from the
+  device's clock, and the page has no timer that wakes it to look.
 
 ## What is stored, and what is told
 
@@ -95,8 +120,9 @@ itself only.
 ## The page
 
 The plugin answers one schema (`client-plugin/api/schema.graphql`):
-`state`, `rounds(windows)` and `me`. The page opens two prepared live
-queries and sends three intents: `open`, `submit`, `collect`. The tries
+`state`, `latest`, `rounds(windows)` and `me`. The page opens two
+prepared live queries (`state` with `latest`, and `me`) and sends three
+intents: `open`, `submit`, `collect`. The tries
 are made in a background thread by `/miner.wasm`, which compares the
 program it made with the hash the chain says before running it.
 

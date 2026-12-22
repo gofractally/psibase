@@ -1,7 +1,9 @@
-# What mining runs by, and the rounds of these windows (the page asks for
-# the window of now and the one before: a round takes wins through the
-# window after its own), each with what the person holds in it.
-query ($windows: [Int!]!) {
+# What mining runs by, and the newest round the chain has opened with the
+# round of the window before it (a round takes wins through the window
+# after its own), each with what the person holds in it. The page names
+# no window and reads no clock for this: the plugin says which rounds are
+# the newest, as the chain says them.
+{
     state {
         token
         label
@@ -12,7 +14,7 @@ query ($windows: [Int!]!) {
         targetWins
         maxBatch
     }
-    rounds(windows: $windows) {
+    latest {
         window
         seed
         difficulty
