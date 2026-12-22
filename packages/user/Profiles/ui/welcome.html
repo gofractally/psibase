@@ -60,6 +60,8 @@
             .fine { margin: 10px 2px 0; color: var(--dim); font-size: 14px; }
             .fine.bad { color: var(--bad); }
             .fine:empty { display: none; }
+            summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
+            #network-said { overflow-wrap: anywhere; }
         </style>
     </head>
     <body>
@@ -75,6 +77,11 @@
                 <input class="field" id="display-name" maxlength="50" autocomplete="off" placeholder="Display name" aria-label="Display name" />
                 <textarea class="field" id="bio" maxlength="300" placeholder="A few words about you" aria-label="A few words about you"></textarea>
                 <p class="fine" id="status" aria-live="polite"></p>
+                <!-- The network's own sentence behind a refusal the page said in plain words. -->
+                <details class="fine" id="details" hidden>
+                    <summary>Details</summary>
+                    <div id="network-said"></div>
+                </details>
                 <button class="big" id="save" type="submit">Save</button>
                 <button class="big ghost" id="skip" type="button">Not now</button>
             </form>

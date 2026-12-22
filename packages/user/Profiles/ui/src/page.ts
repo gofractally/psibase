@@ -6,6 +6,7 @@
 // open page of the same account is handed the same answers and shows the same.
 import { type Asking, type Decisions, type Granted, type Live, type Mine, type ProfilesHooks, type Session, why } from "./hooks";
 import { proposedWords } from "./proposed";
+import { networkSaid, notEnough, wantOfResources } from "./refused";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) => {
     const made = document.createElement(tag);
@@ -72,6 +73,13 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     let bytesUrl = "";
     /** The picture's address that did not load (the file is no longer the one the profile names): not drawn again. Another address is tried. */
     let unloaded = "";
+    /** The chain's own sentence behind each status line that says a refusal in plain words: shown under Details, for as long as the line says it. */
+    const behind = new Map<HTMLElement, string>();
+    const drawBehind = () => {
+        const said = $("network-said");
+        said.hidden = !behind.size;
+        said.replaceChildren(...[...behind.values()].map((sentence) => el("div", networkSaid(sentence))));
+    };
 
     // ------------------------------------------------------------ who
 
@@ -195,11 +203,16 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         drawSession();
     };
 
-    /** Something the person asked for: the controls wait for it, and what it changed shows when the watched answer does. */
-    const doing = (run: () => Promise<void>, status: HTMLElement, done: string) => {
+    /**
+     * Something the person asked for: the controls wait for it, and what it changed shows when the watched answer does.
+     * `what`: what it is to the person ("this picture"), for the words of a refusal.
+     */
+    const doing = (run: () => Promise<void>, status: HTMLElement, done: string, what: string) => {
         busy++;
         status.className = "note";
         status.textContent = "";
+        behind.delete(status);
+        drawBehind();
         if (status === $("save-status")) saidUnread = false;
         drawSession();
         run()
@@ -208,8 +221,12 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
                 (e) => {
                     // (In a shared account the change is a proposal: said calmly, and the form stays as typed. proposed.ts.)
                     const proposed = proposedWords(e);
+                    // (For want of resources: said in plain words, and the chain's own under Details. refused.ts.)
+                    const wanting = proposed === undefined ? wantOfResources(e) : undefined;
                     status.className = proposed ? "note" : "note bad";
-                    status.textContent = proposed ?? `Not saved: ${why(e)}`;
+                    status.textContent = proposed ?? (wanting === undefined ? `Not saved: ${why(e)}` : notEnough(what));
+                    if (wanting !== undefined) behind.set(status, wanting);
+                    drawBehind();
                 },
             )
             .finally(() => {
@@ -236,7 +253,7 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         if (!saved || busy > 0 || pending || !dirty()) return;
         // ONE PRESS IS ONE CALL, with only what changed.
         const change = whatChanged(saved, { displayName: name.value, bio: bio.value }, typedProvider());
-        doing(() => hooks.save(change), $("save-status"), "Saved");
+        doing(() => hooks.save(change), $("save-status"), "Saved", "this change");
     });
     $("choose-picture").addEventListener("click", () => {
         const status = $("picture-status");
@@ -252,9 +269,10 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
             },
             status,
             "",
+            "this picture",
         );
     });
-    $("remove-picture").addEventListener("click", () => doing(() => hooks.removePicture(), $("picture-status"), ""));
+    $("remove-picture").addEventListener("click", () => doing(() => hooks.removePicture(), $("picture-status"), "", "this change"));
 
     // ------------------------------------------------- requests and grants
 
@@ -383,6 +401,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         followed = true;
         name.value = bio.value = provider.value = "";
         $("save-status").textContent = $("picture-status").textContent = "";
+        behind.clear();
+        drawBehind();
         $("waiting").hidden = $("refused").hidden = true;
         $("granted").replaceChildren(el("p", session.ready && !session.user ? "Sign in to see them." : "Loading", "empty"));
     };

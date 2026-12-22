@@ -84,6 +84,7 @@
             .row small, .note { color: var(--muted); font-size: 0.85rem; }
             .provider-note { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-top: 0.35rem; min-height: 1.3rem; }
             .provider-note button { flex: none; }
+            #network-said { margin-top: 0.6rem; overflow-wrap: anywhere; }
             /* Who you are, as others see it: the picture, the name, the account. */
             .card { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
             .face { flex: none; width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--accent); color: var(--accent-ink); font: 700 36px/1 system-ui, sans-serif; }
@@ -160,6 +161,8 @@
                             <span class="note" id="provider-note" data-testid="provider-note" aria-live="polite"></span>
                             <button type="button" id="provider-here" data-testid="provider-here" hidden>Use this node</button>
                         </div>
+                        <!-- The network's own sentence behind a refusal the page said in plain words. -->
+                        <div class="note" id="network-said" data-testid="network-said" hidden></div>
                     </details>
                 </form>
             </section>
