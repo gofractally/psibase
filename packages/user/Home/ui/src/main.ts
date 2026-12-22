@@ -85,6 +85,7 @@ import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
 import { seeded, withoutStars } from "./starred";
+import { submitAsked } from "./submit-asked";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
@@ -4356,24 +4357,25 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
-// from a window of the supervisor's own origin.
+// from a window of the supervisor's own origin. WHO MAY ASK, AND WHAT IS ANSWERED BEFORE THE STACK IS READ, is
+// submit-asked.ts (a send that is held; no role in use; and the dock's own frame asking for an app that has no frame
+// under the dock, which is always answered at once, and refused while a role is in use): from there on only the
+// question of an app that has a frame, while a role is in use.
 window.addEventListener("message", (event: MessageEvent) => {
-    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; as?: unknown; actions?: unknown } | null;
-    if (!m || m.type !== "ROLES_SUBMIT" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source) return;
-    const back = (more: object) => (event.source as Window).postMessage({ type: "ROLES_SUBMIT_REPLY", id: m.id, ...more }, event.origin);
-    // (From the dock's own supervisor frame, a frame of this page's; or from the frame of the page of an app the dock
-    // shows, whose parent is that app's slot, as the browser has it.)
-    const slot = isApp(m.app) ? frames.get(m.app)?.contentWindow : undefined;
-    const parent = (event.source as Window).parent;
-    if (!slot || (parent !== window && parent !== slot)) return;
-    // (A role left unasked whose notice is not acknowledged, or a stack the frame has not confirmed yet: nothing is
-    // sent meanwhile. Asked BEFORE the stack is: the stack of a role that was left is already empty.)
-    const held = sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null);
-    if (held) return back({ role: true, done: true, ok: false, words: held });
-    if (!who || !rolePath.length) return back({ role: false });
+    const m = submitAsked(event, {
+        supervisor: () => originOf("supervisor", here),
+        page: window,
+        isApp,
+        slotOf: (app) => frames.get(app)?.contentWindow,
+        held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
+        acting: () => (who && rolePath.length ? roles.nameOf(rolePath[rolePath.length - 1].account) : null),
+    });
+    // (Somebody is signed in wherever a role is in use: the stack is theirs.)
+    if (!m || !who) return;
+    const back = m.back;
     // THE RUNG IT UNWINDS FROM is the dock's own reading of the stack for this app; the account the frame says the
     // plugin was told (`as`) must be that one, or nothing is sent.
-    const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app as string);
+    const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
     if (word.role !== "role") return back(word.role === "none" ? { role: false } : { role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     const sender = word.as;
     const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
