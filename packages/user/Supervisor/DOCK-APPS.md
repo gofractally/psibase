@@ -279,7 +279,7 @@ window for the app's origin. The library answers by itself, at once, with
 word of its load and the challenge as it came. The page writes no code for
 it. Until the answer the page stays drawn but gets no press and no key, and
 what it says to the dock is kept (up to 64 things) and taken when the answer
-comes. A page that does not answer within 330 ms is covered with "Reload":
+comes. A page that does not answer within 400 ms is covered with "Reload":
 a page the frame loaded by itself, and one built with a library from before
 the challenge, so build against the current library. The word is kept in the
 page's memory only; do not copy it anywhere a later page could read it.

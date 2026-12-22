@@ -113,7 +113,7 @@ export const slotMade = (word: string, path: string, keys?: string): Slot => ({ 
 const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, cover: "left", doubt: undefined });
 
 /**
- * HOW LONG THE ONE ANSWER TO A CHALLENGE IS WAITED FOR ("A later load", 4). Some eight to ten times the slowest
+ * HOW LONG THE ONE ANSWER TO A CHALLENGE IS WAITED FOR ("A later load", 4). About ten times the slowest
  * answers seen, and never above half a second. MEASURED (2026-12-21) in the dock's own built page with the library as
  * built, from the frame's later load to the answer in the dock's window, on a desktop machine that was busy with other
  * work (e2e/slot-doubt.mjs, part 1, which prints what it measures each time it is run; about ten runs an engine,
@@ -121,7 +121,7 @@ const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined,
  * to 40 ms (why the first is slow is not known); Playwright's WebKit 27.2, none above 2 ms. A slower machine has not
  * been measured.
  */
-export const PROOF_WAIT_MS = 330;
+export const PROOF_WAIT_MS = 400;
 
 /** IN DOUBT: nothing the frame says is taken, and no press or key reaches it, until the word has come back with the challenge. */
 export const inDoubt = (slot: Slot): boolean => slot.doubt !== undefined;

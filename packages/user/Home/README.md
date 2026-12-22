@@ -1765,7 +1765,7 @@ it, each with what it needs.
       nothing it says is taken. What it says at the app's origin is kept,
       up to 64 things, and taken in order when the answer comes; the 65th
       ends the doubt.
-    - *No answer within 330 ms* (`PROOF_WAIT_MS`: one wait, nothing asked
+    - *No answer within 400 ms* (`PROOF_WAIT_MS`: one wait, nothing asked
       twice), or the challenge with another word: W is dead and the slot is
       covered, "<App>'s page left for another page." with "Reload <App>",
       which makes a new frame at the last place the dock loaded. Such a
@@ -1868,7 +1868,7 @@ it, each with what it needs.
   - One limit: the dock hears of a new document only at the frame's `load`,
     so a page that takes its frame elsewhere is on screen from the other
     page's first paint until its `load`, and then, drawn but with no press
-    and no key, for the 330 ms of the doubt.
+    and no key, for the 400 ms of the doubt.
 
 ## Somebody who is not signed in
 
