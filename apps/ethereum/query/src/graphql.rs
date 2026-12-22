@@ -348,6 +348,10 @@ pub struct RelayHeld {
 }
 
 /// A root of the relay's, which keeps it as 64 hex digits: its 32 bytes.
+/// (The relay writes each root itself, from evidence it has checked: one
+/// that is not 32 bytes is the state of a relay that is not this build's.
+/// No test's chain can make the relay hold one, so the refusal here is
+/// reached by none.)
 fn root_of(text: &str) -> Answer<Hash> {
     ethrelay_core::bytes::<32>(text)
         .map(Hash)

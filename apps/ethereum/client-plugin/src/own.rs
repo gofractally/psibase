@@ -1274,6 +1274,8 @@ fn ready_words(plan: &Plan) -> String {
 /// there is to say of the read as a whole. The inner `Err`: nothing could
 /// be read, in words.
 async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Learned>, String)>> {
+    // (`wallet::chain` has refused already where there is no bridge, and
+    // a bridge that is set up stays so: no test reaches this `else`.)
     let Some((bridge, coins)) = crate::coins_now().await? else {
         return Ok(Err("The bridge is not set up on this network.".to_string()));
     };
@@ -1660,6 +1662,8 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
             "the relay has moved on since this proof was made: nothing was sent. Read again.",
         ));
     }
+    // (As in `pass`: `wallet::chain` has refused already where there is
+    // no bridge, and no test reaches this `else`.)
     let Some(bridge) = crate::bridge_now().await? else {
         return Err(Error::new("the bridge is not set up on this network"));
     };
@@ -1786,6 +1790,8 @@ struct Wanted {
 
 async fn wanted(user: &str, from: &str, token: u32, units: u64) -> Result<Wanted> {
     let from = logic::address(from)?;
+    // (As in `pass`: `wallet::chain` has refused already where there is
+    // no bridge, and no test reaches this `else`.)
     let Some((bridge, coins)) = crate::coins_now().await? else {
         return Err(Error::new("the bridge is not set up on this network"));
     };

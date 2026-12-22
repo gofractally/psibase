@@ -427,6 +427,9 @@ struct Model {
     /// The bridge's fee and the part of it that is the publisher's, in
     /// hundredths of a percent, as its query service says them.
     terms: (u32, u32),
+    /// The relay is said not to be set up: by the bridge's query service
+    /// (which asks the relay's service), and by the relay's own plugin.
+    no_relay: (bool, bool),
 }
 
 fn refusal(why: &str) -> String {
@@ -466,6 +469,7 @@ impl Model {
             garbled: "",
             listed: None,
             terms: (10, 5000),
+            no_relay: (false, false),
         }
     }
 
@@ -750,14 +754,17 @@ impl Network for Shared {
             "network" => "{".to_string(),
             _ => serde_json::to_string(&model.network).unwrap(),
         };
-        let relay = json!({
-            "network": network,
-            "period": model.period,
-            "current": model.current,
-            "next": model.next,
-            "slot": model.slot,
-            "root": model.root,
-        });
+        let relay = match model.no_relay.0 {
+            true => Value::Null,
+            false => json!({
+                "network": network,
+                "period": model.period,
+                "current": model.current,
+                "next": model.next,
+                "slot": model.slot,
+                "root": model.root,
+            }),
+        };
         Some(Ok(format!(
             r#""credited":[{}],"relay":{relay}"#,
             credited.join(",")
@@ -767,7 +774,7 @@ impl Network for Shared {
     fn relay(&mut self) -> Vec<u8> {
         let model = self.0.borrow();
         relay_answer_of(
-            true,
+            !model.no_relay.1,
             &RelayPlayed {
                 slot: model.slot,
                 root: model.root.clone(),
@@ -1802,6 +1809,9 @@ fn a_witness_that_fails_its_check_is_never_offered() {
     rig.read().unwrap();
     let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
     assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    // (What the node refused it with is this test's model's own text:
+    // held here is that the plugin passes the node's words on, between
+    // which transaction it was and that nothing was published.)
     let pressed = rig.bring(&deposit.hash).unwrap_err();
     assert!(
         pressed.contains("transaction 1 of 1: ")
@@ -3776,6 +3786,70 @@ fn after_gloas_the_finality_carries_the_block_it_builds_on_from_her_own_node() {
     assert_eq!(model.slot / 32, GLOAS_EPOCH, "the relay is past the fork");
 }
 
+/// WHERE THE RELAY IS NOT SET UP it is said on the deposit's row, no
+/// beacon node is asked (there is nothing a finality could be brought
+/// to), and nothing is offered: whether it is the relay's own app that
+/// shows none, the bridge's query service that knows none, or both.
+///
+/// WHERE THE BRIDGE IS NOT SET UP every one of these intents is refused
+/// in those words before anybody is asked, and the list is null.
+///
+/// The fault this catches: a beacon node asked, and a proof made, for a
+/// relay that is not there; an Ethereum node asked on behalf of a bridge
+/// that is not there (which names no vault to look for).
+#[test]
+fn where_the_relay_or_the_bridge_is_not_set_up_it_is_said_and_nothing_is_offered() {
+    for no_relay in [(true, true), (true, false), (false, true)] {
+        let mut rig = Rig::start(&[1]);
+        rig.model.borrow_mut().no_relay = no_relay;
+        let deposit = rig.eth_deposit();
+        let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+        rig.asked();
+        rig.add(&deposit.hash).unwrap();
+        let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+        assert_eq!(
+            (state(&row_now), n(&row_now["steps"]), said(&row_now)),
+            (
+                move_state::IN_BLOCK,
+                0,
+                "In Ethereum block 2. The Ethereum relay is not set up here."
+            ),
+            "{no_relay:?}"
+        );
+        let asked = outside(&rig.asked());
+        assert!(
+            !asked.is_empty() && asked.iter().all(|one| *one == format!("{NODE} POST")),
+            "{no_relay:?}: {asked:?}"
+        );
+        assert!(rig.bring(&deposit.hash).is_err());
+        assert!(rig.host.submitted.is_empty());
+    }
+
+    // The bridge itself is not set up (its network is 0).
+    let mut host = Played::start(USER, 0);
+    let mut shown = Shown::open(&mut host, 1, MOVES_QUERY);
+    let said = shown.now(&mut host);
+    assert_eq!(said["data"]["moves"], json!(null), "{said}");
+    let hash = "ab".repeat(32);
+    let from = format!("0x{}", "12".repeat(20));
+    let intents: [(&str, Vec<u8>); 6] = [
+        ("deposit_add", psio::to_pssz(&(hash.clone(),))),
+        ("deposit_read", psio::to_pssz(&())),
+        ("deposit_bring", psio::to_pssz(&(hash.clone(),))),
+        ("deposit_forget", psio::to_pssz(&(hash,))),
+        ("movein_quote", psio::to_pssz(&(from.clone(), 7u32, 1u64))),
+        ("movein_send", psio::to_pssz(&(from, 7u32, 1u64))),
+    ];
+    for (intent, body) in intents {
+        let refused = host.intent(intent, body).unwrap_err();
+        assert!(
+            refused.contains("the bridge is not set up on this network"),
+            "{intent}: {refused}"
+        );
+    }
+    assert!(host.asked().is_empty(), "nobody is asked");
+}
+
 // ---------------------------------------------------------------------------
 // A MOVE IN FROM THE WALLET
 // ---------------------------------------------------------------------------
@@ -4010,6 +4084,10 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
     let second = rig.host.begin("movein_send", body);
     let refused = rig.host.end(second).expect("answered at once").unwrap_err();
     assert!(refused.contains("review it first"), "{refused}");
+    // (The played host notes one call as under way at a time, and the
+    // second call's end cleared it: the first call's name is written back
+    // by hand. What `asked` holds the three requests to below is so this
+    // line's word for the call they were asked in, not the host's.)
     rig.host.during = "movein_send".to_string();
     rig.host.release();
     let coin_hash: String = psio::from_pssz(&rig.host.end(first).unwrap().unwrap()).unwrap();
