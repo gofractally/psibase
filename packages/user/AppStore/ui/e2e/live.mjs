@@ -3,8 +3,9 @@
 // ITS CLIENT PLUGIN:
 //
 //   a person's store, in Home's frame: its views are live queries, and it reads nothing with a call
-//   the same person adds the app IN ANOTHER TAB: the open page of the app says "In your dock" and counts it, and
-//     the open front page's card counts it, with nothing pressed and no load; removed there, both say so
+//   the same person adds the app IN ANOTHER TAB (an app that states no need: its add is kept on the device and
+//     sends nothing, gofractally/psibase#2624): the open page of the app says it is in the person's apps, with
+//     nothing pressed and no load; the count is the chain's and does not move; removed there, the page says so
 //   a visitor's store, at its own address: the front page's queries and nothing else; nobody's session
 //   the client plugin's file refused by the node: the page says why and offers "Try again", and one press shows
 //     the store once the node gives the file
@@ -13,7 +14,8 @@
 //   node live.mjs <port>
 //   env: PSIBASE_HOST, PSIBASE_CA, NODE_EXTRA_CA_CERTS, SHOTS,
 //        VIEW (<width>x<height>, e.g. 1280x800 or 390x844: every window of the walk),
-//        APP (a listed app that is on nobody's dock and not pre-added; default: the first card that says "Added by 0")
+//        APP (a listed app that is on nobody's dock, not pre-added, and states no `minQuota`; default: the first
+//             card that says "Added by 0")
 //
 // Beside it: packages/user/Home/ui/e2e/lib.mjs, and playwright-core. Every step prints "ok" or "FAIL"; the first
 // failure ends the run.
@@ -142,7 +144,7 @@ await step(a, `opens the page of ${APP}: "Add app", added by 0`, async () => {
     return words(store.locator('[data-testid="app-page"] h1'));
 });
 
-await step(a, `adds the app IN ANOTHER TAB: this page, open all the while, says "In your dock" and "Added by 1" with nothing pressed and no load`, async () => {
+await step(a, `adds the app IN ANOTHER TAB (kept on the device, nothing sent): this page, open all the while, says it is in the person's apps with nothing pressed and no load; the count is the chain's and stays 0`, async () => {
     await other.goto(`${HOME}/@appstore/app/${APP}`);
     otherStore = await storeIn(other, `/app/${APP}`);
     const loaded = loads.n;
@@ -150,34 +152,35 @@ await step(a, `adds the app IN ANOTHER TAB: this page, open all the while, says 
     await otherStore.waitForSelector('[data-testid="in-dock"]', { timeout: T });
     // The first tab: nothing is pressed there.
     await store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
-    await until("the count", async () => (await words(store.locator('[data-testid="page-added"]'))).includes("Added by 1"));
+    check(/^In @[a-z0-9-]+'s apps/.test(await words(store.locator('[data-testid="in-dock"]'))), "the page does not say whose apps it is in");
+    check((await words(store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "the count moved, though nothing reached the chain");
     check(loads.n === loaded, "the page was loaded again");
     check(new URL(store.url()).pathname === `/app/${APP}`, "the page went elsewhere");
     await a.page.screenshot({ path: `${shots}/live-2-added-elsewhere-${size}.png` });
 });
 
-await step(a, "removed in the other tab: this page offers \"Add app\" again and counts 0, with nothing pressed", async () => {
+await step(a, "removed in the other tab (the add never reached the chain: nothing is sent): this page offers \"Add app\" again, with nothing pressed", async () => {
     const loaded = loads.n;
     await otherStore.click('[data-testid="remove-app"]');
     await otherStore.waitForSelector('[data-testid="add-app"]', { timeout: T });
     await store.waitForSelector('[data-testid="add-app"]', { timeout: T });
-    await until("the count", async () => (await words(store.locator('[data-testid="page-added"]'))).includes("Added by 0"));
+    check((await words(store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "the count is not 0");
     check(loads.n === loaded, "the page was loaded again");
 });
 
-await step(a, "the front page, open in this tab: the card's count follows an add made in the other tab, with nothing pressed", async () => {
+await step(a, "the front page, open in this tab: the card's count is the chain's, and an add kept on the device in the other tab does not move it", async () => {
     await store.click('[data-testid="back"]');
     await until("the card", async () => (await cardOf(store, APP).count()) === 1);
     check((await words(cardOf(store, APP))).includes("Added by 0"), "the card does not say 0");
     const loaded = loads.n;
     await otherStore.click('[data-testid="add-app"]');
     await otherStore.waitForSelector('[data-testid="in-dock"]', { timeout: T });
-    await until("the card's count", async () => (await words(cardOf(store, APP))).includes("Added by 1"));
+    check((await words(cardOf(store, APP))).includes("Added by 0"), "the card counts an add that is on no chain");
     check(loads.n === loaded, "the page was loaded again");
-    // (Left as it was found: on nobody's dock.)
+    // (Left as it was found: on nobody's dock, and nothing was sent for it.)
     await otherStore.click('[data-testid="remove-app"]');
     await otherStore.waitForSelector('[data-testid="add-app"]', { timeout: T });
-    await until("the card's count", async () => (await words(cardOf(store, APP))).includes("Added by 0"));
+    check((await words(cardOf(store, APP))).includes("Added by 0"), "the card does not say 0");
 });
 
 await step(a, "over the whole run the person's store read nothing with a call: what it showed, its own and what was done in the other tab, was a live query's answer", async () => {

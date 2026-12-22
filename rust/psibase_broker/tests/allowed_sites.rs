@@ -85,10 +85,11 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     // (gofractally/psibase#2624, as refined: THE FIRST WRITE of an app the account added has no grant yet, and
-    // `add_under_grant` then carries `grant(app, 262144)` first, on the same word, by Files' own rule and no
-    // approval: `approved_by_itself`, consulted in `write_actions`: no grant, no more bytes than that amount, not
-    // stopped or refused by the account on this device, and the APP STORE'S PLUGIN says the account added the
-    // app. The grant is the calling app's, by the broker's stamp, for the fixed amount.)
+    // `add_under_grant` then carries `grantFirst(app)` first, on the same word, by Files' own rule and no
+    // approval: `approved_by_itself`, consulted in `write_actions`: no grant, not ended by the account (the
+    // chain's row), no more bytes than the default, not refused on this device, and the APP STORE'S PLUGIN says
+    // the account added the app. The action is the calling app's, by the broker's stamp, and names no amount:
+    // the chain gives its own figure, only where the account decided nothing, and otherwise nothing.)
     // Files, the grant of an app the person ADDS in the app store (`app_grant_into`, gofractally/psibase#2624):
     // `grant(app, quota)` in the transaction the store's plugin opened for its own `add`. `Allowed::Once`: after
     // `store_calling` (the caller is the app store's own plugin, by the broker's stamp), the quota was made HERE

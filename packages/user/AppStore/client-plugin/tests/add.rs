@@ -68,9 +68,23 @@ fn node(query: &str) -> Result<String, String> {
     if let Some(answer) = added_answer(query, &there) {
         return Ok(answer);
     }
-    if query.contains("myCards") {
-        return Ok(r#""myCards":[]"#.to_string());
+    // THE APPS OF AN ACCOUNT, BY ACCOUNT: the chain's rows of exactly the account asked about.
+    if let Some(rest) = query.split("cardsOf(account: \"").nth(1) {
+        let account = rest.split('"').next().unwrap();
+        let edges: Vec<String> = there
+            .iter()
+            .filter(|(of, _)| *of == account)
+            .map(|(_, app)| format!(r#"{{"node":{}}}"#, card(app, app, 1, false)))
+            .collect();
+        return Ok(format!(
+            r#""cardsOf":{{"edges":[{}],"hasNextPage":false,"endCursor":""}}"#,
+            edges.join(",")
+        ));
     }
+    assert!(
+        !query.contains("myCards"),
+        "the session's own list is not what is asked: {query}"
+    );
     // The cards of given apps, in the order asked (`a0: app(account: "…") { card …`).
     if query.contains(" a0: app(account: ") {
         let answers: Vec<String> = query
@@ -87,10 +101,19 @@ fn node(query: &str) -> Result<String, String> {
     if let Some(rest) = query.split("app(account: \"").nth(1) {
         let app = rest.split('"').next().unwrap();
         // The app's page (it selects `developerName`), or what an add reads of its listing.
+        // (`mine` is of the SESSION, which is always alice's here: also while she acts as llc. It is true for
+        // every app, so that a plugin that showed it as the told account's would be caught.)
         if query.contains("developerName") {
+            let told = query
+                .split(" added(account: \"")
+                .nth(1)
+                .map(|rest| rest.split('"').next().unwrap());
+            let added = told.map_or(String::new(), |told| {
+                format!(r#","added":{}"#, there.contains(&(told, app)))
+            });
             return Ok(format!(
-                r#""app":{}"#,
-                page(&card(app, app, 0, false), false, "null")
+                r#""app":{}{added}"#,
+                page(&card(app, app, 0, false), true, "null")
             ));
         }
         return Ok(listing(app).unwrap_or_else(|| r#""app":null"#.to_string()));
@@ -123,7 +146,17 @@ fn my_apps(request: u64) -> Vec<String> {
     serve_with(&node);
     let cards: Vec<Card> =
         psio::from_pssz(&answered(request).expect("an answer").expect("the apps")).unwrap();
-    cards.into_iter().map(|card| card.account).collect()
+    let mut apps: Vec<String> = cards.into_iter().map(|card| card.account).collect();
+    // (Compared as a set: the order of a dock is the store's list's, which live.rs holds.)
+    apps.sort();
+    apps
+}
+
+/// These apps, as `my_apps` answers them here (sorted).
+fn apps(names: &[&str]) -> Vec<String> {
+    let mut apps = strings(names);
+    apps.sort();
+    apps
 }
 
 /// Whether the app's page says the signed-in account has it.
@@ -175,7 +208,7 @@ fn an_add_with_no_stated_need_sends_nothing_asks_nobody_and_is_listed_at_once() 
     );
     assert!(take("submit").is_empty());
     // Listed at once: the account's own apps, and the app's page.
-    assert_eq!(my_apps(21), strings(&["chat"]));
+    assert_eq!(my_apps(21), apps(&["chat"]));
     assert!(mine(22, "chat"));
     assert!(!mine(23, "notes"));
     // Pressed again, it is said as the chain says it; nothing is kept twice.
@@ -183,7 +216,7 @@ fn an_add_with_no_stated_need_sends_nothing_asks_nobody_and_is_listed_at_once() 
         press(24, "add", "chat"),
         Err("you have that app already".to_string())
     );
-    assert_eq!(my_apps(25), strings(&["chat"]));
+    assert_eq!(my_apps(25), apps(&["chat"]));
     // An app the chain has for the account already is not kept either.
     on_chain("alice", "notes");
     assert_eq!(
@@ -288,7 +321,7 @@ fn a_kept_add_rides_the_accounts_next_transaction_of_the_stores_own_once() {
     press(40, "add", "chat").unwrap();
     files_set(|f| f.refuses = Some("chain: out of fuel".to_string()));
     assert!(press(41, "add", "album").is_err());
-    assert_eq!(my_apps(42), strings(&["chat"]));
+    assert_eq!(my_apps(42), apps(&["chat"]));
     assert!(press(43, "add", "album").is_ok());
     assert_eq!(
         files().submitted,
@@ -343,7 +376,7 @@ fn a_kept_add_is_the_accounts_it_was_made_as_and_rides_only_that_accounts_transa
     );
     assert_eq!(
         my_apps(22),
-        strings(&["chat"]),
+        apps(&["chat"]),
         "llc's apps: not alice's notes"
     );
     assert!(mine(23, "chat") && !mine(24, "notes"));
@@ -357,7 +390,7 @@ fn a_kept_add_is_the_accounts_it_was_made_as_and_rides_only_that_accounts_transa
     // llc adds another, which stays kept while alice is herself again.
     press(26, "add", "app1").unwrap();
     login("alice");
-    assert_eq!(my_apps(27), strings(&["notes"]), "alice's apps: not llc's");
+    assert_eq!(my_apps(27), apps(&["notes"]), "alice's apps: not llc's");
     assert!(!mine(28, "chat") && !mine(29, "app1"));
     // alice's own next transaction carries her own kept add, and not llc's.
     assert!(press(30, "add", "album").is_ok());
@@ -374,7 +407,19 @@ fn a_kept_add_is_the_accounts_it_was_made_as_and_rides_only_that_accounts_transa
     assert!(told(
         files_asks(32, "app1", "added", psio::to_pssz(&("app1".to_string(),))).unwrap()
     ));
-    assert_eq!(my_apps(33), strings(&["app1"]));
+    // BOTH HALVES OF THE LIST ARE THE ACCOUNT'S: its adds on the chain (chat landed above; album lands now)
+    // and its kept add, and NONE of alice's (zed, and notes, which rode her own transaction above).
+    on_chain("llc", "album");
+    on_chain("alice", "zed");
+    on_chain("alice", "album");
+    on_chain("alice", "notes");
+    assert_eq!(my_apps(33), apps(&["chat", "album", "app1"]));
+    assert!(mine(34, "chat") && mine(35, "album") && mine(36, "app1"));
+    assert!(!mine(37, "zed") && !mine(38, "notes"));
+    // And alice, herself again, is answered hers.
+    login("alice");
+    assert_eq!(my_apps(39), apps(&["zed", "album", "notes"]));
+    assert!(mine(40, "zed") && mine(43, "notes") && !mine(41, "chat") && !mine(42, "app1"));
 }
 
 /// The fault: Files giving an app its place on an app's own word, or a
@@ -445,7 +490,7 @@ fn the_files_plugin_is_told_whether_an_app_is_added_and_asks_the_kept_adds_into_
     );
     assert_eq!(files().joined.len(), 1);
     // It is still the account's app until the chain says it landed.
-    assert_eq!(my_apps(52), strings(&["chat"]));
+    assert_eq!(my_apps(52), apps(&["chat", "notes"]));
     // More than a minute later and the chain does not have it (that transaction failed): it rides again.
     let then = psibase_client_plugin::now_ms();
     broker::set_now(then + 61_000);
@@ -548,7 +593,7 @@ fn while_files_question_stands_the_add_ends_needs_user_and_nothing_is_sent() {
     assert!(files.open.is_empty(), "and nothing is left open");
     assert_eq!(files.dropped, 1);
     // The kept add that would have ridden is still kept.
-    assert_eq!(my_apps(21), strings(&["chat"]));
+    assert_eq!(my_apps(21), apps(&["chat"]));
     // The person said yes; the call is delivered again (or the caller calls again): added, whole.
     files_set(|f| f.grant = Ok(3 << 20));
     assert!(press(22, "add", "album").is_ok());

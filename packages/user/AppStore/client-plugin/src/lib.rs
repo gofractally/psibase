@@ -130,6 +130,10 @@ pub fn control_says(kind: &str, owner: &str, service: &str) -> String {
 const CARD: &str = "account name line category icon banner version control added preAdded published updated reviews rating";
 const REVIEW: &str = "account name stars time text";
 
+/// How many of an account's added apps are asked for at a time (the
+/// store gives no more).
+pub const CARDS_OF_AT_ONCE: usize = 48;
+
 /// The most reviews asked for at a time (the store gives no more).
 pub const MAX_REVIEWS: u32 = 20;
 
@@ -388,11 +392,29 @@ impl ApiHandler for Store {
         #[derive(Deserialize)]
         struct Data {
             app: Option<PageJson>,
+            /// Whether the account this plugin is TOLD added the app:
+            /// asked for whoever is signed in.
+            added: Option<bool>,
         }
+        // WHOSE `mine` IS: the account this plugin is told. The page's
+        // own `mine` is of the session that asks, which while a person
+        // acts as another account is the person's: so the told account's
+        // own row is asked beside it, by key, in the same request.
+        let told = psibase_client_plugin::rt::user_number();
+        let whose = if host::user().is_empty() {
+            String::new()
+        } else {
+            format!(" added(account: \"{told}\", app: \"{account}\")")
+        };
         let data: Data = ask(format!(
-            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} minQuota quotaFault }} }}"
+            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} minQuota quotaFault }}{whose} }}"
         ))
         .await?;
+        let added = match (host::user().is_empty(), data.added) {
+            (true, _) => false,
+            (false, Some(added)) => added,
+            (false, None) => return Err(Error::new("the app store's answer could not be read")),
+        };
         let Some(page) = data.app else {
             return Ok(None);
         };
@@ -433,8 +455,14 @@ impl ApiHandler for Store {
                 .collect(),
             source: page.source,
             terms: page.terms,
-            // (Also where the account's add is kept here and has not reached the chain.)
-            mine: page.mine || kept::has(&account).await?,
+            // The told account has it: its add is on the chain or kept
+            // here. An app everybody has is no row: whether it was taken
+            // out is the session's own to know (`mine`).
+            mine: if page.card.pre_added {
+                page.mine
+            } else {
+                added || kept::has(&account).await?
+            },
             rating: Rating {
                 reviews: page.rating.reviews,
                 average: page.rating.average,
@@ -450,13 +478,48 @@ impl ApiHandler for Store {
         if host::user().is_empty() {
             return Ok(Vec::new());
         }
+        // THE APPS OF THE ACCOUNT THIS PLUGIN IS TOLD, from the chain: the
+        // store's list BY ACCOUNT (`cardsOf`), which anybody may read of
+        // any account. Not `myCards`, which answers for the session that
+        // asks: while a person acts as another account that is the
+        // person, and the dock would show the person's apps as the
+        // account's. Read in pages, up to what a dock shows.
+        #[derive(Deserialize)]
+        struct EdgeJson {
+            node: CardJson,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PageJson {
+            edges: Vec<EdgeJson>,
+            has_next_page: bool,
+            end_cursor: String,
+        }
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Data {
-            my_cards: Vec<CardJson>,
+            cards_of: PageJson,
         }
-        let data: Data = ask(format!("query {{ myCards {{ {CARD} }} }}")).await?;
-        let mut cards: Vec<Card> = data.my_cards.into_iter().map(card).collect();
+        let told = psibase_client_plugin::rt::user_number();
+        let mut cards: Vec<Card> = Vec::new();
+        let mut after = String::new();
+        for _ in 0..api::live::MAX_CARDS / CARDS_OF_AT_ONCE + 1 {
+            let from = if after.is_empty() {
+                String::new()
+            } else {
+                format!(", after: \"{after}\"")
+            };
+            let data: Data = ask(format!(
+                "query {{ cardsOf(account: \"{told}\", first: {CARDS_OF_AT_ONCE}{from}) {{ edges {{ node {{ {CARD} }} }} hasNextPage endCursor }} }}"
+            ))
+            .await?;
+            cards.extend(data.cards_of.edges.into_iter().map(|edge| card(edge.node)));
+            if !data.cards_of.has_next_page || cards.len() >= api::live::MAX_CARDS {
+                break;
+            }
+            after = account(&data.cards_of.end_cursor)?;
+        }
+        cards.truncate(api::live::MAX_CARDS);
         // THE ADDS KEPT ON THIS DEVICE are the account's apps too: each
         // with its card, at its place among the apps it added.
         let kept: Vec<String> = kept::of_mine()

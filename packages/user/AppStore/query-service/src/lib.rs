@@ -317,6 +317,35 @@ mod service {
     /// error, in these words.
     type Answer<T> = Result<T, String>;
 
+    /// The most added apps one `cardsOf` answers (as `apps`).
+    const CARDS_OF_AT_ONCE: u32 = 48;
+
+    /// The card of `app` as its listing has it now; where it has none
+    /// (a pre-added app of the network with no listing, or one whose
+    /// listing is no longer true) its account and `preAdded` only.
+    fn card_or_bare(table: &ListingTable, app: AccountNumber, pre: &[AccountNumber]) -> Card {
+        table
+            .get_index_pk()
+            .get(&app)
+            .and_then(|row| card(&row, pre))
+            .unwrap_or_else(|| Card {
+                account: app.to_string(),
+                name: String::new(),
+                line: String::new(),
+                category: String::new(),
+                icon: false,
+                banner: false,
+                version: String::new(),
+                control: String::new(),
+                added: 0,
+                pre_added: pre.contains(&app),
+                published: 0,
+                updated: 0,
+                reviews: 0,
+                rating: 0,
+            })
+    }
+
     // The query root, on psio's engine alone: each method is a field, its
     // parameters the field's arguments, an `Err` the field's error.
     #[psio::graphql_object]
@@ -501,6 +530,74 @@ mod service {
                 .is_some()
         }
 
+        /// THE APPS OF `account`, AS CARDS, in a dock's order: the apps
+        /// everybody has without adding them, then the ones the account
+        /// ADDED, by app. Paged: at most `first` (48 at the most) of the
+        /// added ones after the app `after`; the first page (no `after`)
+        /// begins with the pre-added ones (at most 24, which do not
+        /// count against `first`). An app that has no listing now has
+        /// its account and `preAdded` and nothing else, as in `myCards`.
+        ///
+        /// TO ANYBODY, OF ANY ACCOUNT: an add is public (the event
+        /// `added` is to everybody), and this is the same table read by
+        /// its key's prefix, the account. What is NOT public is which
+        /// pre-added apps an account took out of its own dock: those are
+        /// left out ONLY where the asker is the account itself; anybody
+        /// else is answered every pre-added app.
+        ///
+        /// What it is for: the store's client plugin answers the apps of
+        /// the account it is TOLD, which while a person acts as another
+        /// account is that account and not the one whose session asks
+        /// (`myApps` and `myCards` answer for the session).
+        fn cardsOf(&self, account: String, first: u32, after: Option<String>) -> Answer<CardPage> {
+            let account = AccountNumber::from_exact(&account)
+                .map_err(|_| "that is not an account".to_string())?;
+            let first = first.clamp(1, CARDS_OF_AT_ONCE) as usize;
+            let pre = pre_added(STORE);
+            let table = ListingTable::with_service(STORE);
+            let edge = |app: AccountNumber| CardEdge {
+                node: card_or_bare(&table, app, &pre),
+                cursor: app.to_string(),
+            };
+            let mut edges = Vec::new();
+            let from = match after.as_deref().filter(|after| !after.is_empty()) {
+                Some(after) => {
+                    let after = AccountNumber::from_exact(after)
+                        .map_err(|_| "not a place in the list".to_string())?;
+                    match after.value.checked_add(1) {
+                        Some(next) => AccountNumber::new(next),
+                        None => return Ok(CardPage::default()),
+                    }
+                }
+                None => {
+                    let own = self.user == Some(account);
+                    let hidden = HiddenTable::with_service(STORE);
+                    edges.extend(
+                        pre.iter()
+                            .filter(|app| {
+                                !own || hidden.get_index_pk().get(&(account, **app)).is_none()
+                            })
+                            .map(|app| edge(*app)),
+                    );
+                    AccountNumber::new(0)
+                }
+            };
+            let rows = AddedTable::with_service(STORE).get_index_pk();
+            let mut added = rows
+                .range((account, from)..=(account, AccountNumber::new(u64::MAX)))
+                .filter(|row| !pre.contains(&row.app));
+            let mut end_cursor = String::new();
+            for row in added.by_ref().take(first) {
+                end_cursor = row.app.to_string();
+                edges.push(edge(row.app));
+            }
+            Ok(CardPage {
+                has_next_page: added.next().is_some(),
+                end_cursor,
+                edges,
+            })
+        }
+
         /// The apps of the account that asks: the pre-added ones it did
         /// not remove, then the ones it added. At most 200. Only the
         /// account itself is answered here.
@@ -519,28 +616,7 @@ mod service {
             Ok(self
                 .mine()?
                 .into_iter()
-                .map(|app| {
-                    table
-                        .get_index_pk()
-                        .get(&app)
-                        .and_then(|row| card(&row, &pre))
-                        .unwrap_or_else(|| Card {
-                            account: app.to_string(),
-                            name: String::new(),
-                            line: String::new(),
-                            category: String::new(),
-                            icon: false,
-                            banner: false,
-                            version: String::new(),
-                            control: String::new(),
-                            added: 0,
-                            pre_added: pre.contains(&app),
-                            published: 0,
-                            updated: 0,
-                            reviews: 0,
-                            rating: 0,
-                        })
-                })
+                .map(|app| card_or_bare(&table, app, &pre))
                 .collect())
         }
 

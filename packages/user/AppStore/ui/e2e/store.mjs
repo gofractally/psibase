@@ -11,7 +11,12 @@
 //   node store.mjs <port>
 //   env: PSIBASE_HOST, PSIBASE_CA, NODE_EXTRA_CA_CERTS, SHOTS,
 //        APP (a listed app with a complete listing that is on nobody's
-//             dock yet and is no game; default contacts),
+//             dock yet, is no game, is NOT pre-added and states no
+//             `minQuota` in its listing: its add is kept on the device
+//             and sends nothing; default contacts),
+//        NEEDS (a listed app whose listing states a `minQuota`, on
+//               nobody's dock yet; optional: with it, the one question
+//               of an add with a need is walked),
 //        SEARCH (letters of its name; default: the first three of the
 //                name on its card),
 //        BARE (a listed app with no listing files; optional),
@@ -25,6 +30,7 @@ import { HOME, T, carryOn, check, done, frameOf, originOf, person, rand, root, s
 
 const APP = process.env.APP ?? "contacts";
 const BARE = process.env.BARE ?? "";
+const NEEDS = process.env.NEEDS ?? "";
 const PHASE = process.env.PHASE ?? "first";
 const alice = `sa${rand()}`;
 const bob = `sb${rand()}`;
@@ -167,19 +173,28 @@ await step(a, "choosing the card opens the app's page in the store, not the app:
     return page.slice(0, 200);
 });
 
-await step(a, `Add app: one transaction; the page then says "In your dock", with Open and Remove, and the count is 1`, async () => {
+// gofractally/psibase#2624: an app whose listing states no need is ADDED AT ONCE, with no transaction and no
+// question. The add is kept on this device until a transaction of the account's carries it; the count on the
+// page is the chain's, so it does not move.
+await step(a, `Add app, for an app that states no need: the page says whose apps before the press and "In @${alice}'s apps" at once after it, with Open and Remove; nobody is asked; the count is the chain's and stays 0`, async () => {
+    check((await words(a.store.locator('[data-testid="adds-for"]'))) === `Adds to @${alice}'s apps.`, "the page does not say whose apps it is added to");
+    const says = await words(a.store.locator('[data-testid="storage-says"]'));
+    check(/may keep up to 256 KB in your files once you use it\.$/.test(says) && !/asked/.test(says), `the page says "${says}" of its place in the files`);
     await a.store.click('[data-testid="add-app"]');
     await a.store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
-    await until("the count", async () => (await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 1"));
+    check((await words(a.store.locator('[data-testid="in-dock"]'))).startsWith(`In @${alice}'s apps`), "the page does not say whose apps it is in");
+    // (No approval page was put over the store's: the store's frame is still the one shown.)
+    check((await a.page.locator('iframe[src*="/approve.html"]').count()) === 0, "an approval page was shown for an app that states no need");
+    check((await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "the count moved, though nothing reached the chain");
     check((await a.store.getAttribute('[data-testid="open-app"]', "href")) === `${originOf(APP)}/`, "Open does not lead to the app");
     check((await a.store.getAttribute('[data-testid="open-app"]', "target")) === null, "Open asks for a window of its own");
     await shot(a, "04-app-page-added");
 });
 
-await step(a, "Remove: the page offers Add app again and the count is 0; it is still so after Home is loaded again", async () => {
+await step(a, "Remove, before the add reached the chain: nothing is sent; the page offers Add app again and the count is 0; it is still so after Home is loaded again", async () => {
     await a.store.click('[data-testid="remove-app"]');
     await a.store.waitForSelector('[data-testid="add-app"]', { timeout: T });
-    await until("the count", async () => (await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 0"));
+    check((await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "the count is not 0");
     await loadAgain(a);
     await a.store.waitForSelector('[data-testid="add-app"]', { timeout: T });
     check((await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "the count is not 0 after the page is loaded again");
@@ -204,16 +219,16 @@ if (BARE) {
 }
 
 const b = await person({ width: 1200, height: 900 });
-await step(b, `${bob}, a second person, opens the app's page by Home's address for it and adds it: the card says "Added by 2"`, async () => {
+await step(b, `${bob}, a second person, opens the app's page by Home's address for it: ${alice}'s add, kept on her device, is nobody else's to see (not hers on this device, not in the count); ${bob} adds it and it is in his apps at once`, async () => {
     await signUpAtWww(b, bob);
     await openStore(b, bob, `/app/${APP}`);
     await b.store.waitForSelector('[data-testid="add-app"]', { timeout: T });
-    check((await words(b.store.locator('[data-testid="page-added"]'))).includes("Added by 1"), "the first person's add is not counted");
+    check((await words(b.store.locator('[data-testid="page-added"]'))).includes("Added by 0"), "an add that is kept on another device is counted");
     await b.store.click('[data-testid="add-app"]');
     await b.store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
+    check((await words(b.store.locator('[data-testid="in-dock"]'))).startsWith(`In @${bob}'s apps`), "the page does not say whose apps it is in");
     await b.store.click('[data-testid="back"]');
-    await until("the card's count", async () => (await words(cardOf(b.store, APP))).includes("Added by 2"));
-    await shot(b, "07-front-second-account-added-by-2");
+    await shot(b, "07-front-second-account-added");
 });
 
 await step(b, `${bob}'s apps: the store's plugin, asked in Home's frame, answers them as ${bob}; the store's own address, asked from the same frame with no word from Home, answers nobody`, async () => {
@@ -231,13 +246,49 @@ await step(b, `${bob}'s apps: the store's plugin, asked in Home's frame, answers
     return `${JSON.stringify(mine)}; at its own address: "${bare.errors[0].message}"`;
 });
 
-await step(a, `${alice} opens the store in Home again: the cards, the count of both, and the app's page says it is in her dock`, async () => {
+await step(a, `${alice} opens the store in Home again: the cards, and the app's page says it is in her apps (her kept add is still hers after the page is loaded again)`, async () => {
     await openStore(a, alice);
-    await until("the card's count", async () => (await words(cardOf(a.store, APP))).includes("Added by 2"));
+    await a.store.waitForSelector('[data-testid="app-card"]', { timeout: T });
     await shot(a, "08-dock-front");
     await cardOf(a.store, APP).click();
     await a.store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
     await shot(a, "09-dock-app-page");
 });
+
+if (NEEDS) {
+    // An app whose listing states a need: ONE question, Files' own page, shown by the dock over the store's; a yes
+    // is one transaction of the add and the grant (with the adds kept above riding first, so they are counted now).
+    const asking = () => until("Files' approval page in the dock", async () => a.page.frames().find((f) => /\/approve\.html/.test(f.url()) && new URL(f.url()).host.startsWith("ipfs.")));
+    await step(a, `Add app, for ${NEEDS}, whose listing states a need: the page says so; Files asks ONE question, "Add @${NEEDS}? It may keep up to ...", with Add app and Don't add; No adds nothing`, async () => {
+        await openStore(a, alice, `/app/${NEEDS}`);
+        await a.store.waitForSelector('[data-testid="add-app"]', { timeout: T });
+        const says = await words(a.store.locator('[data-testid="storage-says"]'));
+        check(/needs up to .+ of your files to work\. You are asked before it is added\.$/.test(says), `the page says "${says}"`);
+        await a.store.click('[data-testid="add-app"]');
+        const sheet = await asking();
+        await sheet.waitForSelector('[data-testid="approve-asks"]', { timeout: T });
+        const asks = (await sheet.locator('[data-testid="approve-asks"]').innerText()).replace(/\s+/g, " ").trim();
+        check(asks.startsWith(`Add @${NEEDS}? It may keep up to `) && asks.endsWith(" in your files."), `Files asks "${asks}"`);
+        check((await sheet.locator('[data-testid="approve-yes"]').innerText()) === "Add app" && (await sheet.locator('[data-testid="approve-no"]').innerText()) === "Don't add", "the two answers are not Add app and Don't add");
+        check(!(await sheet.locator('[data-testid="approve-amount"]').isVisible()), "the question has an amount to change");
+        await shot(a, "10-needs-question");
+        await sheet.click('[data-testid="approve-no"]');
+        await a.store.waitForSelector('[data-testid="add-app"]', { timeout: T });
+        check((await a.store.locator('[data-testid="in-dock"]').count()) === 0, "the app was added after a no");
+    });
+    await step(a, "Add app again, and Yes: one transaction; the page says it is in her apps and the count is 1", async () => {
+        await a.store.click('[data-testid="add-app"]');
+        const sheet = await asking();
+        await sheet.waitForSelector('[data-testid="approve-yes"]', { timeout: T });
+        await sheet.click('[data-testid="approve-yes"]');
+        await a.store.waitForSelector('[data-testid="in-dock"]', { timeout: T });
+        await until("the count", async () => (await words(a.store.locator('[data-testid="page-added"]'))).includes("Added by 1"));
+        await shot(a, "11-needs-added");
+    });
+    await step(a, `the add of ${APP}, kept until now, rode that transaction: its card counts her`, async () => {
+        await openStore(a, alice);
+        await until("the card's count", async () => (await words(cardOf(a.store, APP))).includes("Added by 1"));
+    });
+}
 
 await done();

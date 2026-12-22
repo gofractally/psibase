@@ -557,6 +557,82 @@ fn anybody_reads_whether_an_account_added_an_app_and_nothing_of_the_apps_it_hid(
     Ok(())
 }
 
+/// gofractally/psibase#2624. NEVER RUN (as the two tests above). The faults it is for: `cardsOf` answering
+/// the apps of the SESSION and not of the account named (a person acting as another account would be shown
+/// their own apps as that account's); answering more than a page; or telling anybody but the account itself
+/// which pre-added apps it took out of its dock.
+#[psibase::test_case(packages("AppStore"))]
+fn anybody_reads_the_apps_an_account_added_by_account_in_pages(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["todo", "tally", "alice", "llc"]);
+    let (todo, tally, alice, llc) = (who[0], who[1], who[2], who[3]);
+    for (app, name) in [(todo, "To do"), (tally, "Tally")] {
+        deploy(&chain, app, "/rel-1", "<p>app</p>", true);
+        assert_eq!(list(&chain, app, "/site", name, "productivity"), "");
+    }
+    Wrapper::push_from(&chain, llc).add(todo).get()?;
+    Wrapper::push_from(&chain, llc).add(tally).get()?;
+    Wrapper::push_from(&chain, alice).add(tally).get()?;
+    let pre = crate::pre_added(STORE).len();
+    let page = |asker: Option<AccountNumber>, arguments: &str| {
+        let reply = ask(
+            &chain,
+            asker,
+            &format!(
+                "query {{ cardsOf({arguments}) {{ edges {{ node {{ account preAdded }} cursor }} hasNextPage endCursor }} }}"
+            ),
+        );
+        assert!(reply.get("errors").is_none(), "{reply}");
+        let page = reply["data"]["cardsOf"].clone();
+        let added: Vec<String> = page["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|edge| edge["node"]["preAdded"] == false)
+            .map(|edge| edge["node"]["account"].as_str().unwrap().to_string())
+            .collect();
+        (
+            page["edges"].as_array().unwrap().len(),
+            added,
+            page["hasNextPage"].as_bool().unwrap(),
+            page["endCursor"].as_str().unwrap().to_string(),
+        )
+    };
+    // llc's apps, asked by alice (who acts as llc: her session), by llc itself and by a visitor: llc's.
+    for asker in [Some(alice), Some(llc), None] {
+        let (all, added, more, _) = page(asker, r#"account: "llc", first: 48"#);
+        assert_eq!(all, pre + 2);
+        assert_eq!(added.len(), 2);
+        assert!(added.contains(&"todo".to_string()) && added.contains(&"tally".to_string()));
+        assert!(!more);
+    }
+    assert_eq!(
+        page(Some(llc), r#"account: "alice", first: 48"#).1,
+        vec!["tally".to_string()]
+    );
+    // In pages: one added app at a time; the pre-added ones lead the first page only.
+    let (all, first, more, end) = page(Some(alice), r#"account: "llc", first: 1"#);
+    assert_eq!((all, first.len(), more), (pre + 1, 1, true));
+    let (all, second, more, _) = page(
+        Some(alice),
+        &format!(r#"account: "llc", first: 1, after: "{end}""#),
+    );
+    assert_eq!((all, second.len(), more), (1, 1, false));
+    assert_ne!(first, second);
+    // Which pre-added apps an account took out is its own: left out for the account itself, and for nobody else.
+    Wrapper::push_from(&chain, llc)
+        .remove(account!("tokens"))
+        .get()?;
+    assert_eq!(
+        page(Some(llc), r#"account: "llc", first: 48"#).0,
+        pre - 1 + 2
+    );
+    assert_eq!(page(Some(alice), r#"account: "llc", first: 48"#).0, pre + 2);
+    assert_eq!(page(None, r#"account: "llc", first: 48"#).0, pre + 2);
+    Ok(())
+}
+
 fn key(hex: &str) -> services::auth_sig::KeySpec {
     services::auth_sig::KeySpec::of(core::unhex(hex).unwrap().into())
 }

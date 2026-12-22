@@ -246,7 +246,7 @@ one row for the account (`client-plugin/src/kept.rs`, by the account's
 number, at most 16), and answers the account's apps and the app's page with
 it at once (a live query that is open is told without a read). The app gets
 its place in the account's files, 262,144 bytes, by itself the first time it
-uses them (Ipfs/README.md, "An app's folder").
+uses them (the file store's `grantFirst`; Ipfs/README.md, "An app's folder").
 
 **What carries a kept add to the chain**: a transaction of THAT account that
 the store's plugin builds, or is asked into.
@@ -268,6 +268,24 @@ already (`added(account, app)`): one that is has landed, and its row is
 dropped, so that no transaction carries an add the chain would refuse. An add
 that rode in another app's transaction is not carried again for a minute.
 `remove` of an app whose add never rode drops the row: nothing is sent.
+
+**The account's apps, both halves, are the told account's**: `my_apps` (which
+the dock's list is) and `mine` on an app's page are read by account
+(`cardsOf`, `added`), with that account's kept adds on top, so while a person
+acts as another account they see THAT account's apps and none of their own.
+(`myApps` and `myCards`, which answer for the session that asks, are no
+longer what the plugin reads.) One thing is not the told account's: which
+pre-added apps it took out of its dock, which only the account's own session
+is answered; acting as it, every pre-added app shows.
+
+**A no-need app removed and added again**: the removal's `revoke` says the
+account ended the app's grant, so its next first write is asked about in
+Files; the first grant is given once.
+
+**An app that never writes files, added by somebody who does nothing else in
+the store, stays on that device** until one of the two paths below carries
+it: it is on no other device, in no count and in nobody else's view of that
+account.
 
 **What another device sees**: nothing of a kept add until it reaches the
 chain. If the device's store is cleared before it rode, the add is gone and
@@ -467,7 +485,11 @@ store is a public app: "A visitor", below):
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
   app, the app's rating and the asker's own review; `minQuota`, the bytes of a person's files its
   `profile.json` states it needs, 0 for nothing, and `quotaFault`, why that could not be read, ""
-  where it could), `added(account, app)` (whether that account's add of that app is on the chain: one keyed
+  where it could), `cardsOf(account, first, after)` (THE APPS OF AN ACCOUNT as cards, in a dock's order: the pre-added ones,
+  then the ones it added, by app; paged over the added ones, at most 48 at a time, the same table read by its
+  key's prefix. To anybody, of any account: an add is public. Which pre-added apps an account took out is
+  its own, and they are left out only where the asker is the account itself. It is what the store's plugin
+  answers `my_apps` from, for the account it is told), `added(account, app)` (whether that account's add of that app is on the chain: one keyed
   row, answered to anybody of any account, as an add is public; false for a pre-added app. It is what the
   store's plugin asks for the account it is told, which while a person acts as another account is not the
   account whose session asks), `rating(app)` (the count, the average in

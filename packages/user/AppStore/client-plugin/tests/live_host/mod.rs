@@ -552,6 +552,46 @@ pub fn review(account: &str, stars: u8, text: &str) -> String {
     )
 }
 
+/// What the store's query service answers `query`, from a test's `node`. Two questions the plugin asks of THE
+/// ACCOUNT IT IS TOLD are answered here from what a node says of the one signed-in account, for the tests that
+/// play one account (a test that plays two answers them itself, and is passed through):
+/// - `cardsOf(account, first, after)`, the account's apps: one page made of what the node calls `myCards`;
+/// - `added(account, app)` beside an app's page: what that page's `mine` says.
+fn as_the_store(
+    node: &dyn Fn(&str) -> Result<String, String>,
+    query: &str,
+) -> Result<String, String> {
+    if query.contains("cardsOf(") {
+        return match node(query) {
+            Ok(own) if own.contains("\"cardsOf\"") => Ok(own),
+            _ => {
+                let said = node("query { myCards }")?;
+                let json: serde_json::Value = serde_json::from_str(&format!("{{{said}}}")).unwrap();
+                let edges: Vec<serde_json::Value> = json["myCards"]
+                    .as_array()
+                    .expect("myCards")
+                    .iter()
+                    .map(|card| serde_json::json!({ "node": card, "cursor": card["account"] }))
+                    .collect();
+                Ok(format!(
+                    r#""cardsOf":{}"#,
+                    serde_json::json!({ "edges": edges, "hasNextPage": false, "endCursor": "" })
+                ))
+            }
+        };
+    }
+    let said = node(query)?;
+    if query.contains(" added(account: ") && query.contains("app(account: ") {
+        let json: serde_json::Value = serde_json::from_str(&format!("{{{said}}}")).unwrap();
+        // (The member of the answer itself: a card has a member of that name too, the count.)
+        if json.get("added").is_none() {
+            let mine = json["app"]["mine"].as_bool().unwrap_or(false);
+            return Ok(format!(r#"{said},"added":{mine}"#));
+        }
+    }
+    Ok(said)
+}
+
 /// Plays the node until the plugin asks nothing more: every query is
 /// answered by `node` (the members of its `data`, or a refusal), and a
 /// transaction is applied. Returns the queries that were asked.
@@ -578,7 +618,7 @@ pub fn serve_with(node: &dyn Fn(&str) -> Result<String, String>) -> Vec<String> 
         }
         for (request, query) in queries() {
             any = true;
-            match node(&query) {
+            match as_the_store(node, &query) {
                 Ok(members) => reply(request, OK, data(&members)),
                 Err(why) => reply(request, ERROR, psio::to_pssz(&why)),
             }

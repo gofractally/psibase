@@ -199,7 +199,7 @@ fn the_accounts_apps_are_read_once_where_no_card_of_the_added_app_is_held() {
     };
     let asked = serve_with(&with_chat);
     assert_eq!(asked.len(), 1, "one read of the list: {asked:?}");
-    assert!(asked[0].contains("myCards"));
+    assert!(asked[0].contains("cardsOf(account: \"alice\""));
     assert_eq!(
         mine_q.read(&last(b).expect("my apps").answer)["data"]["myApps"][1]["account"],
         json!("chat")
