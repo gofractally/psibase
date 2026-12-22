@@ -402,7 +402,7 @@ protects the key at rest, not a session that is open.
   that may be the user's own, and are the user's to delete. The vault process forgets a key
   that is put aside AT ONCE: its unlocked signing key goes from the vault module with the
   account's key roots, and nothing signs with it from then on.
-  SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`) is the same sign-out, of that
+  SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`) is the same sign-out, of that
   network's session: the vault forgets its account, what is kept for its key goes, and the
   key with it by the rules above. An account is in the vault under its key's name and under
   its own (its key roots), and both are signed out. The vault's names carry no network: where

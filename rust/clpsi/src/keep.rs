@@ -646,7 +646,7 @@ pub fn sign_out_session(
     said
 }
 
-/// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`): the session
+/// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`): the session
 /// beside the home's own for `address` is removed, and the vault forgets
 /// its account as at every sign-out ([`sign_out_session`]). The session
 /// that was there, and what is said to the user; none: nobody was signed

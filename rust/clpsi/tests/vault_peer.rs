@@ -12,6 +12,11 @@
 //! And that the vault process says each refusal, with its reason, in the
 //! log a developer asked for (`CLPSI_LOG`).
 //!
+//! And THE SIGN-OUT WITH THE VAULT LOCKED, by `clpsi logout` and by
+//! `clpsi logout --network <address>`, through that process: its socket, and its
+//! module as it is shipped. (The other tests of the sign-out ask the
+//! process's code in their own thread.)
+//!
 //! It needs `vault.wasm` beside the clpsi that cargo built, or named by
 //! `CLPSI_VAULT_WASM` (rust/clpsi/dev-build.sh makes it).
 use std::io::{Read, Write};
@@ -28,12 +33,38 @@ impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-        for name in ["vault.sock", "vault.pid", "vault.lock", "dev.log"] {
+        for name in [
+            "vault.sock",
+            "vault.pid",
+            "vault.lock",
+            "dev.log",
+            "session.json",
+        ] {
             let _ = std::fs::remove_file(self.1.join(name));
         }
-        let _ = std::fs::remove_dir(self.1.join("keys"));
+        // (What the sign-outs left: each file by its own path, and then the folder it was in.)
+        for folder in ["keys", "passphrases", "networks"] {
+            for name in names_in(&self.1.join(folder)) {
+                let _ = std::fs::remove_file(self.1.join(folder).join(name));
+            }
+            let _ = std::fs::remove_dir(self.1.join(folder));
+        }
         let _ = std::fs::remove_dir(&self.1);
     }
+}
+
+/// The names of what is in a folder, in order. (None: nothing.)
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 fn clpsi(home: &Path) -> Command {
@@ -168,6 +199,85 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
             && !logged.contains("first password")
             && !logged.contains("another"),
         "more than the two refusals is in the log: {logged}"
+    );
+
+    // SIGNING OUT, THE VAULT STILL LOCKED. Two sessions of this home, the home's own (alice) and another
+    // network's (bob), each with a key in the vault that clpsi kept a passphrase for (in a file: no test
+    // reaches a system's store). Nobody is asked anything. The locked vault answers, each key goes out of
+    // its list, and clpsi says where each file is; the session and what was kept are gone.
+    // FAULTS CAUGHT (planted, seen to fail here, taken out): a sign-out, of either kind, not telling the
+    // vault, ending as a failure, or not saying what it has to (the lock, the key's name, where the file
+    // is, who was signed in); `forget` not among what a locked vault answers; a locked `forget` deleting
+    // the file it put aside; the other network's session, the home's, or what was kept, left there.
+    let private = |path: PathBuf, bytes: &[u8]| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    for name in ["alice", "bob"] {
+        // (A locked vault opens nothing: what is in a key's file does not matter here.)
+        private(home.join(format!("keys/{name}.key")), b"a key's file");
+        private(home.join(format!("passphrases/{name}")), b"kept");
+    }
+    private(
+        home.join("session.json"),
+        br#"{"api":"https://one.example","user":"alice","key":"alice"}"#,
+    );
+    private(
+        home.join("networks/side.example.json"),
+        br#"{"api":"https://side.example","user":"bob","key":"bob"}"#,
+    );
+    let sign_out = |network: Option<&str>| {
+        let mut command = clpsi(&home);
+        command.env("CLPSI_PASSPHRASE_STORE", "file").arg("logout");
+        if let Some(network) = network {
+            command.args(["--network", network]);
+        }
+        let out = command.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let aside = |name: &str, said: &str| {
+        said.contains("the vault is locked")
+            && said.contains(&format!("the key `{name}`"))
+            && said.contains(&format!("keys/{name}.aside-"))
+    };
+    let keys = || names_in(&home.join("keys"));
+
+    let (done, told, said) = sign_out(Some("side.example"));
+    assert!(
+        done && told.contains("signed out of side.example (was bob)") && aside("bob", &said),
+        "clpsi logout --network side.example: {told}{said}"
+    );
+    assert!(
+        matches!(&keys()[..], [alice, bob] if alice == "alice.key" && bob.starts_with("bob.aside-")),
+        "{:?}",
+        keys()
+    );
+    assert!(
+        !home.join("networks/side.example.json").exists(),
+        "the other network's session is still there"
+    );
+    assert!(
+        !home.join("passphrases/bob").exists(),
+        "what clpsi kept for bob's key is still there"
+    );
+
+    let (done, _, said) = sign_out(None);
+    assert!(
+        done && aside("alice", &said)
+            && matches!(&keys()[..], [alice, bob] if alice.starts_with("alice.aside-") && bob.starts_with("bob.aside-")),
+        "clpsi logout: {said} {:?}",
+        keys()
+    );
+    let session = std::fs::read_to_string(home.join("session.json")).unwrap_or_default();
+    assert!(
+        !session.contains("alice"),
+        "the home's own session is still alice's: {session}"
     );
 
     let _ = clpsi(&home).args(["vault", "stop"]).output();

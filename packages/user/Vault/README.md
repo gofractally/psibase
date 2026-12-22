@@ -585,7 +585,7 @@ again gives the same keys. Taking it back needs roots that are NOT these
 which the suite does not have) and every peer re-sealing: neither is
 built. Signing out of the terminal forgets the secret and what was derived from it,
 and the account's unlocked signing key with them: by every way out (`clpsi logout`,
-the terminal's own sign-out, a view's, `clpsi logout <network>`), with the terminal's
+the terminal's own sign-out, a view's, `clpsi logout --network <address>`), with the terminal's
 vault locked or not, and whether the key's file stays or goes. Nobody is asked for
 anything. From then on the terminal's vault answers for the account as one it never
 signed in on; what was sealed is not deleted, and the next sign-in with the same

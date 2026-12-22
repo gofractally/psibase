@@ -3294,7 +3294,7 @@ mod tests {
         tidy(&dir);
     }
 
-    /// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout <network>`) is a sign-out like the home's own: the
+    /// SIGNING OUT OF ANOTHER NETWORK (`clpsi logout --network <address>`) is a sign-out like the home's own: the
     /// session beside the home's own goes, and the vault forgets that network's account. A network nobody
     /// is signed in on: nothing is removed and nothing forgotten.
     /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): the session's file removed and
