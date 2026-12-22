@@ -33,6 +33,8 @@
 //! - [`term`]: a terminal view's side of the screen.
 //! - [`message`]: an app's message schema: the types it sends app to app
 //!   outside the chain, declared once, published, and one envelope for all.
+//! - [`settings`]: what an app keeps as a person's settings: one typed
+//!   packed record, with its size rule and the word about a later build.
 //!
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
@@ -51,6 +53,7 @@ pub mod message_calls;
 pub mod names;
 pub mod page;
 pub mod rt;
+pub mod settings;
 pub mod stamp;
 pub mod store;
 pub mod table;
