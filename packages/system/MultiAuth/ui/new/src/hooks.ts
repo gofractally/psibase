@@ -150,6 +150,14 @@ export type SharedHooks = {
          */
         watchFunds?: (onItem: (item: Live<Amount>) => void) => () => void;
         /**
+         * WHY `name` CANNOT BE A NEW ACCOUNT'S NAME, where that is known before anything is asked of the network:
+         * a sentence for the person, or null: nothing of the name itself is refused. Asked as the name is typed,
+         * for a name that keeps to the rule; a page then has its one action off, with that sentence at the button.
+         * (Whether a name is taken is not known so: the network says that.) ABSENT where nothing can say it: such
+         * a name is then refused when it is asked for, and its row on the list says so.
+         */
+        refusal?: (name: string) => Promise<string | null>;
+        /**
          * One press of "Create shared account": one transaction of the person's. Resolves when the network has
          * it; rejects with words for a person (a name that is taken, somebody who is not an account).
          */

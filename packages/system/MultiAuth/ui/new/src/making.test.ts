@@ -25,11 +25,13 @@ const psi = (amount: number, precision = 4): Amount => ({ units: Math.round(amou
 const priced = (name: string): NameQuote => ({ total: psi(10 ** Math.max(0, 9 - name.length)) });
 const SAVINGS: SampleGroup = { account: "savings22", people: [ME], needed: 1, approvers: 1 };
 
-const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string; robots?: Drawn["robots"]; paid?: Drawn["paid"] } = {}) => {
+/** `shared.refusal`: the hooks' own answer of whether a name would be refused, in the test's hands (when it answers, and with what). */
+const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string; robots?: Drawn["robots"]; paid?: Drawn["paid"]; refusal?: (name: string) => Promise<string | null> } = {}) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
     const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3", "dave4"], ...options });
     if (!hooks.making || !hooks.watchShared) throw new Error("the dummy makes no account, or lists none");
+    if (shared.refusal) hooks.making.refusal = shared.refusal;
     const makings = shared.makings ?? makingsOf(hooks.making.create);
     const left = { times: 0 };
     const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit, { robots: shared.robots, paid: shared.paid });
@@ -211,6 +213,111 @@ describe("why Create account is off", () => {
         expect.soft(page.people()).toEqual([ME, "bob2"]);
         expect.soft(page.create().disabled).toBe(false);
         expect.soft(page.q("#why-off")).toBeNull();
+    });
+});
+
+describe("a name that would be refused before anything is asked of the network", () => {
+    /** As hooks that make no account of a long name yet answer: their own sentence for such a name, and nothing for another. */
+    const words = (name: string) => `An account cannot be named ${name} yet. Try a shorter or simpler name.`;
+    const refusal = (name: string) => (name.length > 10 ? words(name) : null);
+    const state = (page: Awaited<ReturnType<typeof open>>) => [page.create().disabled, page.q("#why-off")?.textContent ?? null];
+
+    it("puts Create account off once the hooks have said so, with the hooks' own sentence at the button, which the button is described by; a name they refuse nothing of leaves it on", async () => {
+        const names: string[] = [];
+        const page = await open({ refusal: (name) => (names.push(name), refusal(name)) });
+        page.type("#handle", "our-team-fund");
+        // (Not answered yet: the page does not know, and puts nothing off for what it does not know.)
+        expect.soft(state(page)).toEqual([false, null]);
+        await settle();
+        expect.soft(state(page)).toEqual([true, words("our-team-fund")]);
+        expect.soft([page.q("#why-off")!.dataset.why, page.q("#why-off")!.getAttribute("role"), page.create().getAttribute("aria-describedby")]).toEqual(["refused", "status", "why-off"]);
+        // (Right above the button, and said once.)
+        expect.soft(page.q("#why-off")!.nextElementSibling).toBe(page.create());
+        expect.soft(page.root.querySelectorAll('[role="status"], [role="alert"]').length).toBe(1);
+        expect.soft(notAPersonsWord(wordsDrawn(page.root))).toBe("");
+        // A press makes nothing, and the person stays on the form.
+        await page.submit();
+        expect.soft([page.hooks.calls, page.left.times]).toEqual([[], 0]);
+        // Another name: what was said of the first is not said of this one, before its own answer or after.
+        page.type("#handle", "ourteam12");
+        expect.soft(state(page)).toEqual([false, null]);
+        await settle();
+        expect.soft(state(page)).toEqual([false, null]);
+        expect.soft(names).toEqual(["our-team-fund", "ourteam12"]);
+        await page.submit();
+        expect.soft([page.hooks.calls, page.left.times]).toEqual([[`create ourteam12 [${ME}] 1`], 1]);
+    });
+
+    it("is asked of a name that keeps to the rule only, once for a name; an answer for a name that is no longer the one typed is not taken", async () => {
+        const calls: { name: string; answer(words: string | null): void }[] = [];
+        const page = await open({}, { refusal: (name) => new Promise((answer) => void calls.push({ name, answer })) });
+        // (Too short, and one that ends in a hyphen: what such a name lacks is the form's own to say.)
+        page.type("#handle", "team");
+        page.type("#handle", "our-team-fund-");
+        expect.soft(calls.map((one) => one.name)).toEqual([]);
+        expect.soft(page.q("#why-off")!.dataset.why).toBe("name");
+        page.type("#handle", "ourteam12");
+        page.type("#handle", "our-team-fund");
+        expect.soft(calls.map((one) => one.name)).toEqual(["ourteam12", "our-team-fund"]);
+        calls[1].answer(words("our-team-fund"));
+        await settle();
+        expect.soft(state(page)).toEqual([true, words("our-team-fund")]);
+        // The first one's answer arrives late: it is not this name's, and what is known of this one stays.
+        calls[0].answer(null);
+        await settle();
+        expect.soft(state(page)).toEqual([true, words("our-team-fund")]);
+        // (The same name again, as it is pasted over itself: what is known of it is not asked for again.)
+        page.type("#handle", "our-team-fund");
+        expect.soft(calls.length).toBe(2);
+        // And the other way: a refusal that arrives for a name no longer typed is not said of the one that is.
+        page.type("#handle", "our-team-funds");
+        page.type("#handle", "ourteam13");
+        calls[2].answer(words("our-team-funds"));
+        await settle();
+        expect.soft([calls.map((one) => one.name).slice(2), state(page)]).toEqual([["our-team-funds", "ourteam13"], [false, null]]);
+    });
+
+    it("leaves Create account on where the answer could not be had: the page does not know, nothing is said and nothing is thrown", async () => {
+        // (What nobody took of a promise that failed is told to the process: heard here.)
+        const thrown: string[] = [];
+        const heard = (reason: unknown) => void thrown.push(String(reason));
+        process.on("unhandledRejection", heard);
+        const page = await open({}, { refusal: () => Promise.reject(new Error("the answer was lost")) });
+        page.type("#handle", "our-team-fund");
+        await settle();
+        process.off("unhandledRejection", heard);
+        expect.soft(thrown).toEqual([]);
+        expect.soft(state(page)).toEqual([false, null]);
+        expect.soft(page.root.textContent).not.toMatch(/lost/);
+    });
+
+    it("is asked of the name a form opens with (Edit) as soon as the rule it must keep to is known", async () => {
+        const first = await open({ hold: true });
+        first.makings.start({ name: "our-team-fund", people: [ME], needed: 1 });
+        first.hooks.refuse(words("our-team-fund"));
+        await settle();
+        const names: string[] = [];
+        const page = await open({ refusal: (name) => (names.push(name), refusal(name)) }, { makings: first.makings, edit: "our-team-fund" });
+        expect.soft(names).toEqual(["our-team-fund"]);
+        expect.soft(state(page)).toEqual([true, words("our-team-fund")]);
+    });
+
+    it("is not asked, and puts nothing off, where the hooks cannot say it", async () => {
+        const page = await open();
+        page.type("#handle", "our-team-fund");
+        await settle();
+        expect.soft(state(page)).toEqual([false, null]);
+    });
+
+    it("is not drawn on a form that was taken away, when the answer arrives late", async () => {
+        const calls: { name: string; answer(words: string | null): void }[] = [];
+        const page = await open({}, { refusal: (name) => new Promise((answer) => void calls.push({ name, answer })) });
+        page.type("#handle", "our-team-fund");
+        page.mounted.stop();
+        const before = page.root.innerHTML;
+        calls[0].answer(words("our-team-fund"));
+        await settle();
+        expect.soft(page.root.innerHTML).toBe(before);
     });
 });
 

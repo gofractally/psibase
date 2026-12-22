@@ -48,6 +48,12 @@
 // examples each drawn, and the credit for the robots' drawings with the licence's own page), so the credit can be
 // reached from the pages that show faces and have no image to choose.
 //
+// AND THE PAGE AS A NETWORK CAN ANSWER IT TODAY (the mock's `&as=today`: what the real page draws, with the sample
+// data): the form with no price line and nothing moved for it; a long name that would be refused before anything is
+// asked of the network (Create account off, the reason right above it, both in the window); the image's guide with
+// only the examples that need nothing of a network, at the form and in the long text; "A separate account" with no
+// fee. A picture of each.
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
 // It ends "all held" or "<n> failed".
@@ -394,13 +400,16 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         });
     /**
      * What is held of a guide wherever it is drawn. (THE MOCK SHOWS THE GUIDE WHOLE, as it is where a picture of
-     * one's own can be paid for: every example of the library's.)
+     * one's own can be paid for: every example of the library's. As a network answers today, `&as=today`, it shows
+     * the `examples` that need nothing of a network.)
      */
-    const guideHeld = (guide, from) => {
-        const images = IMAGE_GUIDE.examples.flatMap((one) => one.images);
-        held(guide.title === IMAGE_GUIDE.title && guide.lines.join(" | ") === IMAGE_GUIDE.examples.map((one) => one.line).join(" | "), `the guide reached from ${from} is the library's: its question, and one line an example (${guide.lines.length} lines)`);
+    const guideHeld = (guide, from, examples = IMAGE_GUIDE.examples) => {
+        const images = examples.flatMap((one) => one.images);
+        // (A robot is drawn where an example shows one: an image that is a picture has none in it.)
+        const robot = images.some((image) => !image.picture);
+        held(guide.title === IMAGE_GUIDE.title && guide.lines.join(" | ") === examples.map((one) => one.line).join(" | "), `the guide reached from ${from} is the library's: its question, and one line an example (${guide.lines.length} lines)`);
         held(
-            guide.sides.length === images.length && guide.sides.every((side) => side === "56 by 56") && guide.robots > 3 && guide.pictures === images.filter((image) => image.picture).length && guide.beside,
+            guide.sides.length === images.length && guide.sides.every((side) => side === "56 by 56") && (robot ? guide.robots > 3 : guide.robots === 0) && guide.pictures === images.filter((image) => image.picture).length && guide.beside,
             `each example of the guide reached from ${from} is drawn, its line beside it${guide.beside ? "" : " (NOT beside it)"}: ${guide.sides.join(", ")}; ${guide.robots} of a robot's parts, ${guide.pictures} pictures`,
         );
         held(
@@ -735,6 +744,78 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await hash()) === "#how", "the long text leads back to the cases");
     await press("#back", "the way back");
     await page.waitForSelector("#welcome.welcome");
+
+    // THE PAGE AS A NETWORK CAN ANSWER IT TODAY (`&as=today`): what the real page draws, with the sample data.
+    // THE FORM STANDS AS IT DOES WHERE NAMES HAVE A PRICE. With the same name typed, the one has its price and its
+    // "?", the other neither: and the name, the owners and Create account stand where they do with a price.
+    const stands = () =>
+        page.locator("#new-account").evaluate((form) => {
+            const [top, half] = [form.getBoundingClientRect().top, (n) => Math.round(n * 2) / 2];
+            const at = (part) => half(form.querySelector(part).getBoundingClientRect().top - top);
+            return { name: at(".name-field"), owners: at("#owners"), create: at("#create"), high: half(form.getBoundingClientRect().height) };
+        });
+    await open("own", "&name=weekend-trip#new");
+    await page.waitForSelector("#price-figure");
+    const withPrice = await stands();
+    await open("own", "&as=today#new");
+    await page.waitForSelector("#new-account");
+    await press("#handle", "the name");
+    await page.keyboard.type("weekend-trip");
+    const noPrice = await stands();
+    held(
+        (await page.locator("#price, #price-help").count()) === 0 && (await page.locator("#handle").inputValue()) === "weekend-trip" && JSON.stringify(noPrice) === JSON.stringify(withPrice),
+        `as a network answers today the form has no price line, and nothing moved for it: ${JSON.stringify(noPrice)}, with a price ${JSON.stringify(withPrice)}`,
+    );
+    held(!(await page.locator("#create").isDisabled()) && (await page.locator("#why-off").count()) === 0, "a name that can be made: Create account is on, and nothing is said at it");
+    await shot("today-form");
+    // A LONG NAME THAT WOULD BE REFUSED BEFORE ANYTHING IS ASKED OF THE NETWORK: typed on, Create account is off and
+    // why is said right above it, in the words it would be refused with, the line and the button both in the window.
+    const LONG = "weekend-trip-of-2027";
+    await page.keyboard.type(LONG.slice("weekend-trip".length));
+    const refusedSaid = await page.waitForSelector('#why-off[data-why="refused"]', { timeout: 5000 }).then(
+        () => true,
+        () => false,
+    );
+    const off = refusedSaid
+        ? await page.evaluate(() => {
+              const [why, create] = [document.querySelector("#why-off"), document.querySelector("#create")];
+              return { words: why.textContent, off: create.disabled, by: create.getAttribute("aria-describedby"), above: why.nextElementSibling === create };
+          })
+        : null;
+    held(
+        !!off && off.off && off.by === "why-off" && off.above && off.words === `An account cannot be named ${LONG} yet. Try a shorter or simpler name.` && (await inView("#why-off")) && (await inView("#create")),
+        `a name that would be refused: Create account is off, and why is said right above it, both in the window (${off ? off.words : "nothing said"})`,
+    );
+    await shot("today-form-refused");
+    // Shortened again to one that can be made: on, and nothing said.
+    for (let key = 0; key < LONG.length - "weekend-trip".length; key++) await page.keyboard.press("Backspace");
+    const saidNoMore = await page.waitForSelector("#why-off", { state: "detached", timeout: 5000 }).then(
+        () => true,
+        () => false,
+    );
+    held(saidNoMore && !(await page.locator("#create").isDisabled()) && (await page.locator("#handle").inputValue()) === "weekend-trip", "shortened to a name that can be made, Create account is on again and nothing is said");
+    // THE IMAGE'S GUIDE SAYS ONLY WHAT IS SO ON A NETWORK TODAY: the examples that need nothing of it, and the credit.
+    const FREE = IMAGE_GUIDE.examples.filter((one) => one.needs === undefined);
+    await press("#handle-image", "the image beside the name");
+    const openedToday = await guideOpen();
+    held(openedToday && FREE.length > 0 && FREE.length < IMAGE_GUIDE.examples.length, "as a network answers today a press on the image opens its guide");
+    if (openedToday) {
+        guideHeld(await guideRead("#image-guide"), "the form as a network answers today", FREE);
+        await shot("today-form-image-guide");
+        await press("#image-guide-close", "the guide's “×”");
+        await guideGone();
+    }
+    // "A SEPARATE ACCOUNT" SAYS NO FEE (nothing tells a page what the network takes there today), and leads on.
+    await pressBelow("#separate-link", "the link to a separate account");
+    await page.waitForSelector("#separate");
+    held((await page.locator("#separate-cost, #separate-fee").count()) === 0 && (await page.locator("#continue").count()) === 1, "as a network answers today “A separate account” draws no fee, and leads on");
+    await shot("today-separate");
+    // AND THE LONG TEXT'S LAST SECTION is the same guide, as far as it is so today.
+    await open("own", "&as=today#details");
+    await page.waitForSelector(SECTION);
+    await page.locator(`${SECTION} > :last-child`).scrollIntoViewIfNeeded();
+    guideHeld(await guideRead(SECTION), "the long text as a network answers today", FREE);
+    await shot("today-details");
 
     if (errors.length || asked.length) {
         failed++;

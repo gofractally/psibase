@@ -37,6 +37,13 @@
 //                          leads: it is not part of this mock
 //   #/<account>/<tab>      a stand-in for the account's own page (the site's first page with an account in its
 //                          address): it is not part of this mock
+//
+// `&as=today` IN THE ADDRESS, in any state and at any view: THE PAGE AS A NETWORK CAN ANSWER IT TODAY. Names have no
+// price and nothing says what the person has (no price line and no "?"; the shortest name is the rule's 8); a long
+// name is refused before anything is asked of the network (which names: a stand-in here, on a network the page's own
+// program says it of each name); "A separate account" has no fee line; and the image's guide has only the examples
+// that need nothing of a network. It is what the real page draws, with the sample data: for pictures of it, and for
+// the walk. The states' links keep it.
 import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/coin";
 // (THE ROBOTS' PARTS, IN THE PAGE ITSELF: a mock is one file and fetches nothing, so it takes the parts' file as it is
 // and never the module that fetches it. A live page asks for them where a node serves them.)
@@ -60,6 +67,10 @@ const TAKES = 2500;
 const address = new URLSearchParams(window.location.search);
 const asked = address.get("show") as Show | null;
 const show: Show = asked && asked in SHOW ? asked : "none";
+/** `&as=today`: the page as a network can answer it today. */
+const today = address.get("as") === "today";
+/** A stand-in, for `&as=today`, for which names would be refused before anything is asked of the network. */
+const notYet = (name: string) => (name.length > 12 ? `An account cannot be named ${name} yet. Try a shorter or simpler name.` : null);
 
 // THE TOKEN A NAME IS PAID IN, as the page is handed it: its name and its coin (the generated coin of a token that
 // has no picture of its own, as every page draws it). And what the person has of it.
@@ -94,12 +105,11 @@ const dummy = makeDummy({
     accounts: [...PEOPLE, ...MIXED.map((group) => group.account), REFUSED.name],
     groups: show === "none" ? [] : show === "mixed" || show === "unread" || show === "loading" ? MIXED : OWN,
     // (THE RULE OF A NAME AS IT IS WITH A MARKET FOR NAMES: no shortest length. A short name is bought at its price.
-    // The longest is the real one, the client plugin's `name_rule()`.)
-    rule: { ...SAMPLE_RULE, min: 1 },
-    quote: (name) => standInQuote(name, PAID),
-    funds: HAS,
-    // (THE SECOND WAY: where it leads here, and an example of what the network takes there.)
-    separate: { href: "#invite", fee: { units: 1 * 10 ** PAID.precision, precision: PAID.precision, token: PSI } },
+    // The longest is the real one, the client plugin's `name_rule()`. As a network answers today: the rule as it is.)
+    rule: today ? SAMPLE_RULE : { ...SAMPLE_RULE, min: 1 },
+    ...(today ? { refusal: notYet } : { quote: (name: string) => standInQuote(name, PAID), funds: HAS }),
+    // (THE SECOND WAY: where it leads here, and an example of what the network takes there; today nothing says that.)
+    separate: today ? { href: "#invite" } : { href: "#invite", fee: { units: 1 * 10 ** PAID.precision, precision: PAID.precision, token: PSI } },
 });
 const { watchShared, invites, making } = dummy;
 if (!watchShared || !invites || !making) throw new Error("the dummy lists no accounts, or makes none");
@@ -143,9 +153,9 @@ opening = false;
 /**
  * What the images are drawn with: the robots' parts, which the mock carries in its one file. And THE MOCK SHOWS THE
  * GUIDE OF AN IMAGE WHOLE (`paid`), as it will be where a picture of one's own is sold; its notes say that none is
- * yet. A page on a network says only what is so there.
+ * yet. A page on a network says only what is so there, and so does the mock as a network answers today.
  */
-const DRAWN = { robots: ROBOT_PARTS, paid: true };
+const DRAWN = { robots: ROBOT_PARTS, paid: !today };
 const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
 /** The first page itself, from any of its views. */
 const LIST = "#";
@@ -155,34 +165,38 @@ const LIST = "#";
 const bar = document.createElement("nav");
 bar.className = "mock-bar";
 bar.setAttribute("aria-label", "Mock states");
-bar.append(`Mock with sample data. You are ${ME} and have ${figure(HAS)} ${PSI.name}. Accounts there are: ${PEOPLE.join(", ")}.`);
+bar.append(`Mock with sample data${today ? ", as a network can answer today" : ""}. You are ${ME}${today ? "" : ` and have ${figure(HAS)} ${PSI.name}`}. Accounts there are: ${PEOPLE.join(", ")}.`);
 for (const [name, words] of Object.entries(SHOW)) {
     const to = document.createElement("a");
     to.textContent = words;
-    to.href = `?show=${name}`;
+    to.href = `?show=${name}${today ? "&as=today" : ""}`;
     to.setAttribute("aria-current", String(name === show));
     bar.append(to);
 }
 document.body.prepend(bar);
 
 // THE NOTES AT THE FOOT: what the mock shows that is not so yet, and what it leaves open. Drawn by the mock only.
-document.body.append(
-    el(
-        "aside",
-        { class: "mock-notes", id: "mock-notes" },
-        el("h2", {}, "Notes (mock only)"),
-        el(
-            "ol",
-            {},
-            el("li", {}, "Open question: the app is still called “Shared accounts”, though its first page is now for every account you have."),
-            el("li", {}, "The prices are examples, not the final rule (issue 2784, draft PR 2785): the proposed opening prices by a name's length, plus up to 100% more for a name made of common letters. Nobody pays them today: names are not sold on any network yet. Today a name of 8 letters or more is free and a shorter one cannot be made at all; that limit goes away when names are sold."),
-            el("li", {}, "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone)."),
-            el("li", {}, "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference."),
-            el("li", {}, "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you."),
-            el("li", {}, "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn. Choosing the picture opens its guide, with the credit for the robots' drawings; the guide speaks of a picture of your own and of an image with no rim, and neither is sold on any network yet (issue 3075)."),
-        ),
-    ),
-);
+// (As a network answers today the mock draws no price, no fee and no example that is sold nowhere: its notes say what
+// is left out, and why.)
+const NOTES = today
+    ? [
+          "Open question: the app is still called “Shared accounts”, though its first page is now for every account you have.",
+          "No price is drawn: names are not sold on any network yet (issue 2784, draft PR 2785). A name of 8 letters or more is free and a shorter one cannot be made at all; that limit goes away when names are sold.",
+          "Which names are refused here is an example (longer than 12 letters). On a network the real rule answers for each name; which long names can be made is an open question.",
+          "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone).",
+          "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference.",
+          "“A separate account” leads to Invite's own page, which makes the invitation and then the account. No fee is drawn: Invite does not tell another page its fee today, and is not yet told that the account is for you.",
+          "The picture beside the name is the one every page will draw for that account, worked out from the name alone. Choosing the picture opens its guide, with the credit for the robots' drawings. A picture of your own and an image with no rim are not sold on any network yet (issue 3075), so the guide does not speak of them here.",
+      ]
+    : [
+          "Open question: the app is still called “Shared accounts”, though its first page is now for every account you have.",
+          "The prices are examples, not the final rule (issue 2784, draft PR 2785): the proposed opening prices by a name's length, plus up to 100% more for a name made of common letters. Nobody pays them today: names are not sold on any network yet. Today a name of 8 letters or more is free and a shorter one cannot be made at all; that limit goes away when names are sold.",
+          "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone).",
+          "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference.",
+          "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you.",
+          "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn. Choosing the picture opens its guide, with the credit for the robots' drawings; the guide speaks of a picture of your own and of an image with no rim, and neither is sold on any network yet (issue 3075).",
+      ];
+document.body.append(el("aside", { class: "mock-notes", id: "mock-notes" }, el("h2", {}, "Notes (mock only)"), el("ol", {}, ...NOTES.map((note) => el("li", {}, note)))));
 
 const page = document.getElementById("page")!;
 let typed = address.get("name");

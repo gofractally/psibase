@@ -28,7 +28,7 @@
 // it, each with what it costs BY THE SAME HOOKS (asked while the guide is open, and no longer). THE GUIDE LIES OVER
 // THE OWNERS, EXACTLY, AND MOVES NOTHING: "Create account" stays where it is, and no row is cut through. It closes
 // at the same press, at a press anywhere outside it, and at Escape (the person is then at the "?" again). Where
-// names have no price there is no price and no "?".
+// names have no price there is no price and no "?": the line's place stays, empty, and nothing else moves for it.
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted (the
 // library's `cleanName`, common-lib `typed-name.ts`, and `cleanPerson` of page.ts for somebody added, by the facts
@@ -40,8 +40,11 @@
 // "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SAID AT THE BUTTON
 // (`offOf`): one short line right above it, which the button is described by. (At the button, and not under a
 // field: a list a browser draws under a field covers nothing the person has to read.) A price the person cannot
-// pay is also red where it stands. What the page cannot know (a name somebody else has) is the network's to refuse:
-// the account's row on the list then says so.
+// pay is also red where it stands. A NAME THAT KEEPS TO THE RULE AND WOULD STILL BE REFUSED BEFORE ANYTHING IS ASKED
+// OF THE NETWORK is known the same way where the hooks can say it (`making.refusal`, asked for the name as it stands
+// at each key): the button is off with the hooks' own sentence. While that is not answered for the name as it
+// stands the page does not know, and the button is not off for it. What the page cannot know (a name somebody else
+// has) is the network's to refuse: the account's row on the list then says so.
 //
 // THE FIELDS ARE NOBODY'S SIGN-IN (quiet.ts, and the library's `quiet-field.ts` behind it): what the account is to
 // be called is of no account yet, and somebody added is somebody else. They say nothing a password manager takes
@@ -164,15 +167,21 @@ export const PRICE_GUIDE = { title: "Shorter, more common names cost more", exam
 
 /** What is asked for, as the form stands. `adding`: what is typed in "add a person" and not added. */
 export type Asked = { name: string; people: string[]; adding: string; needed: number };
-/** What the page knows: the person's accounts, the names on their way, what the name costs and what the person has. */
-export type Knows = { yours: string[]; making: string[]; cost: Amount | null; has: Amount | null };
+/**
+ * What the page knows: the person's accounts, the names on their way, what the name costs and what the person has;
+ * and `refused`: the sentence the name as it stands would be refused with before anything is asked of the network
+ * (null: none, or not known).
+ */
+export type Knows = { yours: string[]; making: string[]; cost: Amount | null; has: Amount | null; refused?: string | null };
 /** Why "Create account" is off, and the line that says so at the button ("": nothing is typed yet, and nothing is said). */
-export type Off = { why: "name" | "price" | "yours" | "making" | "taken" | "typed"; words: string };
+export type Off = { why: "name" | "refused" | "price" | "yours" | "making" | "taken" | "typed"; words: string };
 
 /** Why the press would be refused, as far as the page knows; null: it can be pressed. */
 export const offOf = (rule: NameRule, asked: Asked, knows: Knows): Off | null => {
     const { name } = asked;
     if (!fits(rule, name)) return { why: "name", words: reasonOf(rule, { name, people: asked.people, needed: asked.needed }) };
+    // (In the words it would be refused with: they are the hooks', and this page writes none for it.)
+    if (knows.refused) return { why: "refused", words: knows.refused };
     if (knows.yours.includes(name)) return { why: "yours", words: `You already have @${name}.` };
     if (knows.making.includes(name)) return { why: "making", words: `@${name} is being created.` };
     // (Somebody who is added is an account: a new one cannot have that name.)
@@ -207,6 +216,9 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     let has: Amount | null = null;
     /** The last answer of what a name costs, and the name it is for. */
     let quote: { name: string; total: Amount } | null = null;
+    /** The last answer of whether a name would be refused before anything is asked of the network, and the name it is for. */
+    let refusal: { name: string; words: string | null } | null = null;
+    let stopped = false;
     let stopQuote = () => {};
     let stopRule = () => {};
     /** The "?" at the price: whether its guide is open, and what each of its names costs (null: it could not be read). */
@@ -256,7 +268,26 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
 
     /** What the name as it stands costs: null until that is answered for this name. */
     const cost = () => (quote && quote.name === at.name ? quote.total : null);
-    const off = (now: NameRule) => offOf(now, at, { yours, making: [...makings.list().filter((one) => one.refused === null).map((one) => one.draft.name), ...elsewhere], cost: cost(), has });
+    const off = (now: NameRule) =>
+        offOf(now, at, { yours, making: [...makings.list().filter((one) => one.refused === null).map((one) => one.draft.name), ...elsewhere], cost: cost(), has, refused: refusal && refusal.name === at.name ? refusal.words : null });
+
+    /**
+     * The name as it stands is asked whether it would be refused before anything is asked of the network: once
+     * for a name, and only one that keeps to the rule (what does not is the form's own to say). The answer for a
+     * name no longer typed is not taken; one that could not be had leaves the page not knowing, and nothing is said.
+     */
+    const askRefusal = () => {
+        const name = at.name;
+        if (!hooks.making.refusal || !rule || !fits(rule, name) || refusal?.name === name) return;
+        hooks.making.refusal(name).then(
+            (words) => {
+                if (stopped || at.name !== name) return;
+                refusal = { name, words };
+                refresh();
+            },
+            () => {},
+        );
+    };
 
     /** The name is asked its price, anew: the answer for a name no longer typed is not taken. */
     const ask = () => {
@@ -371,8 +402,9 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         help.addEventListener("click", () => showGuide(!guide));
         return el(
             "div",
-            // (Where names have a price its line has its height from the start: nothing moves at the first key.)
-            { class: `name-facts${hooks.making.watchQuote ? " priced" : ""}`, id: FACTS_ID },
+            // (The line has its height from the start, and where names have no price too: nothing moves at the
+            // first key, and the rest of the form stands where it does with a price. Empty, it says nothing.)
+            { class: "name-facts", id: FACTS_ID },
             total
                 ? el(
                       "div",
@@ -489,6 +521,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             const name = keepTyped(input, (typed) => cleanName(now, typed));
             at = { ...at, name };
             ask();
+            askRefusal();
             // (No name, no price, and no "?" to close its guide with: it goes with them.)
             if (!name && guide) return showGuide(false);
             refresh();
@@ -535,6 +568,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             if (item.data) rule = item.data;
             unread = !item.data && !rule;
             draw();
+            // (A form that opens with a name, Edit: asked as soon as the rule it must keep to is known.)
+            askRefusal();
         });
         draw();
     }
@@ -557,6 +592,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     watchRule();
     return {
         stop: () => {
+            stopped = true;
             // (Another view takes the form's place: the field the person was in is left.)
             leaveField();
             stops.forEach((end) => end?.());

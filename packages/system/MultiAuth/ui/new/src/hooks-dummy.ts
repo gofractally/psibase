@@ -68,6 +68,11 @@ export type DummyOptions = {
     /** What the person has to pay for a name with. None: the hooks have no `making.watchFunds`. */
     funds?: Amount;
     /**
+     * Why a name would be refused before anything is asked of the network (null: it would not). None: the hooks
+     * have no `making.refusal`.
+     */
+    refusal?: (name: string) => string | null;
+    /**
      * The way to a separate account with its own passkey: the other page's address, and what the network takes
      * there (none: the hooks have no `watchFee`). None: the hooks have no `making.separate`.
      */
@@ -282,6 +287,8 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                                 },
                             }
                           : {}),
+                      // (Answered a moment later, as a plugin answers a call.)
+                      ...(options.refusal ? { refusal: async (name: string) => options.refusal!(name) } : {}),
                       create: (draft: Draft) => {
                           calls.push(`create ${draft.name} [${draft.people.join(" ")}] ${draft.needed}`);
                           return send({ kind: "create", draft: { ...draft, people: [...draft.people] } });

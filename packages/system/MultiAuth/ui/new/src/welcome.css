@@ -140,8 +140,7 @@ dialog.image-guide::backdrop { background: rgb(0 0 0 / 0.45); }
 #new-account > .name-field input { font-size: 1.05rem; }
 .owners .person { gap: var(--between); }
 .owners .person .avatar { margin: 0 calc((var(--face) - 44px) / 2); }
-.name-facts { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 1.4rem; }
-.name-facts.priced { min-height: 44px; align-items: center; }
+.name-facts { display: flex; align-items: center; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 44px; }
 .priced-line { margin-left: auto; display: flex; align-items: center; gap: 0.1rem; }
 .price { display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
