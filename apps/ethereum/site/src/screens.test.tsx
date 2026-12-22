@@ -706,6 +706,57 @@ describe("the bridge's coins", () => {
         expect(ids("call", sheet)).toEqual([]);
     });
 
+    // THE FAULT THIS CATCHES: a deposit's call for the amount typed before shown under another amount; the second
+    // call of a coin's deposit asked for after the amount it was for is gone.
+    it("Move in shows no call that comes after another amount was typed, and asks nothing more for the amount that went", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Move in"));
+        const sheet = id("move-in")!;
+        const call = (to: string, words: string): EthCall => ({ chain_id: "1337", to, value_wei: "0", data: "095ea7b3", text: words });
+        // ETH: one call.
+        await type(id("in-amount", sheet), "0.01");
+        await press(id("in-ask", sheet));
+        await type(id("in-amount", sheet), "0.02");
+        expect((id("in-ask", sheet) as HTMLButtonElement).disabled).toBe(false);
+        await act(async () => plugin.answer("deposit_call", call(VAULT.slice(2).toLowerCase(), "Deposit 0.01000000 ETH into the vault, to be credited to alicesmith")));
+        await settle();
+        expect([id("call", sheet), id("in-next", sheet), id("in-refused", sheet)]).toEqual([null, null, null]);
+        // A coin: the call that allows the vault comes after another amount was typed; the deposit's is not asked for.
+        await choose(id("in-coin", sheet), "9");
+        await type(id("in-amount", sheet), "2.5");
+        const before = plugin.calls.length;
+        await press(id("in-ask", sheet));
+        await type(id("in-amount", sheet), "3");
+        await act(async () => plugin.answer("approve_call", call(COIN_CONTRACT.slice(2).toLowerCase(), "Allow the vault to take 2.500000 eth.usdt from you")));
+        await settle();
+        expect(plugin.calls.slice(before).map((one) => one.method)).toEqual(["approve_call"]);
+        expect([id("call", sheet), id("in-next", sheet)]).toEqual([null, null]);
+    });
+
+    // THE FAULT THIS CATCHES: ETH's deposit call shown under a coin chosen after it was asked for; a refusal of an
+    // amount typed before said of the amount on the screen.
+    it("Move in shows no call that comes after another coin was chosen, and no refusal that comes after another amount was typed", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Move in"));
+        const sheet = id("move-in")!;
+        await type(id("in-amount", sheet), "0.01");
+        await press(id("in-ask", sheet));
+        await choose(id("in-coin", sheet), "9");
+        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "d0e30db0", text: "Deposit 0.01000000 ETH into the vault, to be credited to alicesmith" };
+        await act(async () => plugin.answer("deposit_call", call));
+        await settle();
+        expect([id("call", sheet), id("in-next", sheet), id("in-refused", sheet)]).toEqual([null, null, null]);
+        await press(id("in-ask", sheet));
+        await type(id("in-amount", sheet), "0.02");
+        await act(async () => plugin.answer("approve_call", new Error("the bridge takes no deposits now: it is stopped")));
+        await settle();
+        expect([id("call", sheet), id("in-refused", sheet), disabled(id("in-ask", sheet))]).toEqual([null, null, false]);
+    });
+
     it("Bring another token hands the contract's address to the plugin as typed, and shows its call or its refusal", async () => {
         await draw();
         await say("public", "public.coins.answer");
@@ -727,6 +778,38 @@ describe("the bridge's coins", () => {
         await settle();
         expect([text(id("call-text", sheet)), text(id("call-to", sheet))]).toEqual(["Register the coin at 0x5B18…", VAULT]);
         expect(text(id("bring-next", sheet))).toContain("Nothing was sent.");
+    });
+
+    // THE FAULT THIS CATCHES: the call that registers a coin typed before shown under another address.
+    it("Bring another token shows no call that comes after another address was typed", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Bring another token"));
+        const sheet = id("bring")!;
+        await type(id("bring-contract", sheet), COIN_CONTRACT);
+        await press(id("bring-ask", sheet));
+        await type(id("bring-contract", sheet), "0x5b1869d9a4c187f2eaa108f3062412ecf0526b24");
+        expect((id("bring-ask", sheet) as HTMLButtonElement).disabled).toBe(false);
+        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "4420e486", text: "Register the coin at 0xC0c0…" };
+        await act(async () => plugin.answer("register_call", call));
+        await settle();
+        expect([id("call", sheet), id("bring-next", sheet), id("bring-refused", sheet)]).toEqual([null, null, null]);
+    });
+
+    // THE FAULT THIS CATCHES: the plugin's refusal of an address typed before said of the address on the screen.
+    it("Bring another token says no refusal that comes after another address was typed", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Bring another token"));
+        const sheet = id("bring")!;
+        await type(id("bring-contract", sheet), "0x12");
+        await press(id("bring-ask", sheet));
+        await type(id("bring-contract", sheet), COIN_CONTRACT);
+        await act(async () => plugin.answer("register_call", new Error("that is not an Ethereum address: 40 hex digits")));
+        await settle();
+        expect([id("call", sheet), id("bring-refused", sheet), disabled(id("bring-ask", sheet))]).toEqual([null, null, false]);
     });
 
     // THE FAULT THIS CATCHES: the claim asked for another coin or another address than the row's.
@@ -1213,6 +1296,8 @@ describe("Send", () => {
         await act(async () => plugin.answer("wallet_quote", QUOTE));
         await settle();
         expect([text(id("send-fee", sheet)), text(id("send-fee-most", sheet)), text(id("send-server", sheet))]).toEqual(["about 0.0000572 ETH", "0.00013104 ETH", "node.example"]);
+        // WHAT THE PRESS SENDS IS ON THE SCREEN, as the plugin says it reviewed it: how much of which coin, and to whom.
+        expect([text(id("send-what", sheet)), text(id("send-whom", sheet))]).toEqual(["40 “USDT”", TO]);
         expect(id("send-review", sheet)).toBeNull();
         await press(id("send-go", sheet));
         expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "wallet_send", args: send }]);
@@ -1235,6 +1320,82 @@ describe("Send", () => {
         const before = plugin.calls.length;
         await press(id("send-review", sheet));
         expect((plugin.calls[before].args as { amount: string }).amount).toBe(`${"0".repeat(48)}1bc16d674ec80000`);
+    });
+
+    // THE FAULT THIS CATCHES (issue 3138): a review that answers after the person typed something else taken as the
+    // review of what is on the screen, so that the press sends an address and an amount the screen no longer shows.
+    it("a review that answers after something else was typed is no review: no Send is offered, and the next review is of what is typed now", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), TO);
+        await type(id("send-amount", sheet), "1");
+        const before = plugin.calls.length;
+        await press(id("send-review", sheet));
+        // Before the plugin answers, another address and another amount are typed.
+        await type(id("send-to", sheet), TO_2);
+        await type(id("send-amount", sheet), "2");
+        expect(id("send-go", sheet)).toBeNull();
+        // The answer comes, for what was typed before: it is the review of nothing on the screen.
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "" }));
+        await settle();
+        expect([id("send-go", sheet), id("send-quote", sheet), !!id("send-review", sheet)]).toEqual([null, null, true]);
+        expect(methods(before)).toEqual(["wallet_quote"]);
+        // (And the review that was on its way did not hold the form: one can be asked for at once.)
+        expect(disabled(id("send-review", sheet))).toBe(false);
+        // The review of what is typed now is asked with that, and that is what Send sends.
+        await press(id("send-review", sheet));
+        const send = { from: "f39fd6e51aad88f6f4ce6ab8827279cfffb92266", coin: "", to: TO_2, amount: `${"0".repeat(48)}1bc16d674ec80000` };
+        expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "wallet_quote", args: send }]);
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "", to: "22d491bde2303f2f43325b2108d26f1eaba1e32b", amount: send.amount }));
+        await settle();
+        expect([text(id("send-what", sheet)), text(id("send-whom", sheet))]).toEqual(["2 ETH", TO_2]);
+        await press(id("send-go", sheet));
+        expect(plugin.calls.slice(before + 2)).toEqual([{ account: "alicesmith", method: "wallet_send", args: send }]);
+    });
+
+    it("a refusal that comes after something else was typed is said of nothing", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), "not an address");
+        await type(id("send-amount", sheet), "1");
+        await press(id("send-review", sheet));
+        await type(id("send-to", sheet), TO);
+        await act(async () => plugin.answer("wallet_quote", new Error("that is not an Ethereum address: 40 hex digits")));
+        await settle();
+        expect([id("send-refused", sheet), id("send-go", sheet), disabled(id("send-review", sheet))]).toEqual([null, null, false]);
+    });
+
+    // THE FAULT THIS CATCHES: something typed while a send is on its way freeing the form, so that a second send can
+    // be reviewed and pressed before the vault has answered for the first.
+    it("something typed while a send is on its way does not free the form: nothing more is asked until the send is answered", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), TO);
+        await type(id("send-amount", sheet), "1");
+        await press(id("send-review", sheet));
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "" }));
+        await settle();
+        const before = plugin.calls.length;
+        await press(id("send-go", sheet));
+        await type(id("send-amount", sheet), "2");
+        expect([id("send-go", sheet), disabled(id("send-review", sheet))]).toEqual([null, true]);
+        await press(id("send-review", sheet));
+        expect(methods(before)).toEqual(["wallet_send"]);
+        // The send is answered (refused here): its words are said, and the form is free again.
+        await act(async () => plugin.answer("wallet_send", new Error("vault-locked: your vault is locked on this device: open it with your passkey")));
+        await settle();
+        expect([text(id("send-refused", sheet)), disabled(id("send-review", sheet))]).toEqual(["vault-locked: your vault is locked on this device: open it with your passkey", false]);
+    });
+
+    // THE FAULTS THIS CATCHES: a review of a coin the list does not have drawn with a name, or with places it was not
+    // said to have; the box drawn from the fields, where the plugin's answer is what the review is of.
+    it("a review of a coin that is not on the list says the coin's address and the amount in its smallest part; the address is the one the plugin read", async () => {
+        const sheet = await opened();
+        await type(id("send-to", sheet), TO);
+        await type(id("send-amount", sheet), "1");
+        await press(id("send-review", sheet));
+        // (The plugin's answer is the review: here it names another address than the field holds, and the box says the plugin's.)
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "ab".repeat(20), to: "22d491bde2303f2f43325b2108d26f1eaba1e32b" }));
+        await settle();
+        expect(text(id("send-what", sheet))).toBe(`40000000 of the smallest part of the coin at ${addressText("ab".repeat(20))}`);
+        expect(text(id("send-whom", sheet))).toBe(TO_2);
     });
 
     it("says a refusal in the plugin's words and keeps what was typed; what is not a number of this coin is not sent on at all", async () => {
@@ -1318,6 +1479,50 @@ describe("Add a token", () => {
         await settle();
         expect(text(id("token-refused", sheet))).toBe("that is not an Ethereum address: 40 hex digits");
         expect(methods().includes("wallet_add_token")).toBe(false);
+    });
+
+    // THE FAULT THIS CATCHES: what a contract typed before says of itself shown, with "Add", under another address.
+    it("what a contract says after another address was typed is shown of nothing", async () => {
+        const sheet = await opened();
+        await type(id("token-contract", sheet), `0x${USDT_COIN}`);
+        await press(id("token-ask", sheet));
+        await type(id("token-contract", sheet), `0x${TEST_COIN}`);
+        await act(async () => plugin.answer("wallet_token", SAID));
+        await settle();
+        expect([id("token-said", sheet), id("token-add", sheet), id("token-refused", sheet)]).toEqual([null, null, null]);
+        // (And what was on its way did not hold the form: the contract typed now can be asked at once.)
+        expect(disabled(id("token-ask", sheet))).toBe(false);
+    });
+
+    // THE FAULT THIS CATCHES: the plugin's refusal of an address typed before said of the address on the screen.
+    it("a refusal that comes after another address was typed is said of nothing", async () => {
+        const sheet = await opened();
+        await type(id("token-contract", sheet), "0x12");
+        await press(id("token-ask", sheet));
+        await type(id("token-contract", sheet), `0x${USDT_COIN}`);
+        await act(async () => plugin.answer("wallet_token", new Error("that is not an Ethereum address: 40 hex digits")));
+        await settle();
+        expect([id("token-refused", sheet), id("token-said", sheet), disabled(id("token-ask", sheet))]).toEqual([null, null, false]);
+    });
+
+    // THE FAULT THIS CATCHES: an address typed while a token is being added freeing the form, so that another contract
+    // is asked and added before the plugin has answered for the first.
+    it("an address typed while a token is being added does not free the form: nothing more is asked until that is answered", async () => {
+        const sheet = await opened();
+        await type(id("token-contract", sheet), `0x${USDT_COIN}`);
+        await press(id("token-ask", sheet));
+        await act(async () => plugin.answer("wallet_token", SAID));
+        await settle();
+        const before = plugin.calls.length;
+        await press(id("token-add", sheet));
+        await type(id("token-contract", sheet), `0x${TEST_COIN}`);
+        expect([id("token-add", sheet), disabled(id("token-ask", sheet))]).toEqual([null, true]);
+        await press(id("token-ask", sheet));
+        expect(methods(before)).toEqual(["wallet_add_token"]);
+        // Refused: the plugin's words, and the form is free again.
+        await act(async () => plugin.answer("wallet_add_token", new Error("vault-locked: your vault is locked on this device: open it with your passkey")));
+        await settle();
+        expect([text(id("token-refused", sheet)), disabled(id("token-ask", sheet))]).toEqual(["vault-locked: your vault is locked on this device: open it with your passkey", false]);
     });
 });
 
