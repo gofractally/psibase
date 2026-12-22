@@ -2,6 +2,7 @@
 
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
+#include <psibase/serveGraphQL.hpp>
 #include <psibase/servePql.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <psibase/serveSite.hpp>
