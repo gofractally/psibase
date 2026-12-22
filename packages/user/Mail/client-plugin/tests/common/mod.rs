@@ -293,6 +293,8 @@ impl World {
                                 name: at[inside.len()..].to_string(),
                                 kind: "file".into(),
                                 size: bytes.len() as u64,
+                                // (This played Files gives no content ids: nothing here reads one.)
+                                id: [0; ipfs_client_api::apps::ID_BYTES],
                             })
                             .collect();
                         psio::to_pssz(&(!entries.is_empty()).then_some(entries))

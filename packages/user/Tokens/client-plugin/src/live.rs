@@ -93,7 +93,6 @@ use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
 use crate::named::Named;
-use crate::names;
 use crate::own_list;
 use crate::plugin::{self, AsOf, Tokens};
 use crate::state;
@@ -971,7 +970,7 @@ impl Root<'_> {
         self.own()?;
         // (Both reads are noted before either is looked at.)
         let rows = self.get::<Connection<api::TokenFigures>>(Need::Figures(pcp::page::MAX_PAGE));
-        let own = self.get::<own_list::OwnList>(Need::OwnList(crate::names::me()));
+        let own = self.get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()));
         let (Some(rows), Some(own)) = (rows?, own?) else {
             return Ok(None);
         };
@@ -997,7 +996,7 @@ impl Root<'_> {
             return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
         }
         Ok(self
-            .get::<own_list::OwnList>(Need::OwnList(crate::names::me()))?
+            .get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()))?
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
     }
 }
@@ -1086,7 +1085,7 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
         // rows and of reads; then the same values are named again. Where
         // the host fails that call, the reads fail with its words: an
         // answer is not given with accounts it could have named.
-        let named = names::worded_now(|| {
+        let named = pcp::names::kept::worded_now(|| {
             taken
                 .iter()
                 .map(|(_, _, worded)| worded())

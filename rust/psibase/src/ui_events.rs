@@ -39,7 +39,7 @@
 //! the bytes. So an event is packed once and emitted; a service does not
 //! gather events to emit them together.
 
-use crate::AccountNumber;
+use crate::{AccountNumber, BlockNum, Checksum256};
 use psio::pssz::schema_ir::{AnyType, SchemaBuilder};
 
 /// The low 56 bits of an event's type: which of the service's events it
@@ -48,6 +48,140 @@ pub const UI_EVENT_TYPE_BITS: u64 = (1 << 56) - 1;
 /// The kind bit of a UI event in a subscription's mask (C++
 /// `eventKindBit(EventKind::ui)`).
 pub const UI_EVENT_KIND_BIT: u64 = 1 << 56;
+
+// The notify mark (gofractally/psibase#2853; C++ `UiEvent.hpp`).
+//
+// A service may say of a UI event that it is worth telling its readers of
+// when no page of theirs is open, and how soon. It says so in the top
+// byte of the type it writes; the node keeps it there for the event's
+// subscribers and for the node's notifier.
+//
+// THE PRIVACY RULE: the node keeps the mark ONLY on a UI event whose
+// audience is named accounts. On a public event, an event for a key or a
+// history event it is dropped, whatever the service wrote. A wake-up can
+// therefore only ever go to accounts the service named in the event.
+//
+// The mark by itself tells nobody anything new: whether a reader is told,
+// on which device and how often is the notifier's to decide, under the
+// reader's own switch and the node's limits.
+
+/// The notify bit of a UI event's type (C++ `eventNotifyBit`): bit 58.
+pub const UI_EVENT_NOTIFY_BIT: u64 = 1 << 58;
+/// Where the how-soon step is in a marked event's type (C++
+/// `eventSoonShift`, `eventSoonBits`): bits 60 to 63.
+pub const UI_EVENT_SOON_SHIFT: u32 = 60;
+pub const UI_EVENT_SOON_BITS: u64 = 0xf << UI_EVENT_SOON_SHIFT;
+/// Everything of the mark (C++ `eventMarkBits`). Bit 59 is spare: the
+/// node drops it.
+pub const UI_EVENT_MARK_BITS: u64 = UI_EVENT_NOTIFY_BIT | UI_EVENT_SOON_BITS;
+// A kind's bit is never a bit of the mark (the kinds there are: UI at 56,
+// history at 57; bit 59 is spare). The node holds the same of its own
+// count of kinds (`psinode_native::ui_events`, C++ `UiEvent.hpp`).
+const _: () = assert!((0b11 << 56) & (UI_EVENT_MARK_BITS | (1 << 59)) == 0);
+/// The longest each how-soon step lets a notice wait, in seconds (C++
+/// `eventSoonSeconds`): now, 5 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min,
+/// 15 min, 30 min, 1 h, 2 h, 6 h, 12 h, 1 day. Step 15 has no time of its
+/// own: the notice goes along with the next thing told to the same
+/// reader.
+pub const UI_EVENT_SOON_SECONDS: [u32; 16] = [
+    0,
+    5,
+    15,
+    30,
+    60,
+    120,
+    300,
+    600,
+    900,
+    1800,
+    3600,
+    7200,
+    21600,
+    43200,
+    86400,
+    u32::MAX,
+];
+/// The step that goes at once.
+pub const UI_EVENT_SOON_NOW: u8 = 0;
+/// The step that never goes by itself.
+pub const UI_EVENT_SOON_NEVER_ALONE: u8 = 15;
+
+/// The mark for a how-soon step (0 to 15; C++ `eventMark`): what a
+/// service adds to the event bit of a UI event it wants its readers told
+/// of.
+///
+/// A STEP THERE IS NOT IS REFUSED, NOT WRAPPED (16 would read as 0, "now",
+/// the step that interrupts most): as a constant it does not compile, and
+/// at run time it panics, which in a service aborts.
+pub const fn ui_event_mark(soon: u8) -> u64 {
+    assert!(soon <= 15, "a UI event's how-soon step is 0 to 15");
+    UI_EVENT_NOTIFY_BIT | ((soon as u64) << UI_EVENT_SOON_SHIFT)
+}
+
+/// The how-soon step of an event's type as a subscriber is sent it, if
+/// the event is marked (C++ `eventSoon`).
+pub const fn ui_event_soon(r#type: u64) -> Option<u8> {
+    if r#type & UI_EVENT_NOTIFY_BIT != 0 {
+        Some(((r#type & UI_EVENT_SOON_BITS) >> UI_EVENT_SOON_SHIFT) as u8)
+    } else {
+        None
+    }
+}
+
+/// One UI event that carries the notify mark, as the node hands it to
+/// the node-local service `x-notify` once its block is irreversible
+/// (gofractally/psibase#2856): what the event's readers' own sockets were
+/// sent, and who the readers are.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarkedEvent {
+    /// The service that emitted it (the node writes it)
+    pub service: AccountNumber,
+    /// Its type as a subscriber is sent it: the one event bit, the UI
+    /// kind's bit, and the notify mark with its how-soon step
+    /// ([`ui_event_soon`])
+    pub r#type: u64,
+    /// The accounts the service named. A marked event always names its
+    /// readers: nothing done with it may reach anybody else.
+    pub readers: Vec<AccountNumber>,
+    /// Its data
+    pub data: Vec<u8>,
+}
+
+/// The marked events of one irreversible block, in the order they were
+/// emitted: the argument of `x-notify::marked`. A block with none is not
+/// handed over.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarkedBlock {
+    pub block: BlockNum,
+    pub id: Checksum256,
+    /// The block's time, microseconds since the epoch
+    pub time: i64,
+    pub events: Vec<MarkedEvent>,
+}
 
 /// One UI event of a service, as its `UiEventsSchema` lists it.
 #[derive(

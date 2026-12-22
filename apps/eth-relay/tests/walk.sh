@@ -18,6 +18,9 @@
 # before the fork and the update is of a slot after it. So the deployed
 # validator checks one proof in each form: the payload header before
 # Gloas, and after it the header of the block the beacon block builds on.
+# BETWEEN THE TWO the relay's own account names one more fork, far ahead
+# (setForks): the proof made under the schedule as it was is then refused,
+# and the one made under the schedule the relay keeps is taken.
 # (The bridge's walk, apps/ethereum/tests/walk.sh, sets its relay up on the
 # first test network, which has no Gloas fork.)
 #
@@ -110,7 +113,7 @@ beacon() {
 import json, sys, time
 w, block, bootstrap = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
 network = json.load(open(w + "/network.json")); evm = json.load(open(w + "/evm.json"))
-fork = network["forks"][-1]["epoch"] * 32
+fork = next(f for f in network["forks"] if f.get("gloas"))["epoch"] * 32
 slot = (int(time.time()) - network["genesis_time"]) // 12 - 3
 if bootstrap:
     slot = min(slot, fork - 1)
@@ -124,7 +127,7 @@ form() {
 import json, sys
 w, proof, side = sys.argv[1:4]
 network = json.load(open(w + "/network.json")); p = json.load(open(proof))
-fork = network["forks"][-1]["epoch"] * 32
+fork = next(f for f in network["forks"] if f.get("gloas"))["epoch"] * 32
 fact, witness = p["fact"]["fact"], p["witness"]["witness"]
 slot = fact["slot"] if p["fact"]["kind"] == "Bootstrap" else fact["finalized_slot"]
 members = sorted(witness["execution"])
@@ -184,10 +187,71 @@ started() {
 }
 step "the relay's state names that checkpoint and is not paused (getState)" started
 
+# TELLING THE RELAY OF A FORK. Ethereum announces a fork; the relay's own
+# account names it while it is still ahead (setForks). Here the test
+# network's schedule gains a fork a hundred epochs after its Gloas fork,
+# which does not begin during this walk. The relay keeps the schedule with
+# it, under a new hash, and nothing else of its state changes.
+# The caller says how many forks it holds to have begun, and the relay
+# counts its own by the chain's clock (here this computer's): both forks of
+# the test network have. The same action with one more is written too.
+fork_actions() {
+    python3 - "$W" <<'PY'
+import json, sys, time
+w = sys.argv[1]
+network = json.load(open(w + "/network.json"))
+epoch = network["forks"][-1]["epoch"] + 100
+slot = (int(time.time()) - network["genesis_time"]) // 12
+begun = sum(1 for fork in network["forks"] if fork["epoch"] <= slot // 32)
+assert begun == len(network["forks"]) == 2, (begun, slot, network["forks"])
+# The action takes a typed fork (a version of four bytes, a layout by its
+# name); the relay writes it into its schedule as the network's file has one.
+def action(begun):
+    return [{"sender": "ethrelay", "service": "ethrelay", "method": "setForks",
+             "data": {"begun": begun, "forks": [{"epoch": epoch, "version": "08000000", "layout": "gloas"}]}}]
+json.dump(action(begun), open(w + "/set-forks.json", "w"))
+json.dump(action(begun + 1), open(w + "/set-forks-miscounted.json", "w"))
+network["forks"].append({"epoch": epoch, "version": "08000000", "electra": True, "gloas": True})
+json.dump(network, open(w + "/network-named.json", "w"))
+PY
+}
+miscounted() {
+    fork_actions || return 1
+    push "$(cat "$W/set-forks-miscounted.json")" > "$W/miscounted.err" 2>&1
+    local status=$?
+    cat "$W/miscounted.err" >&2
+    [ $status -ne 0 ] && grep -q "Forks that have begun: 2, not 3" "$W/miscounted.err" && [ "$(state)" = "$(cat "$W/state-1.json")" ]
+}
+step "a caller that holds one fork more to have begun than the relay counts is refused in the relay's words, and the relay is as it was" miscounted
+name_fork() {
+    push "$(cat "$W/set-forks.json")" && state > "$W/state-named.json" &&
+    python3 - "$W" <<'PY'
+import json, sys
+w = sys.argv[1]
+before, now = json.load(open(w + "/state-1.json")), json.load(open(w + "/state-named.json"))
+assert json.loads(now["network"]) == json.load(open(w + "/network-named.json")), now["network"]
+assert now["network_hash"] != before["network_hash"], now["network_hash"]
+for member in before:
+    assert member in ("network", "network_hash") or now[member] == before[member], member
+PY
+}
+step "the relay's own account names a fork still ahead (setForks): the relay keeps the schedule with it, under a new hash (getState)" name_fork
+
 # BRINGING A PROOF: anyone, here relayer1, moves finality forward with the
-# committee's signature (512 BLS keys aggregated, one pairing check).
+# committee's signature (512 BLS keys aggregated, one pairing check). The
+# relayer still has the schedule as it was: its proof is a true one, of a
+# schedule the relay no longer keeps.
 next_slot() { sleep 13; beacon deposit false "$W/update.json" && bundle "$W/update.json" relayer1 update true "$W/update-bundle.json"; }
-step "a beacon slot later, the test committee signs a newer finalized block" next_slot
+step "a beacon slot later, the test committee signs a newer finalized block, under the schedule AS IT WAS" next_slot
+old_refused() {
+    submit "$W/update-bundle.json" "$W/relayer1.pem" 2> "$W/old.err"
+    local status=$?
+    cat "$W/old.err" >&2
+    [ $status -ne 0 ] && grep -q "Ethereum update network mismatch" "$W/old.err" && [ "$(state)" = "$(cat "$W/state-named.json")" ]
+}
+step "that proof is refused in the relay's words (network mismatch), and the relay is as it was" old_refused
+again() { cp "$W/network-named.json" "$W/network.json" && beacon deposit false "$W/update.json" && bundle "$W/update.json" relayer1 update true "$W/update-bundle.json"; }
+step "given the schedule the relay keeps, the proof is made again" again
 step "that block is AFTER the Gloas fork: its proof is in Gloas's form (the header of the block it builds on, its hash 11 levels under the body; the finalized root 9 levels under the state)" form "$W/update.json" after
 step "relayer1 submits the finality update; the validator checks the BLS signature and the Gloas proof on the chain" submit "$W/update-bundle.json" "$W/relayer1.pem"
 advanced() {

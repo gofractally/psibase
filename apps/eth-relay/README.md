@@ -31,7 +31,7 @@ apps/eth-relay/
 
 ```sh
 ./build.sh                       # the relay, its query service, its validator and its plugin, then eth-relay.app/
-./build.sh test                  # core's proofs natively (21), the relayer's (5), the plugin's (15), and 7 tests on a simulated chain
+./build.sh test                  # core's proofs natively (23), the relayer's (8), the plugin's (16), and 10 tests on a simulated chain
 ./build.sh fixture               # writes core/fixtures/relay-fixture.json again (see below)
 ../../tools/check-app eth-relay  # the four checks, on a fresh chain
 ```
@@ -137,6 +137,109 @@ and the other form is refused), the signature's domain by the slot before
 the signature's. An execution header has 15, 16, 17, 20, 21 or 23 members
 (23: the block access list's hash and the slot number).
 
+**Telling a relay of a fork (`setForks`).** Ethereum changes its rules a
+few times a year, each time at an epoch announced beforehand. A relay
+takes proofs after such a change only if its schedule names the fork: the
+version the validators sign under from that epoch, and the layout. So
+before each fork the relay's own account sends
+
+    setForks(begun, forks)
+
+`forks` is a typed list of at most sixteen forks, the forks that have NOT
+BEGUN, each `{epoch, version, layout}`: the epoch it begins at, the four
+bytes of its version, and its layout (`deneb`, `electra` or `gloas`; as a
+number 0, 1 or 2). `begun` is how many forks of the relay's schedule the
+caller holds to have begun. In JSON, as the `psibase` command takes an
+action:
+
+    {"begun": 3, "forks": [{"epoch": 411392, "version": "07000000", "layout": "gloas"}]}
+
+A longer list and a layout that is none of the three are no values of the
+argument: such an action is refused as its arguments are read ("invalid
+argument encoding for setforks", with "BoundedList overflow" or "value is
+not an enumerator"), before the relay runs. A version is exactly four
+bytes: the packed form has no room for another length.
+
+A fork has begun when the chain's clock is at the first second of its
+first slot (`epoch * 32`) or past it. The schedule becomes
+every fork that has begun, as it is, followed by the list. One call
+therefore adds a fork, changes one that has not begun (its epoch, version
+or layout), or, with a list that leaves it out, takes one back that was
+announced and put off. The whole schedule must be one `init` would take:
+at least one fork and at most sixteen, those that have begun counted;
+epochs rising; a layout never going back. (`init` still takes its network
+as JSON text, and the relay keeps the schedule in that form: issue
+gofractally/psibase#3093. A fork named here is written into it
+as `init` would have read it.)
+
+- **The caller says how many forks have begun, and is refused when the
+  relay counts otherwise** ("Forks that have begun: 3, not 2"). The call
+  is made from a look at the schedule and lands some blocks later. If a
+  fork began in between, a list without it would take nothing back, and a
+  list naming it at a later epoch would add a second fork after it; with
+  the count, both are refused and the caller looks again. The same holds
+  the other way, for a caller that counts a fork as begun a slot early.
+- **What it cannot change:** a fork that has begun, the genesis root, the
+  genesis time, the checkpoint, the committees, what is final, the two
+  windows, the headers. None of them is an argument. The relay never takes
+  a proof of a slot after the chain's clock, so no proof it has taken was
+  read by a fork this call can change.
+- **The schedule is part of the network's hash**, which every `update`
+  proof names. From the block of the call, an `update` proof made under
+  the schedule as it was is refused ("Ethereum update network mismatch")
+  and has to be made again: give each relayer the new `NETWORK.json` when
+  the call is sent. Proofs of receipts, accounts and headers name no
+  network and are untouched.
+- **A schedule writes its hex one way.** The hash is over the schedule's
+  text, so a genesis root is exactly 64 lower-case hex digits and a
+  version exactly 8, with no prefix. `init`, the relayer reading
+  `NETWORK.json` and the schedule `setForks` leaves refuse any other
+  writing ("Fork schedule hex form"): `0x07000000` and `0700000A` are not
+  taken for `07000000`, which would be the same network under another
+  hash. `setForks` itself takes four bytes, and the relay writes them.
+- **A relay that stopped is told all the same**, and so is one whose
+  finalized block is too old for an `update`: the call reads no proof and
+  moves no finality. It starts nothing again.
+- **A change is said**, to everybody, as the UI event `Forks`: the new
+  hash and the whole schedule, typed. The same list sent again changes
+  nothing and says nothing. Nothing in this folder reads the event yet
+  (the client plugin's schema has no schedule, and the relayer takes its
+  schedule from a file); the schedule is read with `getState` (`network`,
+  `network_hash`).
+- **Who can send it is whoever holds the relay's account.** That account
+  can already replace the relay's whole program; this action gives it
+  nothing it could not do that way, and makes the ordinary case a small
+  call that says what it changes. What a wrong list does: a wrong VERSION
+  makes the relay refuse the real proofs from that fork on (it stops;
+  nothing false is taken, unless validators do sign under that version, as
+  on the other side of a split of Ethereum: then the list is the choice of
+  which side the relay follows). A wrong LAYOUT makes the relay look for
+  the finalized root, the committees and the execution block at another
+  fork's places in the real blocks. What was run: with Sepolia's schedule
+  changed so that its Gloas fork has Electra's layout, or its Fulu fork
+  Gloas's, every saved real proof is refused, for the length of its branch
+  (`core`, `sepolia_tests::a_proof_is_not_read_at_the_places_of_another_fork`),
+  and a real proof in the form of the other side of the fork is refused
+  for its form (`sepolia_tests::the_form_of_the_other_side_of_the_fork_is_refused`);
+  the same on made evidence, branch by branch
+  (`core/tests/gloas.rs`, `a_branch_at_the_places_of_the_other_side_of_the_fork_is_refused`).
+  What follows was WORKED OUT from the containers of the consensus
+  specification and NOT RUN: on a network past Electra the one wrong
+  layout the schedule's rules allow is Gloas's places named for blocks
+  still of Electra's or Fulu's form. There the finalized root would be
+  looked for two levels under the length of the state's
+  `historical_summaries`, the committees five levels under its single
+  number `deposit_requests_start_index`, and the execution block's hash
+  inside the block's old list of `deposits`, which is empty: at each a
+  made-up proof would need the preimage of a hash, so no proof fits and
+  the relay stops. (Nothing is said of a layout that does not exist yet.)
+  A wrong fork can be put right until its first slot. Once it has begun it
+  stays, and the relay is replaced, as a relay that was never told of a
+  fork is. On a real network the relay's account should be one that
+  several people must sign for.
+- **Not done:** naming a fork after it has begun (a relay that was not
+  told in time is stopped, and a new one is set up).
+
 Its claim is a 32-byte, domain-separated commitment to the fact. The
 witness travels in the transaction's proofs, outside the action. The relay
 recomputes the commitment from the fact the action states and requires that
@@ -157,6 +260,7 @@ validation.
 | Action | Who | What |
 |---|---|---|
 | `init(network_json, checkpoint, fact_json, history_limit, trust_slots, live_slots)` | the relay's own account, once | sets the network and the checkpoint, with its proof |
+| `setForks(begun, forks)` | the relay's own account | sets the forks still ahead of the chain's clock, for a caller that counts the forks begun as the relay does: see "Telling a relay of a fork" |
 | `update(fact_json)` | anyone, with the proof | moves the committee and finality forward |
 | `backfill(child, fact_json)` | anyone, with the proof | authenticates an older execution header by its child |
 | `check(block) -> Header` | another service | the retained header; fails if the relay is not live or the block is not retained |
@@ -179,6 +283,7 @@ The service SAYS what changed, to everybody (`service/src/lib.rs`, `ui::RelayUi`
 |---|---|---|---|
 | `State` | `network` (text, 64), `slot`, `root` (text, 64), `time`, `period`, `kept`, `capacity`, `stale_at`, `expires_at`, `paused`, `reason` (text, 160) | 345 | the relay was set up, finality moved on, it holds one header more, or it stopped. The state whole. At most one for an action, and none when nothing in it changed (a proof sent again) |
 | `Header` | `number`, `hash` (text, 64) | 74 | the relay took this execution header (`init`, `update`, `backfill`). One for each header taken, before that action's `State`. None for a header it holds already |
+| `Forks` | `network_hash` (32 bytes), `forks` (at most 16, each `epoch`, `version` of 4 bytes, `layout`) | 276 | the relay's own account changed the forks still ahead (`setForks`): the whole schedule and the network's new hash. None when the schedule stays as it was. Nothing here reads it yet: the client plugin lets it pass |
 
 - `network` is the genesis validators root. `slot`, `root` and `time` are
   the finalized beacon block and its slot's time. `kept` of at most
@@ -349,12 +454,16 @@ for a service deployed as a folder, name the schema file with
 - **The relayer is an outside program**, and the evidence has to come from
   an Ethereum node; nothing in the folder runs either. The walk uses a TEST
   beacon chain (`dev_beacon`: one known key, 512 times) and says so.
-- **The fork schedule is set once, by `init`.** A fork that is not in it
-  stops the relay at that fork: the proofs after it are in a layout, and
-  under a version, the relay's schedule does not have. Nothing adds a fork
-  to a relay that is set up. (Sepolia's Gloas fork is at epoch 353,024. Of
-  two public mainnet nodes asked on 2026-12-21, one listed mainnet's at
-  epoch 505,600 and the other listed none.)
+- **A fork has to be named before it begins** (`setForks`, by the relay's
+  own account). A fork that begins without being in the schedule stops the
+  relay at that fork: the proofs after it are in a layout, and under a
+  version, the relay's schedule does not have, and a fork that has begun
+  cannot be added. (Sepolia's Gloas fork is at epoch 353,024. Of two public
+  mainnet nodes asked on 2026-12-21, one listed mainnet's at epoch 505,600
+  and the other listed none.)
+- **The relayer takes its schedule from a file** (`NETWORK.json`), not
+  from the relay: after `setForks` it makes proofs the relay refuses until
+  it is given the new file.
 - **The real evidence was checked natively only.** The saved mainnet and
   Sepolia witnesses pass `core`'s tests on this computer; on a chain, the
   validator has been given the test beacon chain's proofs alone.
