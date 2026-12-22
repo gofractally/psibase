@@ -15,7 +15,8 @@
 //                                 a router   the page moves within itself with `history.pushState` (`#within`,
 //                                            `#deeper`) and draws again when the browser says `popstate`, as a page
 //                                            built on a router does; `#tidy` writes another address for the place it
-//                                            is at (`history.replaceState`); `#flood` pushes three hundred times
+//                                            is at (`history.replaceState`); `#flood` pushes `FLOOD` times, more
+//                                            than a browser takes in a short time
 //                                 told       the page moves within itself the same way, hears no `popstate`, and
 //                                            told the library how it goes to a place (`dock.onRoute`); that handler
 //                                            itself pushes, as a page's own "go to" function does, and goes on
@@ -41,7 +42,7 @@
 //       of one app inside it, and Back twice
 //    3  a page that moves within itself and follows the browser's Back (a router): in, in again, Back and Forward in
 //       the same document with what the page kept for each place, a reload, and Back three times: no Back does nothing
-//    4  the same for a page that is TOLD its place (`dock.onRoute`): by its handler, and by nothing else
+//    4  the same for a page that is TOLD its place (`dock.onRoute`): by its handler, and by no `popstate`
 //    5  the same for a page whose handler goes to the place a moment later: no entry more for it
 //    6  the same for a page with no views (each place a document of its own)
 //    7  two apps, one after the other, each moved within: Back four times
@@ -49,7 +50,7 @@
 //    9  a page that corrects its own address (Files; a `replaceState` at a press): no entry is added, Back never bounces
 //   10  a link in one app's page to a place of another: one entry, though the page told the place pushes in its
 //       handler, and goes on to a page inside it
-//   11  a page that floods the history: the dock goes on working
+//   11  a page that floods the history, beyond what the browser takes: the person's next move is in the address
 //   12  Settings, and a section of it
 //   13  the keyboard, after Back or Forward brought a loaded app to the front
 //
@@ -134,8 +135,14 @@ const KIND = { [WALLET]: "router", [STORE]: "router", [CHAT]: "told", [PROFILE]:
 const WITHIN = { [STORE]: `/app/${WALLET}` };
 const withinOf = (app) => WITHIN[app] ?? "/within";
 const DEEPER = "/within/deeper";
-/** How many times `#flood` pushes. */
-const FLOOD = 300;
+/**
+ * How many times `#flood` pushes: more than either engine takes in ten seconds, whichever way it counts (WebKit: a
+ * hundred, every frame of the tab together, and it throws; Chromium: two hundred for each frame, twice that where the
+ * frame's count begins anew on the way, and it drops the rest without a word).
+ */
+const FLOOD = 450;
+/** A browser counts the writes of the history over ten seconds: a page older than this has a count that begins anew at its next write. */
+const COUNTED_MS = 10_500;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webmanifest": "application/manifest+json", ".png": "image/png", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".txt": "text/plain" };
 /** A made-up app's page: the library, the place it draws, and its ways to another place. */
@@ -169,13 +176,16 @@ else {
         draw();
     });
     $("flood").addEventListener("click", () => {
+        // (A browser refuses in one of two ways: it throws, or it drops the write without a word and the address stays.)
         let refused = 0;
         for (let n = 0; n < ${FLOOD}; n++) {
             try {
                 history.pushState(null, "", "/flood/" + n);
             } catch {
                 refused++;
+                continue;
             }
+            if (location.pathname !== "/flood/" + n) refused++;
         }
         draw();
         document.body.dataset.flooded = String(refused);
@@ -294,7 +304,7 @@ const open = async (browser, { at = "/", tag }) => {
             return (await until(async () => (await read()) === wanted, T)) ? wanted : await read().catch(() => "");
         },
         /** Something of the page of `name`, read in its own document. */
-        inside: async (name, read) => (await frameOf(name))?.evaluate(read),
+        inside: async (name, read, given) => (await frameOf(name))?.evaluate(read, given),
         menuHome: () => menu("#net", '#panel-net.open [data-do="desktop"]', "the Network menu's Home"),
         menuApp: (name) => menu("#net", `#panel-net.open #net-open [data-open="${name}"]`, `the Network menu's row of ${NAMES[name]}`),
         menuSettings: () => menu("#me", '#panel-me.open [data-do="me-settings"]', "the account menu's Settings"),
@@ -324,8 +334,9 @@ const part = (name, options, steps) => async (browser) => {
  * place further in (`second`), Back and Forward, a reload, and Back three times. At every stop the address AND what
  * the page draws; no Back does nothing. `sameDocument`: the page moves within itself, so Back and Forward must not
  * load it again. `keeps`: what the page kept for a place when it went there is there again when Back shows the place.
+ * `toldAlone`: the page gave the library its own way to a place, and says (`data-popped`) when it hears `popstate`.
  */
-const withPlaces = async (t, name, { first, second, sameDocument, keeps }) => {
+const withPlaces = async (t, name, { first, second, sameDocument, keeps, toldAlone }) => {
     const label = NAMES[name];
     const [a, b] = [first.place, second.place];
     if (!need((await t.trip.reaches(t.home)) && (await t.icon(name)), `${label}'s icon could not be pressed from the home screen`)) return;
@@ -344,6 +355,9 @@ const withPlaces = async (t, name, { first, second, sameDocument, keeps }) => {
         const kept = await t.says(name, "#kept", `kept at ${a}`);
         check(kept === `kept at ${a}`, `${label}, Back from the place further in: the page has what it kept for that place (it says "${kept}")`);
     }
+    // FAULT CAUGHT: a page that told the library how it goes to a place is ALSO sent the browser's `popstate`. (Read
+    // here, in the document that was told: the reload below makes another.)
+    if (toldAlone) check((await t.inside(name, () => document.body.dataset.popped)) === undefined, `${label}, Back from the place further in: the page was told by the way it gave the library, and heard no \`popstate\``);
     await t.trip.forward();
     await t.trip.at(`${label}, Forward to the place further in`, t.app(name, b));
     await t.trip.reload();
@@ -379,9 +393,7 @@ const parts = [
         await withPlaces(t, WALLET, { first: { press: "#within", place: withinOf(WALLET) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true, keeps: true });
     }),
     part("a page that is told its place", {}, async (t) => {
-        await withPlaces(t, CHAT, { first: { press: "#within", place: withinOf(CHAT) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true });
-        // FAULT CAUGHT: a page that told the library how it goes to a place is ALSO sent the browser's `popstate`.
-        check((await t.inside(CHAT, () => document.body.dataset.popped)) === undefined, "Chat, told its place: by the way it gave the library, and by no `popstate`");
+        await withPlaces(t, CHAT, { first: { press: "#within", place: withinOf(CHAT) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true, toldAlone: true });
     }),
     part("a page that is told its place and goes there a moment later", {}, async (t) => {
         await withPlaces(t, PROFILE, { first: { press: "#within", place: withinOf(PROFILE) }, second: { press: "#deeper", place: DEEPER }, sameDocument: true });
@@ -393,7 +405,7 @@ const parts = [
         if (!need((await t.icon(WALLET)) && (await t.inPage(WALLET, "#within", "the Wallet's way to a place inside")), "the Wallet could not be opened and moved")) return;
         if (!need((await t.trip.reaches(t.app(WALLET, withinOf(WALLET)))) && (await t.menuHome()), "the walk could not go home from the Wallet")) return;
         if (!need((await t.trip.reaches(t.home)) && (await t.icon(CHAT)) && (await t.inPage(CHAT, "#within", "Chat's way to a place inside")), "Chat could not be opened and moved")) return;
-        await t.trip.at("two apps: Chat moved within", t.app(CHAT, withinOf(CHAT)));
+        if (!need(await t.trip.reaches(t.app(CHAT, withinOf(CHAT))), "Chat did not come to the place inside it")) return;
         await t.trip.back();
         await t.trip.at("two apps: Back, Chat's first page", t.app(CHAT));
         await t.trip.back();
@@ -420,8 +432,8 @@ const parts = [
     part("a page that corrects its own address", {}, async (t) => {
         // (Files opened at `/` writes the account's own folder in its address: the same place, and no entry of its own.)
         await t.trip.round("Files' icon", { from: t.home, to: t.app(FILES, `/@${WHO}/`), open: () => t.icon(FILES) });
-        await t.trip.back();
-        if (!need((await t.trip.reaches(t.home)) && (await t.icon(WALLET)) && (await t.inPage(WALLET, "#tidy", "the Wallet's way to another address for the place it is at")), "the Wallet could not be opened and its address written again")) return;
+        // (Home by the menu, which is there whatever the entries before are: what follows is held by itself.)
+        if (!need((await t.menuHome()) && (await t.trip.reaches(t.home)) && (await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))) && (await t.inPage(WALLET, "#tidy", "the Wallet's way to another address for the place it is at")), "the Wallet could not be opened and its address written again")) return;
         await t.trip.at("another address for the place, written by the page", t.app(WALLET, "/tidied"));
         await t.trip.back();
         // FAULT CAUGHT: a page's `replaceState` is taken for a move, and adds an entry.
@@ -439,15 +451,21 @@ const parts = [
         await t.trip.at("a link to another app, then Back", t.app(WALLET));
     }),
     part("a page that floods", {}, async (t) => {
-        if (!need((await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))) && (await t.inPage(WALLET, "#flood", "the Wallet's button that floods")), "the Wallet could not be opened and made to flood")) return;
+        if (!need((await t.icon(WALLET)) && (await t.trip.reaches(t.app(WALLET))), "the Wallet could not be opened")) return;
+        // (THE FLOOD BEGINS WHERE THE BROWSER'S COUNT OF EACH PAGE'S WRITES BEGINS ANEW: the dock's page and the
+        // Wallet's have been open longer than the time a browser counts over. So what the browser then refuses, it
+        // refuses for that long from the flood on, however long the way here took: the press below falls within it.)
+        const old = (ms) => performance.now() >= ms;
+        if (!need(await until(async () => (await t.page.evaluate(old, COUNTED_MS)) && (await t.inside(WALLET, old, COUNTED_MS)), 2 * COUNTED_MS + T), "the pages did not come to the age the flood waits for")) return;
+        if (!need(await t.inPage(WALLET, "#flood", "the Wallet's button that floods"), "the Wallet could not be made to flood")) return;
         const flooded = await until(async () => (await t.inside(WALLET, () => document.body.dataset.flooded)) ?? undefined, T);
         if (!need(flooded !== undefined, "the page did not come to the end of its flood")) return;
         say(`the page pushed ${FLOOD} times; its own browser refused ${flooded} of them`);
-        // FAULT CAUGHT (Chromium, which counts each frame's writes by itself): every push of a page is written to the
-        // tab's history, so that the browser drops the dock's own.
-        // FAULT CAUGHT (WebKit, which counts the whole tab's writes together, so that the page's own flood uses them
-        // up: the dock's move is refused for some seconds, the view changes at once, and the address is owed): what
-        // the browser refused is not tried again. (Hence the longer wait there.)
+        // FAULT CAUGHT, in either engine: every push of a page is written to the tab's history AND what the browser
+        // then refuses of the dock's own is not tried again. (Chromium counts each frame's writes by itself: with the
+        // budget the dock's own never come near what it refuses. WebKit counts the whole tab's together, so that the
+        // page's own flood uses them up: the dock's move is refused for some seconds, the view changes at once, and
+        // the address is owed. Hence the longer wait there.)
         if (!need(await t.menuHome(), "the Network menu's Home could not be pressed after the flood")) return;
         await (engine === "webkit" ? t.patient : t.trip).at("a flood, then the menu's Home", t.home);
     }),
@@ -488,7 +506,9 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async (
 
 const from = Date.now();
 try {
-    browser = await pw[engine].launch({ headless: true });
+    // (A BROWSER AS A PERSON HAS IT: Playwright starts Chromium with the browser's own guard against a flood of
+    // history writes turned off; here it is left on, so that Chromium refuses what a person's Chromium refuses.)
+    browser = await pw[engine].launch({ headless: true, ...(engine === "chromium" ? { ignoreDefaultArgs: ["--disable-ipc-flooding-protection"] } : {}) });
     console.log(`== ${engine} ${browser.version()}  Home's page of ${path.relative(process.cwd(), dist) || "."}  on the made-up network ${NETWORK}, signed in as ${WHO}, ${SIZE.join("x")}`);
     for (const [n, one] of parts.entries()) {
         if (ONLY && !ONLY.has(n + 1)) continue;

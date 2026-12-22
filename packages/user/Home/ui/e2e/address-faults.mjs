@@ -7,9 +7,9 @@
 //   node e2e/address-faults.mjs <chromium|webkit> [a word of a fault's name, or several: "a|b"] [--jobs=N] [--stop] [--json=<file>]
 //
 // A fault is one change of the sources that leaves every name and signature as it is. It is planted in a COPY of the
-// sources (the page's: index.html, opener.html and src/; the library's: its src/ and the config that builds the
-// account module; both in a scratch folder inside this package's .tmp), never in the tree's own files; the scratch
-// folder is removed when the run ends, however it ends.
+// sources (the page's: index.html, opener.html and src/; the library's: its src/, the config that builds the account
+// module and its package file; both in a scratch folder inside this package's .tmp), never in the tree's own files;
+// the scratch folder is removed when the run ends, however it ends.
 //
 // `parts`: the parts of the walk a fault is walked on (the walk is long; a fault is in what only those parts go
 // through). `unseen`: where one engine cannot show a fault, and why.
@@ -96,13 +96,19 @@ const FAULTS = [
     { name: "a section of Settings takes the place of the entry the person was at", file: MAIN, find: "        else place.moved(settingsAddress(section), narrow ? { settingsList: true } : null);", put: "        else place.corrected(settingsAddress(section), null);", parts: "12" },
     { name: "a section's address shows the first section", file: "src/settings-core.ts", find: "    return { section: isSection(at.word) ? at.word : SECTIONS[0].id, list: !narrow, back: narrow };", put: "    return { section: SECTIONS[0].id, list: !narrow, back: narrow };", parts: "12" },
     // ---- a page that floods ----
+    // (TWO THINGS KEEP THE DOCK'S ADDRESS RIGHT AFTER A FLOOD, and either can be enough for this walk: the budget keeps
+    // the dock's own writes clear of what the browser refuses, and a write that was refused all the same is tried
+    // again, which is in time or not as the browser's ten seconds fall. The budget alone is held by src/place.test.ts,
+    // where time is the test's own; here the fault is that BOTH are gone, which each engine shows (the walk's Chromium
+    // is started with its own guard against a flood left on), and that the second is gone, which shows where the
+    // browser counts the page's own frame with the dock's.)
     {
-        name: "what is written for apps' pages has no budget",
+        name: "what is written for apps' pages has no budget, and a write the browser refused is not tried again",
         file: PLACE,
         find: "        if (spent.length >= PAGE_WRITES) return owe(",
         put: "        if (spent.length >= Infinity) return owe(",
+        also: [{ file: PLACE, find: "        if (tries < RETRIES) owe({ url, carries, adds, page: false, tries: tries + 1 }, RETRY_MS);\n", put: "" }],
         parts: "11",
-        unseen: { webkit: "WebKit counts the page's own writes with the dock's (the whole tab together): the dock's move waits for the browser there with the budget or without it" },
     },
     {
         name: "a write the browser refused is not tried again",
@@ -146,5 +152,5 @@ await faultRun({
     documents: ["index.html", "opener.html"],
     config: "vite.played.config.mts",
     env: { root: "HOME_PLAYED_ROOT", out: "HOME_PLAYED_OUT" },
-    library: { folder: path.join(here, "../../../CommonApi/common/packages/common-lib"), files: ["vite.account.config.ts", "tsconfig.json"], config: "vite.account.config.ts", built: "dist/account.js", env: "ACCOUNT_JS" },
+    library: { folder: path.join(here, "../../../CommonApi/common/packages/common-lib"), files: ["vite.account.config.ts", "tsconfig.json", "package.json"], config: "vite.account.config.ts", built: "dist/account.js", env: "ACCOUNT_JS" },
 });
