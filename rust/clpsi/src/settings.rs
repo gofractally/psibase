@@ -1407,4 +1407,19 @@ pub(crate) mod tests {
             )
         );
     }
+
+    /// A FULL RECORD, SEALED, IS NO MORE THAN THE DOCK'S PLUGIN TAKES
+    /// (`home_client_api::MAX_SETTINGS`, which is from the record's cap
+    /// and the vault's bound for a sealed thing). And what the vault makes
+    /// of it today: the bytes and the 16 of its seal as hex, in 68 bytes
+    /// of wrapping.
+    #[tokio::test]
+    async fn a_full_record_sealed_is_no_more_than_the_docks_plugin_takes() {
+        let alice = alices("full-sealed");
+        let sealed = alice.sealed(&bytes_of(full()));
+        assert_eq!(
+            (sealed.len(), sealed.len() <= home_client_api::MAX_SETTINGS),
+            (2 * (65_535 + 16) + 68, true)
+        );
+    }
 }
