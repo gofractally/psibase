@@ -23,7 +23,8 @@ python3 experiments/eth-relay/run.py
 
 Dependencies: Rust with `wasm32-wasip1`, a WASI SDK, Binaryen `wasm-opt`, and this
 checkout's `build/psitest`. The script accepts `--psitest`, `--wasi-sdk`, and
-`--repeats`. Wasmtime, when installed, is measured separately for comparison;
+`--repeats`; the WASI SDK has no default, so give `--wasi-sdk <directory>` or set
+`WASI_SDK_PREFIX`. Wasmtime, when installed, is measured separately for comparison;
 it is **not** the Psibase VM and its result does not qualify a Psibase deployment.
 
 The standalone Cargo workspace and lockfile isolate the experiment from the
