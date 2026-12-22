@@ -117,6 +117,48 @@ since, for the passkey it is about to ask for.
 
 **Tests.** `ui/src/sign-out.test.ts`.
 
+## The seed, and the secret key that writes it
+
+Everything of one person on one network comes from 32 bytes, the seed, and a
+seed comes from one of three places:
+
+- **A passkey that answers** (PRF): the leading 32 bytes of `H(11, answer)`
+  of its one answer of 32 bytes (`passkey/account-keys.ts` `seedOf`; `H` is
+  SHA-512 over the suite's number, a purpose's number, the network's id and
+  the fields). The network's id is in `H`, so a passkey's seed is of one
+  network, and a seed that leaks exposes that network and no other.
+- **A secret key typed in a passkey's place** ("Other options",
+  `passkey/secret-key.ts`): the key IS the seed. It is typed as the account's
+  password, with the account's name as its username, so that a password
+  manager fills and saves the pair.
+- **A passkey that gives no secret** (no PRF): a seed the vault makes at
+  random and shows once as the passkey's password, for a password manager to
+  keep (`passkey/fallback.ts`).
+
+A seed is written in one form, the wallet import format (WIF) of a secp256k1
+key: the 32 bytes with four check bytes, in base58, 52 characters of which
+the first is K or L. The check shows a typo before anything is asked of the
+network. Nothing a person types or reads as a key is hex. The codec is
+common-lib's (`src/wif.ts`; in the terminal's module, `rust/psibase/src/wif.rs`).
+What is read: the 52 characters, and the older form of 51 that starts with
+5; what is no character of a key (the spaces and line ends of a paste) is
+dropped, and no letter's case is changed. A key written for a test network
+is not taken, and the page says so. While the field holds no whole key the screen's button is off and the
+reason is beside it. What is written is always the 52 characters. 32 bytes
+that are no key number (zero, or not below the group's order) become one by
+the rule the signers have, `(bytes mod (n - 1)) + 1` (`asSeed`).
+
+The derivation, the secret keys that are read and the texts that are
+refused, each with its reason, are in `vectors/derivation-v3.json`, written
+whole by `vectors/make_vectors.py` (Python's standard library and its own
+base58 and curve arithmetic; nothing of the page's). The page
+(`ui/src/passkey/derivation-v3.test.ts`, `secret-key.test.ts`) and the
+terminal's module (`rust/psibase_vault/tests/derivation_v3.rs`) are held to
+that one file.
+
+No screen shows a person their secret key today. The root that comes of a
+seed, and what comes of the root, are in the next section.
+
 ## V comes from the passkey (decided 2026-12-10)
 
 **What the design said, and what replaced it.** gofractally/psibase#2334
@@ -134,14 +176,9 @@ portable across devices, everything must derive from it."
 **What is so now.** `P = H(8, root, account)`, its leading 32 bytes
 (`passkey/account-keys.ts` `vaultSecretOf`; suite 3, gofractally/psibase#2554:
 `H` is SHA-512 with the network's id in it, and the root is the 64 bytes
-everything of one person on one network is made of: for a passkey,
-`H(1, W)`, where W is
-`SHA-512("psibase/vault/passkey-secret/v1\n" || answer)` of its one PRF
-answer of 32 bytes, with no network in W; a secret key typed in a passkey's
-place is the root itself as it is, 128 hex characters, so a secret key is of
-one network, and the secret key shown for a passkey is its root here; and a
-passkey without PRF works with a password of 64 random bytes that is the
-root as it is, `passkey/fallback.ts`).
+everything of one person on one network is made of: `H(1, W)`, where W is
+`SHA-512("psibase/vault/passkey-secret/v1\n" || seed)` and the seed is 32
+bytes, `passkey/account-keys.ts` `rootOfSeed`).
 P is made where the wrap key is made, while the passkey's prompt is up, and
 wiped with it: there is no prompt more than there was.
 
