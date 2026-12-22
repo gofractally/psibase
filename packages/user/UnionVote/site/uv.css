@@ -102,6 +102,9 @@ a { color: var(--ac); text-decoration: none; font-weight: 600; }
 .uv-check input { width: 22px; height: 22px; accent-color: var(--ac); }
 .uv-find { display: flex; gap: 10px; }
 .uv-find .uv-box { flex: 1; }
+/* (A field that is nobody's sign-in, common-lib quiet-field.ts: Safari's own two buttons are not drawn inside it.) */
+input[data-form-type="other"]::-webkit-credentials-auto-fill-button,
+input[data-form-type="other"]::-webkit-contacts-auto-fill-button { visibility: hidden; display: none !important; pointer-events: none; position: absolute; right: 0; }
 
 .uv-askbody { background: var(--card); }
 .uv-ask .uv-body { padding: 4px 18px 20px; max-width: 700px; }

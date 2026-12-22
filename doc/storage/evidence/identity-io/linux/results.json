@@ -18,7 +18,7 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Debug",
@@ -33,7 +33,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
         "--parallel",
         "4"
       ],
@@ -45,7 +45,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux",
         "--verbose",
         "--output-on-failure"
       ],
@@ -57,7 +57,7 @@
       "argv": [
         "nm",
         "-C",
-        "/home/dlarimer/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux/storage_contract"
+        "<home>/psibase-migration-20261121/psitri-serialized-caller/build-storage-canonical-fetch-linux/storage_contract"
       ],
       "exit_code": 0,
       "seconds": 0.011888347566127777

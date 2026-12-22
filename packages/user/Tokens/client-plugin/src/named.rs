@@ -118,7 +118,7 @@ named! {
     OneBalance {
         accounts: [],
         inside: [],
-        text: [text],
+        text: [text, waiting_text],
     }
     PendingTransfer {
         accounts: [creditor, debitor],

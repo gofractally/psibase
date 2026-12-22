@@ -1,13 +1,13 @@
 package host:auth;
 
 interface api {
-    use host:types/types.{error};
+    /// Stores `token` as the one `app` holds for `user` and plants it as the
+    /// app's auth cookie. The caller obtains the token (cached or minted).
+    set-session: func(user: string, app: string, token: string);
 
-    /// Notify of new logged in user
-    set-logged-in-user: func(user: string, app: string) -> result<_, error>;
-
-    /// Notify of user logout
-    log-out-user: func(user: string, app: string);
+    /// Gives up the token `app` held for `user`: the node is asked to retire
+    /// it, the app's auth cookie is cleared and the token is forgotten here.
+    clear-session: func(user: string, app: string);
 
     /// Gives up the token `app` held for `user` without touching the app's
     /// cookie: the node is asked to retire it and it is forgotten here.

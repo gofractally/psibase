@@ -55,6 +55,7 @@ exclude = [
     "SetCode/plugin/",
     "Transact/plugin/transact/",
     "Transact/plugin/admin/",
+    "Transact/plugin/query-auth/",
 ]
 
 [workspace.package]

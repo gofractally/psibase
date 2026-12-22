@@ -1,0 +1,28 @@
+[package]
+name = "ethrelay-client-plugin"
+description = "The Ethereum relay's client plugin (/client/client-plugin.wasm): the relay's state and the headers it took last, kept and answered live for whoever shows them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the wasm file. rlib: so the tests can link it natively.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+ethrelay-client-api = { path = "api" }
+# The service crate, for one thing: the UI events the service says, as the
+# service itself declares them.
+ethrelay = { path = "../service" }
+# The facts and witnesses of Ethereum evidence, as the relay's validator
+# reads them: what `attach` is handed is read by that code, and the claim
+# it attaches is the fact's commitment by that code. (Without `bls`: a
+# witness is CHECKED on the chain, by the validator, not here.)
+ethrelay-core = { path = "../core" }
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

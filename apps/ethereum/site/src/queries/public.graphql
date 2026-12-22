@@ -1,0 +1,50 @@
+# What is everybody's: the bridge's terms; its coins, each with what it is
+# called (`label`; `name` is the token service's word, null until its token
+# is named), its contract, and what is in the vault and locked of it
+# (`said`, what a coin's contract calls itself, is a stranger's word: shown
+# in quotes as the contract's own claim, never as the coin's name); and the
+# batches (which signatures each has, what it pays coin by coin, and the
+# Ethereum block that settled it). The Bridge and About screens, and the
+# sheets of the Bridge screen.
+{
+    bridge {
+        chainId
+        vault
+        paused
+        feeBps
+        publisherBps
+        withdrawalFee
+        batchSize
+        treasury
+        signers {
+            index
+            provider
+            address
+        }
+        batch
+    }
+    coins {
+        token
+        name
+        label
+        contract
+        places
+        reserve
+        locked
+        withdrawalFee
+        said
+    }
+    batches {
+        nonce
+        status
+        gathered
+        sums {
+            coin {
+                label
+                places
+            }
+            total
+        }
+        block
+    }
+}

@@ -1573,7 +1573,7 @@ fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
         Err(said) => {
             assert!(said.starts_with("needs-user: tokens "), "{said}");
             // The question names the app and what would be shared, in words.
-            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; which tokens you have accepted or rejected.")), "{said}");
+            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected.")), "{said}");
             assert!(
                 out.iter().any(|e| e.method == "present"),
                 "the wallet's own view is brought forward"
@@ -1966,6 +1966,11 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     )
     .unwrap();
     assert_eq!((one.units, one.text.as_str()), (1_000_000, "100.0000"));
+    // (Nothing waits for her to accept: said as 0.)
+    assert_eq!(
+        (one.waiting, one.waiting_text.as_deref()),
+        (Some(0), Some("0.0000"))
+    );
     // The tokens she has accepted, and one token by its number: the three answers.
     let list: Connection<api::AcceptanceOf> = psio::from_pssz(
         &asks(

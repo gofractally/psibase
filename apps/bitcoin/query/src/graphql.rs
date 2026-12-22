@@ -14,16 +14,18 @@
 //! `payout(batch)`: a batch's Bitcoin transaction, whole, once two signers
 //! have signed it: anybody's to read and to send to Bitcoin.
 //!
-//! Every list is bounded: the newest rows, at most the stated number.
+//! Every list is bounded: the newest rows, at most the stated number. An
+//! account's withdrawals in progress go on by a cursor (`mine`'s `after`,
+//! the answer's `withdrawalsNext`), a page of that number at a time, so
+//! that every one of them can be reached.
 use btcbridge::{
     AddressTable, BatchTable, ConfigTable, RequestTable, RevisionTable, SignatureTable, UtxoTable,
 };
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
-/// The most deposit addresses, and withdrawals, of one account answered.
+/// The most deposit addresses of one account answered, and the most of its
+/// withdrawals in one page.
 const MAX_ROWS: usize = 50;
-/// A withdrawal's status once its payment is proven (the service's `complete`).
-const PAID: u8 = 2;
 /// The most outputs one `credited` asks about.
 const MAX_OUTPOINTS: usize = 32;
 
@@ -94,8 +96,9 @@ pub struct MyWithdrawal {
     pub amount: u64,
     pub max_fee: u64,
     pub service_fee: u64,
-    /// 0 waiting for a batch; 1 in a batch; 4, 5 waiting for the bridge's
-    /// Bitcoin to be enough. (A paid one is not answered.)
+    /// 0 waiting for a batch; 1 in a batch; 4 set aside, its fee allowance
+    /// too low for now; 5 waiting for the bridge's Bitcoin to be enough.
+    /// (A paid or cancelled one is not answered.)
     pub status: u8,
     /// The batch it is in; 0: none yet.
     pub batch: u32,
@@ -115,8 +118,12 @@ pub struct Mine {
     pub held: u64,
     /// Its deposit addresses, newest first.
     pub addresses: Vec<MyAddress>,
-    /// Its withdrawals that are not settled yet, newest first.
+    /// Its withdrawals that are not settled yet, newest first: one page, at
+    /// most 50. The newest, or (asked `after` a number) those below it.
     pub withdrawals: Vec<MyWithdrawal>,
+    /// THE CURSOR TO THE NEXT PAGE of `withdrawals`: the number of the last
+    /// one answered here, to be asked as `after`. Null: there is no more.
+    pub withdrawals_next: Option<u64>,
 }
 
 #[psio::graphql_object]
@@ -163,8 +170,13 @@ impl Query {
         }
     }
 
-    /// Only `owner` may ask.
-    fn mine(&self, owner: AccountNumber) -> Answer<Mine> {
+    /// What is `owner`'s own. Only `owner` may ask.
+    ///
+    /// - `after`: the number of the last withdrawal already answered (the
+    ///   `withdrawalsNext` of the page before): `withdrawals` is then the
+    ///   account's withdrawals in progress below that number. Not given:
+    ///   its newest. (`held` and `addresses` are the same on every page.)
+    fn mine(&self, owner: AccountNumber, after: Option<u64>) -> Answer<Mine> {
         if self.user != Some(owner) {
             return Err("this is the account's own: only that account may read it".to_string());
         }
@@ -183,16 +195,36 @@ impl Query {
                 address: a.address,
             })
             .collect();
-        let withdrawals = RequestTable::read()
-            .get_index_by_owner()
-            .range((owner, 0)..=(owner, u64::MAX))
+        // THE ACCOUNT'S OPEN REQUESTS, READ BY KEY. The index has an
+        // account's open requests (queued, in a batch, fee allowance too
+        // low, waiting for the reserve) before its finished ones: its
+        // second part is the time the request finished, which is 0 while it
+        // is open. This range is the open ones and no other row, however
+        // many the account has finished since; from its end, the newest
+        // first. A finished request (paid or cancelled) stays a row, as
+        // history, for 548 days (the service's clean-up); it is settled,
+        // and is neither answered here nor looked at.
+        //
+        // A PAGE AT A TIME, EVERY ONE REACHED. The range ends below the
+        // cursor (`after`, the last number answered; with none, at the end
+        // of the open ones), so the next page begins with the open request
+        // next below it: none twice, none missed. `MAX_ROWS` are answered;
+        // one more is read to know whether there is a next page, and where
+        // there is, the cursor to it is the last number answered. At most
+        // `MAX_ROWS + 1` index entries and rows are read, whatever the
+        // account has.
+        let below = after.map_or((owner, 1, 0), |after| (owner, 0, after));
+        let mut open: Vec<_> = RequestTable::read()
+            .get_index_by_owner_open()
+            .range((owner, 0, 0)..below)
             .rev()
-            // A paid request stays a row until the service tidies it away
-            // (its next action): it is settled, and not answered here. The
-            // walk over the account's rows is bounded all the same.
-            .take(4 * MAX_ROWS)
-            .filter(|r| r.status != PAID)
-            .take(MAX_ROWS)
+            .take(MAX_ROWS + 1)
+            .collect();
+        let more = open.len() > MAX_ROWS;
+        open.truncate(MAX_ROWS);
+        let withdrawals_next = open.last().filter(|_| more).map(|r| r.id);
+        let withdrawals = open
+            .into_iter()
             .map(|r| {
                 let batch = (r.batch != 0)
                     .then(|| BatchTable::read().get_index_pk().get(&r.batch))
@@ -224,6 +256,7 @@ impl Query {
             held,
             addresses,
             withdrawals,
+            withdrawals_next,
         })
     }
 

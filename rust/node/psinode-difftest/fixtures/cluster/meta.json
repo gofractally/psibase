@@ -1,5 +1,5 @@
 {
- "build": "/Users/dlarimer/agents/rust/psibase-sync-build",
+ "build": "<home>/agents/rust/psibase-sync-build",
  "captured_at": "2026-12-18T13:05:10Z",
  "heads": {
   "a": {
