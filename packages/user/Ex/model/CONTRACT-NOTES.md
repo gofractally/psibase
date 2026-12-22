@@ -10958,9 +10958,13 @@ hand-over. The checks count it: I1 (the pool's row is its reserves and pots, les
 lent, less what it is owed, plus what it owes PAID), I3 and E4 (PAID and what it is owed are
 `unclaimed`). NOT BUILT: a `claim` paid in part. A claim, a cancel or any transfer the PAID
 row or the pool's row cannot make in full while it is owed is refused whole with the new
-text `pool is owed collateral`, after the action's collection has run (so each try brings up
-to `sweep` hand-overs in); nothing is lost and the order stays claimable. Paying a claim in
-part needs a remainder carried on the order, which no row has.
+text `pool is owed collateral`; nothing is lost and the order stays claimable. The action's
+own collection runs first and counts if the transfer can then be made in full. IF THE ACTION
+IS REFUSED, NOTHING OF IT STAYS, its collection neither: a refused action leaves the state
+as it was, so the same claim sent again is refused again, and only ACCEPTED actions in the
+market bring hand-overs in (corrected 22 Dec, 04:10; this sentence said "each try brings up
+to `sweep` hand-overs in", which is not what is built: see the section of that time).
+Paying a claim in part needs a remainder carried on the order, which no row has.
 MEASURED: in the 28 cover, chase and play streams of the vectors (1,133 actions, 232 with a
 cover) and in the seven cover streams of the fuzz, the pool's row reached every time: short
 0 times, 0 atoms, no refusal. In the case made for it
@@ -11192,3 +11196,59 @@ step allowed carol's loan, whose collateral is under what bob's group counts, is
 `needs more collateral: 230807948` (it was dave's, refused `too many steps`; dave has more
 than bob's group counts and would now join it), and the step that follows sets `stepsMax`
 back so that alice's order is tested as before.
+
+## 22 Dec, 04:10: A REFUSED CLAIM BRINGS NOTHING IN; HOW LONG AN ORDER WAITS FOR THE COVERED (counted; nothing new is ruled)
+
+The owner, 22 Dec, of the refusal `pool is owed collateral`: "refused until it can be paid
+whole... when is this until?" Two points about what is built. No rule changed.
+
+**A CORRECTION.** The section of 02:40 said of that refusal "after the action's collection
+has run (so each try brings up to `sweep` hand-overs in)". That is not what is built. An
+action is all or nothing (`Model::step` answers a new state only for an accepted action;
+`apply` writes none for a refused one). A claim's own collection runs first, and if what it
+hands over lets the claim be paid IN FULL the claim is accepted and the hand-overs stay. If
+not, the claim is refused and its hand-overs are undone with it: the next try finds the
+state the first found and is refused again, however often. Held by
+`a_refused_claim_leaves_nothing_of_its_collection` (`tests/cover_accounting.rs`): forty
+covered, `sweep` 2; after each of three refused claims the count of covered borrowers still
+to hand over (38) and what the pool's row owes the PAID row are exactly as before, and the
+whole state is equal; a `poke` then brings two in. Planted: `CaRefusalCollects` (a refusal
+with that text keeps what its collection handed over) is red at that check;
+`CaPaidDueNotFirst` at the poke's.
+
+**SO "UNTIL" IS: UNTIL ENOUGH ACCEPTED ACTIONS IN THAT MARKET HAVE COLLECTED.** Anybody's:
+a trade, an order, a cancel, a `poke`; the claimant's own `poke` too. Each brings at most
+`sweep` hand-overs, and every hand-over pays the PAID row first.
+
+**THE WAIT, COUNTED** (`how_long_an_order_waits_for_the_covered`, a printing test, run
+22 Dec; `four_covered_borrowers_keep_no_order_waiting` asserts the line for four). The case
+of the tiny pool beside a large book with N borrowers of base in ONE covered group who
+never act again, each the same loan with the same collateral; four others have borrowed
+nearly all of the pool's quote. Two asks rest at the one price the cover buys at: a large
+one (fifty times the pool) and one of 100,000 base, the smallest order the cover bought
+from. Both owners collected everything before the cover. N = 4 and 40 in the pool of
+1,000,000 base and 150,000,000 quote; N = 400 in the same case ten times the size, because
+the least loan (`minBorrow`, 10,000 atoms) lets at most 50 borrow half of the smaller pool
+between them. Quote atoms; "pokes" are accepted actions in the market, sent between two
+tries of the claim, and as many claims were refused before the one that was paid:
+
+| N | `sweep` | to hand over after the cover's action | the pool's row owes PAID | the large order: claim; by claims alone; pokes | the smallest: claim; by claims alone; pokes |
+|---|---|---|---|---|---|
+| 4 | 2 | 2 | 884,932 | 6,331,043; paid at the first try; 0 | 12,662; first try; 0 |
+| 4 | 16 | 0 | 0 | 6,331,043; first try; 0 | 12,662; first try; 0 |
+| 40 | 2 | 38 | 3,747,169 | 6,332,993; NEVER; 11 | 12,665; first try; 0 |
+| 40 | 16 | 24 | 1,521,743 | 6,332,993; first try; 0 | 12,665; first try; 0 |
+| 400 | 2 | 398 | 40,330,541 | 63,441,793; NEVER; 126 | 12,688; first try; 0 |
+| 400 | 16 | 384 | 38,105,185 | 63,441,793; NEVER; 14 | 12,688; first try; 0 |
+
+What the figures say:
+- BY CLAIMS ALONE the first try is paid or none ever is (the correction above).
+- THE ACCEPTED ACTIONS NEEDED are the hand-overs the claim still needs over `sweep`, less
+  the one batch the claim brings itself. Not all N are needed where the pool's own row paid
+  part at the cover: at N = 400 about 254 of the 400 (each hands over about 158,600), which
+  is 126 pokes at `sweep` 2 and 14 at `sweep` 16; at N = 40, 24 of 38. Where the pool's row
+  could pay nothing at the cover it is N over `sweep`.
+- THE SMALLEST ORDER never waited. The PAID row is one row for all the market's orders,
+  first come first served: it holds what the pool's row could pay at the cover and what has
+  been handed over since, and a small claim fits in that at once. A claim for nearly all of
+  it waits for nearly all of the hand-overs.

@@ -331,6 +331,7 @@ faults! {
     JnAlways = "", "he joins a group in use though a step is free";
     JnExtraLocked = "", "no step is free: only a loan joins a group in use; a take-out of what he holds beyond his group's count is refused";
     JnQuoteFreeStep = "", "the forced-cover price quoted before he confirms is worked out as if a step were free, not for the group he would join";
+    CaRefusalCollects = "", "an action refused because the pool's row is owed collateral keeps the hand-overs its collection made: a refused action changes the state";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

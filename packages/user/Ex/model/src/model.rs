@@ -643,11 +643,29 @@ impl Model {
         Ok((run.m, out))
     }
 
-    /// `step`, kept: the state changes only when the action is accepted.
+    /// `step`, kept: the state changes only when the action is accepted. A REFUSED ACTION
+    /// LEAVES NOTHING, the hand-overs its collection made among it: the same action sent
+    /// again finds the state it found before.
     pub fn apply(&mut self, time: u32, sender: &str, action: &Action) -> Result<Outcome, String> {
-        let (next, out) = self.step(time, sender, action)?;
-        *self = next;
-        Ok(out)
+        match self.step(time, sender, action) {
+            Ok((next, out)) => {
+                *self = next;
+                Ok(out)
+            }
+            Err(text) => {
+                // PLANTED (CaRefusalCollects): an action refused because the pool's row is
+                // owed collateral keeps what its collection handed over.
+                if text == crate::cover::text::OWED && self.faults.has(Fault::CaRefusalCollects) {
+                    let market = self.run(time, sender).margin_named(action);
+                    let poke =
+                        market.map(|market| Action::Two(crate::stage2::Action2::Poke { market }));
+                    if let Some(Ok((next, _))) = poke.map(|p| self.step(time, sender, &p)) {
+                        *self = next;
+                    }
+                }
+                Err(text)
+            }
+        }
     }
 
     /// The best level of a side that is offered to takers: an open

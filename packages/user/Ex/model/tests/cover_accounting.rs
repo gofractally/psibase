@@ -1108,6 +1108,314 @@ fn a_tiny_pool_beside_a_large_book_pays_the_orders_as_the_covered_hand_over() {
     }
 }
 
+// ----- the open point: how long an order waits ---------------------------------------------
+
+/// How many covered borrowers of the market have yet to hand over (the groups covered in
+/// part and those covered whole).
+fn behind(m: &Model) -> u32 {
+    let book = &m.s2.margin;
+    let live = book.steps.iter().filter(|(k, _)| k.0 == MK);
+    let closed = book.closed.iter().filter(|(k, _)| k.0 == MK);
+    live.map(|(_, s)| s.behind).sum::<u32>() + closed.map(|(_, c)| c.members).sum::<u32>()
+}
+
+/// THE CASE OF `a_tiny_pool` WITH `n` SMALL BORROWERS IN THE COVERED GROUP, as the cover's
+/// action left it. `n` borrow half the pool's base between them, each the same with the
+/// same collateral (one group); four borrow all but a seventy-fifth of its quote. Two asks
+/// rest at the one price the cover buys at: cyd's, fifty times the pool, and sam's, 100,000
+/// base, THE SMALLEST ORDER THE COVER BOUGHT FROM. Both owners have collected what the
+/// loans' trades earned them, so what each may claim now is the cover's alone.
+///
+/// THE LEAST LOAN (`minBorrow`, 10,000 atoms) lets 50 borrow half of a pool of 1,000,000
+/// base between them and no more. Up to 40 the pool is `a_tiny_pool`'s; for more the whole
+/// case is made larger in proportion (12,500 base a borrower, as at 40): at 400 a pool of
+/// 10,000,000 base and 1,500,000,000 quote beside orders of 500,000,000.
+struct Covered {
+    w: World,
+    large: u64,
+    small: u64,
+    /// The members of the groups the cover touched.
+    members: u32,
+}
+
+fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
+    let scale = (n as u64).div_ceil(40);
+    let loan = 500_000 * scale / n as u64;
+    let borrowers: Vec<String> = (0..n).map(|i| format!("b{i:03}")).collect();
+    let lenders = names(&["q1", "q2", "q3", "q4"]);
+    let mut people = borrowers.clone();
+    people.extend(lenders.iter().cloned());
+    people.push("sam".to_string());
+    let mut w = World::new(f, (1_000_000 * scale, 150_000_000 * scale), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.debt_limit_ppm = 0;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1;
+        p.cover.sweep = sweep;
+    });
+    let bid = placed(&w.ok("the book", "cyd", resting(BUY, 50_000_000 * scale, 599))?);
+    let large = placed(&w.ok("the book", "cyd", resting(SELL, 50_000_000 * scale, 601))?);
+    let small = placed(&w.ok("the book", "sam", resting(SELL, 100_000, 601))?);
+    for (i, b) in borrowers.iter().enumerate() {
+        w.ok("a loan of base", b, to_margin(QUOTE, 528 * loan))?;
+        w.ok("a loan of base", b, take(1, SELL, loan))?;
+        // (A quarter of them, then one who borrows quote: the price goes to and fro
+        // between the two orders, as in `a_tiny_pool`.)
+        if (i + 1) % (n / 4) == 0 {
+            let q = &lenders[(i + 1) / (n / 4) - 1];
+            w.ok("a loan of quote", q, to_margin(BASE, 4_000_000_000 * scale))?;
+            w.ok("a loan of quote", q, take(1, BUY, 246_000 * scale))?;
+        }
+    }
+    let lent = |w: &World, token: u32| w.m.s2.margin.lent(MK, token);
+    let groups: std::collections::BTreeSet<_> = borrowers.iter().map(|b| w.step_of(b)).collect();
+    check(
+        "the play",
+        lent(&w, BASE) >= 490_000 * scale as i128
+            && lent(&w, QUOTE) >= 145_000_000 * scale as i128
+            && groups.len() == 1,
+        || {
+            format!(
+                "lent: {} base, {} quote; the {n} borrowers stand in {} groups",
+                lent(&w, BASE),
+                lent(&w, QUOTE),
+                groups.len()
+            )
+        },
+    )?;
+    for (who, id) in [("cyd", bid), ("cyd", large), ("sam", small)] {
+        w.ok("the owners' claims", who, Action::Claim { order: id })?;
+    }
+    // THE COVER.
+    w.now += 600;
+    let out = w.line("the line is raised", 400_000)?;
+    let members: u32 = out.more.cover_steps.iter().map(|c| c.members).sum();
+    check(
+        "the play",
+        !covers_made(&out).is_empty() && out.more.paid_short > 0 && members as usize == n,
+        || {
+            format!(
+                "the raised line made {:?} of {members} members; the pool's row was short of {}",
+                covers_made(&out),
+                out.more.paid_short
+            )
+        },
+    )?;
+    Ok(Covered {
+        w,
+        large,
+        small,
+        members,
+    })
+}
+
+/// HOW LONG ONE ORDER WAITS, counted from the state the cover's action left.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Wait {
+    /// What the order may claim, atoms of quote.
+    claim: u64,
+    /// NOBODY ELSE ACTS, and the owner sends nothing but his claim: whether the first try
+    /// is paid. (If it is not, no later one is: see `tries`.)
+    alone: bool,
+    /// AN ACCEPTED ACTION BETWEEN TWO TRIES (a `poke` each, anybody's): how many it takes
+    /// before the claim is paid in full. As many claims were refused before it.
+    pokes: u32,
+}
+
+fn wait_of(c: &Covered, who: &str, order: u64) -> Result<Wait, String> {
+    let a = Action::Claim { order };
+    let refused = |t: String| {
+        if t.starts_with('[') {
+            t
+        } else {
+            format!("[the claim] {who}'s claim of order {order} is refused: {t}")
+        }
+    };
+    // ALONE: the same claim, three times, nothing between. A refused action leaves the
+    // state as it was, so the second try finds what the first found.
+    let mut w = World {
+        m: c.w.m.clone(),
+        now: c.w.now,
+        reference: c.w.reference.clone(),
+    };
+    let mut alone = false;
+    for try_ in 0..3 {
+        let before = w.m.clone();
+        match w.act(who, a.clone()) {
+            Ok(_) => {
+                check("the claim", try_ == 0, || {
+                    format!("{who}'s claim was refused and then paid with nothing between")
+                })?;
+                alone = true;
+                break;
+            }
+            Err(t) if t == ex_model::cover::text::OWED => {
+                check("a refused claim leaves nothing", w.m == before, || {
+                    format!("{who}'s refused claim changed the state")
+                })?;
+            }
+            Err(t) => return Err(refused(t)),
+        }
+    }
+    // WITH A POKE BETWEEN TWO TRIES.
+    let mut w = World {
+        m: c.w.m.clone(),
+        now: c.w.now,
+        reference: c.w.reference.clone(),
+    };
+    let mut pokes = 0u32;
+    let out = loop {
+        match w.act(who, a.clone()) {
+            Ok(out) => break out,
+            Err(t) if t == ex_model::cover::text::OWED => {
+                check("the claim", pokes <= c.members, || {
+                    format!(
+                        "{who}'s claim is refused after {pokes} pokes: more than the {} covered",
+                        c.members
+                    )
+                })?;
+                w.poke("the collection")?;
+                pokes += 1;
+            }
+            Err(t) => return Err(refused(t)),
+        }
+    };
+    let paid = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+    Ok(Wait {
+        claim: paid.map(|t| t.amount).sum(),
+        alone,
+        pokes,
+    })
+}
+
+/// What the cover's action left of `n` covered borrowers with `sweep`: who has yet to hand
+/// over, what the pool's row owes PAID (quote atoms), and how long the large order and the
+/// smallest one wait.
+fn the_wait(f: Faults, n: usize, sweep: u32) -> Result<(u32, u64, Wait, Wait), String> {
+    let c = a_covered_group(f, n, sweep)?;
+    let due = c.w.m.s2.margin.paid_due(MK, QUOTE);
+    let large = wait_of(&c, "cyd", c.large)?;
+    let small = wait_of(&c, "sam", c.small)?;
+    Ok((behind(&c.w.m), due, large, small))
+}
+
+/// THE WAIT AS BUILT, FOR FOUR (`a_tiny_pool`'s case and figure): with `sweep` 2 the
+/// cover's own action hands over for two of the four and the owner's first claim collects
+/// the other two and is paid in full: no claim is refused and no other action is needed.
+/// The smallest order the same. Seen red: a hand-over that does not pay the PAID row first
+/// (the claim is then refused though all four have handed over).
+#[test]
+fn four_covered_borrowers_keep_no_order_waiting() {
+    let (behind, _, large, small) = the_wait(Faults::NONE, 4, 2).unwrap_or_else(|t| panic!("{t}"));
+    assert_eq!(
+        (behind, large.alone, large.pokes, small.alone, small.pokes),
+        (2, true, 0, true, 0),
+        "four covered, `sweep` 2: who is behind after the cover's action; the large order \
+         paid at its first claim, pokes before it; the smallest the same"
+    );
+    let e = the_wait(Faults::one(Fault::CaPaidDueNotFirst), 4, 2)
+        .expect_err("CaPaidDueNotFirst is planted and no order waits");
+    assert!(e.starts_with("[the claim]"), "seen, but as: {e}");
+}
+
+/// A REFUSED CLAIM BRINGS NOTHING IN. Forty are covered and `sweep` is 2: after the
+/// cover's action thirty-eight have yet to hand over and the large order's claim is refused
+/// `pool is owed collateral`. The claim's own collection ran (two hand-overs) and went
+/// with the refusal: sent to the kept state (`apply`), the refused claim leaves the count
+/// of covered borrowers still to hand over and what the pool's row owes the PAID row
+/// exactly as they were, and the whole state with them. So the same claim is refused again,
+/// however often; only an ACCEPTED action's collection stays (a `poke` brings two in).
+fn a_refused_claim(f: Faults) -> Play {
+    let c = a_covered_group(f, 40, 2)?;
+    let mut m = c.w.m.clone();
+    let figures = |m: &Model| (behind(m), m.s2.margin.paid_due(MK, QUOTE));
+    let was = figures(&m);
+    check("the play", was.0 == 38 && was.1 > 0, || {
+        format!("after the cover's action (behind, owed to PAID) is {was:?}")
+    })?;
+    let claim = Action::Claim { order: c.large };
+    for _ in 0..3 {
+        let before = m.clone();
+        let said = m.apply(c.w.now, "cyd", &claim);
+        check(
+            "the play",
+            said.as_ref().err().map(String::as_str) == Some(ex_model::cover::text::OWED),
+            || format!("the claim: {:?}", said.as_ref().map(|_| "paid")),
+        )?;
+        check(
+            "a refused claim leaves nothing of its collection",
+            figures(&m) == was && m == before,
+            || {
+                format!(
+                    "(behind, owed to PAID) was {was:?} and is {:?} after a refused claim",
+                    figures(&m)
+                )
+            },
+        )?;
+    }
+    // An accepted action's collection stays.
+    let out = m
+        .apply(c.w.now, "lp", &Action::Two(Action2::Poke { market: MK }))
+        .map_err(|t| format!("[the play] the poke is refused: {t}"))?;
+    let is = figures(&m);
+    check(
+        "an accepted action's collection stays",
+        out.more.handed.len() == 2 && is.0 == was.0 - 2 && is.1 < was.1,
+        || format!("(behind, owed to PAID) was {was:?} and is {is:?} after a poke"),
+    )
+}
+
+#[test]
+fn a_refused_claim_leaves_nothing_of_its_collection() {
+    red(
+        "a refused claim",
+        a_refused_claim,
+        &[
+            (
+                Fault::CaRefusalCollects,
+                "a refused claim leaves nothing of its collection",
+            ),
+            (
+                Fault::CaPaidDueNotFirst,
+                "an accepted action's collection stays",
+            ),
+        ],
+    );
+}
+
+/// MEASURED, not asserted (`--ignored --nocapture`): the wait as built for 4, 40 and 400
+/// covered borrowers who never act again, with `sweep` 2 and 16.
+#[test]
+#[ignore = "prints the measurement"]
+fn how_long_an_order_waits_for_the_covered() {
+    for n in [4usize, 40, 400] {
+        for sweep in [2u32, 16] {
+            let (behind, due, large, small) =
+                the_wait(Faults::NONE, n, sweep).unwrap_or_else(|t| panic!("{n}, {sweep}: {t}"));
+            let says = |w: &Wait| {
+                format!(
+                    "claim {} quote atoms; by claims alone {}; with a poke between tries: {} \
+                     pokes (and as many claims refused) before it is paid in full",
+                    w.claim,
+                    if w.alone {
+                        "paid at the first try"
+                    } else {
+                        "NEVER paid (each try refused, the state as before)"
+                    },
+                    w.pokes
+                )
+            };
+            println!(
+                "{n} covered, sweep {sweep}: after the cover's action {behind} have yet to hand \
+                 over and the pool's row owes PAID {due} quote atoms\n  the large order: {}\n  \
+                 the smallest order: {}",
+                says(&large),
+                says(&small)
+            );
+        }
+    }
+}
+
 // ----- the work of one cover ---------------------------------------------------------------
 
 /// THE WORK OF ONE ACTION, counted: its transfers, its events, and the rows it wrote

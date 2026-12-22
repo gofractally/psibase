@@ -497,8 +497,11 @@ pub mod text {
     /// A REFUSAL (covers by the group's record): a payment the pool's row, or
     /// the PAID row, cannot make because covered borrowers have not handed
     /// over yet. As `pool is lent out`, of what the row has lent. Every
-    /// action in the market collects from some of them (`sweep`), so the
-    /// same action goes through once enough have been collected.
+    /// ACCEPTED action in the market collects from some of them (`sweep`),
+    /// so the same action goes through once enough have been collected. THE
+    /// REFUSED ACTION ITSELF BRINGS NOTHING IN: its own collection runs
+    /// first and counts if the payment can then be made, but a refusal
+    /// leaves the state as it was, the collection with it.
     pub const OWED: &str = "pool is owed collateral";
 }
 
