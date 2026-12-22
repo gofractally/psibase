@@ -29,7 +29,8 @@
 //! `relay`: what the Ethereum relay holds that a proof of finality must
 //! agree with (its network, its period and that period's committee, the
 //! next one's, its finalized block), as the relay answers it. Anybody's to
-//! read. It is another app's, and is in text as that app keeps it.
+//! read. It is another app's: its three roots are bytes here (`Hash`),
+//! whatever the relay keeps them as; its network is the relay's own text.
 //!
 //! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
 //! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
@@ -336,15 +337,21 @@ pub struct RelayHeld {
     pub network: String,
     /// The sync-committee period the relay is in.
     pub period: u64,
-    /// The root of that period's committee (64 hex digits).
-    pub current: String,
+    /// The root of that period's committee.
+    pub current: Hash,
     /// The root of the next period's committee; null: the relay has not
     /// been shown it.
-    pub next: Option<String>,
-    /// The finalized beacon block the relay holds: its slot and its root
-    /// (64 hex digits).
+    pub next: Option<Hash>,
+    /// The finalized beacon block the relay holds: its slot and its root.
     pub slot: u64,
-    pub root: String,
+    pub root: Hash,
+}
+
+/// A root of the relay's, which keeps it as 64 hex digits: its 32 bytes.
+fn root_of(text: &str) -> Answer<Hash> {
+    ethrelay_core::bytes::<32>(text)
+        .map(Hash)
+        .map_err(|_| "the relay holds a root that is not 32 bytes".to_string())
 }
 
 /// Whether the bridge is set up (its signers are known then).
@@ -526,15 +533,17 @@ impl Query {
     /// with; null before the relay is set up. Anybody's to read: all of it
     /// is public on Ethereum. (Another service's rows are not this one's
     /// to open: the relay is ASKED.)
-    fn relay(&self) -> Option<RelayHeld> {
-        let held = ethrelay::Wrapper::call().findState()?;
-        Some(RelayHeld {
+    fn relay(&self) -> Answer<Option<RelayHeld>> {
+        let Some(held) = ethrelay::Wrapper::call().findState() else {
+            return Ok(None);
+        };
+        Ok(Some(RelayHeld {
             network: held.network,
             period: held.period,
-            current: held.current,
-            next: held.next,
+            current: root_of(&held.current)?,
+            next: held.next.as_deref().map(root_of).transpose()?,
             slot: held.finalized_slot,
-            root: held.finalized_root,
-        })
+            root: root_of(&held.finalized_root)?,
+        }))
     }
 }

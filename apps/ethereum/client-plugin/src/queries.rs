@@ -132,6 +132,10 @@ fn block_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Er
         digits
     })
 }
+/// The same, where none may be said (null).
+fn opt_hex_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<Bytes>::deserialize(from)?.map(Bytes::hex))
+}
 fn hexes_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
     Ok(Vec::<Bytes>::deserialize(from)?
         .into_iter()
@@ -432,10 +436,13 @@ pub struct RelayHeld {
     pub network: String,
     #[serde(deserialize_with = "u64_said")]
     pub period: u64,
+    #[serde(deserialize_with = "hex_said")]
     pub current: String,
+    #[serde(deserialize_with = "opt_hex_said")]
     pub next: Option<String>,
     #[serde(deserialize_with = "u64_said")]
     pub slot: u64,
+    #[serde(deserialize_with = "hex_said")]
     pub root: String,
 }
 /// What the relay holds, as [`proving_query`] is answered. `Ok(None)`:

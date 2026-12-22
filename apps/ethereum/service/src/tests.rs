@@ -463,8 +463,10 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
         (number(&relay["period"]), number(&relay["slot"])),
         (9000 / eth::PERIOD, 9000)
     );
-    assert_eq!(relay["current"], checkpoint["committee"]);
-    assert_eq!(relay["root"], checkpoint["beacon"]);
+    // (A root is the `Hash` scalar here: bytes, whatever the relay keeps
+    // it as. `hex_of` reads either way a door writes bytes.)
+    assert_eq!(json!(hex_of(&relay["current"])), checkpoint["committee"]);
+    assert_eq!(json!(hex_of(&relay["root"])), checkpoint["beacon"]);
     assert_eq!(relay["next"], Value::Null);
     // An update moves the finalized block and names the next committee.
     at(&chain, 9014);
@@ -477,9 +479,9 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
     let update = &f["proofs"]["deposit_update"]["fact"]["fact"];
     let relay = said(&chain);
     assert_eq!(number(&relay["slot"]), 9010);
-    assert_eq!(relay["root"], update["finalized_root"]);
-    assert_eq!(relay["current"], checkpoint["committee"]);
-    assert_eq!(relay["next"], update["next_committee"]);
+    assert_eq!(json!(hex_of(&relay["root"])), update["finalized_root"]);
+    assert_eq!(json!(hex_of(&relay["current"])), checkpoint["committee"]);
+    assert_eq!(json!(hex_of(&relay["next"])), update["next_committee"]);
     assert_ne!(relay["next"], relay["current"]);
     // The client plugin's own text of this question and its own reading of
     // the answer say the same (a field renamed here alone fails here).
@@ -494,9 +496,9 @@ fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
         .expect("the relay is set up");
     assert_eq!(json!(held.network), relay["network"]);
     assert_eq!((held.period, held.slot), (9000 / eth::PERIOD, 9010));
-    assert_eq!(json!(held.current), relay["current"]);
-    assert_eq!(json!(held.next), relay["next"]);
-    assert_eq!(json!(held.root), relay["root"]);
+    assert_eq!(held.current, hex_of(&relay["current"]));
+    assert_eq!(held.next, Some(hex_of(&relay["next"])));
+    assert_eq!(held.root, hex_of(&relay["root"]));
     Ok(())
 }
 /// The time of the block being built (seconds since 1970): what an action
