@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { why } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
-import { clampNeeded, cleanName, cleanPerson, majority, mount, reasonOf, sendable } from "./page";
+import { clampNeeded, cleanPerson, majority, mount, reasonOf, sendable } from "./page";
 
 const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((done) => setTimeout(done, 0));
@@ -53,13 +53,14 @@ beforeEach(() => document.body.replaceChildren());
 
 describe("what is typed", () => {
     it("is made a name as it is typed, the account's and a person's", async () => {
-        expect(cleanName(SAMPLE_RULE, "Our_Team 12!")).toBe("our-team-12");
-        // (No more is taken than a name has: 24 characters.)
-        expect(cleanName(SAMPLE_RULE, "Ourteam of the year 2026 and on")).toBe("ourteam-of-the-year-2026");
         expect(cleanPerson(SAMPLE_RULE, "@Bob Smith!")).toBe("bob-smith");
+        // (The account's name by the library's one cleaner, common-lib `typed-name.ts`, whose own tests hold it.)
         const page = await open();
-        page.type("#handle", "Our Team!");
-        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("our-team");
+        page.type("#handle", "Our_Team 12!");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("our-team-12");
+        // (No more is taken than a name has: 24 characters.)
+        page.type("#handle", "Ourteam of the year 2026 and on");
+        expect(page.q<HTMLInputElement>("#handle")!.value).toBe("ourteam-of-the-year-2026");
         page.type("#add-person", "@BOB");
         expect(page.q<HTMLInputElement>("#add-person")!.value).toBe("bob");
     });

@@ -46,8 +46,9 @@
 // last approval sends it too, and its notice is gone again at once.
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may
-// be as it is typed (`cleanName`, `cleanPerson`), by the facts of the rule
-// the hooks answer and by no number or letter of this file's own.
+// be as it is typed (the library's `cleanName`, common-lib `typed-name.ts`;
+// `cleanPerson` for somebody added), by the facts of the rule the hooks
+// answer and by no number or letter of this file's own.
 //
 // A BUTTON THAT IS OFF SAYS WHY, AT THE BUTTON: while a name is typed and
 // the account cannot be made, one short line stands right above "Create
@@ -66,37 +67,14 @@
 //
 // Words: a person reads "shared account", "people", "approvals needed".
 // What a thing is made of is said only inside Details.
+import { cleanName } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
+
 import { type Draft, type Group, type NameRule, type Invite, type Session, type SharedHooks, type Waiting, why } from "./hooks";
 import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
 
 /** The list of what a name still needs, and the field somebody is added in. */
 const NEEDS = `#${NEEDS_ID}`;
 const ADDING = `#${PERSON_WORDS.id}`;
-
-/** What is typed, as a name the rule allows so far. Typing can only add to the end: nothing here asks for more. */
-export const cleanName = (rule: NameRule, typed: string): string => {
-    const may = (c: string) => rule.allowed.includes(c);
-    let name = [...typed.toLowerCase()]
-        // (A space or an underscore is how a person writes a hyphen.)
-        .map((c) => (!may(c) && (c === " " || c === "_") && may("-") ? "-" : c))
-        .filter(may)
-        .join("");
-    if (!rule.doubleHyphen) name = name.replace(/-{2,}/g, "-");
-    for (let again = true; again; ) {
-        again = false;
-        if (rule.firstLetter && name && !/^[a-z]/.test(name)) {
-            name = name.replace(/^[^a-z]+/, "");
-            again = true;
-        }
-        // (What a name may not start with: the character that would complete it is the one dropped.)
-        const start = rule.reserved.find((prefix) => prefix && name.startsWith(prefix));
-        if (start) {
-            name = start.slice(0, -1) + name.slice(start.length);
-            again = true;
-        }
-    }
-    return [...name].slice(0, rule.max).join("");
-};
 
 export type Mark = { id: "length" | "digit" | "end"; label: string; met: boolean };
 /** What a name must have that typing alone cannot give it, each with whether `name` has it. */

@@ -19,11 +19,12 @@
 // it, each with what it costs BY THE SAME HOOKS (asked while the guide is open, and no longer). It closes at the
 // same press, as the page's "i" texts do. Where names have no price there is no price and no "?".
 //
-// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted
-// (`cleanName`, `cleanPerson` of page.ts, by the facts of the rule the hooks answer: a capital is its small letter,
-// a character no name has is not taken, nothing past the longest is taken), AND THE CARET STAYS WHERE THE PERSON IS
-// (`keepTyped`). What a field cannot mend by itself (a name too short to be made, one that ends in a hyphen, one
-// the person has) is said once, at the button, and only when it is so.
+// NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted (the
+// library's `cleanName`, common-lib `typed-name.ts`, and `cleanPerson` of page.ts for somebody added, by the facts
+// of the rule the hooks answer: a capital is its small letter, a character no name has is not taken, nothing past
+// the longest is taken), AND THE CARET STAYS WHERE THE PERSON IS (the library's `keepTyped`). What a field cannot
+// mend by itself (a name too short to be made, one that ends in a hyphen, one the person has) is said once, at the
+// button, and only when it is so.
 //
 // "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SAID AT THE BUTTON
 // (`offOf`): one short line right above it, which the button is described by. (At the button, and not under a
@@ -43,9 +44,10 @@
 // AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
 // waits for nothing, and another account can be started while that one is on its way.
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+import { cleanName, keepTyped } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
+import { CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
 import { CHEVRON, MORE, PERSON, SEPARATE } from "./welcome-words";
@@ -139,27 +141,6 @@ const FACTS_ID = `${CALLED.id}-facts`;
  * hooks say it, as they say what the typed name costs.
  */
 export const PRICE_GUIDE = { title: "Shorter, more common names cost more", examples: ["house", "sunshine", "kq7xw2zp", "x7kq2zvw9jp4"] } as const;
-
-// ---------------------------------------------------------------- what is typed
-
-/**
- * WHAT IS TYPED OR PASTED IS KEPT TO WHAT THE FIELD TAKES, AND THE CARET STAYS WHERE THE PERSON IS. `clean` of all
- * that is in the field is put there, and the caret after `clean` of what stood before it: so a capital made small,
- * a character that is not taken, or something pasted into the middle leaves the person where they were typing, and
- * not at the end. Answers what the field holds now.
- */
-export const keepTyped = (input: HTMLInputElement, clean: (typed: string) => string): string => {
-    const typed = input.value;
-    const kept = clean(typed);
-    if (typed === kept) return kept;
-    const caret = input.selectionStart;
-    input.value = kept;
-    if (caret !== null) {
-        const at = Math.min(clean(typed.slice(0, caret)).length, kept.length);
-        input.setSelectionRange(at, at);
-    }
-    return kept;
-};
 
 // ---------------------------------------------------------------- whether it can be sent
 

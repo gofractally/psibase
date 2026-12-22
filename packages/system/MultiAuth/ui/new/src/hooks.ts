@@ -23,6 +23,8 @@
 // WHAT THE HOOKS CANNOT SAY IS NOT ON THE PAGE: without `making` the page
 // has no form; without `watchShared` it lists no shared account.
 
+import type { NameRule } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
+
 /** Who the page is for. */
 export type Session = {
     /** False until it is known who is signed in. */
@@ -42,21 +44,11 @@ export type Live<T> = {
     error?: string;
 };
 
-/** The facts of the rule a new account's name follows (as auth-delg's page reads them: AuthDelegate/ui/src/hooks.ts). */
-export type NameRule = {
-    min: number;
-    max: number;
-    /** Every character a name may have, each once. */
-    allowed: string;
-    firstLetter: boolean;
-    /** It may end with a hyphen. */
-    lastHyphen: boolean;
-    digit: boolean;
-    /** What it may not start with. */
-    reserved: string[];
-    /** It may have two hyphens in a row. */
-    doubleHyphen: boolean;
-};
+/**
+ * The facts of the rule a new account's name follows, as the client plugin answers them. The library's own (common-lib
+ * `typed-name.ts`), whose one cleaner keeps what is typed to them.
+ */
+export type { NameRule };
 
 /**
  * A shared account to make: its name, the people who approve (whoever makes it first: they are in it at once, the
