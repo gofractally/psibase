@@ -18,7 +18,7 @@
 use super::*;
 use crate::{
     Batch, Deposit, DepositTable, RequestTable, SignatureTable, TxTable, UtxoTable, Withdrawal,
-    HISTORY_SECONDS, MAX_CLEAN, PRUNE_BATCH_ROWS, PRUNE_PER_RECORD,
+    HISTORY_SECONDS,
 };
 use serde_json::{json, Value};
 
@@ -668,7 +668,6 @@ fn a_new_deposit_removes_the_two_oldest_expired_receipts_and_no_more(
     );
     let guard = outputs(&chain);
     assert_eq!(guard.len(), 5);
-    assert_eq!(PRUNE_PER_RECORD, 2);
 
     // ONE SECOND SHORT OF 548 DAYS for the oldest: a new deposit removes
     // nothing.
@@ -991,8 +990,9 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     // A third, signed and paid on Bitcoin, to be proven later.
     let payment = signed(&chain, &world, made[2], &[0, 1])?;
     let third = confirmed(&chain, &mut world, &payment)?;
-    assert_eq!(PRUNE_BATCH_ROWS, 32);
     audit_holds(&chain);
+    let rows = all_batch_rows(&chain);
+    assert_eq!(rows, 17 + 17 + 6);
 
     // 548 DAYS AND MORE LATER it is proven: 32 rows go and no more. The
     // first batch whole (17), and of the second its signing links and its
@@ -1002,6 +1002,7 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     bitcoin_goes_on(&chain, &mut world, later - 600)?;
     at(&chain, later);
     third.complete(&chain, &world)?;
+    assert_eq!(rows - all_batch_rows(&chain), 32);
     assert_eq!(batch_rows(&chain, made[0]), (0, 0, 0, 0));
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 1, 1));
     assert_eq!(batch_rows(&chain, made[2]), (2, 2, 1, 1));
@@ -1132,8 +1133,7 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     );
     audit_holds(&chain);
     // MORE THAN 64 ASKED FOR IS 64.
-    assert_eq!(clean(&chain, nobody, 1_000), MAX_CLEAN);
-    assert_eq!(MAX_CLEAN, 64);
+    assert_eq!(clean(&chain, nobody, 1_000), 64);
     assert_eq!(
         deposits(&chain).len(),
         5,
@@ -2529,7 +2529,7 @@ const FEES: AccountNumber = account!("fees");
 /// The fuel bought for the account whose `complete` is measured, in the
 /// billing token's smallest unit.
 const FUEL: u64 = 1000_0000;
-/// How many times each of the two is run, each on a copy of the same chain.
+/// How many times each `complete` is run, each on a copy of the same chain.
 const SAMPLES: usize = 7;
 
 fn pay(chain: &Chain, token: TID, from: AccountNumber, to: Address, amount: u64) {
@@ -2704,7 +2704,7 @@ struct Sample {
     /// `total_time` of that action), in nanoseconds.
     action_ns: i64,
     /// The time the billing service was told the transaction ran, and
-    /// billed (`Billed::cpu_ns`).
+    /// billed (`Billed::cpu_ns`): what the chain's limit is held against.
     billed_ns: u64,
     /// The push as this test's clock saw it, in microseconds.
     wall_us: u128,
@@ -2729,15 +2729,20 @@ struct Sample {
     /// How many request rows went, and how many batch rows.
     requests_gone: usize,
     batch_rows_gone: usize,
+    /// What is left of the batch that is watched: its signing links, its
+    /// signatures, its revisions, its own row.
+    left: (usize, usize, usize, usize),
 }
 
 /// On a copy of `base`: the chain's clock goes to `when`, Bitcoin with it,
-/// and the publisher proves `proof` (`complete`), measured.
+/// and the publisher proves `proof` (`complete`), measured. `watched`: the
+/// batch whose rows are counted afterwards.
 fn complete_measured(
     base: &Chain,
     world: &World,
     proof: &Proven,
     when: u64,
+    watched: u32,
 ) -> Result<Sample, Error> {
     let chain = base.fork();
     let mut world = World {
@@ -2787,33 +2792,263 @@ fn complete_measured(
         cost: bill.cost,
         requests_gone: before.0 - requests(&chain).len(),
         batch_rows_gone: before.1 - all_batch_rows(&chain),
+        left: batch_rows(&chain, watched),
     })
 }
 
-/// THE WORST `complete`, MEASURED: one that pays a batch of 32 requests
-/// while 64 expired requests and 32 rows of expired batches are there for it
-/// to remove (2 for each paid request, `PRUNE_PER_RECORD`; 32 rows,
-/// `PRUNE_BATCH_ROWS`), beside the same `complete` of the same batch on the
-/// same chain where nothing is expired yet. Each is run `SAMPLES` times,
-/// every run on a copy of the one chain (`Chain::fork`), in turn.
+/// A BATCH AT THE BRIDGE'S CEILINGS: the most inputs it spends (the policy's
+/// `max_inputs`), the most requests it pays (the policy's `batch_size`), and
+/// the most times its fee is raised (`bump`: "Fee revision limit").
+const HEAVY_INPUTS: u32 = 64;
+const HEAVY_PAID: u32 = 32;
+const HEAVY_BUMPS: u32 = 8;
+/// What each output a heavy batch spends is worth, and what each request it
+/// pays asks for: 32 requests are 6,304,000, more than 63 outputs hold, and
+/// 64 outputs (6,400,000) pay that, the dust, and the fee of 64 inputs and 33
+/// outputs (7,766 virtual bytes) at every rate up to 12.
+const HEAVY_OUTPUT: u64 = 100_000;
+const HEAVY_AMOUNT: u64 = 197_000;
+
+/// The three signers are each asked for their signature of every input of
+/// `batch`'s revision `rev`: 16 inputs a call, the most `requestSigs` takes.
+fn links_asked(chain: &Chain, world: &World, batch: u32, rev: u32) -> Result<(), Error> {
+    for signer in 0..3 {
+        for _ in 0..HEAVY_INPUTS.div_ceil(16) {
+            Wrapper::push_from(chain, world.publisher)
+                .requestSigs(batch, rev, signer, 16)
+                .get()?;
+        }
+    }
+    Ok(())
+}
+/// How many inputs `batch`'s revision `rev` spends.
+fn inputs_of(chain: &Chain, batch: u32, rev: u32) -> usize {
+    let revision = chain
+        .open::<_, RevisionTable>()
+        .get_index_pk()
+        .get(&(batch, rev))
+        .expect("the revision");
+    serde_json::from_str::<btc::Plan>(&revision.plan)
+        .unwrap()
+        .inputs
+        .len()
+}
+/// The first `signers` of the three sign `batch`'s revision `rev`, whose
+/// links were asked for: each publishes its signature of every input, as its
+/// daemon does (one transaction for all of a signer's), and the bridge
+/// gathers them. With two the revision's transaction is whole.
+fn revision_signed(
+    chain: &Chain,
+    world: &World,
+    batch: u32,
+    rev: u32,
+    signers: u8,
+) -> Result<(), Error> {
+    // (A signature is taken once the blocks that fixed the revision and
+    // asked for it are final.)
+    chain.start_block();
+    chain.start_block();
+    for signer in 0..signers {
+        let provider = world.providers[signer as usize];
+        let published = chain
+            .open::<_, SigningLinkTable>()
+            .get_index_pk()
+            .range((batch, rev, signer, 0)..=(batch, rev, signer, u32::MAX))
+            .map(|link| {
+                let asked = chain
+                    .open::<_, signing::HashRequestTable>()
+                    .get_index_pk()
+                    .get(&link.request)
+                    .expect("the signing request");
+                let signature =
+                    signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash)
+                        .unwrap();
+                signing::Wrapper::pack_from(provider).publishSig(link.request, signature)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(published.len(), HEAVY_INPUTS as usize);
+        push_together(chain, published)?;
+        Wrapper::push_from(chain, world.publisher)
+            .gather(batch, rev, signer)
+            .get()?;
+    }
+    Ok(())
+}
+
+/// BUILDS `batches` OUTSTANDING BATCHES AT THE BRIDGE'S CEILINGS, by the
+/// bridge's own actions: each spends 64 outputs (`HEAVY_INPUTS`) and pays 32
+/// requests of Alice's (`HEAVY_PAID`), each has its fee raised `bumps` times
+/// (at most 8, 300 seconds apart, the rate one more each time), and of each
+/// of its revisions every signing link is asked for before the next (the
+/// three signers, 16 inputs a call): `bumps` + 1 revisions and 192 links
+/// each. `signers(batch, revision)` says how many of the three sign that
+/// revision before the fee is raised again (`revision_signed`). The batches
+/// are numbered 1 to `batches`; the n-th spends the outputs of the n-th
+/// Bitcoin transaction made here.
 ///
-/// ITS FIGURES ARE PRINTED, in lines that begin `MEASURED`
-/// (`cargo psibase test -p btcbridge the_worst_complete`): the time the
-/// node measured for the action (the trace), and what the billing service
-/// billed its sender (time, size, disk, and their cost in the billing
-/// token's smallest unit, at a new chain's prices). They are the tester's,
-/// on the machine it runs on, and the times are not the same from run to
-/// run. Billing is turned on once the rows are there (a chain test does not
-/// bill unless it is), so nobody had paid for the rows that go: whoever
-/// completes is a stranger to them, which is the dearest case (rows the
-/// sender had paid for itself would become its reserved disk again).
+/// WHAT IT NEEDS: a chain that `world` and `set_up` just made, with the
+/// policy's `batch_size` set to `HEAVY_PAID` before `set_up` (and its
+/// `max_inputs` 64, as `world` has it), and no output, request or batch on
+/// it yet. At most 16 batches (`makeBatch`: "Open batch limit"). It moves the
+/// chain's clock 300 seconds on for each raise, and Bitcoin with it.
+fn heavy_batches(
+    chain: &Chain,
+    world: &mut World,
+    batches: u32,
+    bumps: u32,
+    signers: impl Fn(u32, u32) -> u8,
+) -> Result<(), Error> {
+    assert_eq!(
+        (world.policy.batch_size, world.policy.max_inputs),
+        (HEAVY_PAID, HEAVY_INPUTS)
+    );
+    let alice = world.alice;
+    let first_rate = world.policy.fee_rate;
+    assert!(first_rate + bumps as u64 <= world.policy.max_fee_rate);
+    // For each batch one Bitcoin transaction of 64 outputs, each proven as
+    // a deposit: the outputs are spent oldest first, so the n-th batch
+    // spends the n-th transaction's. And one more output, the newest, that
+    // no batch made here reaches: with it Alice holds what the requests
+    // lock (amount, fee allowance and service fee).
+    for _ in 0..batches {
+        let coin = paid(
+            chain,
+            world,
+            alice,
+            &vec![HEAVY_OUTPUT; HEAVY_INPUTS as usize],
+        )?;
+        for vout in 0..HEAVY_INPUTS {
+            coin.deposit(chain, world, vout)?;
+        }
+    }
+    let rest = paid(chain, world, alice, &[10_000_000])?;
+    rest.deposit(chain, world, 0)?;
+    for _ in 0..batches * HEAVY_PAID {
+        withdraw(chain, world, alice, HEAVY_AMOUNT)?;
+    }
+    for n in 1..=batches {
+        let made = batch(chain, world)?;
+        assert_eq!(made, n);
+        assert_eq!(inputs_of(chain, made, 0), HEAVY_INPUTS as usize);
+        assert_eq!(
+            batch_row(chain, made).unwrap().requests.len(),
+            HEAVY_PAID as usize
+        );
+    }
+    for rev in 0..=bumps {
+        for batch in 1..=batches {
+            links_asked(chain, world, batch, rev)?;
+            let signing = signers(batch, rev);
+            if signing > 0 {
+                revision_signed(chain, world, batch, rev, signing)?;
+            }
+        }
+        if rev == bumps {
+            break;
+        }
+        // A fee is raised 300 seconds after the revision before it was made
+        // (the newest of them, here): the chain's clock goes there, and
+        // Bitcoin with it (the relay is not stale).
+        let due = (1..=batches)
+            .map(|batch| {
+                chain
+                    .open::<_, RevisionTable>()
+                    .get_index_pk()
+                    .get(&(batch, rev))
+                    .unwrap()
+                    .created
+            })
+            .max()
+            .unwrap()
+            + 300;
+        at(chain, due);
+        bitcoin_goes_on(chain, world, due)?;
+        for batch in 1..=batches {
+            Wrapper::push_from(chain, world.publisher)
+                .bump(batch, first_rate + rev as u64 + 1)
+                .get()?;
+            assert_eq!(
+                inputs_of(chain, batch, rev + 1),
+                HEAVY_INPUTS as usize,
+                "a raised fee spends the same outputs"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// THE WORST `complete`, HELD: one that settles a batch at the bridge's
+/// ceilings (64 inputs, 32 requests paid) while its clean-up has the most to
+/// remove that the rules give it: 64 expired requests (2 for each request
+/// paid) and 32 rows of an expired batch, THE HEAVIEST 32 A BATCH HAS.
 ///
-/// What is held is that the first removes 96 rows and the second none, and
-/// that each is one transaction billed to whoever completes.
+/// WHICH 32 ROWS. The clean-up takes a batch's rows in one order: its
+/// signing links, its signatures, its revisions, its own row; 32 rows a
+/// step, of at most two batches, the next batch beginning with its links
+/// again. A batch at the ceilings, raised 8 times and signed by all three at
+/// every revision, has 1,728 links (five numbers each), 27 signature rows
+/// (64 signatures: about 9,200 characters each), 9 revisions (the plan,
+/// about 19,400 characters, and the whole signed transaction, about 39,700:
+/// about 59,700 each) and its own row. A step is 32 rows that follow one
+/// another in that order, so none holds more bytes than THE 9 REVISIONS
+/// WITH THE 23 SIGNATURE ROWS BEFORE THEM: every other step has fewer
+/// revisions, or links (or the batch's own row) in place of signature rows.
+/// That step is reached here as a chain would reach it: `clean` first takes
+/// what is before it (the receipts, the batch's own requests, its 1,728
+/// links and 4 of its signature rows).
+///
+/// It is measured beside two others on the same chain, each `SAMPLES` times
+/// on a copy of it (`Chain::fork`): the `complete` of the same batch that
+/// removes the 64 requests and 32 SIGNING LINKS (the step a batch's clean-up
+/// begins with, and the one most steps are), and the same `complete` where
+/// NOTHING is expired. The figures are printed in lines that begin
+/// `MEASURED` (`cargo psibase test -p btcbridge the_worst_complete`).
+///
+/// WHAT IS HELD, (a), THE FIGURES THAT DO NOT MOVE from run to run, exactly:
+/// the rows that go; the billed bytes the transaction adds and removes, and
+/// of those removed how many go to the pool of freed bytes (billing is
+/// turned on once the rows are there, so whoever completes is a stranger to
+/// them: nothing of what it removes is its own, and it is paid nothing for
+/// it); the transaction's size and what that and the disk cost, in the
+/// billing token's smallest unit at a new chain's prices. They are the
+/// node's count of the rows this test writes and move when a row of the
+/// bridge, of the token service or of the billing service changes its
+/// shape: they are then to be read again from the `MEASURED` lines.
+///
+/// (b), THE TIME, AS A SHARE OF THE CHAIN'S OWN LIMIT. A transaction's CPU
+/// limit is set by the billing service when it names who pays
+/// (`virtual-server`: `setBillableAcc`, `cpu_limit`): what the payer's fuel
+/// affords, and at most what a block holds, the billing service's
+/// `NetworkSpecs.cpu_ns`. THAT FIGURE IS READ FROM THE CHAIN here (its query
+/// `getNetworkSpecs { cpuNs }`): 196,000,000 ns on a new chain. (With
+/// billing off it sets none, by its code: `setCpuLimit(None)`.) Held: of the
+/// worst `complete`, THE MEDIAN OF ITS 7 RUNS IS UNDER HALF THE LIMIT
+/// (98 ms), both the time billed for the transaction (what the limit is
+/// held against) and the action's own time in the trace.
+///
+/// MEASURED on the machine this was written on, under a load of 12 to 15,
+/// in two runs of the test: billed 9.7 to 17.5 ms, the medians 11.2 and
+/// 12.5 ms, which is 5.7% and 6.4% of the limit; the action's own time 9.4
+/// to 16.8 ms, the medians 10.8 and 12.1 ms. Beside it, the medians billed:
+/// 6.0 and 11.4 ms where 32 links go, 5.2 and 6.6 ms where nothing does.
+/// (Under that load one run's times spread by a factor of two; the least of
+/// the 7 is the steadier figure: 9.7 and 11.5 ms, 5.9 and 6.6 ms, 4.7 and
+/// 5.0 ms. By those the heaviest step takes 5 to 7 ms more than none, and
+/// the links' step 1 to 2 ms.) THE ROOM: half the limit is 7.8 times the
+/// larger median and 5.6 times the slowest single run: a machine several
+/// times slower still passes.
+///
+/// IF (b) FAILS, the figures of (a) say which it is. Where they still hold,
+/// the same work took eight times as long: a much slower machine, or a
+/// slower node (read the `MEASURED` lines before changing the share). Where
+/// they moved, `complete` does more than it did. Past the whole limit the
+/// worst `complete` could not be run at all, and a batch at the ceilings
+/// would not be settled while expired rows are there.
 ///
 /// The faults this catches: a `complete` that removes more rows than its
 /// bounds say (it is paid by whoever completes), or fewer while more are
-/// expired.
+/// expired; a clean-up that costs whoever completes for bytes it frees; a
+/// `complete` whose worst case grows towards what a block holds.
 #[psibase::test_case(packages(
     "BtcBridge",
     "BtcRelay",
@@ -2822,95 +3057,195 @@ fn complete_measured(
     "StagedTx",
     "Tokens"
 ))]
-fn the_worst_complete_removes_96_rows_and_its_cost_is_measured(chain: Chain) -> Result<(), Error> {
+fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_held(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut world = world(&chain)?;
     // (The policy's batch size as it is on a network: 32.)
-    world.policy.batch_size = 32;
+    world.policy.batch_size = HEAVY_PAID;
     set_up(&chain, &world)?;
     let alice = world.alice;
-    // Eight small outputs, for two batches of four inputs each, and one
-    // large one, which alone pays everything after them.
-    let mut values = vec![100_000; 8];
-    values.push(3_000_000);
-    let coin = paid(&chain, &mut world, alice, &values)?;
-    for vout in 0..9 {
-        coin.deposit(&chain, &world, vout)?;
-    }
-    // TWO SETTLED BATCHES OF 17 ROWS EACH (four inputs signed by all three:
-    // twelve signing links, three signatures, one revision, its own): 34
-    // rows, of which one step removes 32. (A batch of one request is due
-    // 300 seconds after the request.)
+    // TWO BATCHES AT THE CEILINGS, each raised 8 times, every link of every
+    // revision asked for. The first, `old`, is signed by all three at every
+    // revision: the most rows, and the largest, a batch can have. The second,
+    // `paying`, is signed by two at its last revision: it is the one whose
+    // `complete` is measured.
+    let (old, paying) = (1, 2);
+    heavy_batches(&chain, &mut world, 2, HEAVY_BUMPS, |batch, rev| {
+        match (batch, rev) {
+            (1, _) => 3,
+            (_, HEAVY_BUMPS) => 2,
+            _ => 0,
+        }
+    })?;
+    assert_eq!(batch_rows(&chain, old), (1728, 27, 9, 1));
+    assert_eq!(batch_rows(&chain, paying), (1728, 2, 9, 1));
+    // (What makes its last rows the heaviest: every revision is larger than
+    // every signature row, and a signature row than a link's five numbers.)
+    let lightest_revision = chain
+        .open::<_, RevisionTable>()
+        .get_index_pk()
+        .range((old, 0)..=(old, u32::MAX))
+        .map(|r| r.plan.len() + r.policy.len() + r.raw.len())
+        .min()
+        .unwrap();
+    let signature_rows: Vec<usize> = chain
+        .open::<_, SignatureTable>()
+        .get_index_pk()
+        .range((old, 0, 0)..=(old, u32::MAX, u8::MAX))
+        .map(|s| s.signatures.iter().map(String::len).sum())
+        .collect();
+    println!(
+        "MEASURED a batch at the ceilings: its lightest revision {lightest_revision} characters; its signature rows {} to {}",
+        signature_rows.iter().min().unwrap(),
+        signature_rows.iter().max().unwrap()
+    );
+    assert!(lightest_revision > 59_000);
+    assert!(signature_rows
+        .iter()
+        .all(|row| (9_000..10_000).contains(row)));
+    // The whole transaction of a batch's last revision, as Bitcoin gets it.
+    let whole = |batch: u32| -> Transaction {
+        let revision = chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .get(&(batch, HEAVY_BUMPS))
+            .unwrap();
+        btc::decode(&revision.raw, 400_000).unwrap()
+    };
+    // THE OLD ONE IS SETTLED: all its rows stay, history from here on.
+    let payment = whole(old);
+    assert_eq!((payment.input.len(), payment.output.len()), (64, 33));
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    proof.complete(&chain, &world)?;
+    let settled = batch_row(&chain, old).unwrap().settled;
+    assert_eq!(batch_rows(&chain, old), (1728, 27, 9, 1));
+
+    // LATER, 64 MORE REQUESTS ARE PAID, by two small batches: the 64
+    // finished requests the measured `complete` removes. (Paid, not
+    // cancelled: a paid request's row is the larger, it names its
+    // transaction. Later than the old batch: `clean` can take that batch's
+    // links while these are not expired yet.)
+    at(&chain, settled + 10_000);
+    bitcoin_goes_on(&chain, &mut world, settled + 10_000)?;
     for _ in 0..2 {
-        let asked = withdraw(&chain, &world, alice, 350_000)?;
-        at(&chain, request(&chain, asked).unwrap().created + 300);
+        for n in 0..32 {
+            withdraw(&chain, &world, alice, 20_000 + n)?;
+        }
         let made = batch(&chain, &world)?;
-        let payment = signed(&chain, &world, made, &[0, 1, 2])?;
-        assert_eq!(payment.input.len(), 4);
+        let payment = signed(&chain, &world, made, &[0, 1])?;
         let proof = confirmed(&chain, &mut world, &payment)?;
         proof.complete(&chain, &world)?;
-        assert_eq!(batch_rows(&chain, made), (12, 3, 1, 1));
     }
-    // 64 CANCELLED REQUESTS: with the two paid ones, 66 finished.
-    for n in 0..64 {
-        cancelled(&chain, &world, alice, 20_000 + n)?;
-    }
-    // THE BATCH OF 32 REQUESTS, signed and paid on Bitcoin, and not proven
-    // to the bridge yet.
-    let mut asked = vec![];
-    for n in 0..32 {
-        asked.push(withdraw(&chain, &world, alice, 50_000 + n)?);
-    }
-    let made = batch(&chain, &world)?;
-    assert_eq!(batch_row(&chain, made).unwrap().requests, asked);
-    let payment = signed(&chain, &world, made, &[0, 1])?;
-    assert_eq!((payment.input.len(), payment.output.len()), (1, 33));
+    // THE PAYING BATCH is paid on Bitcoin, and not proven to the bridge yet.
+    let payment = whole(paying);
+    assert_eq!((payment.input.len(), payment.output.len()), (64, 33));
     let proof = confirmed(&chain, &mut world, &payment)?;
-    assert_eq!((requests(&chain).len(), all_batch_rows(&chain)), (98, 40));
+    assert_eq!((deposits(&chain).len(), requests(&chain).len()), (129, 128));
     audit_holds(&chain);
     let last_finished = requests(&chain).iter().map(|r| r.finished).max().unwrap();
 
     billing_on(&chain, world.publisher);
+    // THE CHAIN'S LIMIT for a transaction's time: what a block holds.
+    let specs: Value = chain
+        .graphql(Billing::SERVICE, "query { getNetworkSpecs { cpuNs } }")
+        .unwrap();
+    let limit_ns = number(&specs["data"]["getNetworkSpecs"]["cpuNs"])
+        .unwrap_or_else(|| panic!("the billing service's network specs: {specs}"));
+    assert_eq!(limit_ns, 196_000_000);
+    let share_ns = (limit_ns / 2) as i64;
+
+    // The chain as it is, kept: nothing of the old batch has gone.
+    let uncleaned = chain.fork();
+    // 548 DAYS AFTER THE OLD BATCH WAS SETTLED, `clean` takes what is before
+    // its heaviest rows: 129 receipts, its 32 requests, its 1,728 signing
+    // links and 4 of its 27 signature rows (1,893 rows: 29 calls of 64, and
+    // 37). The 64 requests paid later are not expired yet.
+    at(&chain, settled + HISTORY_SECONDS);
+    for _ in 0..29 {
+        assert_eq!(clean(&chain, world.publisher, 64), 64);
+    }
+    assert_eq!(clean(&chain, world.publisher, 37), 37);
+    assert_eq!(batch_rows(&chain, old), (0, 23, 9, 1));
+    assert_eq!((deposits(&chain).len(), requests(&chain).len()), (0, 96));
 
     // 548 days after everything that is finished here: all of it expired.
     let expired = last_finished + HISTORY_SECONDS + 100_000;
     // 548 days less a day after the first of it: nothing expired.
     let not_yet = NOW as u64 + HISTORY_SECONDS - 86_400;
-    let (mut worst, mut plain) = (vec![], vec![]);
+    let (mut heaviest, mut links, mut plain) = (vec![], vec![], vec![]);
     for _ in 0..SAMPLES {
-        worst.push(complete_measured(&chain, &world, &proof, expired)?);
-        plain.push(complete_measured(&chain, &world, &proof, not_yet)?);
+        heaviest.push(complete_measured(&chain, &world, &proof, expired, old)?);
+        links.push(complete_measured(&uncleaned, &world, &proof, expired, old)?);
+        plain.push(complete_measured(&uncleaned, &world, &proof, not_yet, old)?);
     }
+    let median = |samples: &[Sample], f: fn(&Sample) -> i64| {
+        let mut all: Vec<i64> = samples.iter().map(f).collect();
+        all.sort();
+        all[all.len() / 2]
+    };
     for (name, samples) in [
-        ("with 96 rows to remove", &worst),
+        ("that removes 23 signature rows and 9 revisions", &heaviest),
+        ("that removes 32 signing links", &links),
         ("with nothing to remove", &plain),
     ] {
         for s in samples.iter() {
             println!("MEASURED complete of 32 requests {name}: {s:?}");
         }
         let least = |f: fn(&Sample) -> i64| samples.iter().map(f).min().unwrap();
-        let median = |f: fn(&Sample) -> i64| {
-            let mut all: Vec<i64> = samples.iter().map(f).collect();
-            all.sort();
-            all[all.len() / 2]
-        };
         println!(
-            "MEASURED complete of 32 requests {name}, {SAMPLES} runs: the action's time ns least {} median {}; billed time ns least {} median {}; cost least {} median {}",
+            "MEASURED complete of 32 requests {name}, {SAMPLES} runs: the action's time ns least {} median {}; billed time ns least {} median {}, of the chain's limit of {limit_ns} ns; cost least {} median {}",
             least(|s| s.action_ns),
-            median(|s| s.action_ns),
+            median(samples, |s| s.action_ns),
             least(|s| s.billed_ns as i64),
-            median(|s| s.billed_ns as i64),
+            median(samples, |s| s.billed_ns as i64),
             least(|s| s.cost),
-            median(|s| s.cost),
+            median(samples, |s| s.cost),
         );
     }
-    // WHAT IS HELD: the worst removes 64 requests (2 for each of the 32
-    // paid) and 32 batch rows, and no more; the other removes nothing.
-    assert_eq!(PRUNE_PER_RECORD * 32 + PRUNE_BATCH_ROWS, 96);
-    for s in &worst {
-        assert_eq!((s.requests_gone, s.batch_rows_gone), (64, 32));
+
+    // (a) WHAT DOES NOT MOVE, of every run. The rows that go, and what is
+    // left of the old batch; the billed bytes removed, and of them those
+    // that go to the pool.
+    for (samples, gone, left, removed, pooled) in [
+        // 64 requests, 23 signature rows and 9 revisions: its own row is left.
+        (&heaviest, (64, 32), (0, 0, 0, 1), 885_570, 884_794),
+        // 64 requests and 32 signing links.
+        (&links, (64, 32), (1696, 27, 9, 1), 128_511, 127_735),
+        // Nothing. (What it removes is what it rewrites: the bytes of rows
+        // and index entries written again at another size or key.)
+        (&plain, (0, 0), (1728, 27, 9, 1), 23_565, 22_789),
+    ] {
+        for s in samples.iter() {
+            assert_eq!((s.requests_gone, s.batch_rows_gone), gone);
+            assert_eq!(s.left, left);
+            assert_eq!((s.disk_removed, s.disk_pooled), (removed, pooled));
+            // Nothing removed is freed to whoever completes, in any of the
+            // three; and what the transaction adds, its size and what the
+            // two cost are the same in all three: THE CLEAN-UP COSTS WHOEVER
+            // COMPLETES ITS TIME, and nothing else.
+            assert_eq!(s.disk_freed, 0);
+            assert_eq!((s.disk_added, s.disk_from_market), (60_393, 59_617));
+            assert_eq!(s.disk_cost, 1_568_171);
+            assert_eq!((s.net_bytes, s.net_cost), (39_955, 39_955));
+            assert_eq!(s.cost, s.disk_cost + (s.net_cost + s.cpu_cost) as i64);
+        }
     }
-    for s in &plain {
-        assert_eq!((s.requests_gone, s.batch_rows_gone), (0, 0));
+    // (b) THE TIME of the worst, the median of its runs: under half of what
+    // the chain allows a transaction.
+    let (billed_ns, action) = (
+        median(&heaviest, |s| s.billed_ns as i64),
+        median(&heaviest, |s| s.action_ns),
+    );
+    assert!(
+        billed_ns <= share_ns && action <= share_ns,
+        "the worst complete: billed {billed_ns} ns, the action {action} ns; half the chain's limit is {share_ns} ns"
+    );
+    // (And what the time costs, the one part of a `complete`'s cost that
+    // moves: at least 1 and at most 196, what the whole limit costs at a new
+    // chain's price, beside 1,608,126 for its disk and its size.)
+    for s in heaviest.iter().chain(&links).chain(&plain) {
+        assert!((1..=196).contains(&s.cpu_cost), "{s:?}");
     }
     Ok(())
 }
