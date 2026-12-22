@@ -18,7 +18,7 @@ import { SUPERVISOR_APP } from "../host/origin";
 import { dropHostSession } from "../host/sign-out";
 import { endLeft, endOwn, takeUpLeft } from "../left-list";
 import { type HandOver, keepForVaultReturn, leaveBy, submitting } from "./last-step";
-import { leaveBrowser } from "./leave-browser";
+import { leaveBrowser, logOutOfApp, logOutWords } from "./leave-browser";
 import {
     type GuestSession,
     clearGuestSession,
@@ -2054,18 +2054,21 @@ const start = async () => {
         const appOrigin = await resolveAppOrigin(destination.app);
         const who = accountFor(destination.app);
         $("leave-title").textContent = `Log out of ${servedAt}.${rootName}?`;
-        $("leave-detail").textContent = who
-            ? `${servedAt}.${rootName} is open as ${who} in this browser. Logging out ends that; your account stays on this browser, and other apps are not affected.`
-            : `Logging out ends what ${servedAt}.${rootName} holds of your account in this browser. Other apps are not affected.`;
+        // (THE DOCK'S LOG-OUT IS THE PERSON'S SIGN-OUT: the account it is open as leaves this browser, and the vault
+        // is told. Any other app's leaves that app. leave-browser.ts says both, and what the page says of each.)
+        $("leave-detail").textContent = logOutWords(destination.app, `${servedAt}.${rootName}`, who);
         const go = $<HTMLButtonElement>("leave-go");
         go.onclick = async () => {
             go.disabled = true;
             working("Signing out", `of ${servedAt}.${rootName}`);
-            await logoutFor(destination.app).catch((e) => console.warn(e));
-            // (And the host's session whatever this page's key store knew of it: an app that was entered without
-            // this page hearing of it, by a sign-up that arrived at the app, has a session all the same.)
-            await dropHostSession(appOrigin).catch((e) => console.warn(e));
-            rememberChoice(destination.app, undefined);
+            // (The host's session is dropped whatever this page's key store knew of it: an app that was entered
+            // without this page hearing of it, by a sign-up that arrived at the app, has a session all the same.)
+            await logOutOfApp(destination.app, who, {
+                logout: logoutFor,
+                drop: () => dropHostSession(appOrigin),
+                left: (app) => rememberChoice(app, undefined),
+                forgetVaultKey,
+            });
             window.location.replace(`${appOrigin}${destination.path}`);
         };
         $("leave-stay").onclick = () => window.location.replace(`${appOrigin}${destination.path}`);
