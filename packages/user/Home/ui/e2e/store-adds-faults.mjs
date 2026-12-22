@@ -5,8 +5,8 @@
 //   node e2e/store-adds-faults.mjs <chromium|webkit> [a word of a fault's name, or several: "a|b"] [--jobs=N] [--stop] [--json=<file>]
 //
 // THE FIRST TWO FAULTS ARE THE DOCK AS IT WAS: one add under way holds every other row's "Add", and the row of an add
-// under way has no line. The two after them are the rows as they first were: a press as wide as its own word, and
-// "Not added" beside the press, each of which moved the rows.
+// under way has no line. The three after them are the rows as they first were: a press as wide as its own word, the
+// word "Adding…" on the press of an add under way, and "Not added" beside the press, each of which moved the rows.
 import { faultRun } from "./mock-faults.mjs";
 
 /** The adds' state and the row's parts, Home's own style sheet, and the dummy-hooks page's own. */
@@ -19,7 +19,10 @@ const TURN = "        if (sent || !under.length) return;\n        sent = true;\n
 const ENDED = "            stale = false;\n            deps.draw();\n            next();\n        };";
 const MARKED = "if (under.length || !deps.alone(app)) refused.set(app, false);";
 const OF = `(!mine() ? undefined : under.includes(app) ? "adding" : refused.has(app) ? "not-added" : undefined)`;
-const OFF = `adding ? { "aria-disabled": "true" } : {`;
+const OFF = `adding ? { "aria-disabled": "true", "aria-label": addingLabel(name) } : {`;
+/** What the press shows: the ring of an add under way, or its word. And the ring's own rule. */
+const SHOWN = `adding ? el("span", { class: "add-ring", "aria-hidden": "true" }) : ADD_WORDS.add`;
+const RING = ".add-ring { display: inline-block; box-sizing: border-box; width: 1em; height: 1em; vertical-align: -0.15em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: add-ring 900ms linear infinite; }";
 const LINE = `...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),`;
 const ROLE = `role: "progressbar", `;
 const INTO = "    const into = `-${Math.round(now % ADD_BAR_MS)}ms`;\n";
@@ -28,7 +31,7 @@ const FILL = ".add-bar i { display: block; width: 40%; height: 100%; border-radi
 const STRIPES = "background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px);";
 const STILL = `@media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; ${STRIPES} } }\n`;
 /** The width kept for the widest word of a row's press, and what is said of an add that was refused. */
-const KEPT = `.store-row .app-open::after { content: "Adding…"; display: block; height: 0; overflow: hidden; visibility: hidden; }\n`;
+const KEPT = `.store-row .app-open::after { content: "Add\\A Open\\A View"; white-space: pre; display: block; height: 0; overflow: hidden; visibility: hidden; }\n`;
 const MARK = `[el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)]`;
 const SAID = `said: not ? ${MARK} : [],\n        parts: [\n`;
 
@@ -38,20 +41,30 @@ const FAULTS = [
     { name: `ONE ADD UNDER WAY HOLDS EVERY OTHER ROW'S "Add" (the dock as it was)`, file: ADDS, find: PRESSED, put: "if (!mine() || under.length) return false;" },
     { name: "THE ROW OF AN ADD UNDER WAY HAS NO LINE (the dock as it was)", file: ADDS, find: LINE, put: "" },
     // ---- the rows as they first were: an add moved them ----
-    { name: "THE ROW'S PRESS IS AS WIDE AS ITS OWN WORD (as it was: the width kept for the widest is removed)", file: CSS, find: KEPT, put: "" },
+    { name: "THE ROW'S PRESS IS AS WIDE AS WHAT IT SHOWS (as it was: the width kept for the widest word is removed)", file: CSS, find: KEPT, put: "" },
+    { name: `THE WORD IS BACK ON THE PRESS OF AN ADD UNDER WAY: "Adding…", wider than every word a press rests on (as it was)`, file: ADDS, find: SHOWN, put: `adding ? "Adding…" : ADD_WORDS.add` },
     { name: `"Not added" STANDS BESIDE THE PRESS, at the row's end (as it was)`, file: ADDS, find: SAID, put: `said: [],\n        parts: [\n            ...(not ? ${MARK} : []),\n` },
     // ---- no row moves for an add ----
-    { name: `the width is kept for "Add" and "Adding…" only: "Open" and "View" are as wide as their own word`, file: CSS, find: KEPT, put: KEPT.replace(".store-row .app-open::after", ".store-row .app-add::after") },
-    { name: "the word laid in the press to keep its width is not the widest", file: CSS, find: KEPT, put: KEPT.replace(`content: "Adding…"`, `content: "Open"`) },
-    { name: "the word laid in the press has its height: the press's own word stands above its middle", file: CSS, find: KEPT, put: KEPT.replace("height: 0; ", "") },
+    { name: `the width is kept for "Add" and its ring only: "Open" and "View" are as wide as their own word`, file: CSS, find: KEPT, put: KEPT.replace(".store-row .app-open::after", ".store-row .app-add::after") },
+    { name: "the widest of the words a press rests on is not among those laid in it", file: CSS, find: KEPT, put: KEPT.replace(`"Add\\A Open\\A View"`, `"Add\\A View"`) },
+    { name: "the words laid in the press have their height: the press's own word stands above its middle", file: CSS, find: KEPT, put: KEPT.replace("height: 0; ", "") },
+    { name: "the ring is taller than a word: the press grows for it", file: CSS, find: RING, put: RING.replace("width: 1em; height: 1em;", "width: 1.6em; height: 1.6em;") },
     { name: "on a phone the word of a press stands above its middle", file: CSS, find: `body[data-width="narrow"] .store-row .app-open { align-content: center; }\n`, put: "" },
     { name: `the word of a press that is a link ("View") stands at its left`, file: CSS, find: ".store-row .app-open { text-align: center; }\n", put: "" },
     { name: `"Not added" stands under the app's name, on a line of its own`, file: CSS, find: ".app-named { display: flex; align-items: baseline; gap: 8px; min-width: 0; }", put: ".app-named { display: grid; min-width: 0; }" },
+    // ---- the ring ----
+    { name: "the ring does not turn", file: CSS, find: RING, put: RING.replace(" animation: add-ring 900ms linear infinite;", "") },
+    { name: "the ring turns where movement is not wanted", file: CSS, find: "@media (prefers-reduced-motion: reduce) { .add-ring { animation: none; } }\n", put: "" },
+    { name: "the ring is not drawn: it has no edge", file: CSS, find: RING, put: RING.replace("border: 2px solid currentColor;", "border: 0 solid currentColor;") },
+    { name: "the ring has no size", file: CSS, find: RING, put: RING.replace("width: 1em; height: 1em;", "width: 0; height: 0;") },
+    { name: "the ring is bigger than its press", file: CSS, find: RING, put: RING.replace("width: 1em; height: 1em;", "width: 4em; height: 4em;") },
+    { name: "the ring stands at the left of its press", file: CSS, find: RING, put: RING.replace("vertical-align: -0.15em;", "float: left;") },
+    { name: "the press of an add under way is called nothing: only the ring says that its add is under way", file: ADDS, find: OFF, put: `adding ? { "aria-disabled": "true" } : {` },
     // ---- what a row says ----
     { name: `every "Add" is drawn off, before anything is pressed`, file: ADDS, find: OFF, put: OFF.replace("adding ?", "true ?") },
-    { name: `the press of an add under way still reads "Add"`, file: ADDS, find: "adding ? ADD_WORDS.adding : ADD_WORDS.add", put: "ADD_WORDS.add" },
-    { name: "the press of an add under way is not off", file: ADDS, find: OFF, put: OFF.replace("adding ?", "false ?") },
-    { name: "the press of an add under way is disabled outright, and cannot keep the keyboard", file: ADDS, find: OFF, put: `adding ? { disabled: "" } : {` },
+    { name: `the press of an add under way still reads "Add"`, file: ADDS, find: SHOWN, put: "ADD_WORDS.add" },
+    { name: "the press of an add under way is not off", file: ADDS, find: OFF, put: `adding ? { "aria-label": addingLabel(name) } : {` },
+    { name: "the press of an add under way is disabled outright, and cannot keep the keyboard", file: ADDS, find: OFF, put: `adding ? { disabled: "", "aria-label": addingLabel(name) } : {` },
     { name: "the row of an add under way does not say it is busy", file: ADDS, find: `row: adding ? { "aria-busy": "true", "data-adding": "" } : {},`, put: "row: {}," },
     { name: "the line is not said to be a progress bar", file: ADDS, find: LINE, put: LINE.replace(ROLE, "") },
     { name: "the line is called by the app's account, not by its name", file: ADDS, find: LINE, put: LINE.replace("addingLabel(name)", "addingLabel(app)") },
@@ -104,7 +117,7 @@ const FAULTS = [
     { name: `"View" carries no page of the store`, file: ADDS, find: `"data-path": view.path,`, put: `"data-path": "",` },
     // ---- the keyboard ----
     { name: "the keyboard is not put back when the list is drawn again", file: ADDS, find: "    to?.focus({ preventScroll: true });\n", put: "    void to;\n" },
-    { name: `the keyboard is put back on a row's press only while that is "Add" or "Adding…"`, file: ADDS, find: `const PRESS = "[data-add], .app-open";`, put: `const PRESS = "[data-add]";` },
+    { name: `the keyboard is put back on a row's press only while that is "Add" or the ring of its add`, file: ADDS, find: `const PRESS = "[data-add], .app-open";`, put: `const PRESS = "[data-add]";` },
     // ---- the sample, and what the page says ----
     { name: "with no network the row of an add under way says nothing", file: MOCK, find: `(net || state === "adding")`, put: "net" },
     { name: "the sample's store says it added the app, and the person's apps are as they were", file: MOCK, find: "} : hooks.addApp(app)),", put: `} : { state: "applied" }),` },

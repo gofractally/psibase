@@ -255,17 +255,23 @@ body[data-width="narrow"] #tiles { width: calc(100% - 32px); margin-top: 20px; }
 .store-row:hover .app-add { background: var(--acc); }
 /* An add under way (store-adds.ts): the press is off, and the row has THE LINE along its lower edge, in the form of the
    fuel line. It moves and names no amount: nothing is known between the press and the answer. Where movement is not
-   wanted it stands still, striped. `.add-bar i` takes as long as store-adds.ts `ADD_BAR_MS` says. */
+   wanted it stands still, striped. `.add-bar i` takes as long as store-adds.ts `ADD_BAR_MS` says.
+   And THE RING, where the word of the press was: it turns, in the press's own colour, no taller than the word, so the
+   press keeps its box. Where movement is not wanted it stands still. */
 .app-add[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.add-ring { display: inline-block; box-sizing: border-box; width: 1em; height: 1em; vertical-align: -0.15em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: add-ring 900ms linear infinite; }
+@keyframes add-ring { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .add-ring { animation: none; } }
 .add-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--track); overflow: hidden; }
 .add-bar i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--ok); animation: add-bar 1400ms linear infinite; }
 @keyframes add-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .add-bar i { width: 100%; border-radius: 0; animation: none; background: repeating-linear-gradient(135deg, var(--ok) 0 6px, var(--track) 6px 12px); } }
-/* NO ROW CHANGES ITS HEIGHT OR ITS PLACE BECAUSE OF AN ADD. The row's press keeps ONE WIDTH through "Add", "Adding…",
-   "Open" and "View" (store-adds.ts `ADD_WORDS`): the widest of them is laid in it, unseen and with no height, so the
-   row's words keep their room and wrap as they did. */
+/* NO ROW CHANGES ITS HEIGHT OR ITS PLACE BECAUSE OF AN ADD. The row's press keeps ONE WIDTH through "Add", "Open",
+   "View" and the ring of an add under way: the words it rests on are laid in it, one under the other, unseen and with
+   no height, so that it is as wide as the widest of them whatever it shows, and the row's words keep their room and
+   wrap as they did. (No word says that an add is under way: it would be wider than all three.) */
 .store-row .app-open { text-align: center; }
-.store-row .app-open::after { content: "Adding…"; display: block; height: 0; overflow: hidden; visibility: hidden; }
+.store-row .app-open::after { content: "Add\A Open\A View"; white-space: pre; display: block; height: 0; overflow: hidden; visibility: hidden; }
 body[data-width="narrow"] .store-row .app-open { align-content: center; }
 /* An add that was refused, where the person was not shown the app's page: said after the app's name, on its line
    (store-adds.ts `nameLine`), which is one line whatever stands on it. */

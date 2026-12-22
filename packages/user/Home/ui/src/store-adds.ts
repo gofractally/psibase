@@ -2,8 +2,8 @@
 //
 // "Add" is the store's own action, sent by its plugin as the account: a transaction the person's key signs, which
 // takes its time. THE PAGE DOES NOT WAIT FOR IT. The row of an app whose add is under way says so (a line that moves,
-// and "Adding…" where "Add" was), and EVERY OTHER ROW'S "Add" STAYS A PRESS: several adds are under way at once, and
-// each ends by itself.
+// and a ring that turns where the word "Add" was), and EVERY OTHER ROW'S "Add" STAYS A PRESS: several adds are under
+// way at once, and each ends by itself.
 //
 // THEY ARE SENT ONE AT A TIME, IN THE ORDER PRESSED. The supervisor signs and sends one transaction of a tab at a
 // time, and the dock's way to a plugin gives each call twenty seconds from the moment it is asked (carry.ts
@@ -36,7 +36,9 @@
 // where adding as the role works. "Add" stands only where the press from the list can itself add.
 //
 // NO ROW CHANGES ITS HEIGHT OR ITS PLACE BECAUSE OF AN ADD (`addParts`, `nameLine`; dock.css): a row ends with one
-// press of one width whatever it reads, and what is said of an add stands where it takes room from nothing that wraps.
+// press of one box whatever it shows, and what is said of an add stands where it takes room from nothing that wraps.
+// NO WORD SAYS THAT AN ADD IS UNDER WAY: a word for it would be wider than every word the press rests on, and the
+// width kept for it would cost each row of a narrow screen a part of its words' room. A ring says it, as stores do.
 //
 // The state touches no page; the row's parts are built with the dock's own `el`, handed in. Tested without a page.
 import type { Receipt } from "./hooks";
@@ -217,9 +219,9 @@ type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string,
 
 /** A row of the store's list names its app with this attribute (main.ts `storeRow`). */
 export const STORE_ROW = "data-store-app";
-/** The words of a row's press, and of what it says of an add. */
-export const ADD_WORDS = { add: "Add", adding: "Adding…", notAdded: "Not added", view: "View" };
-/** What the line of an add under way is called, for an app called `name`. */
+/** The words of a row's press, and of what it says of an add that was refused. (An add under way has no word: `addingLabel` is what its press and its line are called.) */
+export const ADD_WORDS = { add: "Add", notAdded: "Not added", view: "View" };
+/** What the press and the line of an add under way are called, for an app called `name`. */
 export const addingLabel = (name: string): string => `Adding ${name}`;
 /** The id of the words "Not added" in the row of `app` (an app's account is letters, digits and dashes). */
 export const notAddedId = (app: string): string => `not-added-${app}`;
@@ -230,17 +232,17 @@ export type StorePage = { href: string; app: string; path: string };
  * WHAT THE ROW OF AN APP THE ACCOUNT DOES NOT HAVE ENDS WITH (`parts`), what the row itself says (`row`: its
  * attributes), and what stands after the app's name (`said`: handed to `nameLine`).
  *   nothing under way   "Add"
- *   under way           "Adding…", a press that is off (pressed again it would do nothing; it keeps the keyboard, so
- *                       that the next row is one Tab away), and THE LINE: a progress bar that names no amount. The row
- *                       says it is busy.
+ *   under way           THE RING where the word was, in the same press, which is off (pressed again it would do
+ *                       nothing; it keeps the keyboard, so that the next row is one Tab away) and is called "Adding"
+ *                       and the app's name; and THE LINE: a progress bar that names no amount. The row says it is busy.
  *   refused             "Add" again, and after the app's name "Not added", by which the press is described.
  * `view`: THE LIST CANNOT ADD ITSELF (a role is in use, `Adds.can`): where "Add" would stand, "View" does, a link to
  * the app's page in the store. An add that is still under way is said as ever.
  *
  * THE ROW ENDS WITH ONE PRESS, whatever is said, and the line (which lies along the row's edge and takes no room):
- * the press has one width through "Add", "Adding…", "Open" and "View" (dock.css lays the widest of them in it), so
- * the row's words keep the room they have. "Not added" is not put beside the press, where it would take that room
- * and wrap the words onto another line.
+ * the press has one box through "Add", "Open", "View" and the ring (dock.css lays the widest of those words in it,
+ * and the ring is no bigger than a word), so the row's words keep the room they have. "Not added" is not put beside
+ * the press, where it would take that room and wrap the words onto another line.
  */
 export const addParts = (el: El, app: string, name: string, state: AddState | undefined, view?: StorePage): { row: Record<string, string>; said: Node[]; parts: Node[] } => {
     const adding = state === "adding";
@@ -252,7 +254,7 @@ export const addParts = (el: El, app: string, name: string, state: AddState | un
         parts: [
             view && !adding
                 ? el("a", { class: "app-open", href: view.href, "data-open": view.app, "data-path": view.path, "aria-label": `View ${name}`, ...described }, ADD_WORDS.view)
-                : el("button", { class: "app-open app-add", type: "button", "data-add": app, ...(adding ? { "aria-disabled": "true" } : { "aria-label": `Add ${name} to your apps` }), ...described }, adding ? ADD_WORDS.adding : ADD_WORDS.add),
+                : el("button", { class: "app-open app-add", type: "button", "data-add": app, ...(adding ? { "aria-disabled": "true", "aria-label": addingLabel(name) } : { "aria-label": `Add ${name} to your apps` }), ...described }, adding ? el("span", { class: "add-ring", "aria-hidden": "true" }) : ADD_WORDS.add),
             ...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),
         ],
     };
@@ -281,7 +283,7 @@ export const barsInStep = (list: Pick<ListLike, "querySelectorAll">, now: number
 
 // ---------------------------------------------------------------------------------------------------------
 // THE KEYBOARD STAYS WHERE IT WAS when the list is put anew (every draw makes its rows again): on the same row's press
-// ("Add", "Adding…", then "Open"), or on its words.
+// ("Add", the ring of its add, then "Open"), or on its words.
 type RowLike = { getAttribute(name: string): string | null; querySelector(selector: string): unknown };
 type Focusable = { focus(options?: { preventScroll?: boolean }): void; closest?(selector: string): unknown; matches?(selector: string): boolean };
 

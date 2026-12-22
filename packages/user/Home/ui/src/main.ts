@@ -1624,7 +1624,7 @@ const storeRow = (card: StoreCard) => {
 /**
  * THE LISTS OF THE DESKTOP (the account's apps, the store's): each is put anew whenever it is drawn, but NOT UNDER A
  * PRESS THAT IS ON ITS WAY inside it: then what it is to hold waits until the press is over (press-hold.ts).
- * THE KEYBOARD STAYS ON THE ROW IT WAS ON (the store's rows: its press, "Add", "Adding…", then "Open"; or its words),
+ * THE KEYBOARD STAYS ON THE ROW IT WAS ON (the store's rows: its press, "Add", the ring of its add, then "Open"; or its words),
  * and the lines of the adds under way go on where they were (store-adds.ts).
  */
 const listPuts = new Map<string, { hold: PressHold; next: Node[] }>();

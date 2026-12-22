@@ -21,7 +21,9 @@ const CHECK = "if (!stale) return;\n            stale = false;\n            deps
 const NOT_NOW = 'const not = deps.held() ?? (role === "" ? null : ROLE_IN_USE);';
 const NOT_SENT = "refused.set(app, false);\n                deps.refused(app, not);";
 const VIEW = "view && !adding";
-const OFF = 'adding ? { "aria-disabled": "true" } : {';
+const OFF = 'adding ? { "aria-disabled": "true", "aria-label": addingLabel(name) } : {';
+const RING = 'el("span", { class: "add-ring", "aria-hidden": "true" })';
+const SHOWN = `adding ? ${RING} : ADD_WORDS.add)`;
 const LINE = '...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),';
 const BUSY = 'row: adding ? { "aria-busy": "true", "data-adding": "" } : {},';
 const MARK = '[el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)]';
@@ -109,7 +111,7 @@ const FAULTS = [
     ["the list is never said to add itself", 'can: () => mine() && role === "",', "can: () => false,"],
     ["with nobody signed in the list is said to add itself", 'can: () => mine() && role === "",', 'can: () => deps.role() === "",'],
     ["A ROLE IN USE, AND THE ROW STILL ENDS WITH \"Add\"", VIEW, "view && adding && !adding"],
-    ["\"View\" stands in place of \"Adding…\" of an add that is still under way", VIEW, "view"],
+    ["\"View\" stands in place of the ring of an add that is still under way", VIEW, "view"],
     ["\"View\" leads to no page", 'href: view.href, "data-open": view.app, "data-path": view.path,', 'href: "#", "data-open": view.app, "data-path": "",'],
     ["\"View\" opens the app itself, which the account does not have, not its page in the store", '"data-open": view.app,', '"data-open": app,'],
     ["\"View\" has another address than the page it opens", "href: view.href,", "href: view.path,"],
@@ -118,11 +120,18 @@ const FAULTS = [
     ["\"View\" beside \"Not added\" is not described by it", "...described }, ADD_WORDS.view)", "}, ADD_WORDS.view)"],
     ["the word of the press that leads to the app's page is another", 'view: "View"', 'view: "Open"'],
     // ---- the row's parts ----
-    ["the press of an add under way still reads \"Add\"", "adding ? ADD_WORDS.adding : ADD_WORDS.add)", "ADD_WORDS.add)"],
-    ["every press reads \"Adding…\"", "adding ? ADD_WORDS.adding : ADD_WORDS.add)", "ADD_WORDS.adding)"],
-    ["the press of an add under way is not off", OFF, "adding ? {} : {"],
-    ["the press of an add under way is taken out of the keyboard's way", OFF, 'adding ? { "aria-disabled": "true", disabled: "" } : {'],
-    ["the press of an add under way is called \"Add … to your apps\" over what it reads", OFF, 'adding ? { "aria-disabled": "true", "aria-label": `Add ${name} to your apps` } : {'],
+    ["the press of an add under way still reads \"Add\"", SHOWN, "ADD_WORDS.add)"],
+    ["every press shows the ring, and no word", SHOWN, `${RING})`],
+    ["THE WORD IS BACK on the press of an add under way (as it was: wider than every word a press rests on)", SHOWN, 'adding ? "Adding…" : ADD_WORDS.add)'],
+    ["the ring stands beside the word \"Add\"", SHOWN, `...(adding ? [${RING}] : []), ADD_WORDS.add)`],
+    ["the ring is read out to a screen reader", RING, 'el("span", { class: "add-ring" })'],
+    ["the ring has something written in it", RING, 'el("span", { class: "add-ring", "aria-hidden": "true" }, "…")'],
+    ["the press of an add under way is not off", OFF, 'adding ? { "aria-label": addingLabel(name) } : {'],
+    ["the press of an add under way is taken out of the keyboard's way", OFF, 'adding ? { "aria-disabled": "true", disabled: "", "aria-label": addingLabel(name) } : {'],
+    ["the press of an add under way is called \"Add … to your apps\"", OFF, 'adding ? { "aria-disabled": "true", "aria-label": `Add ${name} to your apps` } : {'],
+    ["the press of an add under way is called nothing: nothing says its add is under way", OFF, 'adding ? { "aria-disabled": "true" } : {'],
+    ["the press of an add under way is called by the app's account, not its name", OFF, 'adding ? { "aria-disabled": "true", "aria-label": addingLabel(app) } : {'],
+    ["every \"Add\" is called \"Adding …\"", OFF, '{ "aria-label": addingLabel(name), ...(adding ? { "aria-disabled": "true" } : {}) } ?? {'],
     ["the press names no app", '"data-add": app,', '"data-add": "",'],
     ["\"Add\" is not called by its app's name", '"aria-label": `Add ${name} to your apps` }),', '"aria-label": "Add" }),'],
     ["the line says an amount", LINE, LINE.replace('role: "progressbar",', 'role: "progressbar", "aria-valuenow": "50",')],
@@ -145,9 +154,9 @@ const FAULTS = [
     ["the line of the name leaves out what is said of the add", NAMED, NAMED.replace(", ...said", "")],
     ["what is said of the add stands before the name", NAMED, 'el("span", { class: "app-named" }, ...said, el("b", {}, name))'],
     ["the name's line is not of its own kind: nothing keeps it one line", NAMED, NAMED.replace('{ class: "app-named" }', "{}")],
-    ["\"Add\" beside \"Not added\" is not described by it", "...described }, adding ? ADD_WORDS.adding", "}, adding ? ADD_WORDS.adding"],
+    ["\"Add\" beside \"Not added\" is not described by it", `...described }, ${SHOWN}`, `}, ${SHOWN}`],
     ["\"Not added\" has another id than the one the press is described by", 'id: notAddedId(app) }, ADD_WORDS.notAdded)', 'id: `not-${app}` }, ADD_WORDS.notAdded)'],
-    ["the words of an add under way are others", 'adding: "Adding…"', 'adding: "Working"'],
+    ["a word for an add under way is kept among the row's words", 'ADD_WORDS = { add: "Add", ', 'ADD_WORDS = { add: "Add", adding: "Adding…", '],
     ["the words of an add that was refused are others", 'notAdded: "Not added"', 'notAdded: "Failed"'],
     // ---- the lines in step ----
     ["every line starts from the left at every draw", LINES, LINES.replace("= into;", '= "0ms";')],

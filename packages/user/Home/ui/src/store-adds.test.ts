@@ -579,13 +579,25 @@ describe("the end of the row of an app the account does not have", () => {
         expect(row).toEqual({});
         expect(made).toEqual([{ tag: "button", attrs: { class: "app-open app-add", type: "button", "data-add": "forum-hub2", "aria-label": "Add Meeting Hall to your apps" }, kids: ["Add"] }]);
     });
-    it("an add under way: the press reads \"Adding…\" and is off, and still names its app (the keyboard stays on it)", () => {
+    it("an add under way: NO WORD stands on the press, a ring does, in the same press; it is off, and still names its app (the keyboard stays on it)", () => {
         const [press] = parts("adding").parts;
-        expect([press.tag, text(press), press.attrs["aria-disabled"], press.attrs["data-add"], press.attrs.type]).toEqual(["button", "Adding…", "true", "forum-hub2", "button"]);
-        // (Called by what it reads: no other name stands over it. And not taken out of the Tab order.)
-        expect(press.attrs["aria-label"]).toBeUndefined();
+        expect([press.tag, press.attrs.class, press.attrs["aria-disabled"], press.attrs["data-add"], press.attrs.type]).toEqual(["button", "app-open app-add", "true", "forum-hub2", "button"]);
+        // (The ring is a picture: it is not read out, and nothing is written in it.)
+        expect(press.kids).toEqual([{ tag: "span", attrs: { class: "add-ring", "aria-hidden": "true" }, kids: [] }]);
+        expect(text(press)).toBe("");
+        // (Not taken out of the Tab order.)
         expect(press.attrs.disabled).toBeUndefined();
-        expect(ADD_WORDS.adding).toBe("Adding…");
+    });
+    it("an add under way: the press is CALLED \"Adding\" and the app's name, as the line is: by that it is known where no word says so", () => {
+        const [press, bar] = parts("adding").parts;
+        expect(press.attrs["aria-label"]).toBe("Adding Meeting Hall");
+        expect(press.attrs["aria-label"]).toBe(bar.attrs["aria-label"]);
+        // (And only then: "Add" is called by what it does.)
+        expect(parts(undefined).parts[0].attrs["aria-label"]).toBe("Add Meeting Hall to your apps");
+    });
+    it("no word of a row says that an add is under way (it would be wider than every word a press rests on)", () => {
+        expect(ADD_WORDS).toEqual({ add: "Add", notAdded: "Not added", view: "View" });
+        for (const state of [undefined, "adding", "not-added"] as const) expect(parts(state).parts.map(text).join("")).not.toMatch(/adding/i);
     });
     it("an add under way: THE ROW HAS ITS LINE, a progress bar after the press, called \"Adding\" and the app's name, that names no amount", () => {
         const made = parts("adding").parts;
@@ -619,7 +631,7 @@ describe("the end of the row of an app the account does not have", () => {
         expect(made).toEqual([{ tag: "a", attrs: { class: "app-open", href: PAGE.href, "data-open": "appstore", "data-path": "/app/forum-hub2", "aria-label": "View Meeting Hall" }, kids: ["View"] }]);
         expect(made.some((node) => node.tag === "button" || node.attrs["data-add"] !== undefined || text(node) === "Add")).toBe(false);
     });
-    it("while a role is in use, an add that is still under way is said as ever: \"Adding…\", off, and its line", () => {
+    it("while a role is in use, an add that is still under way is said as ever: the ring, off, and its line", () => {
         expect(viewed("adding")).toEqual(parts("adding"));
     });
     it("while a role is in use, a row whose add was not sent: \"Not added\" after the app's name, and \"View\", described by those words; no \"Add\"", () => {
@@ -638,10 +650,11 @@ describe("the end of the row of an app the account does not have", () => {
     it("nothing is said after the app's name unless its add was refused", () => {
         for (const of of [parts, viewed]) for (const state of [undefined, "adding"] as const) expect(of(state).said).toEqual([]);
     });
-    it("only a row whose add is under way has a line or says \"Adding…\"", () => {
+    it("only a row whose add is under way has a line, a ring, or a press that is off or called \"Adding …\"", () => {
+        const ringed = (node: Made) => node.kids.some((kid) => typeof kid !== "string" && kid.attrs.class === "add-ring");
         for (const state of [undefined, "not-added"] as const) {
             const made = parts(state).parts;
-            expect(made.some((node) => node.attrs.role === "progressbar" || text(node) === "Adding…" || node.attrs["aria-disabled"] !== undefined)).toBe(false);
+            expect(made.some((node) => node.attrs.role === "progressbar" || ringed(node) || (node.attrs["aria-label"] ?? "").startsWith("Adding") || node.attrs["aria-disabled"] !== undefined)).toBe(false);
         }
     });
 });

@@ -1,8 +1,9 @@
 // Walks THE ADDS UNDER WAY IN THE STORE'S LIST on the dummy hooks (mock-dist/index.html, built by `yarn mock`),
-// headless, as a person would: "Add" beside three apps in a row, the line on each of their rows, the other rows'
-// "Add" still a press, one add refused; at a wide window and a phone's width, dark and light. And NO ROW MOVES OR
-// GROWS BECAUSE OF AN ADD: each row's top, its height and the room of its words are the same before the press, while
-// its press reads "Adding…", and after ("Open", or "Not added").
+// headless, as a person would: "Add" beside three apps in a row, the line on each of their rows and the ring where
+// the word of its press was, the other rows' "Add" still a press, one add refused; at a wide window and a phone's
+// width, dark and light. And NO ROW MOVES OR GROWS BECAUSE OF AN ADD: each row's top, its height, the room of its
+// words and the box of its press are the same before the press, while the add is under way, and after ("Open", or
+// "Not added"). AN ADD UNDER WAY IS READ BY WHAT ITS PRESS IS CALLED ("Adding" and the app's name): no word says so.
 //
 //   node e2e/store-adds-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -86,56 +87,65 @@ const until = (page, test, arg) =>
     );
 
 const row = (app) => `#store-list [data-store-app="${app}"]`;
-/** What a person reads at the end of each of the rows named: the words of its press, whether the press is off, its line, "Not added". */
+/**
+ * What a person meets at the end of each of the rows named: the word of its press ("": none stands there), whether
+ * the press is called "Adding" and the app's name (`adding`: how an add under way is said to whoever does not see the
+ * ring), the ring, whether the press is off, the row's line, "Not added".
+ */
 const rows = (page, apps) =>
     page.evaluate(
-        (apps) =>
+        ([apps, names]) =>
             Object.fromEntries(
                 apps.map((app) => {
                     const row = document.querySelector(`#store-list [data-store-app="${app}"]`);
                     const press = row?.querySelector(".app-open");
-                    return [app, !row ? null : { press: press?.textContent ?? null, kind: press?.tagName.toLowerCase() ?? null, off: press?.getAttribute("aria-disabled") === "true" || press?.hasAttribute("disabled") === true, line: !!row.querySelector(".add-bar"), busy: row.getAttribute("aria-busy") === "true", not: row.querySelector(".add-not")?.textContent ?? null }];
+                    return [app, !row ? null : { press: press?.textContent ?? null, adding: press?.getAttribute("aria-label") === `Adding ${names[app]}`, ring: !!press?.querySelector(".add-ring"), kind: press?.tagName.toLowerCase() ?? null, off: press?.getAttribute("aria-disabled") === "true" || press?.hasAttribute("disabled") === true, line: !!row.querySelector(".add-bar"), busy: row.getAttribute("aria-busy") === "true", not: row.querySelector(".add-not")?.textContent ?? null }];
                 }),
             ),
-        apps,
+        [apps, NAMES],
     );
-const ADD = { press: "Add", kind: "button", off: false, line: false, busy: false, not: null };
-const ADDING = { press: "Adding…", kind: "button", off: true, line: true, busy: true, not: null };
-const OPEN = { press: "Open", kind: "button", off: false, line: false, busy: false, not: null };
+const ADD = { press: "Add", adding: false, ring: false, kind: "button", off: false, line: false, busy: false, not: null };
+/** An add under way: no word on the press, the ring in its place; the press is off and is called "Adding" and the app's name; the row has its line and says it is busy. */
+const ADDING = { press: "", adding: true, ring: true, kind: "button", off: true, line: true, busy: true, not: null };
+const OPEN = { press: "Open", adding: false, ring: false, kind: "button", off: false, line: false, busy: false, not: null };
 const NOT_ADDED = { ...ADD, not: "Not added" };
 /** The rows named read as `as` says (waited for: the page draws them when its store has answered). */
 const read = (page, as) =>
     until(
         page,
-        (as) =>
+        ([as, names]) =>
             Object.entries(as).every(([app, want]) => {
                 const row = document.querySelector(`#store-list [data-store-app="${app}"]`);
                 const press = row?.querySelector(".app-open");
                 if (!row || !press) return false;
-                const is = { press: press.textContent, kind: press.tagName.toLowerCase(), off: press.getAttribute("aria-disabled") === "true" || press.hasAttribute("disabled"), line: !!row.querySelector(".add-bar"), busy: row.getAttribute("aria-busy") === "true", not: row.querySelector(".add-not")?.textContent ?? null };
+                const is = { press: press.textContent, adding: press.getAttribute("aria-label") === `Adding ${names[app]}`, ring: !!press.querySelector(".add-ring"), kind: press.tagName.toLowerCase(), off: press.getAttribute("aria-disabled") === "true" || press.hasAttribute("disabled"), line: !!row.querySelector(".add-bar"), busy: row.getAttribute("aria-busy") === "true", not: row.querySelector(".add-not")?.textContent ?? null };
                 return Object.keys(want).every((key) => is[key] === want[key]);
             }),
-        as,
+        [as, NAMES],
     );
 /**
- * WHERE EACH ROW OF THE LIST IS, AND THE ROOM ITS WORDS HAVE: its top (from the list's own, so that scrolling the list
- * says nothing), its height, and the width of its words, to a tenth of a pixel. `under`: the apps whose press is to
- * read "Adding…" in the same look (`all`: they all did).
+ * WHERE EACH ROW OF THE LIST IS, THE ROOM ITS WORDS HAVE, AND THE BOX OF ITS PRESS: its top (from the list's own, so
+ * that scrolling the list says nothing), its height, the width of its words, and how wide and tall its press is, to
+ * a tenth of a pixel. `under`: the apps whose add is to be under way in the same look (`all`: they all were).
  */
 const places = (page, under = []) =>
-    page.evaluate((under) => {
-        const list = document.getElementById("store-list");
-        const from = list.getBoundingClientRect().top;
-        const tenth = (n) => Math.round(n * 10) / 10;
-        return {
-            all: under.every((app) => list.querySelector(`[data-store-app="${app}"] .app-open`)?.textContent === "Adding…"),
-            rows: [...list.querySelectorAll("[data-store-app]")].map((row) => {
-                const box = row.getBoundingClientRect();
-                const words = row.querySelector(".store-about")?.getBoundingClientRect();
-                return { app: row.dataset.storeApp, top: tenth(box.top - from), tall: tenth(box.height), words: words ? tenth(words.width) : null };
-            }),
-        };
-    }, under);
+    page.evaluate(
+        ([under, names]) => {
+            const list = document.getElementById("store-list");
+            const from = list.getBoundingClientRect().top;
+            const tenth = (n) => Math.round(n * 10) / 10;
+            return {
+                all: under.every((app) => list.querySelector(`[data-store-app="${app}"] .app-open`)?.getAttribute("aria-label") === `Adding ${names[app]}`),
+                rows: [...list.querySelectorAll("[data-store-app]")].map((row) => {
+                    const box = row.getBoundingClientRect();
+                    const words = row.querySelector(".store-about")?.getBoundingClientRect();
+                    const press = row.querySelector(".app-open")?.getBoundingClientRect();
+                    return { app: row.dataset.storeApp, top: tenth(box.top - from), tall: tenth(box.height), words: words ? tenth(words.width) : null, press: press ? `${tenth(press.width)} x ${tenth(press.height)}` : null };
+                }),
+            };
+        },
+        [under, NAMES],
+    );
 /** The rows that are not where they were, not as tall, or whose words have another room: each said, for a check's brackets ("none": every row is as it was). */
 const movedSince = (before, now) =>
     now.rows.length !== before.rows.length
@@ -143,12 +153,31 @@ const movedSince = (before, now) =>
         : now.rows
               .map((row, n) => [before.rows[n], row])
               .filter(([was, is]) => !same(was, is))
-              .map(([was, is]) => `${is.app}: ${["top", "tall", "words"].filter((key) => was[key] !== is[key]).map((key) => `${key} ${was[key]} -> ${is[key]}`).join(", ") || `was ${was.app}`}`)
+              .map(([was, is]) => `${is.app}: ${["top", "tall", "words", "press"].filter((key) => was[key] !== is[key]).map((key) => `${key} ${was[key]} -> ${is[key]}`).join(", ") || `was ${was.app}`}`)
               .join("; ") || "none";
 /**
  * How far the word of each press of the list stands from the middle of its press, across and down, in pixels: the
  * presses that read one of `words`, and of each word the one that is furthest out.
  */
+/** THE RING of the add under way of `app`: how big it is drawn, whether it is inside its press, how far from the press's middle, whether it turns, and what word stands in the press with it. Null: no ring. */
+const ringOf = (page, app) =>
+    page.evaluate((selector) => {
+        const press = document.querySelector(`${selector} .app-open`);
+        const ring = press?.querySelector(".add-ring");
+        if (!press || !ring) return null;
+        const [r, p, style] = [ring.getBoundingClientRect(), press.getBoundingClientRect(), getComputedStyle(ring)];
+        const tenth = (n) => Math.round(n * 10) / 10;
+        return {
+            size: [tenth(r.width), tenth(r.height)],
+            inside: r.left >= p.left && r.right <= p.right && r.top >= p.top && r.bottom <= p.bottom,
+            off: [tenth(Math.abs((r.left + r.right - p.left - p.right) / 2)), tenth(Math.abs((r.top + r.bottom - p.top - p.bottom) / 2))],
+            drawn: style.display !== "none" && style.visibility !== "hidden" && parseFloat(style.borderTopWidth) >= 1 && !/, 0\)$|transparent/.test(style.borderTopColor),
+            turns: ring.getAnimations().filter((one) => one.playState === "running").length,
+            word: press.textContent,
+        };
+    }, row(app));
+/** A ring as a person is to see it: not of zero size and no bigger than a word, inside its press and in its middle, drawn, with no word beside it. */
+const ringRight = (ring) => !!ring && ring.size.every((n) => n >= 10 && n <= 28) && ring.inside && Math.max(...ring.off) <= 1 && ring.drawn && ring.word === "";
 const offMiddle = (page, words) =>
     page.evaluate((words) => {
         const worst = {};
@@ -231,7 +260,10 @@ const threeAdds = async (t, page) => {
 
     // ---- the first: its row says so at once ----
     await t.add("names");
-    check(await read(page, { names: ADDING }), `"Add" beside Names is pressed: its press reads "Adding…" and is off, and its row has a line`);
+    check(await read(page, { names: ADDING }), `"Add" beside Names is pressed: no word stands on its press, which is called "Adding Names" and is off; a ring stands there, and its row has a line`);
+    const ring = await ringOf(page, "names");
+    check(ringRight(ring), `the ring is drawn inside the press, in its middle: not of no size, and not outside it (${JSON.stringify(ring)})`);
+    check(!!ring && ring.turns === 1, `the ring turns (${ring?.turns})`);
     check(Boolean(await lineSeen(t, "names")), "the line on the row of Names is in sight, along the row's lower edge");
     const form = await page.evaluate((selector) => {
         const line = document.querySelector(`${selector} .add-bar`);
@@ -269,11 +301,11 @@ const threeAdds = async (t, page) => {
 
     // ---- the others' "Add" is a press meanwhile: a second, a third ----
     await t.add("hosts");
-    check(await read(page, { names: ADDING, hosts: ADDING }), `with Names' add under way, "Add" beside Hosts is a press: pressed, its row reads "Adding…" too`);
+    check(await read(page, { names: ADDING, hosts: ADDING }), `with Names' add under way, "Add" beside Hosts is a press: pressed, its add is under way too`);
     // (Pressed in the middle of a crossing, so that a line that started over at this draw would be seen to.)
     await page.waitForFunction((ms) => performance.now() % ms > 0.35 * ms && performance.now() % ms < 0.55 * ms, CROSSING_MS, { timeout: 5000, polling: "raf" }).catch(() => {});
     await t.add("explorer");
-    check(await read(page, { names: ADDING, hosts: ADDING, explorer: ADDING }), `"Add" beside Explorer is pressed: three adds are under way, and each of the three rows reads "Adding…"`);
+    check(await read(page, { names: ADDING, hosts: ADDING, explorer: ADDING }), `"Add" beside Explorer is pressed: three adds are under way, and each of the three rows says so`);
     const lines = await page.evaluate(
         async ([apps, ms]) => {
             await new Promise((done) => requestAnimationFrame(done));
@@ -294,19 +326,19 @@ const threeAdds = async (t, page) => {
     check(lines.every((line) => line && Math.abs(line.at - lines[0].at) <= 2), `the three lines move in step (${lines.map((line) => line?.at).join(", ")})`);
     check(lines.every((line) => line && line.behind < 200), `drawn again at the third press, the lines go on from where the clock is: none starts over (${lines.map((line) => line?.behind).join(", ")} ms off)`);
     const under = await places(page, ["names", "hosts", "explorer"]);
-    check(under.all && movedSince(before, under) === "none", `with three adds under way no row of the list has moved or grown: each row's top, its height and the room of its words are as before the press (${movedSince(before, under)})`);
+    check(under.all && movedSince(before, under) === "none", `with three adds under way no row of the list has moved or grown: each row's top, its height, the room of its words and the box of its press are as before the press (${movedSince(before, under)})`);
     await t.picture("three-under-way");
 
     // ---- and a fourth; the rows not pressed are as they were ----
     await t.add("polls");
-    check(await read(page, { polls: ADDING }), `with three adds under way, "Add" beside Polls is still a press: pressed, its row reads "Adding…"`);
+    check(await read(page, { polls: ADDING }), `with three adds under way, "Add" beside Polls is still a press: pressed, its add is under way`);
     check(same(await rows(page, ["mining", "notes", "calendar"]), { mining: ADD, notes: ADD, calendar: ADD }), `the rows that were not pressed still read "Add", on, with no line`);
     const first = await noted(page);
     check(same(first.sent, ["names"]) && same(first.underWay, ["names", "hosts", "explorer", "polls"]), `one add is with the store, the first; the others wait their turn in the order pressed (${JSON.stringify(first)})`);
 
     // ---- each ends by itself ----
     await t.answer();
-    check(await read(page, { names: OPEN }), `the store answers the first: the row of Names reads "Open", and has no line`);
+    check(await read(page, { names: OPEN }), `the store answers the first: the row of Names reads "Open", and has no ring and no line`);
     check((await read(page, { hosts: ADDING, explorer: ADDING, polls: ADDING })) && same((await noted(page)).sent, ["names", "hosts"]), "the others' adds go on, each row with its line, and the next is handed to the store");
     await t.answer();
     check(await read(page, { hosts: NOT_ADDED }), `the store refuses Hosts while others are under way: its row reads "Not added", its press is "Add" again, on, and it has no line`);
@@ -319,16 +351,18 @@ const threeAdds = async (t, page) => {
     check((await storeShown(page)) && (await read(page, { explorer: ADDING, polls: ADDING })), "nothing is put in front of the person: the store's list stays, and the adds after it go on");
     const refused = await places(page, ["explorer", "polls"]);
     check(refused.all && movedSince(before, refused) === "none", `"Open" on the row of Names, "Not added" on that of Hosts, two adds under way: no row has moved or grown, and each row's words have the room they had (${movedSince(before, refused)})`);
-    const off = await offMiddle(page, ["Open", "Add", "Adding…"]);
-    check(inMiddle(off, ["Open", "Add", "Adding…"]), `each press has its word in its middle, whichever it reads: "Open", "Add", "Adding…" (${JSON.stringify(off)})`);
+    const room = Object.fromEntries(refused.rows.map((one) => [one.app, one.words]));
+    check(room.explorer !== null && room.explorer === room.names && room.polls === room.names, `the words of a row whose add is under way have the room of a row that reads "Open" (${JSON.stringify({ names: room.names, explorer: room.explorer, polls: room.polls })})`);
+    const off = await offMiddle(page, ["Open", "Add"]);
+    check(inMiddle(off, ["Open", "Add"]) && ringRight(await ringOf(page, "explorer")), `each press has its word in its middle, "Open" or "Add", as the ring of an add under way is in the middle of its own (${JSON.stringify(off)})`);
     await t.picture("one-refused");
     await t.answer();
     await read(page, { explorer: OPEN });
     await t.answer();
-    check((await read(page, { names: OPEN, explorer: OPEN, polls: OPEN, hosts: NOT_ADDED })) && (await page.evaluate(() => !document.querySelector("#store-list .add-bar, #store-list [aria-busy]"))), `each add ends by itself: Explorer and Polls read "Open", and no row has a line or says it is busy`);
+    check((await read(page, { names: OPEN, explorer: OPEN, polls: OPEN, hosts: NOT_ADDED })) && (await page.evaluate(() => !document.querySelector("#store-list .add-bar, #store-list .add-ring, #store-list [aria-busy]"))), `each add ends by itself: Explorer and Polls read "Open", and no row has a line, a ring, or says it is busy`);
     check(same((await noted(page)).sent, ["names", "hosts", "explorer", "polls"]) && same((await noted(page)).refused, [REFUSED]), `the store was handed each add once, in the order pressed, and refused one (${JSON.stringify(await noted(page))})`);
     const ended = await places(page);
-    check(movedSince(before, ended) === "none", `every add has ended: each row's top, its height and the room of its words are as before the first press (${movedSince(before, ended)})`);
+    check(movedSince(before, ended) === "none", `every add has ended: each row's top, its height, the room of its words and the box of its press are as before the first press (${movedSince(before, ended)})`);
 
     // ---- the home screen has them; and "Not added", seen and left, is said no longer ----
     await t.home();
@@ -367,13 +401,14 @@ const refusedAlone = async (t, page) => {
     }, row(REFUSED));
     check(described === "Not added", `"Add" there is described by those words, for whoever does not see them (${described})`);
     await t.add(REFUSED);
-    check(await read(page, { [REFUSED]: ADDING }), `"Add" pressed there again: the row reads "Adding…", and "Not added" is gone`);
+    check(await read(page, { [REFUSED]: ADDING }), `"Add" pressed there again: its add is under way, and "Not added" is gone`);
 };
 
 /** THE KEYBOARD: the press that was pressed keeps it, the next row's is one Tab away, and it follows its row through each draw. The sample's store answers by itself here, a second an add. */
 const byKeys = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
-    const on = () => page.evaluate(() => ({ app: document.activeElement?.closest("[data-store-app]")?.dataset.storeApp ?? null, reads: document.activeElement?.textContent ?? null }));
+    // (Where the keyboard is: the row's app, and the word of what has it, or what that is called where no word stands on it.)
+    const on = () => page.evaluate(() => ({ app: document.activeElement?.closest("[data-store-app]")?.dataset.storeApp ?? null, reads: (document.activeElement?.textContent || document.activeElement?.getAttribute("aria-label")) ?? null }));
     // (From the way back, where the page put the keyboard: Tab by Tab, to "Add" beside Names.)
     let there = false;
     for (let n = 0; n < 80 && !there; n++) {
@@ -383,7 +418,7 @@ const byKeys = async (t, page) => {
     if (!check(there, `Tab leads to "Add" beside Names`)) return;
     await intoSight(t, `${row("names")} .app-add`);
     await page.keyboard.press("Enter");
-    check((await read(page, { names: ADDING })) && same(await on(), { app: "names", reads: "Adding…" }), `Enter on it: the row reads "Adding…", and the keyboard is still on that press (${JSON.stringify(await on())})`);
+    check((await read(page, { names: ADDING })) && same(await on(), { app: "names", reads: "Adding Names" }), `Enter on it: its add is under way, and the keyboard is still on that press, which is called "Adding Names" (${JSON.stringify(await on())})`);
     await page.keyboard.press(t.tab);
     check(same(await on(), { app: "hosts", reads: "Add" }), `the next row's "Add" is one Tab away (${JSON.stringify(await on())})`);
     await page.keyboard.press("Enter");
@@ -393,7 +428,7 @@ const byKeys = async (t, page) => {
     check((await read(page, { hosts: OPEN })) && same(await on(), { app: "hosts", reads: "Open" }), `Hosts is added: the keyboard is on its "Open" (${JSON.stringify(await on())})`);
 };
 
-/** WHERE MOVEMENT IS NOT WANTED the line stands still, striped from end to end. */
+/** WHERE MOVEMENT IS NOT WANTED the line stands still, striped from end to end, and the ring stands still. */
 const still = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
     await t.add("names");
@@ -412,6 +447,8 @@ const still = async (t, page) => {
     }, row("names"));
     check(Boolean(await lineSeen(t, "names")) && !!line && !line.moved && line.running === 0, `the row of an add under way has its line, and it does not move (${JSON.stringify(line)})`);
     check(!!line && line.striped && line.wide[0] === line.wide[1] && line.role === "progressbar", "it is striped from end to end of the row, and is still a progress bar that names no amount");
+    const ring = await ringOf(page, "names");
+    check(ringRight(ring) && ring.turns === 0, `the ring is drawn in its press as ever, and stands still (${JSON.stringify(ring)})`);
     await t.picture("still");
 };
 
@@ -421,7 +458,7 @@ const darkThenAnother = async (t, page) => {
     await t.add("names");
     await read(page, { names: ADDING });
     await pressOn(t, "#mock-net", `the mock's "Network"`);
-    check((await until(page, () => !document.querySelector(`#store-list [data-store-app="hosts"] .app-open`))) && same(await rows(page, ["names"]), { names: ADDING }), `with no network no "Add" is offered, and the row of the add under way still reads "Adding…" with its line`);
+    check((await until(page, () => !document.querySelector(`#store-list [data-store-app="hosts"] .app-open`))) && same(await rows(page, ["names"]), { names: ADDING }), `with no network no "Add" is offered, and the row of the add under way still says so, with its ring and its line`);
     await pressOn(t, "#mock-net", `the mock's "Network"`);
     await read(page, { hosts: ADD, names: ADDING });
     await t.add("hosts");
@@ -459,14 +496,14 @@ const byClock = (refuses) => async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
     const before = await places(page);
     for (const app of ["names", "hosts", "explorer"]) await t.add(app);
-    // (Read in one look: the three presses read "Adding…", and where the rows are.)
+    // (Read in one look: the three adds are under way, and where the rows are.)
     const under = await places(page, ["names", "hosts", "explorer"]);
-    check(under.all && movedSince(before, under) === "none", `three adds pressed in a row are under way at once, and no row has moved or grown: each row's top, its height and the room of its words are as before the press (${under.all ? movedSince(before, under) : "not all three were under way"})`);
+    check(under.all && movedSince(before, under) === "none", `three adds pressed in a row are under way at once, and no row has moved or grown: each row's top, its height, the room of its words and the box of its press are as before the press (${under.all ? movedSince(before, under) : "not all three were under way"})`);
     const hosts = refuses ? NOT_ADDED : OPEN;
     check((await read(page, { names: OPEN })) && (await read(page, { hosts })) && (await read(page, { explorer: OPEN })), `they end by themselves, one after another: Names "Open", Hosts "${refuses ? "Not added" : "Open"}", Explorer "Open"`);
     check(same((await noted(page)).sent, ["names", "hosts", "explorer"]), `the store was handed them one at a time, in the order pressed (${JSON.stringify((await noted(page)).sent)})`);
     const ended = await places(page);
-    check(movedSince(before, ended) === "none", `and when they have ended each row's top, its height and the room of its words are as before the press (${movedSince(before, ended)})`);
+    check(movedSince(before, ended) === "none", `and when they have ended each row's top, its height, the room of its words and the box of its press are as before the press (${movedSince(before, ended)})`);
 };
 
 /** The parts of the walk: each a person's browser of its own. */
