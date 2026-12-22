@@ -541,10 +541,24 @@ fn what_waits_for_the_person_to_accept_is_one_sum_beside_the_balance_and_follows
 }
 
 /// A waiting transfer as the node's snapshot has it: `amount` of `token`
-/// sent by `from` to `to`, numbered `tag`.
+/// sent by `from` to `to`, numbered `tag`, with the terms the service
+/// gives one.
 fn waiting_edge(token: &str, id: u32, from: &str, to: &str, tag: u64, amount: u64) -> String {
+    waiting_edge_with(token, id, from, to, tag, amount, terms::WAITING)
+}
+
+/// The same, with the terms the node says its row has.
+fn waiting_edge_with(
+    token: &str,
+    id: u32,
+    from: &str,
+    to: &str,
+    tag: u64,
+    amount: u64,
+    terms: u8,
+) -> String {
     format!(
-        r#"{{"node":{{"tokenId":{id},"trustee":"{from}","beneficiary":"{to}","kind":1,"tag":"{tag}","amount":"{amount}","terms":5,"orders":0,"token":{token}}}}}"#
+        r#"{{"node":{{"tokenId":{id},"trustee":"{from}","beneficiary":"{to}","kind":1,"tag":"{tag}","amount":"{amount}","terms":{terms},"orders":0,"token":{token}}}}}"#
     )
 }
 
@@ -627,42 +641,104 @@ fn what_waits_is_not_said_where_the_wallet_does_not_hold_all_that_is_held_for_th
 }
 
 /// The wallet's table of waiting transfers holds what the person sent
-/// beside what was sent to them, of every token.
+/// beside what was sent to them, of every token. What waits of ONE token
+/// is read by that token's key: its own rows, a page of sixteen at a
+/// time, and no other token's.
 ///
-/// The fault this catches: the sum made of the table's first hundred
-/// rows only.
+/// WHAT IS COUNTED: the pages of that table the plugin reads to answer
+/// (`plugin::waiting_reads`: the table is in the plugin's own memory, so
+/// no host sees those reads).
+///
+/// The faults this catches: the sum made of a token's first page only;
+/// the table walked from its start, or on to its end, for each token
+/// asked (an app with the grant may ask for many tokens as often as it
+/// likes).
 #[test]
-fn what_waits_is_summed_over_the_whole_table_not_its_first_page() {
+fn what_waits_of_a_token_is_read_by_the_tokens_key_and_no_other_tokens_rows_are_walked() {
     let (psi, gold) = (
         token_json(1, "psi", "psi", 4),
         token_json(9, "carol", "gold", 2),
     );
     let subscription = start();
-    // A hundred transfers of psi alice sent wait on bob; one of gold
-    // waits for her: the table's last row (a row's key begins with its
-    // token's number).
-    let sent: Vec<String> = (1..=100)
+    // Twenty transfers of psi alice sent wait on bob: the table's first
+    // rows (a row's key begins with its token's number). Forty of gold, a
+    // coin she never accepted, wait for her: 0.05 each.
+    let sent: Vec<String> = (1..=20)
         .map(|tag| waiting_edge(&psi, 1, "alice", "bob", tag, 1))
         .collect();
-    answer_holding(
-        subscription,
-        &[waiting_edge(&gold, 9, "bob", "alice", 500, 1_250)],
-        false,
-        &sent,
-    );
+    let came: Vec<String> = (1..=40)
+        .map(|tag| waiting_edge(&gold, 9, "bob", "alice", 500 + tag, 5))
+        .collect();
+    answer_holding(subscription, &came, false, &sent);
     grant_reads("shop");
     let waits = Prepared::new(WAITS);
-    let page = open_as(7, "shop", "shop", waits.request(r#"{"tokens":[9, 1]}"#));
+    let reads = tokens_client_plugin::plugin::waiting_reads;
+    let told = |page: u64| waits.read(&last(page).answer)["data"]["userBalances"].clone();
+    let of_gold =
+        serde_json::json!({ "units": 0, "text": "0.00", "waiting": 200, "waitingText": "2.00" });
+    let of_psi = serde_json::json!({ "units": 1_000_000, "text": "100.0000", "waiting": 0, "waitingText": "0.0000" });
+
+    // gold: its forty rows are three pages (16, 16, 8), read from its
+    // own first row; psi's twenty before them are not walked.
+    let before = reads();
+    let page = open_as(7, "shop", "shop", waits.request(r#"{"tokens":[9]}"#));
     // (She has not accepted gold and holds none: a token of which
     // something only waits is in the wallet's tables all the same, so
     // the node is asked nothing.)
     assert!(queries().is_empty());
+    assert_eq!(told(page), serde_json::json!([of_gold]));
+    assert_eq!(reads() - before, 3, "gold's rows, and no others");
+
+    // psi: sixteen of her twenty rows, then the other four and gold's
+    // first row, where the read ends; gold's other rows are not walked.
+    let before = reads();
+    let page = open_as(8, "shop", "shop", waits.request(ONE));
+    assert_eq!(told(page), serde_json::json!([of_psi]));
+    assert_eq!(reads() - before, 2, "psi's rows, and no others");
+
+    // Both in one query: what each costs alone, and nothing more.
+    let before = reads();
+    let page = open_as(9, "shop", "shop", waits.request(r#"{"tokens":[9, 1]}"#));
+    assert_eq!(told(page), serde_json::json!([of_gold, of_psi]));
+    assert_eq!(reads() - before, 5);
+}
+
+/// The rows are what the node said. Two transfers whose amounts together
+/// pass what a number holds are not a small sum, and not nothing.
+///
+/// (The two rows have terms under which their beneficiary may not take
+/// them, which the service gives no waiting transfer: with a waiting
+/// transfer's own terms the wallet's total of what is held for the
+/// person, `tokens_core::view::View::holding`, adds the same two amounts
+/// first and does not check: gofractally/psibase#3059.)
+///
+/// The fault this catches: a sum that wraps.
+#[test]
+fn a_sum_of_what_waits_that_no_number_holds_fails_in_words_and_never_wraps() {
+    let psi = token_json(1, "psi", "psi", 4);
+    let subscription = start();
+    let (half, not_hers_to_take) = (1u64 << 63, terms::TRUSTEE_WITHDRAWS | terms::ALL_OR_NOTHING);
+    answer_holding(
+        subscription,
+        &[
+            waiting_edge_with(&psi, 1, "bob", "alice", 77, half, not_hers_to_take),
+            waiting_edge_with(&psi, 1, "carol", "alice", 78, half, not_hers_to_take),
+        ],
+        false,
+        &[],
+    );
+    grant_reads("shop");
+    let waits = Prepared::new(WAITS);
+    let page = open_as(7, "shop", "shop", waits.request(ONE));
+    let said = waits.read(&last(page).answer);
     assert_eq!(
-        waits.read(&last(page).answer)["data"]["userBalances"],
-        serde_json::json!([
-            { "units": 0, "text": "0.00", "waiting": 1_250, "waitingText": "12.50" },
-            { "units": 1_000_000, "text": "100.0000", "waiting": 0, "waitingText": "0.0000" },
-        ])
+        said["data"]["userBalances"],
+        serde_json::Value::Null,
+        "{said}"
+    );
+    assert_eq!(
+        said["errors"][0]["message"], "more of token 1 waits for you than can be counted",
+        "{said}"
     );
 }
 

@@ -481,37 +481,71 @@ pub async fn own_balance(token_id: u32) -> Result<Option<api::OneBalance>> {
     }))
 }
 
+/// The most rows one read of the table of waiting transfers takes when
+/// what waits of a token is summed ([`waits_for_user`]): a token's own
+/// rows are few, and a page reaches into the next token's.
+const WAITING_PAGE: u32 = 16;
+
+thread_local! {
+    /// How many pages of the table of waiting transfers were read to sum
+    /// what waits ([`waiting_reads`]).
+    static WAITING_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pages of the table of waiting transfers this instance has
+/// read to sum what waits of a token: the cost of `OneBalance.waiting`,
+/// which an app with the read grant can ask of many tokens as often as it
+/// likes. The table is in the plugin's own memory, so no host sees these
+/// reads: a test counts them here.
+pub fn waiting_reads() -> u64 {
+    WAITING_READS.with(std::cell::Cell::get)
+}
+
 /// WHAT WAITS FOR THE USER TO ACCEPT, OF ONE TOKEN (`OneBalance.waiting`):
 /// the sum of the transfers sent to the user that are theirs to take
 /// now, from the wallet's tables alone. Not summed: a transfer the issuer
 /// froze, one this plugin has already sent a transaction for, and what
 /// the user sent. `None`: the user has more rows of what is held for
 /// them than the tables hold, so a sum of these would say too little.
+///
+/// ONLY THE TOKEN'S OWN ROWS ARE READ. A row's key begins with its
+/// token's number (a key is its members' keys one after the other), so
+/// the key of the number ALONE sorts before every row of that token: the
+/// table is read from there, a page at a time, until a row of another
+/// token comes or the table ends. No other token's rows are walked to
+/// answer for this one.
 async fn waits_for_user(token: u32, precision: u8) -> Result<Option<u64>> {
     if state::more_of(logic::List::Mine) {
         return Ok(None);
     }
     let user = host::user();
     let mut sum = 0u64;
-    // (The table holds what was sent to the user and what the user sent,
-    // of every token: more rows than one page of it.)
-    let mut page = Page::first(crate::MAX_IDS as u32);
+    let mut after = psibase_client_plugin::page::cursor_of(&psio::to_key(&token));
     loop {
-        let rows = Table::<Waiting>::new().range(page).await?;
+        WAITING_READS.with(|reads| reads.set(reads.get() + 1));
+        let rows = Table::<Waiting>::new()
+            .range(Page::after(WAITING_PAGE, after))
+            .await?;
         for row in rows.nodes() {
-            if row.token_id == token
-                && api::same_account(&row.debitor, &user)
-                && !row.frozen
-                && !state::is_settling(row)
-            {
-                // (No more of one token waits than was issued of it.)
-                sum += logic::parse_amount(&row.amount, precision)?;
+            if row.token_id != token {
+                return Ok(Some(sum));
+            }
+            if api::same_account(&row.debitor, &user) && !row.frozen && !state::is_settling(row) {
+                // (The rows are what the node said: their sum is held to
+                // what a number holds, in words, and never wraps.)
+                sum = sum
+                    .checked_add(logic::parse_amount(&row.amount, precision)?)
+                    .ok_or_else(|| {
+                        Error::new(format!(
+                            "more of token {token} waits for you than can be counted"
+                        ))
+                    })?;
             }
         }
         if !rows.page_info.has_next_page {
             return Ok(Some(sum));
         }
-        page = Page::after(crate::MAX_IDS as u32, rows.page_info.end_cursor.clone());
+        after = rows.page_info.end_cursor.clone();
     }
 }
 
