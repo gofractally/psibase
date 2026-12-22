@@ -1035,7 +1035,16 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
         (400, json!({"error": "Unknown batch"}))
     );
     assert_eq!(get(&chain, "/explorer/withdrawals").0, 200);
-    assert_eq!(get(&chain, "/snapshot").0, 200);
+    // (`/snapshot` is no longer a read of the query service: the path is
+    // answered as any path the app has nothing at.)
+    for path in ["/snapshot", "/snapshot?owner=alice"] {
+        let reply = chain.get(APP, path).unwrap();
+        assert_eq!(
+            (reply.status, String::from_utf8_lossy(&reply.body).as_ref()),
+            (404, ""),
+            "{path}"
+        );
+    }
     assert_eq!(clean(&chain, nobody, 1), 1);
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 0, 0));
     assert_eq!(batch_ids(&chain), [made[2]]);
@@ -2187,6 +2196,70 @@ fn mine_reaches_every_open_request_by_its_cursor_50_a_page(chain: Chain) -> Resu
         mine_page(&chain, alice, None),
         (newest_first[1..].to_vec(), None)
     );
+    Ok(())
+}
+
+/// AN ACCOUNT'S REQUEST THAT WAS SET ASIDE IS REACHED THROUGH `mine`,
+/// HOWEVER MANY REQUESTS THE ACCOUNT FINISHED SINCE. A request set aside
+/// (its fee allowance too low) is open: its funds are locked until its owner
+/// cancels it, and it is in no list of the bridge's queue (it is neither
+/// queued nor in a batch nor waiting for the reserve). A cancelled request
+/// stays a row for 548 days: 100 of them after it are newer than it.
+///
+/// The faults this catches: `mine` reading the account's newest rows of any
+/// state (100 finished ones push the open ones out), or the finished part
+/// of the index with the open one.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn mine_lists_a_request_set_aside_with_100_finished_ones_after_it(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    // One large output and five small ones, in that order.
+    let coin = paid(
+        &chain,
+        &mut world,
+        alice,
+        &[2_000_000, 30_000, 30_000, 30_000, 30_000, 30_000],
+    )?;
+    for vout in 0..6 {
+        coin.deposit(&chain, &world, vout)?;
+    }
+    let in_batch = withdraw(&chain, &world, alice, 900_000)?;
+    // (A fee allowance that one input's transaction is within, and four
+    // inputs' is not.)
+    let set_aside = Wrapper::push_from(&chain, alice)
+        .withdraw(outside(&world), 100_000, 700)
+        .get()?;
+    // The first is put into a batch, which takes the large output; the
+    // second can then be paid by four small outputs only: set aside.
+    batch(&chain, &world)?;
+    assert_eq!(
+        Wrapper::push_from(&chain, world.publisher)
+            .makeBatch()
+            .get()?,
+        0
+    );
+    let open = [
+        (set_aside, status::FEE_TOO_LOW),
+        (in_batch, status::IN_BATCH),
+    ];
+    assert_eq!(
+        open.map(|(id, _)| request(&chain, id).unwrap().status),
+        open.map(|(_, status)| status)
+    );
+    assert_eq!(mine_withdrawals(&chain, alice), open);
+
+    // 100 REQUESTS ASKED FOR AND TAKEN BACK: each stays a row, cancelled.
+    for n in 0..100 {
+        cancelled(&chain, &world, alice, 20_000 + n)?;
+    }
+    assert_eq!(requests(&chain).len(), 102);
+    // THE ONE SET ASIDE IS STILL ANSWERED, on the first page, with the one
+    // in a batch; nothing that is finished is; and there is no next page.
+    assert_eq!(mine_withdrawals(&chain, alice), open);
+    assert_eq!(mine_page(&chain, alice, None), (open.to_vec(), None));
     Ok(())
 }
 
