@@ -864,7 +864,17 @@ and those answers, and held by tests on the test beacon chain
   `eth` by `init`. Another coin's token has no name until the `eth`
   account gives it one (the token service's own action: the bridge has no
   naming action, and what a contract says its name is is never taken), so
-  it is `eth.#<number>` until then and `eth.<name>` after. What the bridge
+  it is `eth.#<number>` until then and `eth.<name>` after. What a wallet
+  shows of a token is registered with the token service where the token
+  is made (`describe`), and no wallet asks the bridge's code for it:
+  ETH's is "Ether, kept 1 for 1 by the bridge"; a coin's is the contract
+  it stands for, whole and in the checksum form ("Ethereum coin
+  0x5b18…6b24" written out, 56 characters), which is what a person
+  compares before they trust a coin's name. The `eth` account may put
+  other words there when it names the coin. What the bridge holds for an
+  account is named "Held for you" (`nameKind` of kind 16), so that a
+  wallet says those words and not "type 16". No token has a display
+  name, and no picture is registered yet. What the bridge
   credits is HELD FOR the account by the bridge (`<token>.<account>.16`,
   of each coin's token), which the account may
   withdraw into its own balance once it has accepted the token. A

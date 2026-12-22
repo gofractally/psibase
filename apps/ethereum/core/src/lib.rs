@@ -48,6 +48,31 @@ pub fn public_address(public: &str) -> Result<Address> {
         .unwrap())
 }
 
+/// An address as an Ethereum wallet shows it: whole, with `0x`, in the
+/// checksum form (EIP-55: a letter is a capital where the Keccak-256 of
+/// the 40 lower-case digits says so). A person compares it with what a
+/// wallet or an explorer shows, and a digit copied wrong does not pass
+/// there.
+pub fn address_text(address: &Address) -> String {
+    let lower = eth::hex(address);
+    let hash = keccak(lower.as_bytes());
+    let mut text = String::with_capacity(42);
+    text.push_str("0x");
+    for (at, digit) in lower.chars().enumerate() {
+        let nibble = if at % 2 == 0 {
+            hash[at / 2] >> 4
+        } else {
+            hash[at / 2] & 15
+        };
+        text.push(if nibble >= 8 {
+            digit.to_ascii_uppercase()
+        } else {
+            digit
+        });
+    }
+    text
+}
+
 /// One payment of a batch: the request it pays, the coin's contract
 /// ([`ETH`]: ETH), who receives it, and how many units of the coin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +353,27 @@ mod tests {
     }
     fn text(value: &Value) -> &str {
         value.as_str().unwrap()
+    }
+    /// EIP-55's own examples (mixed, all capitals, all lower case), and the
+    /// two coins of the bridge's test evidence as a second program wrote
+    /// them: each is its own checksum form, from its bytes.
+    #[test]
+    fn an_address_is_written_in_the_checksum_form() {
+        for written in [
+            "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+            "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359",
+            "0xdbF03B407c01E7cD3CBea99509d93f8DDDC8C6FB",
+            "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb",
+            "0x52908400098527886E0F7030069857D2E4169EE7",
+            "0x8617E340B3D01FA5F11F306F4090FD50E238070D",
+            "0xde709f2102306220921060314715629080e2fb77",
+            "0x27b1fdb04752bbc536007a920d24acb045561c26",
+            "0x5b1869D9A4C187F2EAa108f3062412ecf0526b24",
+            "0xCfEB869F69431e42cdB54A4F4f105C19C080A601",
+        ] {
+            let address = bytes::<20>(&written[2..].to_lowercase()).unwrap();
+            assert_eq!(address_text(&address), written);
+        }
     }
     fn vault(f: &Value) -> Address {
         bytes::<20>(text(&f["vault"])).unwrap()
