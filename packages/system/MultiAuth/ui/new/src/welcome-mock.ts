@@ -5,7 +5,9 @@
 //
 // WHAT IS THE MOCK'S OWN, and not the page's: the strip above it (it says it is sample data, and shows each state),
 // the stand-ins below, the notes at the foot, how long its network takes, and WHAT A NAME COSTS (a stand-in for the
-// rule, name-price-stand-in.ts, handed to the page through its hooks as the rule will be).
+// rule, name-price-stand-in.ts, handed to the page through its hooks as the rule will be). THE IMAGE BESIDE THE NAME
+// is the page's and the library's (the image every page draws for an account); the mock only hands over the
+// robots' parts, which it carries in its one file.
 //
 // THE STATES (`?show=<state>` in the address):
 //   none      no account here yet, invited to none: the welcome is the page (this, where none is asked for)
@@ -36,6 +38,9 @@
 //   #/<account>/<tab>      a stand-in for the account's own page (the site's first page with an account in its
 //                          address): it is not part of this mock
 import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/coin";
+// (THE ROBOTS' PARTS, IN THE PAGE ITSELF: a mock is one file and fetches nothing, so it takes the parts' file as it is
+// and never the module that fetches it. A live page asks for them where a node serves them.)
+import { ROBOT_PARTS } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
 import type { Draft, Group, Invite, Live, Token } from "./hooks";
 import { SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
@@ -168,6 +173,7 @@ document.body.append(
             el("li", {}, "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone)."),
             el("li", {}, "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference."),
             el("li", {}, "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you."),
+            el("li", {}, "The picture beside the name is the one every page will draw for that account, worked out from the name alone. On a network today the robot's drawings cannot be loaded yet: there, only the ring round it is drawn."),
         ),
     ),
 );
@@ -199,7 +205,7 @@ const route = () => {
         page.replaceChildren(standIn("Mock: here Invite's own page opens (“New account”), told that the account is for you. It is not part of this mock."));
     } else if (form) {
         document.body.dataset.view = "form";
-        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1]);
+        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1], { robots: ROBOT_PARTS });
         // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
         const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
         if (typed && name && !form[1]) {

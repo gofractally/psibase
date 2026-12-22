@@ -9,7 +9,8 @@
         that every row's parts stand under the row's above; under 560 px what waits goes under the name. A row that
         is being made has a bar along its bottom edge; one that was refused has why, and what to do, under its name;
       - an invitation: picture, who, the answers; under 560 px the answers go under;
-      - the making form: every field box is the card's width (the person to add is added inside its own box);
+      - the making form: a column of faces and a column of what is written; both field boxes are the second
+        column's width (the person to add is added inside its own box);
       - "How it works": its cases one column, two from 720 px; in each the list's own row, as in a narrow window.
     Every control is at least 44 px high. Dark, light or the device's: as page.css says them.
 */
@@ -97,24 +98,54 @@ small.state { color: var(--muted); font-size: 0.9rem; }
 /* The making form. */
 .back { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; font-weight: 600; }
 #page > .back { margin-bottom: 0.4rem; }
+/* THE FORM'S GRID: a column of faces (the image of the name as it is typed, and under it each owner's) and a column
+   of what is written. Both field boxes, the name's and the one an owner is added in, are the second column's: one
+   width, one left edge. What is not of a face or a field (the title, the approvals, the action) has the whole width. */
+#new-account { --face: 64px; --between: 0.7rem; display: grid; grid-template-columns: var(--face) minmax(0, 1fr); column-gap: var(--between); align-items: center; }
+#new-account > * { grid-column: 1 / -1; }
+/* The image's place: a square that is there from the start and never changes, whatever is typed. */
+#new-account > .name-image { grid-column: 1; width: var(--face); height: var(--face); }
+.name-image svg { display: block; }
+#new-account > .name-field, #new-account > .name-facts { grid-column: 2; }
+/* (Beside the image the name's field gives of its sides and of its letters' size to the name: an everyday name of
+   the longest length is in sight, whole, at a phone's width too. Both fields start their "@" at one place.) */
+#new-account .name-field { padding-left: 0.6rem; }
+#new-account > .name-field { padding-right: 0.6rem; }
+#new-account > .name-field input { font-size: 1.05rem; }
+.owners .person { gap: var(--between); }
+.owners .person .avatar { margin: 0 calc((var(--face) - 44px) / 2); }
 .name-facts { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.3rem 1rem; flex-wrap: wrap; margin-top: -0.3rem; min-height: 1.4rem; }
 .name-facts.priced { min-height: 44px; align-items: center; }
 .priced-line { margin-left: auto; display: flex; align-items: center; gap: 0.1rem; }
 .price { display: flex; flex-direction: column; align-items: flex-end; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .cost { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
-/* The "?" beside the price, and the small guide it opens: one line, then names with what each costs. */
+/* The "?" beside the price, and the small guide it opens: one line, then names with what each costs. THE GUIDE LIES
+   OVER THE OWNERS, EXACTLY (the two share one place of the form's grid, and the guide fills it, a little past each
+   edge so that nothing of a field's outline shows round it): it moves nothing, it cuts through no row, and the
+   form's one action, which is under that place, is never covered. */
 button.info.ask span { font-style: normal; font-family: inherit; }
-.price-guide { flex-basis: 100%; display: flex; flex-direction: column; gap: 0.3rem; background: var(--soft); border-radius: 12px; padding: 0.6rem 0.8rem 0.7rem; font-size: 0.9rem; }
-.price-guide-title { font-weight: 600; margin-bottom: 0.1rem; }
+.under-name { display: grid; }
+.under-name > * { grid-area: 1 / 1; min-width: 0; }
+.guide-place { z-index: 2; display: flex; margin: -6px; }
+.guide-place:empty { display: none; }
+.price-guide { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); padding: 0.5rem 0.75rem 0.55rem; font-size: 0.9rem; line-height: 1.35; }
+.price-guide-title { font-weight: 600; }
 .price-example { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; min-width: 0; }
 .price-example .account-name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .cost[aria-busy="true"] { opacity: 0.5; }
 .price.short .cost { color: var(--bad); }
 .price[aria-busy="true"] .cost { opacity: 0.5; }
 .coin { width: 18px; height: 18px; flex: none; }
-button.add-people { align-self: flex-start; gap: 0.5rem; padding: 0 0.6rem 0 0.3rem; font-weight: 600; }
+/* (Its "+" stands under the faces, and its words start where the fields do.) */
+button.add-people { align-self: flex-start; gap: calc((var(--face) - 16px) / 2 + var(--between)); padding: 0 0.8rem 0 calc((var(--face) - 16px) / 2 - 1px); font-weight: 600; }
 .add-field { padding-right: 0.3rem; }
+.owners .add-field { margin: 0.2rem 0 0 calc(var(--face) + var(--between)); }
 .add-field input { font-size: 1rem; }
+/* The approvals needed: its words on one line beside the count. (A count too long for that goes under them, whole.) */
+.owners .needed { flex-wrap: wrap; gap: 0.2rem 0.6rem; margin-top: 0.4rem; }
+.owners .needed .label { white-space: nowrap; }
+.owners .stepper { gap: 0.3rem; margin-left: auto; }
+.owners .stepper output { min-width: 3.2rem; }
 button.in-field { min-height: 44px; border: 0; background: none; color: var(--accent); font-weight: 600; padding: 0 0.7rem; }
 .foot { display: flex; flex-direction: column; gap: 0.6rem; }
 .why-off { color: var(--muted); font-size: 0.95rem; text-align: center; }
@@ -210,4 +241,8 @@ button.in-field { min-height: 44px; border: 0; background: none; color: var(--ac
     .account-row .waits { grid-column: 2 / span 2; grid-row: 2; justify-content: flex-start; margin-top: 0.35rem; }
     .invite-row .answers { grid-column: 1 / -1; margin-top: 0.7rem; }
     .invite-row .answers .accept { flex: 1; }
+}
+@media (max-width: 420px) {
+    /* (A phone's width: a card gives of its sides to what is in it.) */
+    .card { padding-left: 1.1rem; padding-right: 1.1rem; }
 }

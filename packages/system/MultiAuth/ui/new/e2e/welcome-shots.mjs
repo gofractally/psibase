@@ -11,10 +11,13 @@
 // window, and how many primary actions there are (a RED over one).
 //
 // IT PRESSES WHAT A PERSON WOULD, AND ONLY WHAT IS IN THE WINDOW WHEN IT IS PRESSED (a RED where it is not): New
-// account, the name typed key by key (the price changes with it; a capital typed in its middle stays where it was
-// typed), Create account, and then the list at once with
-// the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
-// removed again; the "?" at the price (by a press, and from the keyboard); the link under the form to "A separate
+// account, the name typed key by key (the price changes with it, and so does the image beside the name, while
+// nothing moves; a capital typed in its middle stays where it was typed), Create account, and then the list at
+// once with the row being made, a second New account while the first is on its way, the row made; Add owner (the
+// form's one grid is held there: both field boxes one width, the faces in one column, "Approvals needed" on one
+// line) and an owner removed again; the "?" at the price (by a press, and from the keyboard: its guide lies over
+// the form, Create account stays where it was and in the window, and a press outside it or Escape closes it); the
+// link under the form to "A separate
 // account", its Continue and the way back; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of
 // the welcome, "How it works", a card's "i", the link to the long text, and the ways back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
@@ -57,6 +60,8 @@ const { notAPersonsWord, wordsDrawn } = await import("../src/plain-words.ts");
 const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import("../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 
 let failed = 0;
+/** The image of the name the walk types first, as the first window drew it: the second is held to it. */
+let drawnBefore;
 const browser = await pw[engine].launch({ headless: true });
 for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]) {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2 });
@@ -157,16 +162,52 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
                 box: [list.backgroundColor, list.borderTopColor, list.borderRadius, list.paddingLeft].join(" "),
             };
         });
-    /** Typed key by key into the name, as a person types: what the price says after each key. */
+    /**
+     * Typed key by key into the name, as a person types: what the price says after each key. (And, in `names` and
+     * `images`, what the field holds after each key and what is drawn beside it.)
+     */
+    let names = [];
+    let images = [];
     const typeName = async (typed) => {
         await press("#handle", "the name");
         const figures = [];
+        names = [];
+        images = [];
         for (const key of typed) {
             await page.keyboard.type(key);
             figures.push(await page.locator("#price-figure").textContent());
+            names.push(await page.locator("#handle").inputValue());
+            images.push(await page.locator("#handle-image").innerHTML());
         }
         return figures;
     };
+    /** The image beside the name as this engine drew it: where its place, the field and the price's line stand, and what is drawn in it. */
+    const imageOf = () =>
+        page.locator("#handle-image").evaluate((image) => {
+            const half = (n) => Math.round(n * 2) / 2;
+            const stands = (node) => {
+                const box = node.getBoundingClientRect();
+                return [box.left, box.top, box.width, box.height].map(half).join(" ");
+            };
+            const name = document.querySelector("#handle").closest(".name-field");
+            const [box, field] = [image.getBoundingClientRect(), name.getBoundingClientRect()];
+            const svg = image.querySelector("svg");
+            const drawing = svg?.getBoundingClientRect();
+            return {
+                side: `${half(box.width)} by ${half(box.height)}`,
+                // (Left of the field, inside the form, and level with it: their middles within a pixel.)
+                beside: box.right <= field.left && box.left >= image.closest("form").getBoundingClientRect().left && Math.abs(box.top + box.bottom - field.top - field.bottom) <= 2,
+                place: stands(image),
+                field: stands(name),
+                facts: stands(document.querySelector("#handle-facts")),
+                filled: !!drawing && half(drawing.width) === half(box.width) && half(drawing.height) === half(box.height),
+                drawn: svg ? svg.querySelectorAll("*").length : 0,
+                broken: svg ? svg.querySelectorAll("[stroke-dasharray]").length : 0,
+                robot: svg ? svg.querySelectorAll("g path").length : 0,
+                words: image.textContent.trim(),
+                markup: image.innerHTML,
+            };
+        });
     const hash = () => page.evaluate(() => window.location.hash);
     const rows = () => page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account} ${row.dataset.state}`));
     const runs = (account) => page.locator(`#accounts [data-account="${account}"] [data-runs]`).textContent();
@@ -197,7 +238,20 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held(await page.locator("#create").isDisabled(), "Create account is off with no name");
     held(!/\d of \d|approv/i.test(await page.locator("#new-account").innerText()), "nothing of the plain case reads as several people's");
     held((await shot("form")) === 1, "the plain case has one text field, and it is nobody's sign-in");
+    // THE IMAGE BESIDE THE NAME. Its place is there from the start: a square of 64, left of the field and level with
+    // it. With nothing typed it is drawn empty (a broken ring and nothing in it), and it says nothing.
+    const empty = await imageOf();
+    held(empty.side === "64 by 64" && empty.beside, `the image's place is a square of 64 beside the name, level with it: ${empty.side}${empty.beside ? "" : ", not beside the field"}`);
+    held(empty.filled && empty.drawn === 1 && empty.broken === 1 && empty.robot === 0 && !empty.words, `with nothing typed the place is drawn empty: a broken ring and nothing in it (${empty.drawn} drawn, ${empty.broken} broken, ${empty.robot} of a robot)`);
+    held(await inView("#create"), "Create account is in the window as the form opens");
     const figures = await typeName("Rent Fund 9");
+    // At each key the image is another, and nothing moves: the place, the field and the price stand where they stood.
+    const named = await imageOf();
+    held(new Set(images).size === new Set(names).size && new Set(images).size > 8 && !images.includes(empty.markup), `the image is drawn anew at each key: ${new Set(images).size} images for ${new Set(names).size} names`);
+    held(named.side === empty.side && named.place === empty.place && named.field === empty.field && named.facts === empty.facts, `nothing moves as the name is typed: the image's place ${named.place}, the field ${named.field}, the price's line ${named.facts}`);
+    held(named.filled && named.robot > 3, `with a name the place holds that account's image, as large as the place: its rim, and here the robot in it (${named.robot} of the robot's parts drawn)`);
+    if (drawnBefore !== undefined) held(drawnBefore === named.markup, "the same name has the same image in a wide window and a narrow one, dark and light");
+    drawnBefore = named.markup;
     held((await page.locator("#handle").inputValue()) === "rent-fund-9", `what is typed is made a name as it is typed: ${await page.locator("#handle").inputValue()}`);
     held(new Set(figures).size > 4 && figures[0] !== figures.at(-1), `the price changes as the name is typed: ${figures.join(" | ")}`);
     held(/^[\d,]+(\.\d+)?$/.test(figures[0]) && figures[0].includes(","), `a large figure has its thousands commas: ${figures[0]}`);
@@ -214,26 +268,56 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator("#handle").inputValue()) === "rent-fund-9" && (await page.locator("#handle").evaluate((field) => field.selectionStart)) === 9, "taken out again, the name is as it was and the caret is where the person was");
     await page.waitForFunction(() => document.querySelector("#price")?.getAttribute("aria-busy") === "false");
     await shot("form-named");
-    // THE "?" BESIDE THE PRICE: a small guide of names with what each costs, dearest first; the keyboard closes it.
+    // THE "?" BESIDE THE PRICE: a small guide of names with what each costs, dearest first. IT LIES OVER THE FORM AND
+    // MOVES NOTHING OF IT: Create account stands where it stood, in the window, and the guide covers none of it.
+    const createAt = () =>
+        page.locator("#create").evaluate((button) => {
+            const box = button.getBoundingClientRect();
+            return [box.left, box.top, box.width, box.height].map((n) => Math.round(n * 2) / 2).join(" ");
+        });
+    const before = await createAt();
     await press("#price-help", 'the "?" beside the price');
     await page.waitForSelector("#price-guide [data-example]");
     const costs = await page.locator("#price-guide [data-example]").evaluateAll((all) => all.map((line) => `${line.querySelector(".account-name").textContent} ${line.querySelector(".cost")?.textContent.trim() ?? "?"}`));
     const dear = costs.map((line) => Number(line.split(" ")[1].replace(/,/g, "")));
     held(costs.length === 4 && dear.every((cost, at) => cost > 0 && (!at || cost <= dear[at - 1])) && dear[0] > 100 * dear[3] && costs.every((line) => line.endsWith(" psi")), `the guide's names each have what they cost, dearest first: ${costs.join(" | ")}`);
     held((await inView("#price-guide")) && (await inView("#price-help")), "the guide is in the window where it opens, and so is its “?”");
+    const over = await page.locator("#price-guide").evaluate((guide) => {
+        const [panel, action, form, owners] = [guide.getBoundingClientRect(), document.querySelector("#create").getBoundingClientRect(), guide.closest("form").getBoundingClientRect(), document.querySelector("#owners").getBoundingClientRect()];
+        return {
+            action: panel.bottom > action.top && panel.top < action.bottom && panel.right > action.left && panel.left < action.right,
+            inside: panel.left >= form.left && panel.right <= form.right && panel.bottom <= form.bottom,
+            // (All of the owners is under it: no row of theirs is cut through, and none shows beside it.)
+            whole: panel.top <= owners.top && panel.bottom >= owners.bottom && panel.left <= owners.left && panel.right >= owners.right,
+            // (What is at the middle of the owners' first row is the guide, not the row.)
+            top: !!document.elementFromPoint((owners.left + owners.right) / 2, owners.top + 40)?.closest("#price-guide"),
+        };
+    });
+    held((await createAt()) === before && (await inView("#create")), `with the guide open Create account stands where it stood, in the window: ${before} before, ${await createAt()} with it open`);
+    held(!over.action && over.inside, "the guide lies inside the form's card and covers none of Create account");
+    held(over.whole && over.top, "the guide lies over the owners, all of them: no row is cut through");
     await shot("form-price-guide");
     const closed = async () => (await page.locator("#price-guide").count()) === 0 && (await page.locator("#price-help").getAttribute("aria-expanded")) === "false";
     await press("#price-help", 'the "?" again');
     held(await closed(), "the same press closes it again");
+    // It lies over the form: a press anywhere outside it closes it too (here, on the form's title).
+    await press("#price-help", 'the "?"');
+    await page.waitForSelector("#price-guide [data-example]");
+    await press("#new-account h1", "the form's title, outside the guide");
+    held(await closed(), "a press outside the guide closes it");
     // FROM THE KEYBOARD: with the "?" the one the keyboard is at, Enter opens the guide and the person stays at the
-    // "?"; Enter closes it. (The walk puts the keyboard there itself: which key reaches a button is an engine's own
-    // setting, and a press with a pointer leaves the keyboard elsewhere in WebKit.)
+    // "?"; Enter closes it, and so does Escape. (The walk puts the keyboard there itself: which key reaches a button
+    // is an engine's own setting, and a press with a pointer leaves the keyboard elsewhere in WebKit.)
     await page.locator("#price-help").focus();
     await page.keyboard.press("Enter");
     await page.waitForSelector("#price-guide [data-example]");
     held(await page.locator("#price-help").evaluate((help) => document.activeElement === help), "opened from the keyboard, the “?” keeps the person's place");
     await page.keyboard.press("Enter");
     held(await closed(), "and the keyboard closes it again");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector("#price-guide [data-example]");
+    await page.keyboard.press("Escape");
+    held((await closed()) && (await page.locator("#price-help").evaluate((help) => document.activeElement === help)), "Escape closes it, and the person is at the “?” still");
 
     // CREATE ACCOUNT: back on the list at once, the row being made; then made.
     await press("#create", "Create account");
@@ -271,6 +355,28 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await page.waitForSelector('#owners [data-owner="bob2"]');
     held((await owners()).join() === "alice1,bob2" && (await page.locator('#owners [data-owner="bob2"] button').count()) === 1, "somebody added is the next row of the same Owners, with a remove");
     held((await page.locator("#owners #needed-count").textContent()) === "2 of 2", "with two owners the group has the approvals needed");
+    // ONE GRID: the field an owner is added in is as wide as the name's and starts where it does, each owner's face
+    // stands under the image of the name, and "Approvals needed" is one line, level with its count.
+    const grid = await page.locator("#new-account").evaluate((form) => {
+        const half = (n) => Math.round(n * 2) / 2;
+        const box = (selector) => form.querySelector(selector).getBoundingClientRect();
+        const [name, added, image] = [form.querySelector("#handle").closest(".name-field").getBoundingClientRect(), form.querySelector("#add-owner").closest(".name-field").getBoundingClientRect(), box("#handle-image")];
+        const rows = [...form.querySelectorAll("#owners [data-owner]")];
+        const [words, count] = [box("#needed-title"), box("#needed .stepper")];
+        return {
+            fields: `${half(name.left)} ${half(name.width)} and ${half(added.left)} ${half(added.width)}`,
+            one: half(name.left) === half(added.left) && half(name.width) === half(added.width),
+            faces: rows.map((row) => row.querySelector(".avatar").getBoundingClientRect()).every((face) => Math.abs(face.left + face.right - image.left - image.right) <= 1),
+            lines: Math.round(words.height / parseFloat(getComputedStyle(form.querySelector("#needed-title")).lineHeight)),
+            level: words.top < count.bottom && words.bottom > count.top && words.right <= count.left,
+            // How far the field stands from the row above it and from the approvals under it.
+            clear: [half(added.top - Math.max(...rows.map((row) => row.getBoundingClientRect().bottom))), half(box("#needed").top - added.bottom)],
+        };
+    });
+    held(grid.one, `the two field boxes are one width and start at one edge: ${grid.fields}`);
+    held(grid.faces, "each owner's face stands under the image of the name");
+    held(grid.lines === 1 && grid.level, `“Approvals needed” is one line, level with its count (${grid.lines} lines)`);
+    held(grid.clear.every((gap) => gap >= 8), `the field an owner is added in stands clear of the row above it and of the approvals under it: ${grid.clear.join(" and ")} px`);
     held((await shot("form-owners")) === 2, "with somebody added there are two text fields, and each is nobody's sign-in");
     await press('[data-owner="bob2"] button', "the remove of bob2");
     await page.waitForSelector("#more-owners");
@@ -280,6 +386,10 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await page.locator("#handle").fill("savings2");
     held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You already have @savings2.", "Create account is off for a name the person has, and says so");
     await shot("form-yours");
+    // THE LONGEST A NAME MAY BE, in everyday letters, is in sight in its field beside the image: none of it is scrolled away.
+    await page.locator("#handle").fill("a-name-of-twenty-four-ch");
+    const sight = await page.locator("#handle").evaluate((field) => ({ holds: field.value.length, shows: field.clientWidth, needs: field.scrollWidth }));
+    held(sight.holds === 24 && sight.needs <= sight.shows, `a name of the longest length is in sight in its field, whole: it needs ${sight.needs} px and the field shows ${sight.shows}`);
 
     // WHAT A NAME COSTS, by address: one the person cannot pay (what they have is said at the price), and one they can.
     await open("own", "&name=shop#new");
@@ -417,6 +527,11 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         all.map((card) => `${card.dataset.case}: ${[...card.querySelectorAll(".accounts.example .chip.count, .accounts.example .wait, .apart-row .chip.count")].map((part) => part.textContent.replace(" must approve", "")).join(" + ")}`),
     );
     held(cases.join("; ") === "own: Only you; either: 1 of 2; club: 2 of 3; waits: 2 of 3 + 1 to approve; apart: Own passkey", `each case is shown as its row: ${cases.join("; ")}`);
+    // A card's title is one line, two abreast or one under another; and no account's name in a card is broken in two.
+    const long = await page.locator("#cases .case-head h2, #cases .account-row .account-name, #cases .apart-row .account-name").evaluateAll((all) =>
+        all.filter((words) => words.getClientRects().length > 1 || words.getBoundingClientRect().height > parseFloat(getComputedStyle(words).lineHeight) * 1.5).map((words) => words.textContent),
+    );
+    held(!long.length, `no card's title and no account's name in a card takes two lines${long.length ? `: not “${long.join("”, “")}”` : ""}`);
     // The account that is not the person's to act for is no row of the list, and is not drawn as one: no list box in
     // its card, and a box of its own whose outline is broken, with its face, its handle and its key in the card.
     const apart = await page.locator('[data-case="apart"]').evaluate((card) => {

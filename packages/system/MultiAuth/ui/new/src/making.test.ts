@@ -3,11 +3,13 @@
 // make (making.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { namePreviewOf } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
 import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+import { ROBOT_PARTS, type RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 
 import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
 import { type DummyOptions, SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
-import { type MakingHooks, type Makings, figure, lacks, makingsOf, mountMaking, said } from "./making";
+import { type Drawn, type MakingHooks, type Makings, NAME_IMAGE, figure, lacks, makingsOf, mountMaking, said } from "./making";
 import { notAPersonsWord, wordsDrawn } from "./plain-words";
 
 const settle = async () => {
@@ -20,14 +22,14 @@ const psi = (amount: number, precision = 4): Amount => ({ units: Math.round(amou
 const priced = (name: string): NameQuote => ({ total: psi(10 ** Math.max(0, 9 - name.length)) });
 const SAVINGS: SampleGroup = { account: "savings22", people: [ME], needed: 1, approvers: 1 };
 
-const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string } = {}) => {
+const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edit?: string; robots?: Drawn["robots"] } = {}) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
     const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3", "dave4"], ...options });
     if (!hooks.making || !hooks.watchShared) throw new Error("the dummy makes no account, or lists none");
     const makings = shared.makings ?? makingsOf(hooks.making.create);
     const left = { times: 0 };
-    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit);
+    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit, { robots: shared.robots });
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (selector: string, typed: string) => {
@@ -407,6 +409,86 @@ describe("what the page keeps of the accounts it was asked to make", () => {
     });
 });
 
+describe("the image beside the name", () => {
+    const IMAGE = `#${NAME_IMAGE.id}`;
+    /** What the library draws for `name` at the form's size: that account's image (its rim, and the robot where it is handed the parts), or the empty place. */
+    const imageOf = (name: string, robots?: RobotParts) => namePreviewOf(name, { size: NAME_IMAGE.size, robots });
+    /** Markup as a place holds it once it is drawn there: read back from the same kind of place. */
+    const drawnAs = (markup: string) => {
+        const place = document.createElement("span");
+        place.innerHTML = markup;
+        return place.innerHTML;
+    };
+
+    it("has its place from the start, beside the field: empty with nothing typed, with no caption and nothing said aloud", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        const place = page.q(IMAGE)!;
+        // (Beside the field, in the form itself: the place, then the field.)
+        expect.soft([place.parentElement!.id, place.nextElementSibling]).toEqual(["new-account", page.q("label.name-field")]);
+        // (No account's image for no name: the empty place, and no robot of "".)
+        expect.soft(place.innerHTML).toBe(drawnAs(imageOf("")));
+        expect.soft([place.textContent, place.getAttribute("aria-hidden"), place.getAttribute("title")]).toEqual(["", "true", null]);
+        // (One picture at the name, and no other drawing above it.)
+        expect.soft(page.root.querySelectorAll("#new-account .hero, #new-account svg.big").length).toBe(0);
+    });
+
+    it("is the image of the name as the field holds it, drawn anew at each key: of the name kept to the rule, never of what was typed", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        const seen: string[] = [];
+        for (const typed of ["R", "Re", "Ren", "Rent", "Rent ", "Rent F"]) {
+            page.type("#handle", typed);
+            seen.push(page.q(IMAGE)!.innerHTML);
+        }
+        expect.soft(seen).toEqual(["r", "re", "ren", "rent", "rent-", "rent-f"].map((name) => drawnAs(imageOf(name, ROBOT_PARTS))));
+        expect.soft(new Set(seen).size).toBe(6);
+        // (The name taken out again: the empty place, and not the last image.)
+        page.type("#handle", "");
+        expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("")));
+    });
+
+    it("is the rim alone where the build hands over no robots' parts; with the promise of them, the rim at once and the robot once they are there", async () => {
+        const plain = await open();
+        plain.type("#handle", "rent-fund");
+        expect.soft(plain.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund")));
+        let arrive = (_parts: RobotParts) => {};
+        const later = await open({}, { robots: new Promise<RobotParts>((done) => (arrive = done)) });
+        later.type("#handle", "rent-fund");
+        expect.soft(later.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund")));
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft(later.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund", ROBOT_PARTS)));
+        // (The two are not one drawing: the robot is something to see.)
+        expect.soft(drawnAs(imageOf("rent-fund", ROBOT_PARTS))).not.toBe(drawnAs(imageOf("rent-fund")));
+    });
+
+    it("stays with the name as the form is drawn anew, and goes on at each key; a form that opens with a name opens with its image", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        page.type("#handle", "rent-fund");
+        await page.add("bob2");
+        expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund", ROBOT_PARTS)));
+        page.type("#handle", "rent-fund-9");
+        expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund-9", ROBOT_PARTS)));
+        expect.soft(page.root.querySelectorAll(IMAGE).length).toBe(1);
+        // A refused one opened again: the form has its name, and the image of that name, as it opens.
+        const refused = await open({ hold: true }, { robots: ROBOT_PARTS });
+        refused.makings.start({ name: "cafe-club6", people: [ME], needed: 1 });
+        refused.hooks.refuse("The name cafe-club6 is already taken. Choose another.");
+        await settle();
+        const again = await open({}, { makings: refused.makings, edit: "cafe-club6", robots: ROBOT_PARTS });
+        expect.soft(again.q<HTMLInputElement>("#handle")!.value).toBe("cafe-club6");
+        expect.soft(again.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("cafe-club6", ROBOT_PARTS)));
+    });
+
+    it("is drawn no more once the form is taken away", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        page.type("#handle", "rent-fund");
+        page.mounted.stop();
+        // (What was the form's field is typed into still: nothing draws for it.)
+        page.type("#handle", "rent-fund-9");
+        expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund", ROBOT_PARTS)));
+    });
+});
+
 describe("under the name", () => {
     /** The rule of a name with a market for names: no floor, the longest as it is. */
     const BOUGHT: NameRule = { ...SAMPLE_RULE, min: 1 };
@@ -518,6 +600,41 @@ describe("the “?” beside the price", () => {
         expect.soft(page.hooks.watching()).toBe(8);
         page.mounted.stop();
         expect.soft(page.hooks.watching()).toBe(0);
+    });
+
+    it("lies over the form, so it closes at a press anywhere outside it and at Escape, the person then at the “?” again; not at a press inside it, and not once the form is taken away", async () => {
+        const page = await open({ quote: priced, funds: psi(5) });
+        page.type("#handle", "ourteam12");
+        const pressed = (selector: string) => page.q(selector)!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        const isOpen = () => [!!page.q("#price-guide"), page.q("#price-help")!.getAttribute("aria-expanded")];
+        await page.press("#price-help");
+        // Inside it, and on its own “?” (whose press closes it by itself): it stays.
+        pressed("#price-guide [data-example]");
+        pressed("#price-help");
+        expect.soft(isOpen()).toEqual([true, "true"]);
+        // Outside it, anywhere on the page: closed, and its names are asked their price no longer.
+        pressed("#owners");
+        expect.soft(isOpen()).toEqual([false, "false"]);
+        expect.soft(page.hooks.watching()).toBe(4);
+        // While it is closed a press on the page is not the guide's: nothing under the person is drawn anew.
+        const help = page.q("#price-help");
+        pressed("#owners");
+        expect.soft(page.q("#price-help")).toBe(help);
+        // Escape, with the person somewhere else on the page: closed, and they are at the “?”.
+        await page.press("#price-help");
+        page.q<HTMLInputElement>("#handle")!.focus();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        expect.soft(isOpen()).toEqual([true, "true"]);
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        expect.soft(isOpen()).toEqual([false, "false"]);
+        expect.soft(document.activeElement).toBe(page.q("#price-help"));
+        // The form taken away with the guide open: a press on the page is no longer the form's to hear.
+        await page.press("#price-help");
+        page.mounted.stop();
+        const asked = page.hooks.watching();
+        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        expect.soft([!!page.q("#price-guide"), page.hooks.watching()]).toEqual([true, asked]);
     });
 
     it("says of a name whose price could not be read that it is not available, and of one not answered yet nothing: never a name that costs nothing, never a line left out", async () => {

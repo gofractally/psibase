@@ -124,10 +124,10 @@ const SEPARATE_TITLE = "A separate account";
 
 export const CASES: Case[] = [
     { id: "own", hue: "blue", drawing: PIGGY, title: "Savings of your own", line: "You act for it by yourself.", more: "It has its own tokens and apps. Nobody else has to approve.", row: shown("savings2", { by: "you", invited: 0 }), owners: [] },
-    { id: "either", hue: "green", drawing: SHOP, title: "A shop two partners run", line: "Either partner can act alone.", more: "Both are owners, and one approval is enough. Neither waits for the other.", row: shown("corner-shop4", { by: "some", needed: 1, of: 2 }), owners: ["ann3", "ben5"] },
+    { id: "either", hue: "green", drawing: SHOP, title: "A two-partner shop", line: "Either partner can act alone.", more: "Both are owners, and one approval is enough. Neither waits for the other.", row: shown("corner-shop4", { by: "some", needed: 1, of: 2 }), owners: ["ann3", "ben5"] },
     { id: "club", hue: "amber", drawing: THREE, title: "A club's money", line: "Nothing moves until 2 of the 3 agree.", more: "Each owner approves or rejects what the club is about to do.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }), owners: ["ann3", "ben5", "cleo8"] },
     { id: "waits", hue: "violet", drawing: CLOCK, title: "Waiting for approvals", line: "It waits, and the other owners see it on their list.", more: "Whoever gives the last approval needed sets it going. What is not approved within seven days expires.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }, 1), owners: [] },
-    { id: "apart", hue: "rose", drawing: KEY, title: SEPARATE_TITLE, line: "It signs in by itself.", more: "You cannot act for it from the account you are in. You make it by inviting yourself.", row: null, owners: [], apart: "travels9" },
+    { id: "apart", hue: "rose", drawing: KEY, title: SEPARATE_TITLE, line: "It signs in by itself.", more: "You cannot act for it from the account you are in. You make it by inviting yourself.", row: null, owners: [], apart: "trips9" },
 ];
 
 /**

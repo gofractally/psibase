@@ -2,7 +2,15 @@
 // make (`makingsOf`). A view of its hooks (hooks.ts) and of nothing else, as page.ts is.
 //
 // THE FORM, one primary action on it ("Create account"):
-//   the name first, and under it WHAT THE NAME COSTS and nothing else. NO LIST OF WHAT A NAME MUST BE STANDS
+//   the name first, and BESIDE IT THE IMAGE THE ACCOUNT OF THAT NAME WOULD HAVE, drawn anew at each key (the
+//   library's `namePreview`, common-lib `name-preview.ts`: worked out on the device from the name alone, as every
+//   page draws that account). Its place is a square of the form's own that is there from the start and never
+//   changes, so nothing moves as the person types; with nothing typed it is drawn empty. It has no caption, and it
+//   says nothing to somebody who hears the page: the name is in the field. (The robot inside the rim is drawn where
+//   the build hands over the robots' parts, `drawn.robots`; without them the rim alone.) THE FORM IS ONE GRID: a
+//   column of faces (that image, and under it each owner's) and a column of what is written, so both field boxes
+//   are one width
+//   under the name WHAT THE NAME COSTS and nothing else. NO LIST OF WHAT A NAME MUST BE STANDS
 //   UNDER IT: the field keeps to the rule by itself as the person types (below). WHERE THE RULE HAS NO SHORTEST
 //   LENGTH (names are bought by their length: a short one is dear, not forbidden) a short name's only gate is its
 //   price against what the person has
@@ -16,8 +24,10 @@
 // WHAT THE NAME COSTS is what the hooks say for the name as it stands (`making.watchQuote`), asked anew at each key:
 // the figure, with its thousands commas, and the token by its coin and its name. The form holds no rule of prices.
 // BESIDE THE PRICE IS A "?" (`PRICE_GUIDE`): it opens what makes a name dear, as one line and a few names that show
-// it, each with what it costs BY THE SAME HOOKS (asked while the guide is open, and no longer). It closes at the
-// same press, as the page's "i" texts do. Where names have no price there is no price and no "?".
+// it, each with what it costs BY THE SAME HOOKS (asked while the guide is open, and no longer). THE GUIDE LIES OVER
+// THE OWNERS, EXACTLY, AND MOVES NOTHING: "Create account" stays where it is, and no row is cut through. It closes
+// at the same press, at a press anywhere outside it, and at Escape (the person is then at the "?" again). Where
+// names have no price there is no price and no "?".
 //
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed or pasted (the
 // library's `cleanName`, common-lib `typed-name.ts`, and `cleanPerson` of page.ts for somebody added, by the facts
@@ -43,14 +53,15 @@
 //
 // AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
 // waits for nothing, and another account can be started while that one is on its way.
+import { type NamePreviewOptions, namePreview } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 import { cleanName, keepTyped } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
+import { CROSS, type Child, avatar, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
-import { CHEVRON, MORE, PERSON, SEPARATE } from "./welcome-words";
+import { CHEVRON, MORE, SEPARATE } from "./welcome-words";
 
 // ---------------------------------------------------------------- what the page was asked to make
 
@@ -132,6 +143,10 @@ export const CALLED = { ...CALLED_WORDS, example: "savings7" } as const satisfie
 export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "Add an owner" } as const satisfies FieldWords;
 /** Under the field: what the name costs. The field is described by it. */
 const FACTS_ID = `${CALLED.id}-facts`;
+/** Beside the field: the image the account of that name would have. Its place's id, and its side in pixels. */
+export const NAME_IMAGE = { id: `${CALLED.id}-image`, size: 64 } as const;
+/** What the build hands the form to draw with: the robots' parts, or the promise of them. None: an image is its rim alone. */
+export type Drawn = { robots?: NamePreviewOptions["robots"] };
 
 // ---------------------------------------------------------------- what makes a name dear, by example
 
@@ -177,9 +192,10 @@ export type Mounted = { stop(): void };
 /**
  * `to.list`: the way back. `to.leave`: called once the account is asked for. `to.separate`: this page's view of the
  * second way (separate.ts); the link to it is drawn where the hooks have such a way. `edit`: the refused one the
- * form opens with, filled in as it was asked for (none of that name: an empty form).
+ * form opens with, filled in as it was asked for (none of that name: an empty form). `drawn`: what the image beside
+ * the name is drawn with.
  */
-export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Makings, to: { list: string; leave(): void; separate?: string }, edit = ""): Mounted => {
+export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Makings, to: { list: string; leave(): void; separate?: string }, edit = "", drawn: Drawn = {}): Mounted => {
     const me = hooks.session().user;
     let rule: NameRule | null = null;
     let unread = false;
@@ -194,6 +210,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     let guide = false;
     const examples = new Map<string, Amount | null>();
     let stopExamples = () => {};
+    /** The image beside the name is drawn for the field of the form as it was last built: that one's end. */
+    let stopImage = () => {};
 
     const again = makings.list().find((one) => one.refused !== null && one.draft.name === edit)?.draft;
     let at: Form = again
@@ -244,12 +262,32 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         };
     };
 
+    /** While the guide is open it lies over the form: a press anywhere outside it and its "?" closes it, and so does Escape. */
+    const pressedOutside = (event: Event) => {
+        if (event.target instanceof Element && event.target.closest("#price-guide, #price-help")) return;
+        showGuide(false);
+    };
+    const escaped = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return;
+        showGuide(false);
+        // (The person is at the "?" again: where the guide is opened.)
+        card.querySelector<HTMLElement>("#price-help")?.focus();
+    };
+    const heedOutside = (open: boolean) => {
+        document.removeEventListener("pointerdown", pressedOutside);
+        document.removeEventListener("keydown", escaped);
+        if (!open) return;
+        document.addEventListener("pointerdown", pressedOutside);
+        document.addEventListener("keydown", escaped);
+    };
+
     /** The guide at the price is opened or closed. Its names are asked their price while it is open, and no longer. */
     const showGuide = (open: boolean) => {
         stopExamples();
         stopExamples = () => {};
         examples.clear();
         guide = open;
+        heedOutside(open);
         const quoted = hooks.making.watchQuote;
         if (open && quoted) {
             const stops = PRICE_GUIDE.examples.map((name) =>
@@ -311,7 +349,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             }),
         );
 
-    /** Under the name: what it costs, with the "?" beside it and what that opens, and nothing else. */
+    /** Under the name: what it costs, with the "?" beside it, and nothing else. */
     const facts = () => {
         const total = at.name ? quote?.total : undefined;
         const short = lacks(cost(), has);
@@ -334,10 +372,15 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
                       help,
                   )
                 : null,
-            // (Open only where its "?" is: with the name taken out it was closed.)
-            guide ? guidePanel() : null,
         );
     };
+
+    /**
+     * WHERE THE GUIDE LIES WHILE IT IS OPEN: over the owners, and exactly over them. So it moves nothing, it cuts
+     * through no row, and it covers nothing of the form's one action, however many owners there are. (Empty while
+     * the guide is closed: with the name taken out it was closed.)
+     */
+    const guidePlace = () => el("div", { class: "guide-place", id: "price-guide-place" }, guide ? guidePanel() : null);
 
     /** The one primary action, and right above it the line that says why it is off. */
     const foot = (now: NameRule) => {
@@ -354,6 +397,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     function refresh() {
         if (!rule || !card.querySelector("#new-account")) return;
         swap(facts());
+        swap(guidePlace());
         swap(foot(rule));
     }
 
@@ -367,54 +411,63 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         const adding = quietField(el("input", { enterkeyhint: "done" }), ADDED);
         adding.value = at.adding;
         const add = button("Add", "add", addPerson, "in-field", !at.adding);
+        // (The image's place: the form's own, of one size whatever is drawn in it. Nothing of it is said aloud: the
+        // name it is of is in the field beside it.)
+        const image = el("span", { class: "name-image", id: NAME_IMAGE.id, "aria-hidden": "true" });
         const made = el(
             "form",
             { class: "card", id: "new-account", novalidate: true, "data-shared": String(shared) },
-            el("div", { class: "hero" }, icon(shared ? PEOPLE : PERSON, "big")),
             el("h1", {}, "New account"),
+            image,
             el("label", { class: "name-field", for: CALLED.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             facts(),
-            // THE OWNERS, from the start: whoever makes it first, then each one added, a row of the same kind.
+            // UNDER THE NAME'S LINES: the owners, and over them, exactly, the guide of the "?" while it is open.
             el(
                 "div",
-                { class: "people owners", id: "owners", role: "group", "aria-labelledby": "owners-title" },
-                el("h2", { id: "owners-title" }, "Owners"),
-                ...at.people.map((person) =>
-                    el(
-                        "div",
-                        { class: "person", "data-owner": person },
-                        avatar(person, "large"),
-                        el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
-                        // (Whoever makes it owns it: theirs is the one row with no remove.)
-                        person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),
+                { class: "under-name" },
+                // THE OWNERS, from the start: whoever makes it first, then each one added, a row of the same kind.
+                el(
+                    "div",
+                    { class: "people owners", id: "owners", role: "group", "aria-labelledby": "owners-title" },
+                    el("h2", { id: "owners-title" }, "Owners"),
+                    ...at.people.map((person) =>
+                        el(
+                            "div",
+                            { class: "person", "data-owner": person },
+                            avatar(person, "large"),
+                            el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
+                            // (Whoever makes it owns it: theirs is the one row with no remove.)
+                            person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),
+                        ),
                     ),
-                ),
-                shared || at.open
-                    ? el("div", { class: "name-field add-field" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding, add)
-                    : button(
-                          [icon(MORE, "tick"), "Add owner"],
-                          "more-owners",
-                          () => {
-                              at = { ...at, open: true };
-                              draw();
-                              card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
-                          },
-                          "quiet add-people",
-                      ),
-                shared
-                    ? el(
-                          "div",
-                          { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
-                          el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
-                          el(
-                              "span",
-                              { class: "stepper" },
-                              button("−", "fewer", () => step(-1), "icon-only", at.needed <= 1, "Fewer approvals"),
-                              el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
-                              button("+", "more", () => step(1), "icon-only", at.needed >= at.people.length, "More approvals"),
+                    shared || at.open
+                        ? el("div", { class: "name-field add-field" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), adding, add)
+                        : button(
+                              [icon(MORE, "tick"), "Add owner"],
+                              "more-owners",
+                              () => {
+                                  at = { ...at, open: true };
+                                  draw();
+                                  card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
+                              },
+                              "quiet add-people",
                           ),
-                      )
-                    : null,
+                    shared
+                        ? el(
+                              "div",
+                              { class: "needed", id: "needed", role: "group", "aria-labelledby": "needed-title" },
+                              el("span", { class: "label", id: "needed-title" }, "Approvals needed"),
+                              el(
+                                  "span",
+                                  { class: "stepper" },
+                                  button("−", "fewer", () => step(-1), "icon-only", at.needed <= 1, "Fewer approvals"),
+                                  el("output", { id: "needed-count", "aria-live": "polite", "data-needed": String(at.needed), "data-of": String(at.people.length) }, `${at.needed} of ${at.people.length}`),
+                                  button("+", "more", () => step(1), "icon-only", at.needed >= at.people.length, "More approvals"),
+                              ),
+                          )
+                        : null,
+                ),
+                guidePlace(),
             ),
             foot(now),
         );
@@ -442,13 +495,18 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             event.preventDefault();
             create();
         });
+        // THE IMAGE OF THE NAME, drawn now and anew at each key. (It listens after the form's own listener above: the
+        // image is of the name as the field holds it once it is kept to the rule, never of what was typed.)
+        stopImage();
+        stopImage = namePreview(input, image, { size: NAME_IMAGE.size, robots: drawn.robots }).stop;
         return made;
     };
 
     const draw = () => {
-        const waiting = () => el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("div", { class: "hero" }, icon(PERSON, "big")));
+        // (The title stands where the form has it, from the start: nothing moves as the rule of a name is answered.)
+        const waiting = () => el("section", { class: "card waiting", id: "waiting", "aria-busy": "true" }, el("h1", {}, "New account"));
         // (The rule of a name could not be read: that is said, never drawn as a form that takes any name.)
-        const notRead = () => el("section", { class: "card", id: "unread-rule" }, el("div", { class: "hero" }, icon(PERSON, "big")), el("h1", {}, "New account"), el("div", { class: "unread", role: "status" }, el("span", { class: "grow" }, "Not available"), button("Refresh", "refresh", watchRule, "small")));
+        const notRead = () => el("section", { class: "card", id: "unread-rule" }, el("h1", {}, "New account"), el("div", { class: "unread", role: "status" }, el("span", { class: "grow" }, "Not available"), button("Refresh", "refresh", watchRule, "small")));
         const focused = card.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : "";
         card.replaceChildren(rule ? form(rule) : unread ? notRead() : waiting());
         if (focused) card.querySelector<HTMLElement>(`#${focused}`)?.focus();
@@ -489,6 +547,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             stopRule();
             stopQuote();
             stopExamples();
+            stopImage();
+            heedOutside(false);
         },
     };
 };

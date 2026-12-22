@@ -270,10 +270,10 @@ describe("how it works", () => {
         ]);
         expect.soft(drawn).toEqual([
             ["own", "Savings of your own", "savings2", "Only you", "", "", "You act for it by yourself."],
-            ["either", "A shop two partners run", "corner-shop4", "1 of 2 must approve", "", "@ann3 @ben5", "Either partner can act alone."],
+            ["either", "A two-partner shop", "corner-shop4", "1 of 2 must approve", "", "@ann3 @ben5", "Either partner can act alone."],
             ["club", "A club's money", "chess-club7", "2 of 3 must approve", "", "@ann3 @ben5 @cleo8", "Nothing moves until 2 of the 3 agree."],
             ["waits", "Waiting for approvals", "chess-club7", "2 of 3 must approve", "1 to approve", "", "It waits, and the other owners see it on their list."],
-            ["apart", "A separate account", "travels9", "Own passkey", "", "", "It signs in by itself."],
+            ["apart", "A separate account", "trips9", "Own passkey", "", "", "It signs in by itself."],
         ]);
         // (A colour says nothing alone: every card has its drawing and its words. No two cards share a drawing or a colour.)
         const drawings = cards(page).map((card) => card.querySelector(".case-head path")?.getAttribute("d") ?? "");
@@ -288,7 +288,7 @@ describe("how it works", () => {
         expect.soft(card.querySelectorAll(".accounts, .account-row, [data-account], .faces, [data-runs]").length).toBe(0);
         const box = card.querySelector<HTMLElement>("[data-apart]")!;
         expect.soft([box.tagName, box.className, [...box.children].map((part) => part.className)]).toEqual(["DIV", "apart-row", ["avatar large", "name", "chip count"]]);
-        expect.soft([box.querySelector(".avatar")!.textContent, box.querySelector(".account-name")!.textContent]).toEqual(["T", "@travels9"]);
+        expect.soft([box.querySelector(".avatar")!.textContent, box.querySelector(".account-name")!.textContent]).toEqual(["T", "@trips9"]);
         // (The key is drawn beside the words: the same drawing as the card's own.)
         expect.soft(box.querySelector(".chip path")!.getAttribute("d")).toBe(card.querySelector(".case-head path")!.getAttribute("d"));
         // (And the four that are rows of the list have no such box.)
